@@ -155,7 +155,7 @@ impl FragmentFacts {
     }
 
     /// The independent summary output declared by this exact checked package.
-    /// This never grants provider writer membership.
+    /// This never grants connector writer membership.
     pub(crate) const fn summary_outputs(
         &self,
     ) -> &novarocks_physical_plan::PerKind<StaticSinkTarget> {
@@ -314,7 +314,7 @@ impl FragmentArtifact {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             // The package states the fragment's complete runtime-filter
-            // participation itself; no binding table is attached to it later.
+            // node execution itself; no binding table is attached to it later.
             carries_runtime_filter_bindings: true,
         };
         let frozen = wire::FrozenFragment {
@@ -355,7 +355,7 @@ fn package_sink_targets(
             .map(|route| {
                 (
                     route.edge,
-                    Some(novarocks_physical_plan::OutputRole::ProviderRoute {
+                    Some(novarocks_physical_plan::OutputRole::ConnectorRoute {
                         target: route.write_target_ordinal,
                     }),
                 )

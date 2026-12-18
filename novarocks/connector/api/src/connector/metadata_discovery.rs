@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Column and view facts from one provider catalog metadata observation.
+//! Column and view facts from one connector catalog metadata observation.
 
 use std::alloc::Layout;
 use std::sync::Arc;
 
-use novarocks_connector_types::PureProviderCompileError;
+use novarocks_connector_types::PureConnectorCompileError;
 use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
 use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use novarocks_scalar_types::{CompileControlError, FunctionValueType, ValueTypeStorageLifetime};
@@ -37,7 +37,7 @@ pub enum DiscoveryRelationKind {
 }
 
 /// Column names, order and nullability are inherent in a column observation.
-/// The projection selects returned attributes. A provider may validate
+/// The projection selects returned attributes. A connector may validate
 /// unrequested attributes to establish that the whole definition is usable.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DiscoveryColumnProjection {
@@ -89,7 +89,7 @@ pub enum DiscoveryTableColumnsStage {
     Columns,
 }
 
-/// The provider could not load one base table or interpret its columns.
+/// The connector could not load one base table or interpret its columns.
 /// Only the operation that knows this provenance may report it. Absence,
 /// credential delivery, caller control, allocation and internal failures
 /// retain their ordinary error paths.
@@ -145,7 +145,7 @@ impl FailureProjection for DiscoveryTableColumnsUnavailable {
 }
 
 /// The original catalog explicitly has no view domain. Other Unsupported
-/// provider failures can indicate problems in an existing view.
+/// connector failures can indicate problems in an existing view.
 #[derive(Debug)]
 pub struct DiscoveryViewDomainUnavailable(pub &'static str);
 
@@ -175,7 +175,7 @@ impl DiscoveredColumn {
     pub fn copy_text(
         text: &str,
         creation: &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<Arc<str>, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Arc<str>, PureConnectorCompileError<ConnectorError>> {
         let layout = Layout::array::<u8>(text.len())
             .ok()
             .and_then(|layout| arc_layout(layout).ok())

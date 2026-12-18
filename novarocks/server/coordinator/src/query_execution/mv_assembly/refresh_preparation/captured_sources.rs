@@ -23,7 +23,7 @@ use novarocks_connector_api::connector::read_stack::ConnectorPreparedSourceRead;
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorTableMetadata};
 use novarocks_connector_types::ConnectorReadSourceSelection;
 use novarocks_connector_types::{
-    ConnectorExactSemanticRevision, ConnectorProviderBindingKey, ConnectorTableObjectId,
+    ConnectorExactSemanticRevision, ConnectorTableObjectId, LocalConnectorBindingKey,
 };
 use std::sync::{Arc, Mutex};
 
@@ -57,9 +57,14 @@ impl CapturedRefreshSource {
             receipts: Mutex::new(Vec::new()),
         }
     }
-    fn binding(&self) -> ConnectorProviderBindingKey {
-        ConnectorProviderBindingKey {
-            instance_id: self.planning_pin.binding().descriptor().instance_id.clone(),
+    fn binding(&self) -> LocalConnectorBindingKey {
+        LocalConnectorBindingKey {
+            catalog_name: self
+                .planning_pin
+                .binding()
+                .descriptor()
+                .catalog_name
+                .clone(),
             incarnation: self.planning_pin.binding().incarnation(),
         }
     }
@@ -317,20 +322,20 @@ mod tests {
     use bytes::Bytes;
     use novarocks_connector_api::connector::*;
     use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorTableDefinitionFacts, ConnectorTableHandle,
-        ConnectorTableIdentity, ConnectorTablePlanningFacts,
+        CatalogName, ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity,
+        ConnectorTablePlanningFacts,
     };
 
     fn observed(planning_pin: ConnectorControlPlanningPin, snapshot: i64) -> CapturedRefreshSource {
         let context = crate::connector::test_request_context();
         let identity = ConnectorTableIdentity {
-            instance_id: planning_pin.binding().descriptor().instance_id.clone(),
+            catalog_name: planning_pin.binding().descriptor().catalog_name.clone(),
             namespace: Arc::from("ns"),
             table: Arc::from("source"),
         };
         let object = ConnectorTableObjectId::try_new(Bytes::from_static(b"stable-object")).unwrap();
         let revision = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            planning_pin.binding().descriptor().provider_id.clone(),
+            planning_pin.binding().descriptor().connector_name.clone(),
             &object,
             Some(snapshot),
         )
@@ -351,7 +356,7 @@ mod tests {
                 version: None,
                 statistics_data_version: None,
                 table: ConnectorTableHandle::try_new(
-                    planning_pin.binding().descriptor().instance_id.clone(),
+                    planning_pin.binding().descriptor().catalog_name.clone(),
                     Bytes::from_static(b"frozen-observation"),
                 )
                 .unwrap(),
@@ -380,7 +385,7 @@ mod tests {
     fn planning_pin(epoch: u8) -> ConnectorControlPlanningPin {
         ConnectorControlPlanningPin::new(
             Arc::new(novarocks_catalog::test_support::test_control_binding_for(
-                ConnectorInstanceId::parse("ice").unwrap(),
+                CatalogName::parse("ice").unwrap(),
                 epoch,
             )),
             || {},
@@ -390,7 +395,7 @@ mod tests {
     #[test]
     fn an_observed_current_schema_cannot_substitute_for_a_completed_to_preparation() {
         let original = observed(planning_pin(7), 17);
-        // The complete initial metadata is available, yet no Provider receipt
+        // The complete initial metadata is available, yet no Connector receipt
         // has certified the selected To schema or executable provenance.
         assert!(original.metadata().is_err());
         assert!(original.to_receipt().is_err());

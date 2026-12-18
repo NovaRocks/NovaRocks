@@ -178,7 +178,7 @@ pub struct TypedPartition {
     unpartitioned: bool,
 }
 
-/// Private provider construction failure. Preserve the actual callback/semantic
+/// Private connector construction failure. Preserve the actual callback/semantic
 /// objects without allocating or formatting either payload for presentation.
 pub(crate) enum PartitionBindFailure<E> {
     Semantic(Error),

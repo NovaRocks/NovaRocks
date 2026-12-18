@@ -1134,8 +1134,8 @@ mod compile_control_tests {
 
     use novarocks_connector_api::connector::read_stack::SplitWeight;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
-        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorName,
     };
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
@@ -1165,9 +1165,9 @@ mod compile_control_tests {
     }
     fn header() -> ConnectorEnvelopeHeader {
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("paimon").unwrap(),
+            ConnectorName::parse("paimon").unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogVersion::from_bytes([9; 32]),
             ),
             ConnectorCodecCategory::ReadSplit,
@@ -1297,7 +1297,7 @@ mod compile_control_tests {
         assert!(
             trace
                 .iter()
-                .all(|(phase, units)| *phase == CompilePhase::ProviderValidation && *units <= 256)
+                .all(|(phase, units)| *phase == CompilePhase::ConnectorValidation && *units <= 256)
         );
     }
 

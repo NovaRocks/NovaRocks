@@ -256,7 +256,7 @@ fn validate_package_scans(input: &FragmentPackageInput, errors: &mut ValidationC
     for filter in &input.cuts.runtime_filters {
         for consumer in &filter.consumers {
             if consumer.endpoint.fragment == fragment.id()
-                && consumer.constrains_provider_scan_value()
+                && consumer.constrains_connector_scan_value()
             {
                 consumers_by_scan
                     .entry(consumer.endpoint.node)
@@ -270,7 +270,7 @@ fn validate_package_scans(input: &FragmentPackageInput, errors: &mut ValidationC
     for node in fragment.nodes().values() {
         let NodeKind::Scan {
             relation,
-            provider_outputs,
+            connector_outputs,
             ..
         } = &node.kind
         else {
@@ -318,7 +318,7 @@ fn validate_package_scans(input: &FragmentPackageInput, errors: &mut ValidationC
             errors.push(ValidationError::new(format!("{path}{part}"),
                 "frozen read public version, selection, metadata or exact schema differs from its physical relation"));
         }
-        validate_public_read_properties(frozen, relation, provider_outputs, &path, errors);
+        validate_public_read_properties(frozen, relation, connector_outputs, &path, errors);
         let recipe = scan.recipe();
         if recipe.binding() != &relation.read().binding
             || recipe.relation() != &relation.read().relation
@@ -362,7 +362,7 @@ fn validate_package_scans(input: &FragmentPackageInput, errors: &mut ValidationC
             let filter_id = crate::RuntimeFilterId::new(dynamic.filter_id());
             let value = assignment_columns
                 .get(dynamic.variable())
-                .and_then(|ordinal| provider_outputs.get(*ordinal))
+                .and_then(|ordinal| connector_outputs.get(*ordinal))
                 .map(|(_, value)| value);
             let valid = consumers_by_scan
                 .get(&node.id)
@@ -490,7 +490,7 @@ fn validate_package_writes(input: &FragmentPackageInput, errors: &mut Validation
 fn validate_public_read_properties(
     frozen: &novarocks_connector_types::FrozenConnectorRead,
     relation: &crate::Relation,
-    outputs: &[(crate::ProviderColumnReference, crate::ValueId)],
+    outputs: &[(crate::ConnectorColumnReference, crate::ValueId)],
     path: &str,
     errors: &mut ValidationContext,
 ) {
@@ -545,7 +545,7 @@ fn validate_public_read_properties(
     }
 }
 
-/// Expansion-only adapter for existing provider drafts. P05 supplies complete
+/// Expansion-only adapter for existing connector drafts. P05 supplies complete
 /// execution projections; P07 removes this None branch and its metadata law.
 /// This is the prior field comparison, never the author of a new typed binding.
 fn legacy_writer_field_difference(

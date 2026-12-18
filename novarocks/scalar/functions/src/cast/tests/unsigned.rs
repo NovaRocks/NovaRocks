@@ -986,7 +986,7 @@ fn unsigned_cast_compile_three_causes_keep_actual_metadata_quantum_and_every_exa
                 .map(|i| {
                     Arc::new(
                         Field::new(format!("actual-{i}"), DataType::UInt64, true).with_metadata(
-                            HashMap::from([("provider".to_owned(), "actual-source".to_owned())]),
+                            HashMap::from([("connector".to_owned(), "actual-source".to_owned())]),
                         ),
                     )
                 })

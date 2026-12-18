@@ -141,7 +141,7 @@ ALTER TABLE t EXECUTE set_column_not_null(column => 'address.street');
 
 ## DDL 发布与失败结果
 
-schema、分区、属性与 ref 等直接 DDL 路径冻结原表 UUID 和必要 requirements，经 prepared catalog owner 与唯一 journal 单次派发。确定冲突返回冲突，调用方可以重新发起新语句；Provider 不在这些路径内隐式重试。准备和锁等待遵循语句 deadline/stop；请求可能已发出后使用独立有限证据期限，Unknown 不重新派发，也不授权删除产物。
+schema、分区、属性与 ref 等直接 DDL 路径冻结原表 UUID 和必要 requirements，经 prepared catalog owner 与唯一 journal 单次派发。确定冲突返回冲突，调用方可以重新发起新语句；Connector 不在这些路径内隐式重试。准备和锁等待遵循语句 deadline/stop；请求可能已发出后使用独立有限证据期限，Unknown 不重新派发，也不授权删除产物。
 
 只有快照过期、manifest 重写等明确支持的维护入口，才在确定冲突后按操作意图、固定评价时间和重试总预算重准备。Applied 与物化/缓存收尾分开报告；Unknown 不能推出 metadata 未改变。详见 [ADR-0179](../../adr/ADR-0179-iceberg-publication-lifecycle-and-evidence.md)。
 

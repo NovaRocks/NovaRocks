@@ -75,7 +75,7 @@ impl Scenario for RetainedRoot {
     }
     fn name(&self) -> &'static str {
         match self.mode {
-            ProtocolMode::Retention => "result-delivery/producer-exit-participation-retention",
+            ProtocolMode::Retention => "result-delivery/producer-exit-node-execution-retention",
             ProtocolMode::ZeroAck => "result-delivery/installed-root-zero-ack-normal-wire",
             ProtocolMode::FinalAckInterference => {
                 "result-delivery/installed-root-replay-final-ack-interference"

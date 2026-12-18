@@ -40,7 +40,7 @@ use crate::optimizer::cascades_rules::mv_rewrite::{
 use crate::planner::logical::LogicalPlanNode;
 
 /// One syntactic relation in a particular immutable MV definition revision.
-/// This is not a query binding, provider read occurrence, or vector offset.
+/// This is not a query binding, connector read occurrence, or vector offset.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SqlMvRelationOccurrenceId(u32);
 
@@ -111,7 +111,7 @@ impl SqlMvRewritePublicationInput {
         self
     }
 
-    /// Attach the statement's observation when the Provider proved that it
+    /// Attach the statement's observation when the Connector proved that it
     /// represents the same relation content as the publication input.
     pub fn with_equivalent_observed_revision(
         mut self,
@@ -198,8 +198,8 @@ impl SqlMvRewriteSelectionFacts {
     ) -> Result<Self, String> {
         use bytes::Bytes;
 
-        let provider = novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-            .map_err(|error| format!("construct test MV provider: {error}"))?;
+        let connector = novarocks_connector_types::ConnectorName::parse("iceberg")
+            .map_err(|error| format!("construct test MV connector: {error}"))?;
         let publication_inputs = publication_inputs
             .into_iter()
             .map(|(occurrence_id, table_fqn)| {
@@ -213,7 +213,7 @@ impl SqlMvRewriteSelectionFacts {
                     SqlMvRewritePublicationRelation::new(
                         table_fqn,
                         ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                            provider.clone(),
+                            connector.clone(),
                             &object,
                             Some(101),
                         )
@@ -229,12 +229,12 @@ impl SqlMvRewriteSelectionFacts {
             definition_fingerprint,
             [11; 32],
             [12; 32],
-            Arc::from("test-provider-provenance"),
+            Arc::from("test-connector-provenance"),
             publication_inputs,
             SqlMvRewritePublicationRelation::new(
                 publication_target,
                 ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                    provider,
+                    connector,
                     &target_object,
                     Some(201),
                 )
@@ -260,7 +260,7 @@ impl SqlMvRewriteSelectionFacts {
             return Err("MV rewrite selection identity cannot be zero".to_string());
         }
         if publication_provenance.is_empty() {
-            return Err("MV rewrite selection has no provider provenance".to_string());
+            return Err("MV rewrite selection has no connector provenance".to_string());
         }
         if publication_inputs.is_empty() {
             return Err("MV rewrite selection must name every publication input".to_string());
@@ -318,7 +318,7 @@ use super::{SqlCompileError, SqlFunctionCatalog, SqlStatisticsPlan, SqlStatistic
 
 /// Immutable base-snapshot facts submitted by the application to an IMV
 /// rewrite snapshot builder.  This is deliberately a value-only boundary:
-/// it contains neither a provider table nor a request lifecycle capability.
+/// it contains neither a connector table nor a request lifecycle capability.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SqlImvBaseSnapshotFacts {
     occurrence_id: SqlMvRelationOccurrenceId,
@@ -373,7 +373,7 @@ impl SqlImvBaseSnapshotFacts {
 }
 
 /// Immutable target-column facts copied from the admitted target schema.
-/// Defaults and provider metadata are intentionally absent.
+/// Defaults and connector metadata are intentionally absent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SqlImvTargetColumnsFacts {
     columns: Arc<[novarocks_catalog_types::schema::ColumnDef]>,
@@ -749,7 +749,7 @@ impl SqlImvRefreshHistoryFacts {
 /// One base-table snapshot admitted for an incremental MV refresh.
 ///
 /// The compiler identifies a base by its canonical identity and never asks a
-/// connector for a newer snapshot.  The application converts its provider
+/// connector for a newer snapshot.  The application converts its connector
 /// lease into this value before calling the compiler.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SqlImvBaseSnapshot {
@@ -890,7 +890,7 @@ pub(crate) enum SqlImvAggregateStateRoleContract {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SqlImvAggregateStateColumnContract {
     pub(crate) column_name: String,
-    pub(crate) source_type: novarocks_connector_types::ProviderSourceType,
+    pub(crate) source_type: novarocks_connector_types::ConnectorSourceType,
     pub(crate) role: SqlImvAggregateStateRoleContract,
 }
 
@@ -898,10 +898,10 @@ impl SqlImvAggregateStateColumnContract {
     pub(crate) fn iceberg_primitive(
         &self,
     ) -> Option<novarocks_connector_types::IcebergSourcePrimitive> {
-        use novarocks_connector_types::{IcebergSourceTypeNode, ProviderSourceType};
+        use novarocks_connector_types::{ConnectorSourceType, IcebergSourceTypeNode};
 
         match &self.source_type {
-            ProviderSourceType::Iceberg(source) => match source.nodes() {
+            ConnectorSourceType::Iceberg(source) => match source.nodes() {
                 [IcebergSourceTypeNode::Primitive(primitive)] => Some(*primitive),
                 _ => None,
             },
@@ -912,9 +912,11 @@ impl SqlImvAggregateStateColumnContract {
 #[cfg(test)]
 pub(crate) fn test_iceberg_source_primitive(
     primitive: novarocks_connector_types::IcebergSourcePrimitive,
-) -> novarocks_connector_types::ProviderSourceType {
-    use novarocks_connector_types::{IcebergSourceType, IcebergSourceTypeNode, ProviderSourceType};
-    ProviderSourceType::Iceberg(
+) -> novarocks_connector_types::ConnectorSourceType {
+    use novarocks_connector_types::{
+        ConnectorSourceType, IcebergSourceType, IcebergSourceTypeNode,
+    };
+    ConnectorSourceType::Iceberg(
         IcebergSourceType::try_new(vec![IcebergSourceTypeNode::Primitive(primitive)])
             .expect("a primitive is a complete Iceberg source type"),
     )
@@ -1020,7 +1022,7 @@ impl From<SqlImvExpressionKindFacts> for SqlImvExpressionKind {
 }
 
 /// A qualified base field recorded at MV creation.  Its identity is copied as
-/// strings and an id; it cannot be used to resolve a current provider table.
+/// strings and an id; it cannot be used to resolve a current connector table.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SqlImvQualifiedFieldFacts {
     inner: SqlImvQualifiedFieldLineage,
@@ -1258,7 +1260,7 @@ pub struct SqlImvAggregateStateColumnFacts {
 impl SqlImvAggregateStateColumnFacts {
     pub fn try_new(
         column_name: String,
-        source_type: novarocks_connector_types::ProviderSourceType,
+        source_type: novarocks_connector_types::ConnectorSourceType,
         role: SqlImvAggregateStateRoleFacts,
     ) -> Result<Self, String> {
         if column_name.trim().is_empty() {
@@ -2174,7 +2176,7 @@ pub(crate) fn test_aggregate_snapshot(
     Arc::new(snapshot)
 }
 
-/// SQL-owned join fixture for rewrite rules. It has no persistence, provider,
+/// SQL-owned join fixture for rewrite rules. It has no persistence, connector,
 /// or application-context dependency.
 #[cfg(test)]
 pub(crate) fn test_join_snapshot(aggregate: bool) -> Arc<SqlImvRewriteSnapshot> {
@@ -2616,7 +2618,7 @@ impl SqlMvRewriteBaseTableFacts {
         }
     }
 
-    /// The original provider proved that an exact earlier input and the
+    /// The original connector proved that an exact earlier input and the
     /// statement's exact source revision differ by a replace-only chain.
     pub fn resolved_replace_only(
         current: ConnectorExactSemanticRevision,
@@ -2809,7 +2811,7 @@ impl SqlMvRewriteDefinitionFacts {
     }
 
     /// Install the independently materialized SQL scan for this publication.
-    /// The application retains the corresponding exact Provider binding.
+    /// The application retains the corresponding exact Connector binding.
     pub fn with_frozen_target(
         mut self,
         target: crate::catalog::ResolvedAnalyzerTable,
@@ -2999,7 +3001,7 @@ impl CompletionRetainedBytes {
 
     fn add_revision(&mut self, revision: &ConnectorExactSemanticRevision) {
         for fact in [revision.object_identity(), revision.data_version()] {
-            self.add(fact.provider().as_str().len());
+            self.add(fact.connector().as_str().len());
             self.add(fact.format().len());
             self.add(fact.value().len());
         }
@@ -4203,7 +4205,7 @@ impl crate::catalog::IcebergMetadataTableProvider for DefinitionResolutionCatalo
     ) -> Result<crate::catalog::ResolvedAnalyzerTable, String> {
         self.inner
             .iceberg_metadata_provider()
-            .ok_or_else(|| "MV definition catalog has no metadata table provider".to_string())?
+            .ok_or_else(|| "MV definition catalog has no metadata table connector".to_string())?
             .get_iceberg_metadata_table(
                 Some(catalog.unwrap_or(self.default_catalog)),
                 database,
@@ -4340,7 +4342,7 @@ mod tests {
         }
         let mut definition = SqlMvRewriteDefinitionFacts::try_new(
             crate::compiler::MvIdentity::new(
-                novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
                 [1; 16],
             ),
             [11; 32],
@@ -4422,7 +4424,7 @@ mod tests {
         select.modifiers.order_by = Some(novarocks_sql_parser::build::order_by(items).unwrap());
         let definition = SqlMvRewriteDefinitionFacts::try_new(
             crate::compiler::MvIdentity::new(
-                novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
                 [1; 16],
             ),
             [11; 32],
@@ -4463,7 +4465,7 @@ mod tests {
         );
         let definition = SqlMvRewriteDefinitionFacts::try_new(
             crate::compiler::MvIdentity::new(
-                novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
                 [1; 16],
             ),
             [11; 32],
@@ -4582,7 +4584,7 @@ mod tests {
         MvRewriteDefinitionIndex::try_new(vec![
             SqlMvRewriteDefinitionFacts::try_new(
                 crate::compiler::MvIdentity::new(
-                    novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                    novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
                     [1; 16],
                 ),
                 [11; 32],
@@ -4639,7 +4641,7 @@ mod tests {
 
     fn test_revision(object: &str, snapshot: i64) -> ConnectorExactSemanticRevision {
         ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+            novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
             &test_object_id(object),
             Some(snapshot),
         )
@@ -4674,7 +4676,7 @@ mod tests {
             .collect();
         SqlMvRewriteDefinitionFacts::try_new(
             crate::compiler::MvIdentity::new(
-                novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
                 [1; 16],
             ),
             [11; 32],
@@ -5222,7 +5224,7 @@ mod tests {
         let index = MvRewriteDefinitionIndex::try_new(vec![
             SqlMvRewriteDefinitionFacts::try_new(
                 crate::compiler::MvIdentity::new(
-                    novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                    novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
                     [7; 16],
                 ),
                 [11; 32],
@@ -5237,7 +5239,7 @@ mod tests {
             .expect("valid first frozen definition"),
             SqlMvRewriteDefinitionFacts::try_new(
                 crate::compiler::MvIdentity::new(
-                    novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+                    novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
                     [3; 16],
                 ),
                 [11; 32],

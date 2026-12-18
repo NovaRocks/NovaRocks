@@ -114,7 +114,7 @@ fn begin_keeps_admitted_generation_after_catalog_advances_and_never_observes_it(
         descriptor("rewrite-local"),
         lake.control.binding_key().incarnation,
         CatalogHandle::new(
-            lake.control.binding_key().instance_id.clone(),
+            lake.control.binding_key().catalog_name.clone(),
             CatalogVersion::from_bytes([6; 32]),
         ),
         runtime,
@@ -190,7 +190,7 @@ fn begin_keeps_admitted_generation_after_catalog_advances_and_never_observes_it(
 }
 
 #[test]
-fn an_unknown_delete_isolation_is_rejected_during_provider_admission() {
+fn an_unknown_delete_isolation_is_rejected_during_connector_admission() {
     let lake = FrozenRewriteLake::new_version(FormatVersion::V3);
     set_properties(&lake, &[(ISOLATION, "read-committed")]);
     let ConnectorRowMutationPreparationOutcome::Denied(error) =
@@ -256,7 +256,7 @@ fn catalog_retry_reuses_the_original_received_vector() {
     lake.control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
         descriptor("rewrite-local"),
         binding.incarnation,
-        CatalogHandle::new(binding.instance_id, CatalogVersion::from_bytes([6; 32])),
+        CatalogHandle::new(binding.catalog_name, CatalogVersion::from_bytes([6; 32])),
         runtime,
     );
 

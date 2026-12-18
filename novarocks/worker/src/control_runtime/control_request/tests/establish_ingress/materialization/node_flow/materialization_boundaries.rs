@@ -41,19 +41,19 @@ struct Boundary {
     entered: AtomicBool,
     state: Mutex<BoundaryState>,
     changed: Condvar,
-    forbidden: Mutex<Option<ParticipationRef>>,
+    forbidden: Mutex<Option<NodeExecutionRef>>,
     factory_thread: Mutex<Option<std::thread::ThreadId>>,
     materialize_thread: Mutex<Option<std::thread::ThreadId>>,
     release_thread: Mutex<Option<std::thread::ThreadId>>,
     disposal_thread: Mutex<Option<std::thread::ThreadId>>,
     hold_disposal: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    converged: Mutex<Vec<crate::ParticipationLifecycleEvent>>,
+    converged: Mutex<Vec<crate::NodeExecutionLifecycleEvent>>,
 }
-impl crate::ParticipationLifecycleObserver for Boundary {
-    fn try_observe(&self, event: crate::ParticipationLifecycleEvent) {
+impl crate::NodeExecutionLifecycleObserver for Boundary {
+    fn try_observe(&self, event: crate::NodeExecutionLifecycleEvent) {
         if matches!(
             event.fact,
-            crate::ParticipationLifecycleFact::AbortConverged(_)
+            crate::NodeExecutionLifecycleFact::AbortConverged(_)
         ) {
             self.converged.lock().unwrap().push(event);
         }
@@ -64,7 +64,7 @@ impl Boundary {
         self.state.lock().unwrap().released = true;
         self.changed.notify_all();
     }
-    fn materialize(&self, control: &dyn crate::ParticipationMaterializationControl) {
+    fn materialize(&self, control: &dyn crate::NodeExecutionMaterializationControl) {
         self.entered.store(true, Ordering::Release);
         let mut state = self.state.lock().unwrap();
         while !state.released {
@@ -109,19 +109,19 @@ struct BoundaryFactory {
     boundary: Arc<Boundary>,
 }
 struct BoundaryInstance {
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     calls: Arc<Calls>,
     boundary: Arc<Boundary>,
 }
-impl ParticipationHostFactory for BoundaryFactory {
+impl NodeExecutionHostFactory for BoundaryFactory {
     fn create_instance(
         self: Arc<Self>,
-        participation: ParticipationRef,
-        grant: crate::ParticipationInstanceGrant,
-    ) -> Result<Arc<dyn ParticipationHostInstance>, HostRejection> {
+        node_execution: NodeExecutionRef,
+        grant: crate::NodeExecutionInstanceGrant,
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
         assert_ne!(
             *self.boundary.forbidden.lock().unwrap(),
-            Some(participation),
+            Some(node_execution),
             "a withdrawn queued M cannot call its factory"
         );
         self.calls.observe_host();
@@ -129,38 +129,38 @@ impl ParticipationHostFactory for BoundaryFactory {
         *self.boundary.factory_thread.lock().unwrap() = Some(std::thread::current().id());
         Ok(grant
             .bind_test_instance(Arc::new(BoundaryInstance {
-                participation,
+                node_execution,
                 calls: self.calls.clone(),
                 boundary: self.boundary.clone(),
             }))
             .expect("fixture binds its exact original instance"))
     }
 }
-impl ParticipationHostInstance for BoundaryInstance {
-    fn participation(&self) -> ParticipationRef {
-        self.participation
+impl NodeExecutionHostInstance for BoundaryInstance {
+    fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
     fn materialize(
         &self,
         request: SharedFactsRequest<'_>,
-        control: &dyn crate::ParticipationMaterializationControl,
+        control: &dyn crate::NodeExecutionMaterializationControl,
     ) -> Result<(), HostRejection> {
-        assert_eq!(request.participation(), self.participation);
+        assert_eq!(request.node_execution(), self.node_execution);
         self.calls.observe_host();
         self.calls.materializations.fetch_add(1, Ordering::SeqCst);
         *self.boundary.materialize_thread.lock().unwrap() = Some(std::thread::current().id());
         self.boundary.materialize(control);
         Ok(())
     }
-    fn release(&self) -> FinalParticipationEvidence {
+    fn release(&self) -> FinalNodeExecutionEvidence {
         self.calls.observe_host();
         self.calls.releases.fetch_add(1, Ordering::SeqCst);
         *self.boundary.release_thread.lock().unwrap() = Some(std::thread::current().id());
-        FinalParticipationEvidence::none()
+        FinalNodeExecutionEvidence::none()
     }
     fn advance_shared_domain(
         &self,
-        _: &novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate,
+        _: &novarocks_execution_types::task_execution::operation::NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
         panic!("the original M/R boundary has no domain update");
     }
@@ -187,7 +187,7 @@ fn start(positions: usize, boundary: &Arc<Boundary>) -> StartedScenario<ColdNoti
                     .protocol_events
                     .take()
                     .unwrap()
-                    .with_participation_observer(boundary.clone()),
+                    .with_node_execution_observer(boundary.clone()),
             );
             Ok((ports, resources))
         },
@@ -205,7 +205,7 @@ fn deadline() -> MonotonicInstant {
 fn establish(
     scene: &BoundaryScene,
     operation: TaskOperationId,
-    raw: ParticipationCreationHeader,
+    raw: NodeExecutionCreationHeader,
 ) -> ControlRequestHandle {
     scene
         .node
@@ -222,24 +222,24 @@ fn settle_establish(handle: &mut ControlRequestHandle, expected: OperationOutcom
     let delivery = wait_delivery(handle).expect("the original Establish reply completes");
     assert_eq!(delivery.request(), handle.request());
     assert!(
-        matches!(delivery.body(), DirectoryDecision::Reply(ControlReplyBody::Participation(ack)) if ack.outcome == expected)
+        matches!(delivery.body(), DirectoryDecision::Reply(ControlReplyBody::NodeExecution(ack)) if ack.outcome == expected)
     );
     drop(delivery);
 }
 fn probe_during_materialization(
     scene: &BoundaryScene,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     number: u8,
     expired: bool,
     expected_requests: u64,
 ) {
     let operation = operation_number(number);
     if !expired {
-        use crate::control_runtime::participation_host::requests::observation::ParticipationObservationStreamError;
+        use crate::control_runtime::node_execution_host::requests::observation::NodeExecutionObservationStreamError;
         let mut stream = scene
             .node
             .begin_status_subscription(
-                participation,
+                node_execution,
                 scene.node.next_source(),
                 operation,
                 deadline(),
@@ -261,8 +261,8 @@ fn probe_during_materialization(
             });
         assert!(matches!(
             rejection,
-            Err(ParticipationObservationStreamError::IntakeRejected(
-                ParticipationReplyBody::Verdict(RequestResult::Outcome(
+            Err(NodeExecutionObservationStreamError::IntakeRejected(
+                NodeExecutionReplyBody::Verdict(RequestResult::Outcome(
                     OperationOutcome::InvalidStateOrRequest
                 ))
             ))
@@ -276,19 +276,19 @@ fn probe_during_materialization(
     }
     let mut handle = scene
         .node
-        .submit_participation(
-            participation,
+        .submit_node_execution(
+            node_execution,
             scene.node.next_source(),
             operation,
             deadline(),
-            ParticipationCommand::Release,
+            NodeExecutionCommand::Release,
         )
         .unwrap();
     let delivery = wait_delivery(&mut handle).expect("control progresses while actual M is held");
     assert_eq!(delivery.request(), handle.request());
     assert!(matches!(
         delivery.body(),
-        ParticipationReplyBody::Release {
+        NodeExecutionReplyBody::Release {
             release: novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
             termination_cause: Some(novarocks_execution_types::AbortCause::Abandoned),
             ..
@@ -335,7 +335,7 @@ fn finish(scene: BoundaryScene, boundary: &Boundary) {
     assert_ne!(materialize, release);
     assert_ne!(release, Some(std::thread::current().id()));
 }
-pub(super) fn accepted_creator_retains_only_participation_custody() {
+pub(super) fn accepted_creator_retains_only_node_execution_custody() {
     let boundary = Arc::new(Boundary::default());
     boundary.release();
     let _release = ReleaseOnExit(boundary.clone());
@@ -344,7 +344,7 @@ pub(super) fn accepted_creator_retains_only_participation_custody() {
         raw,
         getters,
         source_drops,
-        participation,
+        node_execution,
     } = start(2, &boundary);
 
     assert!(wait_until(|| scene.node.registered_requests_for_test()
@@ -359,14 +359,14 @@ pub(super) fn accepted_creator_retains_only_participation_custody() {
     });
     let active_route = scene
         .node
-        .route(participation)
-        .is_some_and(|route| route.read().state == ParticipationState::Active);
+        .route(node_execution)
+        .is_some_and(|route| route.read().state == NodeExecutionState::Active);
     let releases_while_active = scene.calls.releases.load(Ordering::SeqCst);
     let mut observed = None;
     let active_custody_observed = wait_until(|| {
         if let Some(snapshot) = scene.node.try_execution_quiescence_snapshot() {
             observed = Some(snapshot);
-            snapshot.participations_with_execution_custody == 1
+            snapshot.node_executions_with_execution_custody == 1
         } else {
             false
         }
@@ -398,7 +398,7 @@ fn blocked_materialization_observes_original_stop(client_timed_out: bool) {
         raw,
         getters,
         source_drops,
-        participation,
+        node_execution,
     } = start(2, &boundary);
 
     assert!(wait_until(|| scene.node.registered_requests_for_test()
@@ -407,24 +407,24 @@ fn blocked_materialization_observes_original_stop(client_timed_out: bool) {
     let mut original = establish(&scene, operation(), raw);
     assert!(wait_until(|| boundary.entered.load(Ordering::Acquire)));
     let before_probe = boundary.sample_control();
-    probe_during_materialization(&scene, participation, 13, false, 2);
+    probe_during_materialization(&scene, node_execution, 13, false, 2);
     assert!(wait_until(|| scene.node.registered_requests_for_test()
         as u64
         == 1));
     let after_probe = boundary.sample_control();
     let expected = if client_timed_out {
         expire(&scene);
-        probe_during_materialization(&scene, participation, 14, true, 2);
-        OperationOutcome::ParticipationTerminalReceipt
+        probe_during_materialization(&scene, node_execution, 14, true, 2);
+        OperationOutcome::NodeExecutionTerminalReceipt
     } else {
         let mut abort = scene
             .node
-            .submit_participation(
-                participation,
+            .submit_node_execution(
+                node_execution,
                 scene.node.next_source(),
                 operation_number(14),
                 deadline(),
-                ParticipationCommand::Abort {
+                NodeExecutionCommand::Abort {
                     cause: novarocks_execution_types::AbortCause::QueryFailed,
                 },
             )
@@ -433,13 +433,13 @@ fn blocked_materialization_observes_original_stop(client_timed_out: bool) {
             .expect("the real Abort completes while original materialization stays blocked");
         assert_eq!(delivery.request(), abort.request());
         assert!(
-            matches!(delivery.body(), ParticipationReplyBody::Participation(ack)
+            matches!(delivery.body(), NodeExecutionReplyBody::NodeExecution(ack)
             if ack.outcome == OperationOutcome::Accepted)
         );
         assert_eq!(scene.node.registered_requests_for_test() as u64, 2);
         drop(delivery);
         drop(abort);
-        OperationOutcome::ParticipationTerminalReceipt
+        OperationOutcome::NodeExecutionTerminalReceipt
     };
     assert!(wait_until(|| scene.node.registered_requests_for_test()
         as u64
@@ -447,7 +447,7 @@ fn blocked_materialization_observes_original_stop(client_timed_out: bool) {
     let activity = scene.node.local_activity();
     let scope = scene
         .node
-        .original_participation_scope_for_test(participation)
+        .original_node_execution_scope_for_test(node_execution)
         .unwrap();
     use novarocks_execution::runtime::termination::WorkKind;
     let (disposal, hold) = std::sync::mpsc::channel();
@@ -457,14 +457,14 @@ fn blocked_materialization_observes_original_stop(client_timed_out: bool) {
         // This instance is still inside its original establishment callback.
         scene.advance_past_local_timeout();
         assert!(wait_until(|| activity
-            .detached_count(WorkKind::Participation)
+            .detached_count(WorkKind::NodeExecution)
             == 1));
         assert!(!activity.has_active_local_work());
         assert!(scope.snapshot().is_ok());
         assert!(boundary.converged.lock().unwrap().is_empty());
         assert_ne!(
-            scene.node.route(participation).unwrap().read().state,
-            ParticipationState::TerminalRetained
+            scene.node.route(node_execution).unwrap().read().state,
+            NodeExecutionState::TerminalRetained
         );
     }
     let after_stop = boundary.sample_control();
@@ -477,7 +477,7 @@ fn blocked_materialization_observes_original_stop(client_timed_out: bool) {
     boundary.release();
     settle_establish(&mut original, expected);
     drop(original);
-    // This observer receives the original PublishParticipationConvergence
+    // This observer receives the original PublishNodeExecutionConvergence
     // effect after HostReleased. The separate Control route waits for the
     // execution Scope to retire, including the original H destructor.
     let observed = wait_until(|| {
@@ -492,29 +492,29 @@ fn blocked_materialization_observes_original_stop(client_timed_out: bool) {
         );
     }
     let receipt = boundary.converged.lock().unwrap()[0];
-    assert_eq!(receipt.participation, participation);
+    assert_eq!(receipt.node_execution, node_execution);
     assert_eq!(&*boundary.converged.lock().unwrap(), &[receipt]);
     if !client_timed_out {
-        assert_eq!(activity.detached_count(WorkKind::Participation), 0);
+        assert_eq!(activity.detached_count(WorkKind::NodeExecution), 0);
         scene.advance_past_local_timeout();
     }
     assert!(wait_until(|| activity
-        .detached_count(WorkKind::Participation)
+        .detached_count(WorkKind::NodeExecution)
         == 1));
     assert!(!activity.has_active_local_work());
     assert!(scope.snapshot().is_ok());
     assert_eq!(&*boundary.converged.lock().unwrap(), &[receipt]);
     disposal.send(()).unwrap();
     if !wait_until(|| {
-        activity.detached_count(WorkKind::Participation) == 0
+        activity.detached_count(WorkKind::NodeExecution) == 0
             && matches!(
                 scope.snapshot(),
                 Err(novarocks_control_runtime::transaction::RuntimeError::UnknownScope)
             )
             && scene
                 .node
-                .route(participation)
-                .is_some_and(|route| route.read().state == ParticipationState::TerminalRetained)
+                .route(node_execution)
+                .is_some_and(|route| route.read().state == NodeExecutionState::TerminalRetained)
     }) {
         scene.fail(
             "the original H return did not retire the Scope and publish the Control route",
@@ -535,10 +535,10 @@ fn blocked_materialization_observes_original_stop(client_timed_out: bool) {
 }
 
 fn second_raw(
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     operation: TaskOperationId,
 ) -> (
-    ParticipationCreationHeader,
+    NodeExecutionCreationHeader,
     Arc<AtomicUsize>,
     Arc<AtomicUsize>,
 ) {
@@ -554,9 +554,9 @@ fn second_raw(
             panic_getter: false,
         }) as Arc<dyn CodecOwnedContent>
     };
-    let raw = ParticipationCreationHeader::new(
+    let raw = NodeExecutionCreationHeader::new(
         operation,
-        participation,
+        node_execution,
         content(),
         content(),
         content(),
@@ -580,7 +580,7 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
         raw,
         getters,
         source_drops,
-        participation,
+        node_execution,
     } = start(3, &boundary);
 
     assert!(wait_until(|| scene.node.registered_requests_for_test()
@@ -588,10 +588,10 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
         == 0));
     let mut blocking = establish(&scene, operation(), raw);
     assert!(wait_until(|| boundary.entered.load(Ordering::Acquire)));
-    let target = ParticipationRef::new(
+    let target = NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(7001, 7003), AttemptId::new(1).unwrap()).unwrap(),
-        participation.coordinator_process_id(),
-        participation.worker_process_id(),
+        node_execution.coordinator_process_id(),
+        node_execution.worker_process_id(),
     );
     *boundary.forbidden.lock().unwrap() = Some(target);
 
@@ -601,7 +601,7 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
     let operation = operation_number(16);
     let (raw, target_getters, target_drops) = second_raw(target, operation);
     let mut queued = establish(&scene, operation, raw);
-    let handles = scene.participations.handles().unwrap();
+    let handles = scene.node_executions.handles().unwrap();
     assert!(wait_until(|| handles
         .original_materialization_queue_snapshot()
         .unwrap()
@@ -610,7 +610,7 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
             && s.worker_limit == 1)));
     expire(&scene);
     probe_during_materialization(&scene, target, 17, true, 3);
-    settle_establish(&mut queued, OperationOutcome::ParticipationTerminalReceipt);
+    settle_establish(&mut queued, OperationOutcome::NodeExecutionTerminalReceipt);
     drop(queued);
     assert!(wait_until(|| scene.node.registered_requests_for_test()
         as u64
@@ -624,7 +624,7 @@ pub(super) fn queued_materialization_withdraws_without_factory() {
     boundary.release();
     settle_establish(
         &mut blocking,
-        OperationOutcome::ParticipationTerminalReceipt,
+        OperationOutcome::NodeExecutionTerminalReceipt,
     );
     drop(blocking);
     drop(handles);
@@ -712,7 +712,7 @@ impl std::future::Future for PendingOriginalSender {
         std::task::Poll::Pending
     }
 }
-struct OriginalSenderWake(crate::ParticipationWorkWake);
+struct OriginalSenderWake(crate::NodeExecutionWorkWake);
 impl Drop for OriginalSenderWake {
     fn drop(&mut self) {
         self.0.notify();
@@ -736,7 +736,7 @@ impl<F: std::future::Future> std::future::Future for OriginalSenderFuture<F> {
 type SenderJoin =
     tokio::task::JoinHandle<Result<(), novarocks_control_runtime::exit_work::ExitWorkError>>;
 struct SenderInstanceCaptures {
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     calls: Arc<Calls>,
     boundary: Arc<SenderExitBoundary>,
     issuer: crate::InstanceWorkIssuer,
@@ -751,13 +751,13 @@ struct SenderFactory {
     calls: Arc<Calls>,
     boundary: Arc<SenderExitBoundary>,
 }
-impl ParticipationHostFactory for SenderFactory {
+impl NodeExecutionHostFactory for SenderFactory {
     fn create_instance(
         self: Arc<Self>,
-        participation: ParticipationRef,
-        grant: crate::ParticipationInstanceGrant,
-    ) -> Result<Arc<dyn ParticipationHostInstance>, HostRejection> {
-        assert_eq!(grant.participation(), participation);
+        node_execution: NodeExecutionRef,
+        grant: crate::NodeExecutionInstanceGrant,
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
+        assert_eq!(grant.node_execution(), node_execution);
         self.calls.observe_host();
         self.calls.factories.fetch_add(1, Ordering::SeqCst);
         let (mut work, issuer) = grant.into_parts();
@@ -765,7 +765,7 @@ impl ParticipationHostFactory for SenderFactory {
             .expect("the original granted instance starts once");
         Ok(Arc::new(SenderInstance {
             captures: Some(SenderInstanceCaptures {
-                participation,
+                node_execution,
                 calls: self.calls.clone(),
                 boundary: self.boundary.clone(),
                 issuer,
@@ -776,24 +776,24 @@ impl ParticipationHostFactory for SenderFactory {
         }))
     }
 }
-impl ParticipationHostInstance for SenderInstance {
-    fn participation(&self) -> ParticipationRef {
-        self.captures.as_ref().unwrap().participation
+impl NodeExecutionHostInstance for SenderInstance {
+    fn node_execution(&self) -> NodeExecutionRef {
+        self.captures.as_ref().unwrap().node_execution
     }
     fn materialize(
         &self,
         request: SharedFactsRequest<'_>,
-        control: &dyn crate::ParticipationMaterializationControl,
+        control: &dyn crate::NodeExecutionMaterializationControl,
     ) -> Result<(), HostRejection> {
         let captures = self.captures.as_ref().unwrap();
-        assert_eq!(request.participation(), captures.participation);
+        assert_eq!(request.node_execution(), captures.node_execution);
         assert!(!control.is_stopped());
         captures.calls.observe_host();
         captures
             .calls
             .materializations
             .fetch_add(1, Ordering::SeqCst);
-        let execution = captures.participation.query_execution_id();
+        let execution = captures.node_execution.query_execution_id();
         let query_id = execution.query_id();
         let query = captures
             .boundary
@@ -840,17 +840,17 @@ impl ParticipationHostInstance for SenderInstance {
         assert!(captures.worker.lock().unwrap().replace(worker).is_none());
         Ok(())
     }
-    fn release(&self) -> FinalParticipationEvidence {
+    fn release(&self) -> FinalNodeExecutionEvidence {
         let captures = self.captures.as_ref().unwrap();
         captures.calls.observe_host();
         captures.calls.releases.fetch_add(1, Ordering::SeqCst);
         assert!(!captures.released.swap(true, Ordering::AcqRel));
         captures.worker.lock().unwrap().take().unwrap().abort();
-        FinalParticipationEvidence::none()
+        FinalNodeExecutionEvidence::none()
     }
     fn advance_shared_domain(
         &self,
-        _: &novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate,
+        _: &novarocks_execution_types::task_execution::operation::NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
         unreachable!("the original sender wake scenario has no domain update")
     }
@@ -893,7 +893,7 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
             raw,
             getters,
             source_drops,
-            participation,
+            node_execution,
         } = start_scenario(
             workers,
             2,
@@ -922,23 +922,23 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
         }
         let scope = scene
             .node
-            .original_participation_scope_for_test(participation)
-            .expect("original Participation scope is still attached");
+            .original_node_execution_scope_for_test(node_execution)
+            .expect("original NodeExecution scope is still attached");
         let expires = Instant::now() + Duration::from_secs(5);
         let mut release = scene
             .node
-            .submit_participation(
-                participation,
+            .submit_node_execution(
+                node_execution,
                 scene.node.next_source(),
                 operation_number(14),
                 deadline(),
-                ParticipationCommand::Release,
+                NodeExecutionCommand::Release,
             )
             .unwrap();
         let delivery = wait_delivery(&mut release).expect("the original Release RPC completes");
         assert_eq!(delivery.request(), release.request());
         match delivery.body() {
-            ParticipationReplyBody::Release {
+            NodeExecutionReplyBody::Release {
                 release: novarocks_execution_types::ReleaseOutcome::Released,
                 ..
             } => (),
@@ -957,7 +957,9 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
             {
                 return false;
             }
-            let Ok(Some(inventory)) = scene.node.participation_detachment_blockers(participation)
+            let Ok(Some(inventory)) = scene
+                .node
+                .node_execution_detachment_blockers(node_execution)
             else {
                 return false;
             };
@@ -965,7 +967,7 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
                 return false;
             }
             let instance = inventory.entries.iter().find(|entry| {
-                entry.label == Some(crate::control_runtime::work_labels::PARTICIPATION_INSTANCE)
+                entry.label == Some(crate::control_runtime::work_labels::NODE_EXECUTION_INSTANCE)
             });
             let sender = inventory.entries.iter().find(|entry| {
                 entry.label == Some(crate::control_runtime::work_labels::RUNTIME_FILTER_SENDER)
@@ -992,7 +994,7 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
         }
         let blocked = blocked.unwrap();
         assert_eq!(
-            blocked.live_by_label[crate::control_runtime::work_labels::PARTICIPATION_INSTANCE],
+            blocked.live_by_label[crate::control_runtime::work_labels::NODE_EXECUTION_INSTANCE],
             1
         );
         assert_eq!(
@@ -1043,8 +1045,8 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
         if !wait_until(|| {
             scene
                 .node
-                .route(participation)
-                .is_some_and(|route| route.read().state == ParticipationState::TerminalRetained)
+                .route(node_execution)
+                .is_some_and(|route| route.read().state == NodeExecutionState::TerminalRetained)
         }) {
             scene.fail(
                 "the original terminal route did not retain after execution Scope removal",

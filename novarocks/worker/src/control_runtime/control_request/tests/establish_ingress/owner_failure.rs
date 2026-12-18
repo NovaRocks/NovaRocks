@@ -110,7 +110,7 @@ pub(super) fn symbolic_panicking_source(
     f: &Fixture,
     drop_gate: Option<Arc<Gate>>,
 ) -> (
-    ParticipationCreationHeader,
+    NodeExecutionCreationHeader,
     Arc<AtomicUsize>,
     Arc<AtomicUsize>,
 ) {
@@ -127,9 +127,9 @@ pub(super) fn symbolic_panicking_source(
         }) as Arc<dyn CodecOwnedContent>
     };
     (
-        ParticipationCreationHeader::new(
+        NodeExecutionCreationHeader::new(
             operation(),
-            f.participation,
+            f.node_execution,
             content(true, drop_gate),
             content(false, None),
             content(false, None),
@@ -259,7 +259,7 @@ fn five_observed_getter_panics_reuse_one_paid_rpc_position_after_actual_retireme
         AdmissionStorage {
             loading: Default::default(),
             accepted: Default::default(),
-            participation: Default::default(),
+            node_execution: Default::default(),
         },
         ESTABLISH_REQUEST_STORAGE
             .checked_sub(CONTROL_REQUEST_STORAGE)

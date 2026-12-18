@@ -258,7 +258,7 @@ impl<'a> RuntimeFilterDeploymentFactsView<'a> {
             .map(|placement| RuntimeFilterValidatedPlacementFacts {
                 fragment_id: placement.fragment_id,
                 task_key: placement.task_key,
-                backend_idx: placement.backend_idx,
+                worker_index: placement.worker_index,
             })
     }
 }
@@ -462,7 +462,7 @@ pub enum RuntimeFilterDeploymentBindingRoleFacts {
 pub struct RuntimeFilterValidatedPlacementFacts {
     fragment_id: u32,
     task_key: novarocks_cluster_types::UniqueId,
-    backend_idx: usize,
+    worker_index: usize,
 }
 
 impl RuntimeFilterValidatedPlacementFacts {
@@ -474,7 +474,7 @@ impl RuntimeFilterValidatedPlacementFacts {
         self.task_key
     }
 
-    pub const fn backend_idx(self) -> usize {
-        self.backend_idx
+    pub const fn worker_index(self) -> usize {
+        self.worker_index
     }
 }

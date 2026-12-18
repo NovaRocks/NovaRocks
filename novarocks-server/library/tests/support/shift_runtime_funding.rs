@@ -289,8 +289,8 @@ pub(super) fn program_for_arguments(
 ) -> Arc<LocalProgram> {
     let functions = functions_for_names(names);
     let bytes = source_for_arguments(name, types, &functions);
-    let providers =
-        novarocks_connector_api::PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
+    let connectors =
+        novarocks_connector_api::PureConnectorProgramCatalog::<std::convert::Infallible>::try_new(
             &[],
             vec![],
             &Control,
@@ -300,7 +300,7 @@ pub(super) fn program_for_arguments(
         FragmentDecodeResourceModel::try_new(&Control).unwrap(),
         decode_limits(),
         Arc::new(functions),
-        Arc::new(providers),
+        Arc::new(connectors),
     );
     let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     let loan = owner.loan();

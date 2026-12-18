@@ -21,7 +21,7 @@
 mod activation_contract;
 mod completion_contracts;
 mod late_update_contract;
-mod participation_lifecycle;
+mod node_execution_lifecycle;
 
 use super::node_flow::{
     HeldTaskDelivery, NodeClose, Scenario, operation_number, retain_failure,
@@ -36,14 +36,14 @@ use crate::{
         loading::TaskCreatePayload,
         loading_host_job::LoadingHostJob,
         node::WorkerNodeHost,
-        participation_host::{
+        node_execution_host::{
             TaskIoPorts,
             task_io::{TaskCloseHandoffGate, TaskIoHostJob},
         },
     },
 };
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_execution::runtime::task::scan::CompiledScanSources;
 use novarocks_execution::{
     exec::fragment::program::FragmentContractVersion,
@@ -70,7 +70,7 @@ use novarocks_execution_types::{
 };
 use novarocks_execution_types::{StageId, TaskId};
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::{
@@ -82,7 +82,7 @@ use novarocks_physical_plan::{
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, SemanticParameters,
 };
-use novarocks_worker_decisions::participation::{ParticipationCommand, ParticipationReplyBody};
+use novarocks_worker_decisions::node_execution::{NodeExecutionCommand, NodeExecutionReplyBody};
 use std::{any::Any, collections::BTreeMap, num::NonZeroU64, sync::Weak};
 
 type Failure = Box<dyn Any + Send>;
@@ -189,10 +189,10 @@ fn compiled_count_root() -> Arc<LocalProgram> {
     // metadata/installed ABI subset for both compiler and execution, although
     // this Noop program itself has no function calls.
     let catalog = rand_catalogue();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &CompileControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &CompileControl)
             .unwrap();
-    let validated = validate_fragment_providers(package, &providers, &CompileControl).unwrap();
+    let validated = validate_fragment_connectors(package, &connectors, &CompileControl).unwrap();
     Arc::new(
         compile_fragment(
             validated,
@@ -399,7 +399,7 @@ impl RootResultSession for CountSession {
         // encoder return; never overwrite the originating preparation failure.
         self.authority.close();
         self.channel.close(
-            novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted,
+            novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted,
         );
         let encoder = self.encoder.lock().unwrap().take();
         if let Some(encoder) = encoder {
@@ -588,7 +588,7 @@ struct BundleFixture {
     close: Arc<TaskCloseHandoffGate>,
     prepare: Arc<PreparationGate>,
     adoption: Arc<PreparationGate>,
-    original: Mutex<Option<(Weak<WorkerNodeHost>, ParticipationRef)>>,
+    original: Mutex<Option<(Weak<WorkerNodeHost>, NodeExecutionRef)>>,
     host_entries: AtomicUsize,
     whole_refusals: AtomicUsize,
     transfers: AtomicUsize,
@@ -615,7 +615,7 @@ impl BundleFixture {
         &self,
         task: TaskIdentity,
     ) -> crate::control_runtime::node::PreparationFixtureInventory {
-        let (node, participation) = self
+        let (node, node_execution) = self
             .original
             .lock()
             .unwrap()
@@ -623,7 +623,7 @@ impl BundleFixture {
             .expect("same Node fixture binding");
         node.upgrade()
             .expect("actual Node still owns this preparation")
-            .preparation_fixture_inventory(participation, task)
+            .preparation_fixture_inventory(node_execution, task)
             .expect("same original preparation inventory")
     }
     fn take_original_capture(
@@ -830,9 +830,9 @@ struct CompiledTaskHost {
     completion_contract: Mutex<Option<Arc<completion_contracts::CompletionFixture>>>,
 }
 impl TaskExecutionHost for CompiledTaskHost {
-    fn close_participation_admission(&self, _: ParticipationRef) {}
+    fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
 
-    fn forget_participation_admission(&self, _: ParticipationRef) {}
+    fn forget_node_execution_admission(&self, _: NodeExecutionRef) {}
     fn install_receiver(
         &self,
         descriptor: &TaskDescriptor,
@@ -911,7 +911,7 @@ impl TaskExecutionHost for CompiledTaskHost {
         root.bind_preparation_exit_waker(preparation.readiness_waker())
             .unwrap_or_else(|_| panic!("the original preparation wake binds this Root once"));
         let session = CountSession::open(root.clone(), health, self.observed.clone());
-        let participation = LocalTaskPrepareContext::new(
+        let node_execution = LocalTaskPrepareContext::new(
             None,
             None,
             Arc::new(Ports),
@@ -923,7 +923,7 @@ impl TaskExecutionHost for CompiledTaskHost {
         )
         .with_root_result_session(session)
         .with_execution_runtime(self.execution.clone());
-        let dormant = prepare_compiled_task(submission, participation).unwrap();
+        let dormant = prepare_compiled_task(submission, node_execution).unwrap();
         let runnable = Arc::new(Runnable {
             identity: descriptor.identity(),
             state: Mutex::new(RunnableState {
@@ -1036,7 +1036,7 @@ impl TaskExecutionHost for CompiledTaskHost {
                             intent: crate::TaskTerminalIntent::SuccessfulProduction {
                                 completed_output: Some(TaskOutputFacts::new(matches!(
                                     root.producer_state(),
-                                    RootProducerState::ParticipationHeld
+                                    RootProducerState::NodeExecutionHeld
                                 ))),
                             },
                             normal_close_validated: false,
@@ -1126,7 +1126,7 @@ fn start_tasks_with_lifecycle_gate(
         .task_capacity_signal()
         .map_err(|original| Box::new(original) as Failure)?;
     let one = NonZeroUsize::new(1).unwrap();
-    // One admitted Task plus one physical tail; two participations are metadata
+    // One admitted Task plus one physical tail; two node executions are metadata
     // groups, and no pool-size choice signs a Task exit.
     let limits = HostExecutorLimits {
         jobs: NonZeroUsize::new(2).unwrap(),
@@ -1240,21 +1240,21 @@ fn start_tasks_with_lifecycle_gate(
 }
 fn exercise(
     scene: &Scenario<TaskResources>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     resources: &mut TaskResources,
 ) -> Result<Option<HeldTaskDelivery>, Failure> {
-    exercise_root(scene, participation, resources, true)
+    exercise_root(scene, node_execution, resources, true)
 }
 fn exercise_unread_root(
     scene: &Scenario<TaskResources>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     resources: &mut TaskResources,
 ) -> Result<Option<HeldTaskDelivery>, Failure> {
-    exercise_root(scene, participation, resources, false)
+    exercise_root(scene, node_execution, resources, false)
 }
 fn trace_original_preparation_stage(
     scene: &Scenario<TaskResources>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     task: TaskIdentity,
     bundle: &BundleFixture,
     stage: &'static str,
@@ -1269,55 +1269,55 @@ fn trace_original_preparation_stage(
         scene.node.metrics_snapshot().preparing_bytes,
         scene
             .node
-            .preparation_fixture_inventory(participation, task),
+            .preparation_fixture_inventory(node_execution, task),
     );
     eprintln!(
         "original stopped preparation stage={stage} original_request_inventory={:?}",
         scene
             .node
-            .original_request_inventory_for_test(participation),
+            .original_request_inventory_for_test(node_execution),
     );
 }
 fn exercise_root(
     scene: &Scenario<TaskResources>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     resources: &mut TaskResources,
     read_root: bool,
 ) -> Result<Option<HeldTaskDelivery>, Failure> {
-    exercise_root_with_preparing_read_hook(scene, participation, resources, read_root, None)
+    exercise_root_with_preparing_read_hook(scene, node_execution, resources, read_root, None)
 }
 type PreparingReadHeldHook = Box<
     dyn FnOnce(
         &Scenario<TaskResources>,
-        ParticipationRef,
+        NodeExecutionRef,
         &mut TaskResources,
         TaskIdentity,
         crate::control_runtime::request_endpoint::RequestBinding,
     ) -> Result<(), Failure>,
 >;
-fn compiled_root_task(participation: ParticipationRef) -> TaskIdentity {
+fn compiled_root_task(node_execution: NodeExecutionRef) -> TaskIdentity {
     TaskIdentity::new(
-        participation.query_execution_id(),
+        node_execution.query_execution_id(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        participation.worker_process_id(),
+        node_execution.worker_process_id(),
     )
 }
 fn submit_compiled_root_create(
     scene: &Scenario<TaskResources>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     task: TaskIdentity,
 ) -> Result<(), Failure> {
-    submit_compiled_root_create_then(scene, participation, task, || Ok(()))
+    submit_compiled_root_create_then(scene, node_execution, task, || Ok(()))
 }
 
 fn submit_compiled_root_create_then(
     scene: &Scenario<TaskResources>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     task: TaskIdentity,
     after_submit: impl FnOnce() -> Result<(), Failure>,
 ) -> Result<(), Failure> {
-    *scene.diagnostic_task.lock().unwrap() = Some((participation, task));
+    *scene.diagnostic_task.lock().unwrap() = Some((node_execution, task));
     let descriptor = TaskDescriptor::try_new(
         task,
         UniqueId::new(77, 88),
@@ -1327,7 +1327,7 @@ fn submit_compiled_root_create_then(
     )
     .unwrap();
     let request = Arc::new(
-        CreateTask::try_new(operation_number(21), participation, descriptor, vec![]).unwrap(),
+        CreateTask::try_new(operation_number(21), node_execution, descriptor, vec![]).unwrap(),
     );
     let payload = TaskCreatePayload {
         id: PayloadId(9),
@@ -1355,10 +1355,10 @@ fn submit_compiled_root_create_then(
         )
         .map_err(|original| Box::new(original) as Failure)?;
     let mut handle = match handle {
-        crate::control_runtime::node::NodeCreateHandle::Participation(handle) => handle,
+        crate::control_runtime::node::NodeCreateHandle::NodeExecution(handle) => handle,
         original => {
             return Err(Box::new((
-                "Create unexpectedly routed before Participation adoption",
+                "Create unexpectedly routed before NodeExecution adoption",
                 original,
             )));
         }
@@ -1369,7 +1369,7 @@ fn submit_compiled_root_create_then(
     };
     if !matches!(
         delivery.body(),
-        novarocks_worker_decisions::participation::ParticipationReplyBody::Create {
+        novarocks_worker_decisions::node_execution::NodeExecutionReplyBody::Create {
             outcome: OperationOutcome::Accepted, receipt,
         } if receipt.identity() == task
     ) {
@@ -1382,13 +1382,13 @@ fn submit_compiled_root_create_then(
 }
 fn exercise_root_with_preparing_read_hook(
     scene: &Scenario<TaskResources>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     resources: &mut TaskResources,
     read_root: bool,
     on_preparing_read_held: Option<PreparingReadHeldHook>,
 ) -> Result<Option<HeldTaskDelivery>, Failure> {
     let mut preparing_read: Option<HeldTaskDelivery> = None;
-    let task = compiled_root_task(participation);
+    let task = compiled_root_task(node_execution);
     let mut prepare_release_guard = resources
         .host
         .bundle
@@ -1406,16 +1406,16 @@ fn exercise_root_with_preparing_read_hook(
         .and_then(|bundle| bundle.activation_window.lock().unwrap().clone())
         .map(|window| ReleasePreparationGate(window.body_gate()));
     if let Some(bundle) = &resources.host.bundle {
-        *bundle.original.lock().unwrap() = Some((Arc::downgrade(&scene.node), participation));
+        *bundle.original.lock().unwrap() = Some((Arc::downgrade(&scene.node), node_execution));
         if bundle.abort_before_task_close.load(Ordering::Acquire) {
             bundle.close.arm(task);
         }
     }
-    submit_compiled_root_create(scene, participation, task)?;
+    submit_compiled_root_create(scene, node_execution, task)?;
     if let Some(bundle) = &resources.host.bundle {
         trace_original_preparation_stage(
             scene,
-            participation,
+            node_execution,
             task,
             bundle,
             "before preparation-entry/Create-R-retirement wait",
@@ -1425,7 +1425,7 @@ fn exercise_root_with_preparing_read_hook(
         }) {
             trace_original_preparation_stage(
                 scene,
-                participation,
+                node_execution,
                 task,
                 bundle,
                 "ERR preparation-entry/Create-R-retirement wait",
@@ -1452,16 +1452,16 @@ fn exercise_root_with_preparing_read_hook(
             let mut read = scene
                 .node
                 .submit_task_command(
-                    participation,
+                    node_execution,
                     operation,
                     deadline,
-                    ParticipationCommand::GetDynamicFilters {
+                    NodeExecutionCommand::GetDynamicFilters {
                         task,
                         acknowledged: None,
                     },
                 )
                 .map_err(|original| Box::new(original) as Failure)?;
-            let Some((actual_actor, work)) = read.endpoint.external.slot().participation_author()
+            let Some((actual_actor, work)) = read.endpoint.external.slot().node_execution_author()
             else {
                 return Err(Box::new((
                     "the original preparing read has no actual R address",
@@ -1478,14 +1478,14 @@ fn exercise_root_with_preparing_read_hook(
             // The original accepted but still-preparing CountOnly Task has no
             // dynamic-filter publication. Pure Core authors Idempotent here;
             // no payload is borrowed and no final-info tail can detach.
-            if actual_actor != participation_actor()
+            if actual_actor != node_execution_actor()
                 || delivery.request() != metadata
                 || metadata.operation != operation
                 || metadata.deadline != deadline
                 || !matches!(
                     delivery.body(),
-                    ParticipationReplyBody::Verdict(
-                        novarocks_worker_decisions::participation::RequestResult::Outcome(
+                    NodeExecutionReplyBody::Verdict(
+                        novarocks_worker_decisions::node_execution::RequestResult::Outcome(
                             OperationOutcome::Idempotent
                         )
                     )
@@ -1499,7 +1499,7 @@ fn exercise_root_with_preparing_read_hook(
             }
             let Some(saved) = scene
                 .node
-                .original_task_request_for_test(participation, work)
+                .original_task_request_for_test(node_execution, work)
             else {
                 return Err(Box::new((
                     "the same original preparing Task R was not retained",
@@ -1553,7 +1553,7 @@ fn exercise_root_with_preparing_read_hook(
                     wait_until(|| {
                         bundle.close.held().is_some()
                             && node
-                                .preparation_fixture_inventory(participation, task)
+                                .preparation_fixture_inventory(node_execution, task)
                                 .is_some_and(|inventory| inventory.scope.stopped)
                     }),
                     "the original Abort must stop Business and retain its real Task close ticket"
@@ -1562,7 +1562,7 @@ fn exercise_root_with_preparing_read_hook(
                 assert_eq!(held_task, task);
                 assert_eq!(
                     intent,
-                    novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
+                    novarocks_worker_decisions::node_execution::TaskCloseIntent::Abort(
                         AbortCause::QueryFailed
                     )
                 );
@@ -1581,7 +1581,7 @@ fn exercise_root_with_preparing_read_hook(
                 bundle.prepare.release();
                 assert!(
                     wait_until(|| {
-                        node.preparation_fixture_inventory(participation, task).is_some_and(|inventory| {
+                        node.preparation_fixture_inventory(node_execution, task).is_some_and(|inventory| {
                         inventory.body_exited && inventory.host_borrowers_exited
                             && inventory.lifecycle_ids.iter().any(|(kind, _, _, phase)| {
                                 *kind == crate::control_runtime_policy::TaskLifecycleInputKind::TerminalObservation
@@ -1643,7 +1643,7 @@ fn exercise_root_with_preparing_read_hook(
         if bundle.stopped_before_host {
             trace_original_preparation_stage(
                 scene,
-                participation,
+                node_execution,
                 task,
                 bundle,
                 "before GetFinalInfo admission",
@@ -1652,10 +1652,10 @@ fn exercise_root_with_preparing_read_hook(
             let mut final_info = scene
                 .node
                 .submit_task_command(
-                    participation,
+                    node_execution,
                     operation,
                     MonotonicInstant::from_origin(Duration::from_secs(100)),
-                    ParticipationCommand::GetFinalInfo {
+                    NodeExecutionCommand::GetFinalInfo {
                         task,
                         stop_version: novarocks_execution_types::TaskStopVersion::FIRST,
                     },
@@ -1663,7 +1663,7 @@ fn exercise_root_with_preparing_read_hook(
                 .map_err(|original| {
                     trace_original_preparation_stage(
                         scene,
-                        participation,
+                        node_execution,
                         task,
                         bundle,
                         "ERR GetFinalInfo admission/submission",
@@ -1675,13 +1675,13 @@ fn exercise_root_with_preparing_read_hook(
                 .endpoint
                 .external
                 .slot()
-                .participation_author()
+                .node_execution_author()
                 .expect("the actual Task R has a registered address");
-            assert_eq!(actual_actor, participation_actor());
+            assert_eq!(actual_actor, node_execution_actor());
             let original_metadata = final_info.request();
             trace_original_preparation_stage(
                 scene,
-                participation,
+                node_execution,
                 task,
                 bundle,
                 "before GetFinalInfo delivery wait",
@@ -1689,7 +1689,7 @@ fn exercise_root_with_preparing_read_hook(
             let Some(final_delivery) = wait_delivery(&mut final_info) else {
                 trace_original_preparation_stage(
                     scene,
-                    participation,
+                    node_execution,
                     task,
                     bundle,
                     "ERR GetFinalInfo delivery wait",
@@ -1698,7 +1698,7 @@ fn exercise_root_with_preparing_read_hook(
                     "original GetFinalInfo address={original_work:?} metadata={original_metadata:?} saved_request={:?}",
                     scene
                         .node
-                        .original_task_request_for_test(participation, original_work)
+                        .original_task_request_for_test(node_execution, original_work)
                 );
                 return Err(Box::new((
                     "original GetFinalInfo delivery timeout",
@@ -1707,16 +1707,16 @@ fn exercise_root_with_preparing_read_hook(
             };
             trace_original_preparation_stage(
                 scene,
-                participation,
+                node_execution,
                 task,
                 bundle,
                 "GetFinalInfo delivery taken before Cancel",
             );
             match final_delivery.body() {
-                ParticipationReplyBody::Verdict(result) => eprintln!(
+                NodeExecutionReplyBody::Verdict(result) => eprintln!(
                     "original GetFinalInfo actual verdict={result:?} work={original_work:?} metadata={original_metadata:?}"
                 ),
-                ParticipationReplyBody::FinalInfo(_) => eprintln!(
+                NodeExecutionReplyBody::FinalInfo(_) => eprintln!(
                     "original GetFinalInfo actual body=FinalInfo work={original_work:?} metadata={original_metadata:?}"
                 ),
                 _ => eprintln!(
@@ -1728,8 +1728,8 @@ fn exercise_root_with_preparing_read_hook(
             assert!(
                 matches!(
                     final_delivery.body(),
-                    ParticipationReplyBody::Verdict(
-                        novarocks_worker_decisions::participation::RequestResult::Outcome(
+                    NodeExecutionReplyBody::Verdict(
+                        novarocks_worker_decisions::node_execution::RequestResult::Outcome(
                             OperationOutcome::InvalidStateOrRequest
                         )
                     )
@@ -1740,7 +1740,7 @@ fn exercise_root_with_preparing_read_hook(
             // input retired. Neither Work nor operation can synthesize it.
             let original_request = scene
                 .node
-                .original_task_request_for_test(participation, original_work)
+                .original_task_request_for_test(node_execution, original_work)
                 .expect("the same live Task R remains owned");
             assert_eq!(original_request.0.author, original_work);
             assert_eq!(original_request.0.operation, operation);
@@ -1751,10 +1751,10 @@ fn exercise_root_with_preparing_read_hook(
             let mut cancel = scene
                 .node
                 .submit_task_command(
-                    participation,
+                    node_execution,
                     operation_number(25),
                     MonotonicInstant::from_origin(Duration::from_secs(100)),
-                    ParticipationCommand::Cancel {
+                    NodeExecutionCommand::Cancel {
                         task,
                         reason: CancelReason::UpstreamNoLongerNeeded,
                     },
@@ -1762,7 +1762,7 @@ fn exercise_root_with_preparing_read_hook(
                 .map_err(|original| {
                     trace_original_preparation_stage(
                         scene,
-                        participation,
+                        node_execution,
                         task,
                         bundle,
                         "ERR Cancel admission/submission",
@@ -1773,7 +1773,7 @@ fn exercise_root_with_preparing_read_hook(
             let Some(delivery) = wait_delivery(&mut cancel) else {
                 trace_original_preparation_stage(
                     scene,
-                    participation,
+                    node_execution,
                     task,
                     bundle,
                     "ERR Cancel delivery wait",
@@ -1781,14 +1781,14 @@ fn exercise_root_with_preparing_read_hook(
                 return Err(Box::new(("original Cancel delivery timeout", cancel)));
             };
             assert!(
-                matches!(delivery.body(), ParticipationReplyBody::Task { outcome: OperationOutcome::Accepted, status }
+                matches!(delivery.body(), NodeExecutionReplyBody::Task { outcome: OperationOutcome::Accepted, status }
                 if status.identity() == task)
             );
             drop(delivery);
             drop(cancel);
             trace_original_preparation_stage(
                 scene,
-                participation,
+                node_execution,
                 task,
                 bundle,
                 "before actual Stop observation wait",
@@ -1796,12 +1796,12 @@ fn exercise_root_with_preparing_read_hook(
             if !wait_until(|| {
                 scene
                     .node
-                    .preparation_fixture_inventory(participation, task)
+                    .preparation_fixture_inventory(node_execution, task)
                     .is_some_and(|current| current.stopped && current.stop_call_exited)
             }) {
                 trace_original_preparation_stage(
                     scene,
-                    participation,
+                    node_execution,
                     task,
                     bundle,
                     "ERR actual Stop observation wait",
@@ -1815,7 +1815,7 @@ fn exercise_root_with_preparing_read_hook(
             assert_eq!(scene.node.metrics_snapshot().preparing_bytes, held_bytes);
             trace_original_preparation_stage(
                 scene,
-                participation,
+                node_execution,
                 task,
                 bundle,
                 "explicit gate release after actual Stop observed",
@@ -1829,10 +1829,12 @@ fn exercise_root_with_preparing_read_hook(
                     matches!(event, crate::TaskProtocolEvent::TaskTerminalRetained { identity, state }
                         if *identity == task && *state == TaskState::Canceled))
             }) {
-                scene.node.print_neutral_task_inventory(participation, task);
+                scene
+                    .node
+                    .print_neutral_task_inventory(node_execution, task);
                 trace_original_preparation_stage(
                     scene,
-                    participation,
+                    node_execution,
                     task,
                     bundle,
                     "ERR stopped actual physical retirement wait",
@@ -1854,11 +1856,11 @@ fn exercise_root_with_preparing_read_hook(
         bundle.prepare.release();
         let activation_window = bundle.activation_window.lock().unwrap().clone();
         if let Some(window) = activation_window {
-            window.before_adoption(scene, participation, task, resources, bundle)?;
+            window.before_adoption(scene, node_execution, task, resources, bundle)?;
         }
         if !wait_until(|| bundle.adoption.entered()) {
             return Err(Box::new(
-                "the actual provider adoption callback did not start",
+                "the actual connector adoption callback did not start",
             ));
         }
         let body = bundle.inventory(task);
@@ -1869,7 +1871,7 @@ fn exercise_root_with_preparing_read_hook(
         );
         assert!(
             !body.host_borrowers_exited,
-            "the original provider callback/capture is still executing"
+            "the original connector callback/capture is still executing"
         );
         assert!(!body.whole_report_retired);
         assert_eq!(scene.node.metrics_snapshot().preparing_tasks, 1);
@@ -1885,7 +1887,7 @@ fn exercise_root_with_preparing_read_hook(
     }
     let completion_contract = resources.host.completion_contract.lock().unwrap().clone();
     if let Some(contract) = &completion_contract {
-        contract.observe_before_exit(scene, participation, task, resources)?;
+        contract.observe_before_exit(scene, node_execution, task, resources)?;
     }
     let expected_state = completion_contract
         .as_ref()
@@ -1950,7 +1952,9 @@ fn exercise_root_with_preparing_read_hook(
                 .completion_entered
                 .load(Ordering::SeqCst),
         );
-        scene.node.print_neutral_task_inventory(participation, task);
+        scene
+            .node
+            .print_neutral_task_inventory(node_execution, task);
         return Err(Box::new(
             "real execution / installed / preparation whole-exit timeout",
         ));
@@ -1958,7 +1962,7 @@ fn exercise_root_with_preparing_read_hook(
     if let Some((old_delivery, old_request)) = preparing_read.take() {
         let attached = scene
             .node
-            .original_task_request_for_test(participation, old_request.author);
+            .original_task_request_for_test(node_execution, old_request.author);
         if attached.is_none_or(|facts| facts.0 != old_request || facts.1 != task || !facts.2) {
             return Err(Box::new((
                 "the original non-final-info Task R detached before its held hook",
@@ -1967,7 +1971,7 @@ fn exercise_root_with_preparing_read_hook(
             )));
         }
         let hook = on_preparing_read_held.expect("the same original preparing read has its hook");
-        if let Err(original) = hook(scene, participation, resources, task, old_request) {
+        if let Err(original) = hook(scene, node_execution, resources, task, old_request) {
             return Err(Box::new((original, old_delivery)));
         }
         if scene.node.registered_requests_for_test() as u64 != 1 {
@@ -2005,7 +2009,7 @@ fn exercise_root_with_preparing_read_hook(
     let read = scene
         .node
         .begin_root_read(
-            participation,
+            node_execution,
             ActorId::new(3).unwrap(),
             operation_number(22),
             MonotonicInstant::from_origin(Duration::from_secs(100)),
@@ -2054,7 +2058,7 @@ fn exercise_root_with_preparing_read_hook(
     let read = scene
         .node
         .begin_root_read(
-            participation,
+            node_execution,
             ActorId::new(3).unwrap(),
             operation_number(23),
             MonotonicInstant::from_origin(Duration::from_secs(100)),
@@ -2097,7 +2101,7 @@ fn exercise_root_with_preparing_read_hook(
             )));
         }
     };
-    // Runtime successful Participation handoff already completed this Task before
+    // Runtime successful NodeExecution handoff already completed this Task before
     // the ACK. RootDrained adjudicates AlreadyTerminal(Finished), rather than
     // inventing another status publication or reversing the terminal state.
     if !matches!(
@@ -2242,14 +2246,14 @@ impl Drop for LateUpdateContent {
 
 fn exercise_retired_task_update(
     scene: &Scenario<TaskResources>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     failures: &mut Vec<String>,
 ) {
     let task = scene.diagnostic_task.lock().unwrap().unwrap().1;
     if !wait_until(|| {
         scene
             .node
-            .task_update_retirement_for_test(participation, task)
+            .task_update_retirement_for_test(node_execution, task)
             == Some((false, true))
     }) {
         failures.push("the original Task did not physically retire before late Update".into());
@@ -2282,7 +2286,7 @@ fn exercise_retired_task_update(
     let deadline = MonotonicInstant::from_origin(Duration::from_secs(100));
     let submitted = scene
         .node
-        .submit_task_domain(participation, original, deadline, ingress);
+        .submit_task_domain(node_execution, original, deadline, ingress);
     match submitted {
         Ok(mut handle) => {
             let request = handle.request();
@@ -2294,8 +2298,8 @@ fn exercise_retired_task_update(
                 delivery.request() == request
                     && matches!(
                         delivery.body(),
-                        ParticipationReplyBody::Verdict(
-                            novarocks_worker_decisions::participation::RequestResult::Outcome(
+                        NodeExecutionReplyBody::Verdict(
+                            novarocks_worker_decisions::node_execution::RequestResult::Outcome(
                                 OperationOutcome::TerminalRejected
                             )
                         )
@@ -2352,9 +2356,9 @@ fn late_update_after_real_task_retirement_keeps_core_verdict_and_original_raw_ex
         NodeClose::Release,
         compiled_task_geometry(),
         start_tasks,
-        |scene, participation, resources| {
-            let held = exercise(scene, participation, resources)?;
-            exercise_retired_task_update(scene, participation, &mut failures);
+        |scene, node_execution, resources| {
+            let held = exercise(scene, node_execution, resources)?;
+            exercise_retired_task_update(scene, node_execution, &mut failures);
             Ok(held)
         },
         shutdown,

@@ -25,12 +25,12 @@ use crate::commit::attempt::observation::{
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationReceiving, ConnectorProcessLocalPayload,
 };
-use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_types::LocalConnectorBindingKey;
 use std::{future::Future, pin::Pin, sync::OnceLock};
 
 type Outcome = ExternalMutationOutcome<ConnectorCatalogMutationReceipt>;
 pub(in crate::catalog_control) struct Original {
-    pub(super) provider: IcebergMetadata,
+    pub(super) connector: IcebergMetadata,
     pub(super) request: ConnectorCatalogMutationRequest,
     journal: PublicationJournal<ConnectorCatalogMutationReceipt>,
     table: OnceLock<OriginalTable>,
@@ -41,15 +41,15 @@ enum OriginalTable {
 }
 
 pub(super) fn execute_async<'a>(
-    provider: &'a IcebergMetadata,
+    connector: &'a IcebergMetadata,
     request: ConnectorCatalogMutationRequest,
     receiving: &'a ConnectorCatalogMutationReceiving,
 ) -> Pin<Box<dyn Future<Output = Result<Outcome, ConnectorError>> + Send + 'a>> {
     let original = Arc::new(Original {
-        provider: provider.clone(),
+        connector: connector.clone(),
         journal: PublicationJournal::for_runtime(
             crate::commit::model::OperationToken::from_mutation(request.operation_id),
-            provider.runtime().resources().catalog_runtime(),
+            connector.runtime().resources().catalog_runtime(),
         ),
         request,
         table: OnceLock::new(),
@@ -57,15 +57,16 @@ pub(super) fn execute_async<'a>(
     // The exact operation and journal outlive the borrower and every physical
     // child. This receipt is installed before constructing the opaque future.
     let installed = receiving.retain_original_owner(ConnectorProcessLocalPayload::new(
-        ConnectorProviderBindingKey {
-            instance_id: provider.descriptor().instance_id.clone(),
-            incarnation: provider.incarnation(),
+        LocalConnectorBindingKey {
+            catalog_name: connector.descriptor().catalog_name.clone(),
+            incarnation: connector.incarnation(),
         },
         original.clone(),
     ));
     Box::pin(async move {
         installed?;
-        if let Err(error) = ConnectorCatalogMutation::admit(&original.provider, &original.request) {
+        if let Err(error) = ConnectorCatalogMutation::admit(&original.connector, &original.request)
+        {
             return Ok(known_uncommitted(error));
         }
         match &original.request.operation {
@@ -178,7 +179,7 @@ async fn create_table(
     original: &Arc<Original>,
     receiving: &ConnectorCatalogMutationReceiving,
 ) -> Result<Outcome, ConnectorError> {
-    let provider = &original.provider;
+    let connector = &original.connector;
     let request = &original.request;
     let ConnectorCatalogMutationOperation::CreateTable { table, policy, .. } = &request.operation
     else {
@@ -187,9 +188,9 @@ async fn create_table(
     let reads = AsyncCreateCatalogReads {
         original: Arc::clone(original),
     };
-    let prepared = prepare_ordinary_create(provider, request, *policy, &reads).await;
+    let prepared = prepare_ordinary_create(connector, request, *policy, &reads).await;
     let (frozen, external, receipts) = match prepared {
-        Err(CreatePreparationFailure::Provider(PreparationFailure(failure))) => {
+        Err(CreatePreparationFailure::Connector(PreparationFailure(failure))) => {
             return Ok(Outcome::KnownUncommitted {
                 failure,
                 cleanup: ExternalMutationFinalization::Complete,
@@ -215,7 +216,7 @@ async fn create_table(
     let outcome =
         publish_catalog_request(original, receiving, frozen, external, receipts, None).await?;
     if matches!(outcome, Outcome::KnownCommitted { .. }) {
-        provider
+        connector
             .runtime()
             .control_state()
             .invalidate_table_cache(&table.namespace, &table.table);
@@ -228,7 +229,7 @@ async fn namespace_publication(
     receiving: &ConnectorCatalogMutationReceiving,
 ) -> Result<Outcome, ConnectorError> {
     let (frozen, external, seed) =
-        match prepare_namespace_publication(&original.provider, &original.request) {
+        match prepare_namespace_publication(&original.connector, &original.request) {
             Ok(prepared) => prepared,
             Err(error) => return Ok(known_uncommitted(error)),
         };
@@ -252,19 +253,19 @@ async fn drop_ordinary_view(
     use crate::rest_protocol::view_metadata::ViewObjectKind;
     use novarocks_connector_api::connector::ConnectorViewRequest;
 
-    let provider = &original.provider;
+    let connector = &original.connector;
     let request = &original.request;
     let ConnectorCatalogMutationOperation::DropView { view, policy } = &request.operation else {
         unreachable!("only ordinary view DROP enters this author")
     };
-    let prepared = provider
+    let prepared = connector
         .runtime()
         .resources()
         .catalog_runtime()
         .observe_preparation_async(
             async {
                 let current = current::observe(
-                    provider,
+                    connector,
                     &ConnectorViewRequest {
                         view: view.clone(),
                         context: request.context.clone(),
@@ -294,7 +295,7 @@ async fn drop_ordinary_view(
                 ))
                 .freeze(request.operation_id.to_bytes())?;
                 let evidence = mutation_evidence(
-                    provider,
+                    connector,
                     request.operation_id,
                     &request.operation,
                     &request.context,
@@ -304,7 +305,7 @@ async fn drop_ordinary_view(
             |error| error.0.clone(),
         )
         .await;
-    let seed = receipt(provider, request.operation_id, request.operation.kind())?;
+    let seed = receipt(connector, request.operation_id, request.operation.kind())?;
     let (frozen, evidence) = match prepared {
         Ok(Some(prepared)) => prepared,
         Ok(None) => {
@@ -347,7 +348,7 @@ pub(super) async fn publish_catalog_request(
     returning_view: Option<super::materialized_views::ReturningView>,
 ) -> Result<Outcome, ConnectorError> {
     use crate::catalog::catalog_request::CatalogResponseDocument;
-    let provider = &original.provider;
+    let connector = &original.connector;
     let request = &original.request;
     if let Err(error) = original.journal.prepare_catalog_with_receipts(
         external,
@@ -359,9 +360,9 @@ pub(super) async fn publish_catalog_request(
     ) {
         return Ok(known_uncommitted(invalid(error.to_string())));
     }
-    let catalog = Arc::clone(provider.runtime().novarocks_catalog());
+    let catalog = Arc::clone(connector.runtime().novarocks_catalog());
     let policy = catalog.evidence_policy();
-    let read_binding = provider.runtime().resources().planning_binding().clone();
+    let read_binding = connector.runtime().resources().planning_binding().clone();
     let response = CatalogResponseDocument::default();
     let wire_response = response.clone();
     let pending = original
@@ -423,7 +424,7 @@ async fn alter_table_metadata(
     original: &Original,
     receiving: &ConnectorCatalogMutationReceiving,
 ) -> Result<Outcome, ConnectorError> {
-    let provider = &original.provider;
+    let connector = &original.connector;
     let request = &original.request;
     use ConnectorCatalogMutationOperation::{AlterProperties, AlterSchema, SetTableProperties};
 
@@ -433,14 +434,14 @@ async fn alter_table_metadata(
         | SetTableProperties { table, .. } => table,
         _ => unreachable!("table metadata preparation requires an alteration"),
     };
-    let prepared = provider
+    let prepared = connector
         .runtime()
         .resources()
         .catalog_runtime()
         .observe_preparation_async(
             async {
-                ensure_owner(provider, &table.instance_id)?;
-                let runtime = provider.runtime();
+                ensure_owner(connector, &table.catalog_name)?;
+                let runtime = connector.runtime();
                 let loaded = if matches!(
                     &request.operation,
                     SetTableProperties {
@@ -518,7 +519,7 @@ async fn alter_table_metadata(
                 )
                 .map_err(|error| invalid(error.to_string()))?;
                 let external = evidence(
-                    provider,
+                    connector,
                     request.operation_id,
                     request.operation.kind(),
                     IcebergMutationEvidenceTarget::TableVersion {
@@ -531,7 +532,7 @@ async fn alter_table_metadata(
                             .map(str::to_owned),
                     },
                 )?;
-                let seed = receipt(provider, request.operation_id, request.operation.kind())?;
+                let seed = receipt(connector, request.operation_id, request.operation.kind())?;
                 Ok::<_, PreparationFailure>((frozen, external, seed))
             },
             |error| error.0.clone(),
@@ -549,7 +550,7 @@ async fn alter_table_metadata(
     if let Err(error) = original.journal.record(external, seed, &frozen) {
         return Ok(known_uncommitted(invalid(error.to_string())));
     }
-    let catalog = Arc::clone(provider.runtime().novarocks_catalog());
+    let catalog = Arc::clone(connector.runtime().novarocks_catalog());
     let policy = catalog.evidence_policy();
     let operation = catalog_admission_request(request).operation;
     let pending = original
@@ -571,7 +572,7 @@ async fn alter_table_metadata(
         Err(error) => original.call_error(error),
     };
     if matches!(outcome, Outcome::KnownCommitted { .. }) {
-        provider
+        connector
             .runtime()
             .control_state()
             .invalidate_table_cache(&table.namespace, &table.table);
@@ -600,7 +601,7 @@ async fn drop_table(
     receiving: &ConnectorCatalogMutationReceiving,
 ) -> Result<Outcome, ConnectorError> {
     use crate::catalog::catalog_request::{CatalogPublicationRequest, CatalogResponseDocument};
-    let provider = &original.provider;
+    let connector = &original.connector;
     let request = &original.request;
     let ConnectorCatalogMutationOperation::DropTable {
         table,
@@ -611,25 +612,25 @@ async fn drop_table(
     else {
         unreachable!()
     };
-    let seed = match receipt(provider, request.operation_id, request.operation.kind()) {
+    let seed = match receipt(connector, request.operation_id, request.operation.kind()) {
         Ok(seed) => seed,
         Err(error) => return Ok(known_uncommitted(error)),
     };
-    let prepared = provider
+    let prepared = connector
         .runtime()
         .resources()
         .catalog_runtime()
         .observe_preparation_async(
             async {
-                ensure_owner(provider, &table.instance_id)?;
+                ensure_owner(connector, &table.catalog_name)?;
                 request.context.check_active()?;
                 // SQL names have already been resolved by the caller. CASCADE
                 // also supplies raw inventory names, which must never be folded.
                 let target =
                     CatalogTableName::discovery(table.namespace.clone(), table.table.clone());
                 let canonical = target.canonical();
-                let catalog = Arc::clone(provider.runtime().novarocks_catalog());
-                let binding = provider
+                let catalog = Arc::clone(connector.runtime().novarocks_catalog());
+                let binding = connector
                     .runtime()
                     .resources()
                     .planning_binding()
@@ -644,7 +645,7 @@ async fn drop_table(
                     }
                     return Err(not_found("Iceberg table does not exist").into());
                 }
-                let binding = provider
+                let binding = connector
                     .runtime()
                     .resources()
                     .planning_binding()
@@ -677,7 +678,7 @@ async fn drop_table(
                     },
                 };
                 let external = evidence(
-                    provider,
+                    connector,
                     request.operation_id,
                     request.operation.kind(),
                     IcebergMutationEvidenceTarget::Table {
@@ -732,9 +733,9 @@ async fn drop_table(
     ) {
         return Ok(known_uncommitted(invalid(error.to_string())));
     }
-    let catalog = Arc::clone(provider.runtime().novarocks_catalog());
+    let catalog = Arc::clone(connector.runtime().novarocks_catalog());
     let policy = catalog.evidence_policy();
-    let read_binding = provider.runtime().resources().planning_binding().clone();
+    let read_binding = connector.runtime().resources().planning_binding().clone();
     let pending = original
         .journal
         .publish_once_to_finalization(
@@ -765,7 +766,7 @@ async fn drop_table(
             ..
         }
     ) {
-        provider
+        connector
             .runtime()
             .control_state()
             .invalidate_table_cache(&table.namespace, &table.table);
@@ -781,7 +782,7 @@ async fn drop_table(
                 )
             })
         {
-            provider.runtime().drop_cleanup().enqueue(cleanup);
+            connector.runtime().drop_cleanup().enqueue(cleanup);
         }
     }
     Ok(outcome)
@@ -792,7 +793,7 @@ async fn purge_table(
     receiving: &ConnectorCatalogMutationReceiving,
 ) -> Result<Outcome, ConnectorError> {
     use crate::catalog::catalog_request::CatalogPublicationRequest;
-    let provider = &original.provider;
+    let connector = &original.connector;
     let request = &original.request;
     let ConnectorCatalogMutationOperation::PurgeTable {
         table,
@@ -803,7 +804,7 @@ async fn purge_table(
         unreachable!()
     };
     let prepare = async {
-        ensure_owner(provider, &table.instance_id)?;
+        ensure_owner(connector, &table.catalog_name)?;
         request.context.check_active()?;
         let mut checked = std::collections::BTreeSet::new();
         if expected_properties
@@ -816,7 +817,7 @@ async fn purge_table(
             .into());
         }
         let target = CatalogTableName::discovery(table.namespace.clone(), table.table.clone());
-        let runtime = provider.runtime();
+        let runtime = connector.runtime();
         let binding = runtime
             .resources()
             .planning_binding()
@@ -845,7 +846,7 @@ async fn purge_table(
         let uuid = metadata.uuid();
         original.retain_table(OriginalTable::Catalog(loaded));
         let external = evidence(
-            provider,
+            connector,
             request.operation_id,
             request.operation.kind(),
             IcebergMutationEvidenceTarget::Unattributable {
@@ -859,10 +860,10 @@ async fn purge_table(
             uuid,
         }
         .freeze(request.operation_id.to_bytes())?;
-        let seed = receipt(provider, request.operation_id, request.operation.kind())?;
+        let seed = receipt(connector, request.operation_id, request.operation.kind())?;
         Ok::<_, PreparationFailure>((frozen, external, seed))
     };
-    let prepared = provider
+    let prepared = connector
         .runtime()
         .resources()
         .catalog_runtime()
@@ -893,7 +894,7 @@ async fn purge_table(
             ..
         }
     ) {
-        provider
+        connector
             .runtime()
             .control_state()
             .invalidate_table_cache(&table.namespace, &table.table);

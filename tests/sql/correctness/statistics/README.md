@@ -48,5 +48,5 @@ Run the explicit `sql-case:statistics/runtime_state_cut` member with
 `--cluster-mode cross-process --cluster-size 3`, using the bound REST Catalog
 and MinIO fixture. It publishes statistics through three independent Iceberg
 writes and restarts the FE. The test verifies that the process-local job is
-gone, the provider artifact remains readable, and a maintenance manifest
+gone, the connector artifact remains readable, and a maintenance manifest
 rewrite preserves the lake state across another FE restart.

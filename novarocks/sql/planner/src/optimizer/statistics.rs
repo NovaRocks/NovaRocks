@@ -475,7 +475,7 @@ impl TableStatistics {
     }
 }
 
-/// SQL-owned manifest facts used by optimizer test support. Provider adapters
+/// SQL-owned manifest facts used by optimizer test support. Connector adapters
 /// project concrete file metadata into this narrow value before it reaches the
 /// compiler; the optimizer never needs a connector data-file model.
 #[cfg(test)]

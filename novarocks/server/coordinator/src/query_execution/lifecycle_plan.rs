@@ -349,13 +349,13 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
         catalog_properties: &CatalogProperties,
         contribution: VendedS3CredentialLeaseContribution,
     ) -> Result<(), ConnectorError> {
-        if catalog_properties.provider_id().as_str() != "iceberg" {
+        if catalog_properties.connector_name().as_str() != "iceberg" {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
                 "vended S3 credential collection currently supports Iceberg catalogs only",
             ));
         }
-        let provider_id = catalog_properties.provider_id();
+        let connector_name = catalog_properties.connector_name();
         let owner = catalog_properties.handle();
         let legacy_binding = if let Some(deployment) = contribution.deployment_catalog() {
             if deployment != owner
@@ -391,7 +391,7 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
         // routing context and exact table identity -- and it is
         // the one fact a consumer needs to acquire for itself, so it rides the
         // descriptor beside the scope it applies to (CAD-1 D1, D2; IRU-13a L15).
-        let (entries, renewal_path, provider_refresher) = contribution.into_parts_with_refresher();
+        let (entries, renewal_path, connector_refresher) = contribution.into_parts_with_refresher();
         let mut state = self
             .state
             .lock()
@@ -412,7 +412,7 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
             }
             let domain = match legacy_binding {
                 Some(binding) => CatalogStorageAccessDomainInput::try_new(
-                    provider_id.clone(),
+                    connector_name.clone(),
                     owner.catalog_name().clone(),
                     catalog_properties.config_format_version(),
                     non_secret_properties.clone(),
@@ -420,14 +420,14 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
                     vec![prefix.clone()],
                 ),
                 None => CatalogStorageAccessDomainInput::try_new_deployment_vended(
-                    provider_id.clone(),
+                    connector_name.clone(),
                     owner,
                     catalog_properties.config_format_version(),
                     prefix.clone(),
                 ),
             }?;
             let lease_id = credential_lease_id(self.execution_id, owner, &prefix)?;
-            let refresh_capable = provider_refresher.is_some();
+            let refresh_capable = connector_refresher.is_some();
             let descriptor = CredentialLeaseDescriptor::try_new(
                 lease_id,
                 1,
@@ -453,7 +453,7 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
             state.leases.push(
                 QueryCredentialLease::try_new(descriptor, envelope)
                     .map_err(|error| collector_error(error.message()))?
-                    .with_provider(provider_refresher.clone()),
+                    .with_provider(connector_refresher.clone()),
             );
         }
         Ok(())
@@ -592,7 +592,7 @@ impl QueryCredentialLeases {
     }
 }
 
-/// One immutable original attempt credential table. Provider-local refresh
+/// One immutable original attempt credential table. Connector-local refresh
 /// capabilities remain attached to the original leases; they do not mutate
 /// this table or replace its material during terminal handoff.
 pub(crate) struct AttemptCredentialStorage {
@@ -791,7 +791,7 @@ impl SessionTerminalCredentialRouter {
         if let Some(frozen) = &state.frozen {
             return frozen.as_ref().map(|_| ()).map_err(Clone::clone);
         }
-        // Local original transition locks only: no Provider or dyn resolver
+        // Local original transition locks only: no Connector or dyn resolver
         // callback runs while registration and its scope snapshot are frozen.
         let frozen = Self::freeze_entries(&state.entries);
         let result = frozen.as_ref().map(|_| ()).map_err(Clone::clone);
@@ -1046,10 +1046,10 @@ impl QueryInitOptions {
             target
                 .process_id()
                 .map_err(|error| contract_error(error.to_string()))?;
-            if !backend_indices.insert(target.backend_idx()) {
+            if !backend_indices.insert(target.worker_index()) {
                 return Err(contract_error(format!(
                     "query initialization live snapshot repeats backend {}",
-                    target.backend_idx()
+                    target.worker_index()
                 )));
             }
             let endpoint = target
@@ -1175,8 +1175,8 @@ mod tests {
     };
     use novarocks_connector_types::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-        CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-        CredentialConsumerRole, StorageCredentialScopePrefix,
+        CatalogName, CatalogProperties, CatalogVersion, ConnectorName, CredentialConsumerRole,
+        StorageCredentialScopePrefix,
     };
     use novarocks_execution_types::QueryId;
     use novarocks_rpc_codec::catalog::CatalogSet;
@@ -1194,10 +1194,10 @@ mod tests {
     fn catalog_set() -> CatalogSet {
         CatalogSet::new([CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("catalog.analytics").expect("catalog name"),
+                CatalogName::try_from_canonical("catalog.analytics").expect("catalog name"),
                 CatalogVersion::from_bytes([0x23; 32]),
             ),
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             vec![],
             vec![],
@@ -1209,10 +1209,10 @@ mod tests {
     fn vended_catalog_properties() -> CatalogProperties {
         CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("catalog.vended").expect("catalog name"),
+                CatalogName::try_from_canonical("catalog.vended").expect("catalog name"),
                 CatalogVersion::from_bytes([0x24; 32]),
             ),
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             vec![],
             vec![
@@ -1256,7 +1256,7 @@ mod tests {
         let static_catalog = |version| {
             CatalogProperties::new(
                 CatalogHandle::new(legacy.handle().catalog_name().clone(), version),
-                legacy.provider_id().clone(),
+                legacy.connector_name().clone(),
                 1,
                 vec![],
                 vec![],
@@ -1545,7 +1545,7 @@ mod tests {
             expected_second.lease_id()
         );
         let foreign_owner = CatalogHandle::new(
-            ConnectorInstanceId::parse("foreign").unwrap(),
+            CatalogName::parse("foreign").unwrap(),
             CatalogVersion::from_bytes([2; 32]),
         );
         let foreign =
@@ -1772,7 +1772,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_sink_does_not_keep_a_cancelled_attempt_collector_alive() {
+    fn connector_sink_does_not_keep_a_cancelled_attempt_collector_alive() {
         let collector = AttemptCredentialLeaseCollector::new(execution_id());
         let weak_collector = Arc::downgrade(&collector);
         let sink = collector.sink();
@@ -1807,7 +1807,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_local_refresh_capability_does_not_require_a_public_endpoint() {
+    fn connector_local_refresh_capability_does_not_require_a_public_endpoint() {
         let collector = AttemptCredentialLeaseCollector::new(execution_id());
         let properties = vended_catalog_properties();
         let contribution = vended_contribution("load-table")
@@ -1918,7 +1918,7 @@ mod tests {
         assert!(terminal.resolve_vended_s3(&foreign_scope).is_err());
         let foreign_owner = StorageAccessRequest::try_new(
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("catalog.foreign").unwrap(),
+                CatalogName::try_from_canonical("catalog.foreign").unwrap(),
                 CatalogVersion::from_bytes([0x24; 32]),
             ),
             "s3://warehouse/data/file.parquet",

@@ -592,7 +592,7 @@ fn run_positive(
         ensure!(
             terminal.execution_id.as_deref() == Some(execution.as_str())
                 && terminal.failure_fact.is_none()
-                && terminal.worker_participations_converged,
+                && terminal.worker_node_executions_converged,
             "wrong physical attempt or incomplete cleanup: {terminal:?}"
         );
         Ok(())

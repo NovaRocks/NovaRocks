@@ -217,7 +217,7 @@ impl Scenario for RpcTrustPositive {
                 "rows": rows,
                 "execution_id": snapshot.execution_id,
                 "established_and_released_backends": backends,
-                "worker_participations_converged": snapshot.worker_participations_converged,
+                "worker_node_executions_converged": snapshot.worker_node_executions_converged,
             }));
             participating.extend(backends);
         }
@@ -518,7 +518,7 @@ impl Scenario for VendedCredentialTransportParity {
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(3)
-            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
                 "Authorize the vended credential read observations",
             ))
@@ -643,7 +643,7 @@ impl Scenario for VendedCredentialTransportParity {
             .map(|index| {
                 context
                     .handle()
-                    .be_log_count(index, task_evidence::PARTICIPATION_HEADER_APPLIED)
+                    .be_log_count(index, task_evidence::NODE_EXECUTION_HEADER_APPLIED)
             })
             .collect::<Result<Vec<_>>>()?;
         let selected = self.intent.take(0)?;
@@ -672,7 +672,7 @@ impl Scenario for VendedCredentialTransportParity {
             .map(|index| {
                 context
                     .handle()
-                    .be_log_count(index, task_evidence::PARTICIPATION_HEADER_APPLIED)
+                    .be_log_count(index, task_evidence::NODE_EXECUTION_HEADER_APPLIED)
             })
             .collect::<Result<Vec<_>>>()?;
         ensure!(

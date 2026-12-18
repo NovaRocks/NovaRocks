@@ -33,7 +33,7 @@ const WORKERS: usize = 3;
 const CATALOG: &str = "trc3_ctas_count";
 const TABLE: &str = "trc3_ctas_count.ns.copied";
 const RAW_TABLE: &str = "trc3_ctas_count.ns.raw_copied";
-// The provider evidence policy is the original catalog-publication setup
+// The connector evidence policy is the original catalog-publication setup
 // policy. Every SQL request retains the scenario's original 300s deadline.
 const PUBLICATION_EVIDENCE_MS: u64 = 30_000;
 
@@ -56,7 +56,7 @@ impl Scenario for SharedCtasCount {
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
-            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)
     }
 
     fn is_explicit_stage(&self) -> bool {

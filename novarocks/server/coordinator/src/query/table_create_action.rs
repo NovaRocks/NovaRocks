@@ -347,7 +347,7 @@ impl Action {
                                 node.span,
                                 format!(
                                     "Table '{}.{}.{}' already exists",
-                                    table.instance_id.as_str(),
+                                    table.catalog_name.as_str(),
                                     table.namespace,
                                     table.table
                                 ),

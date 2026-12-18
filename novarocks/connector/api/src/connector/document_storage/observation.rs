@@ -17,9 +17,9 @@
 
 use super::document::{exhausted, invalid};
 use crate::connector::{
-    CatalogHandle, ConnectorCommittedVersion, ConnectorError, ConnectorInstanceDescriptor,
-    ConnectorProviderBindingKey, ConnectorRequestContext, ConnectorTableIdentity,
-    ConnectorTableObjectId, DocumentIdentity, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogHandle, ConnectorCommittedVersion, ConnectorError,
+    ConnectorRequestContext, ConnectorTableIdentity, ConnectorTableObjectId, DocumentIdentity,
+    LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
@@ -68,7 +68,7 @@ impl Default for ConnectorDocumentDiscoveryBudget {
 }
 #[derive(Clone)]
 pub struct ConnectorDocumentDiscoveryRequest {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     catalog_handle: CatalogHandle,
     namespace: Option<Arc<str>>,
     cursor: Option<Bytes>,
@@ -80,7 +80,7 @@ pub struct ConnectorDocumentDiscoveryRequest {
 
 impl ConnectorDocumentDiscoveryRequest {
     pub fn try_new(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         catalog_handle: CatalogHandle,
         namespace: Option<Arc<str>>,
         page_size: usize,
@@ -93,7 +93,7 @@ impl ConnectorDocumentDiscoveryRequest {
                 "document discovery has no remaining operation item budget",
             ));
         }
-        if catalog_handle.catalog_name() != &owner.instance_id
+        if catalog_handle.catalog_name() != &owner.catalog_name
             || namespace.as_ref().is_some_and(|value| value.is_empty())
             || page_size == 0
             || page_size > MAX_CONNECTOR_DOCUMENT_DISCOVERY_PAGE_SIZE
@@ -141,7 +141,7 @@ impl ConnectorDocumentDiscoveryRequest {
         })
     }
 
-    pub const fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub const fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
     pub const fn catalog_handle(&self) -> &CatalogHandle {
@@ -218,7 +218,7 @@ impl ConnectorDocumentDiscoveryItem {
 pub enum ConnectorDocumentDiscoveryIncompleteReason {
     PageBoundary,
     ItemBudget,
-    ProviderLimit,
+    ConnectorLimit,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -326,7 +326,7 @@ impl ConnectorDocumentDiscoveryPage {
             ));
         }
         for item in &self.items {
-            if item.target().instance_id != request.owner().instance_id
+            if item.target().catalog_name != request.owner().catalog_name
                 || request
                     .namespace()
                     .is_some_and(|namespace| item.target().namespace.as_ref() != namespace.as_ref())
@@ -407,8 +407,8 @@ pub trait ConnectorDocumentStorageObservation: Send + Sync {
         ))
     }
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn prepare_mv_storage_reset(
         &self,
         _base: &super::ConnectorMvStorageResetBase,
@@ -634,8 +634,8 @@ pub trait ConnectorDocumentStorageObservation: Send + Sync {
     ) -> Result<ConnectorDocumentDiscoveryPage, ConnectorError>;
 }
 pub(crate) fn validate_observation_owner(
-    descriptor: &ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: &CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     capability: &dyn ConnectorDocumentStorageObservation,
 ) -> Result<(), ConnectorError> {
     if capability.descriptor() != descriptor || capability.incarnation() != incarnation {
@@ -656,8 +656,8 @@ pub(crate) fn validate_table(table: &ConnectorTableIdentity) -> Result<(), Conne
 }
 
 pub(crate) fn validate_owner_key(
-    expected: &ConnectorProviderBindingKey,
-    actual: &ConnectorProviderBindingKey,
+    expected: &LocalConnectorBindingKey,
+    actual: &LocalConnectorBindingKey,
 ) -> Result<(), ConnectorError> {
     if expected != actual {
         return Err(invalid(
@@ -670,7 +670,10 @@ pub(crate) fn validate_owner_key(
 fn discovery_request_digest(request: &ConnectorDocumentDiscoveryRequest) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"novarocks.connector-document-discovery.v1\0");
-    digest_bytes(&mut hasher, request.owner().instance_id.as_str().as_bytes());
+    digest_bytes(
+        &mut hasher,
+        request.owner().catalog_name.as_str().as_bytes(),
+    );
     hasher.update(request.owner().incarnation.to_bytes());
     hasher.update(request.catalog_handle().version().as_bytes());
     digest_optional_bytes(

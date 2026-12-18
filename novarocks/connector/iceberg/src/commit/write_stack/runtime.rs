@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The provider-private seam between Iceberg's write domain and the neutral
+//! The connector-private seam between Iceberg's write domain and the neutral
 //! write values the rest of the process moves.
 //!
 //! Both the adapter and the runtime it wraps are `pub(crate)`. No installed
@@ -25,8 +25,10 @@
 
 use std::sync::Arc;
 
-use novarocks_connector_api::connector::write_stack::{ProviderWriteRuntime, WriteRuntimeAdapter};
-use novarocks_connector_types::{CatalogHandle, ConnectorInstanceDescriptor};
+use novarocks_connector_api::connector::write_stack::{
+    TypedConnectorWriteRuntime, WriteRuntimeAdapter,
+};
+use novarocks_connector_types::{CatalogConnectorBinding, CatalogHandle};
 
 use crate::commit::write_stack::domain::{
     IcebergCommitFragment, IcebergWriteCommitSession, IcebergWriterHandle,
@@ -34,13 +36,13 @@ use crate::commit::write_stack::domain::{
 
 /// One exact Iceberg catalog generation's write domain.
 pub(crate) struct IcebergWriteRuntime {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     catalog_handle: CatalogHandle,
 }
 
 impl IcebergWriteRuntime {
     pub(crate) const fn new(
-        descriptor: ConnectorInstanceDescriptor,
+        descriptor: CatalogConnectorBinding,
         catalog_handle: CatalogHandle,
     ) -> Self {
         Self {
@@ -50,12 +52,12 @@ impl IcebergWriteRuntime {
     }
 }
 
-impl ProviderWriteRuntime for IcebergWriteRuntime {
+impl TypedConnectorWriteRuntime for IcebergWriteRuntime {
     type CommitSession = IcebergWriteCommitSession;
     type WriterHandle = IcebergWriterHandle;
     type CommitFragment = IcebergCommitFragment;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
@@ -66,13 +68,13 @@ impl ProviderWriteRuntime for IcebergWriteRuntime {
 
 pub(crate) type IcebergWriteAdapter = WriteRuntimeAdapter<IcebergWriteRuntime>;
 
-/// Build the provider-private adapter for one exact catalog generation.
+/// Build the connector-private adapter for one exact catalog generation.
 ///
-/// The descriptor's instance id and the catalog handle's catalog name must name
+/// The descriptor's catalog name and the catalog handle's catalog name must name
 /// the same catalog; the neutral adapter asserts that invariant, and this
 /// wrapper exists so every Iceberg construction site goes through one place.
 pub(crate) fn build_write_adapter(
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     catalog_handle: CatalogHandle,
 ) -> IcebergWriteAdapter {
     WriteRuntimeAdapter::new(Arc::new(IcebergWriteRuntime::new(

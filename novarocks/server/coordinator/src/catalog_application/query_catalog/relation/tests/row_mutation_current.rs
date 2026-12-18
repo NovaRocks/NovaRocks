@@ -30,8 +30,8 @@ use novarocks_connector_api::connector::{
     ConnectorWriteBaseVersion, ConnectorWriteTargetRef,
 };
 use novarocks_connector_types::{
-    ConnectorProviderBindingKey, ConnectorWriteFieldToken, ConnectorWriteOperationId,
-    ProviderBindingEpoch,
+    ConnectorWriteFieldToken, ConnectorWriteOperationId, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey,
 };
 use novarocks_sql::compiler::{
     CatalogRelationOutcome, SqlCapturedCatalogPreparation, SqlCompileControl,
@@ -43,7 +43,7 @@ async fn mutation_current_sources_reuse_complete_admission_and_current_schema() 
     let resolver = fixture(None, None);
     let request = ConnectorTableRequest {
         table: ConnectorTableIdentity {
-            instance_id: resolver.binding.descriptor().instance_id.clone(),
+            catalog_name: resolver.binding.descriptor().catalog_name.clone(),
             namespace: "db".into(),
             table: "orders".into(),
         },
@@ -59,7 +59,7 @@ async fn mutation_current_sources_reuse_complete_admission_and_current_schema() 
     .unwrap();
     let signed = sign_match_source(&admitted, resolver.binding.incarnation());
     let pin = resolver
-        .acquire_current(&request.table.instance_id)
+        .acquire_current(&request.table.catalog_name)
         .unwrap();
     let service = crate::catalog_application::query_catalog::new_query_catalog_service();
     let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
@@ -136,10 +136,10 @@ async fn mutation_current_sources_reuse_complete_admission_and_current_schema() 
 
 fn sign_match_source(
     admitted: &ConnectorTableMetadata,
-    epoch: ProviderBindingEpoch,
+    epoch: LocalConnectorBindingEpoch,
 ) -> ConnectorRowMutationPreparation {
-    let owner = ConnectorProviderBindingKey {
-        instance_id: admitted.identity.instance_id.clone(),
+    let owner = LocalConnectorBindingKey {
+        catalog_name: admitted.identity.catalog_name.clone(),
         incarnation: epoch,
     };
     let base = ConnectorWriteBaseVersion::try_new(Bytes::from_static(b"base")).unwrap();

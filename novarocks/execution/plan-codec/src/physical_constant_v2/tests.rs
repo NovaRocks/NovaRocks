@@ -276,7 +276,7 @@ fn pool_with(array: ArrayRef, field: Arc<Field>, ty: FunctionValueType) -> Const
 fn pool(array: ArrayRef) -> ConstantPool {
     let field = Arc::new(
         Field::new("original", array.data_type().clone(), true).with_metadata(HashMap::from([(
-            "provider".into(),
+            "connector".into(),
             "frozen-original".into(),
         )])),
     );
@@ -377,7 +377,7 @@ fn record_flat_bits_sparse_ids_and_original_unlabelled_logical_field_roundtrip()
     ]));
     let field = Arc::new(
         Field::new("json", DataType::LargeBinary, true).with_metadata(HashMap::from([(
-            "provider".into(),
+            "connector".into(),
             "not-a-logical-tag".into(),
         )])),
     );
@@ -392,7 +392,7 @@ fn record_flat_bits_sparse_ids_and_original_unlabelled_logical_field_roundtrip()
     assert_eq!(output.value_type().logical_type(), ValueLogicalType::Json);
     assert!(!output.field().metadata().contains_key(NR_LOGICAL_TYPE_KEY));
     assert_eq!(
-        output.field().metadata().get("provider").unwrap(),
+        output.field().metadata().get("connector").unwrap(),
         "not-a-logical-tag"
     );
     let original = pool(Arc::new(NullArray::new(3)));

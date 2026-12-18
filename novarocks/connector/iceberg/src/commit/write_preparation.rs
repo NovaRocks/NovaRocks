@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned `ConnectorWriteControl::prepare_write`.
+//! Connector-owned `ConnectorWriteControl::prepare_write`.
 //!
-//! Signs the SQL-proposed Arrow input while the Iceberg provider still owns
+//! Signs the SQL-proposed Arrow input while the Iceberg connector still owns
 //! the exact admitted table, so no application layer can decode the handle,
 //! substitute a catalog field ID, or recreate a preparation for another
 //! connector incarnation.
@@ -30,9 +30,9 @@ use novarocks_connector_api::connector::{
     ConnectorWritePreparationRequest,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ConnectorTableHandle,
-    ConnectorWriteFieldBinding, ConnectorWriteFieldRequest, ConnectorWriteFieldToken,
-    ConnectorWriteInputShape,
+    ConnectorError, ConnectorErrorKind, ConnectorTableHandle, ConnectorWriteFieldBinding,
+    ConnectorWriteFieldRequest, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    LocalConnectorBindingKey,
 };
 use sha2::{Digest, Sha256};
 
@@ -50,13 +50,13 @@ use crate::metadata::IcebergTablePayload;
 use crate::row_lineage_synth::{is_iceberg_last_updated_sequence_number, is_iceberg_row_id};
 use crate::storage_inspector::MV_DESCRIPTOR_PACKAGE_ID_PROP;
 
-/// Sign the SQL-proposed Arrow input while the Iceberg provider still owns the
+/// Sign the SQL-proposed Arrow input while the Iceberg connector still owns the
 /// exact admitted table.  This is intentionally close to `IcebergTablePayload`:
 /// no application layer can decode the handle, substitute a catalog field ID,
 /// or recreate a preparation for another connector incarnation.
 pub(crate) fn prepare_write(
     request: ConnectorWritePreparationRequest,
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
 ) -> Result<ConnectorWritePreparationOutcome, ConnectorError> {
     request.validate(owner)?;
     if request.intent == ConnectorWriteIntent::RewriteDataFiles {
@@ -172,7 +172,7 @@ pub(crate) fn prepare_write(
     };
     let preparation_payload = Bytes::from(format!(
         "iceberg/write-preparation/v1/{}/{}/{}/{snapshot}",
-        owner.instance_id.as_str(),
+        owner.catalog_name.as_str(),
         table_uuid,
         request.target_ref.as_str()
     ));
@@ -195,7 +195,7 @@ pub(crate) fn prepare_write(
 /// These reject table shapes this writer cannot encode. They used to run in the
 /// SQL application layer, which had to load a concrete Iceberg table to do it;
 /// the rules are Iceberg facts, so they belong here, next to the frozen
-/// metadata the provider already decoded.
+/// metadata the connector already decoded.
 ///
 /// Two independent scopings, because the two guard families answer to two
 /// different callers:
@@ -299,7 +299,7 @@ pub(crate) fn insert_intent_support_denial(
 
 fn bind_write_input(
     request: &ConnectorWritePreparationRequest,
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     metadata: &TableMetadata,
 ) -> Result<ConnectorWriteInputShape, ConnectorError> {
     let authored = freeze_write_input_request(metadata, &request.input, &request.context)?;
@@ -372,7 +372,7 @@ fn bind_write_input(
     })
 }
 
-/// Freeze complete provider declarations before either session-signing entry.
+/// Freeze complete connector declarations before either session-signing entry.
 /// The loaded schema and exact metadata roles author execution semantics;
 /// caller Field attributes remain source facts and supply no type authority.
 pub(crate) fn freeze_write_input_request(
@@ -525,7 +525,7 @@ pub(crate) fn freeze_position_mutation_input(
 }
 
 /// Check the caller's complete declaration against the independently frozen
-/// provider input before the session signs it. Preparation may rebuild target
+/// connector input before the session signs it. Preparation may rebuild target
 /// facts, but that must never silently repair a caller's execution contract.
 pub(crate) fn validate_session_write_input_request(
     proposed: &ConnectorWriteInputRequest,
@@ -658,7 +658,7 @@ pub(crate) fn validate_session_write_input_request(
                     },
                 )? {
                     // Retain the established narrow-integer refusal detail while
-                    // comparing its real complete provider declaration.
+                    // comparing its real complete connector declaration.
                     let narrow = matches!(
                         expected.value_type().kind(),
                         novarocks_scalar_types::ValueKind::Scalar(DataType::Int8 | DataType::Int16)
@@ -730,7 +730,7 @@ pub(crate) fn validate_session_write_input_request(
     })
 }
 
-/// Rebuild SQL-proposed data fields from the Provider-owned frozen Iceberg
+/// Rebuild SQL-proposed data fields from the Connector-owned frozen Iceberg
 /// schema before signing them. Arrow offset width is part of the execution
 /// contract: Iceberg `binary` is `Binary`, while Iceberg `variant` is the
 /// engine's encoded `LargeBinary` representation.
@@ -818,7 +818,7 @@ fn exact_partition_source_write_fields(
                 requested.field().clone(),
                 original
                     .execution_type()
-                    .expect("provider partition declaration")
+                    .expect("connector partition declaration")
                     .clone(),
             )
         })
@@ -826,7 +826,7 @@ fn exact_partition_source_write_fields(
 }
 
 /// Position-delete and deletion-vector SQL only name the fixed row identity.
-/// The exact partition-source projection is provider-owned and is added while
+/// The exact partition-source projection is connector-owned and is added while
 /// the frozen Iceberg metadata is still available.
 fn position_delete_partition_field_requests(
     metadata: &TableMetadata,
@@ -871,7 +871,7 @@ fn position_delete_partition_field_requests(
 
 fn bind_write_fields(
     fields: &[ConnectorWriteFieldRequest],
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     table: &ConnectorTableHandle,
     intent: ConnectorWriteIntent,
     domain: u8,
@@ -882,7 +882,7 @@ fn bind_write_fields(
         .map(|(ordinal, request)| {
             let mut hasher = Sha256::new();
             hasher.update(b"novarocks.iceberg.write-field-token.v2\0");
-            hasher.update(owner.instance_id.as_str().as_bytes());
+            hasher.update(owner.catalog_name.as_str().as_bytes());
             hasher.update(owner.incarnation.to_bytes());
             hasher.update(table.payload());
             hasher.update(format!("{intent:?}").as_bytes());
@@ -891,7 +891,7 @@ fn bind_write_fields(
             hasher.update(format!("{:?}", request.field()).as_bytes());
             let value = request.execution_type().ok_or_else(|| {
                 invalid_write_activation(
-                    "Iceberg writer field has no complete provider declaration",
+                    "Iceberg writer field has no complete connector declaration",
                 )
             })?;
             novarocks_connector_types::write_input_projection_identity_observed(

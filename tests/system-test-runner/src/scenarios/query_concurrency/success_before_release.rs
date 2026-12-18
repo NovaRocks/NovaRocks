@@ -17,7 +17,7 @@
 
 //! The client row, return of the sole permit, counter cutoff and remote
 //! cleanup have independent witnesses. A real terminal replay closes each case.
-use super::participation::{field, marked, wait};
+use super::node_execution::{field, marked, wait};
 use super::*;
 use crate::scenarios::paimon::scan_statement_actor::combine;
 use novarocks_cluster_harness::test_sessions::{
@@ -27,8 +27,8 @@ use novarocks_observation_markers as mark;
 use serde_json::json;
 
 const COUNTERS: &str = "task-final-counters-hold";
-const ACK: &str = "participation-release-ack-hold";
-const DROP: &str = "participation-release-ack-drop";
+const ACK: &str = "node-execution-release-ack-hold";
+const DROP: &str = "node-execution-release-ack-drop";
 const CLEANUP_MS: u64 = 5_000;
 const SQL: &str = "SELECT sleep(1) FROM TABLE(sequence(1, 1))";
 
@@ -77,7 +77,7 @@ impl Scenario for SuccessBeforeReleaseAck {
             .with_observation(ScenarioObservation::DuringExecution("Observe the released permit, typed successor, statistics cutoff, stable replay and retired cleanup attempts"));
         for path in [
             "src/scenarios/query_concurrency.rs",
-            "src/scenarios/query_concurrency/participation.rs",
+            "src/scenarios/query_concurrency/node_execution.rs",
         ] {
             declaration
                 .owned_inputs
@@ -217,16 +217,16 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
             let index = await_fresh_task_create(context, &before, selected, Some(1))?;
             let stream = Stream::counter_stream(context, index, selected)?;
             let marker = if case == Case::Complete {
-                mark::PARTICIPATION_RELEASE_ACK_DROPPED
+                mark::NODE_EXECUTION_RELEASE_ACK_DROPPED
             } else {
-                mark::PARTICIPATION_RELEASE_ACK_HELD
+                mark::NODE_EXECUTION_RELEASE_ACK_HELD
             };
             // Deduplicate exact Task evidence across the original stream and
             // any reconciliation snapshot that repeats an earlier stop.
             let counters = |log: &str| -> Result<std::collections::BTreeSet<(u32, u32)>> {
                 log.lines()
                     .filter(|line| {
-                        stream.matches(line, mark::PARTICIPATION_SUBSCRIPTION)
+                        stream.matches(line, mark::NODE_EXECUTION_SUBSCRIPTION)
                             && field(line, "event") == Some("final_counters")
                     })
                     .map(|line| {
@@ -245,14 +245,14 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 let log = context.handle().be_log_contents(index)?;
                 ensure!(
                     !log.lines()
-                        .any(|l| stream.matches(l, mark::PARTICIPATION_ABORT_APPLIED)),
-                    "original participation aborted before successful closure: {stream:?}"
+                        .any(|l| stream.matches(l, mark::NODE_EXECUTION_ABORT_APPLIED)),
+                    "original node execution aborted before successful closure: {stream:?}"
                 );
                 if hits(&log, marker, &stream, selected) > 0
                     && hits(&log, mark::TASK_FINAL_COUNTERS_HELD, &stream, selected) > 0
                     && log
                         .lines()
-                        .any(|l| stream.matches(l, mark::PARTICIPATION_RELEASE_APPLIED))
+                        .any(|l| stream.matches(l, mark::NODE_EXECUTION_RELEASE_APPLIED))
                 {
                     let tasks = log
                         .lines()
@@ -431,7 +431,7 @@ fn exercise(context: &mut ScenarioContext, case: Case, selected: &SelectedStatem
                 ensure!(
                     context
                         .handle()
-                        .i4_participation_records(index, &selected.token, 1)?[0]
+                        .i4_node_execution_records(index, &selected.token, 1)?[0]
                         .is_none(),
                     "accepted Release was treated as abandonment"
                 );

@@ -202,7 +202,7 @@ impl DomainCpuCustody {
             let source = match self
                 .binding
                 .is_root_backed_internal()
-                .then(|| self.cpu.provider_creator_source(self.binding.scope()))
+                .then(|| self.cpu.connector_creator_source(self.binding.scope()))
                 .transpose()
             {
                 Ok(source) => source,

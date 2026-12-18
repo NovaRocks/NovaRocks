@@ -25,7 +25,7 @@ use std::fmt;
 
 pub(super) enum Failure<E> {
     Original(E),
-    Provider(ConnectorError),
+    Connector(ConnectorError),
     Projection(projection::Error<E>),
     Overflow,
     ShapeChanged,
@@ -34,7 +34,7 @@ impl<E> fmt::Debug for Failure<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Original(_) => "RewriteSource::Original",
-            Self::Provider(_) => "RewriteSource::Provider",
+            Self::Connector(_) => "RewriteSource::Connector",
             Self::Projection(_) => "RewriteSource::Projection",
             Self::Overflow => "RewriteSource::Overflow",
             Self::ShapeChanged => "RewriteSource::ShapeChanged",
@@ -119,7 +119,7 @@ pub(super) fn loaded_facts<E>(input: LoadedFactsInput<'_, E>) -> Result<LoadedFa
         spec_id,
         format_version,
     )
-    .map_err(Failure::Provider)?;
+    .map_err(Failure::Connector)?;
     scope.check_active().map_err(Failure::Original)?;
     Ok(LoadedFacts {
         facts,
@@ -185,7 +185,7 @@ pub(super) fn data_recipe<E>(
                     ),
                 )
                 .map_err(|_| Failure::ShapeChanged)?;
-                return Err(Failure::Provider(ConnectorError::new(
+                return Err(Failure::Connector(ConnectorError::new(
                     ConnectorErrorKind::CorruptData,
                     text,
                 )));
@@ -207,7 +207,7 @@ pub(super) fn data_recipe<E>(
     scope.check_active().map_err(Failure::Original)?;
     let recipe =
         IcebergDataBranchRecipe::try_new_shared(backing, sources, names, transforms, row_lineage)
-            .map_err(Failure::Provider)?;
+            .map_err(Failure::Connector)?;
     if let Err(original) = scope.check_active() {
         drop(recipe); // Actual unclaimed graph exits BEFORE returning original cause.
         return Err(Failure::Original(original));
@@ -286,17 +286,17 @@ pub(super) fn signed_input<E>(
                 field
                     .execution_type()
                     .ok_or_else(|| {
-                        Failure::Provider(super::invalid(
+                        Failure::Connector(super::invalid(
                             "Iceberg session field has no frozen complete declaration",
                         ))
                     })?
                     .clone(),
             )
-            .map_err(Failure::Provider)?;
+            .map_err(Failure::Connector)?;
             output.push(match field.storage_type() {
                 Some(storage) => binding
                     .with_storage_type(storage.clone())
-                    .map_err(Failure::Provider)?,
+                    .map_err(Failure::Connector)?,
                 None => binding,
             });
         }
@@ -333,7 +333,7 @@ pub(super) fn signed_input<E>(
             }
         }
     };
-    shape.validate().map_err(Failure::Provider)?;
+    shape.validate().map_err(Failure::Connector)?;
     scope.check_active().map_err(Failure::Original)?;
     Ok(SignedInput {
         shape,
@@ -414,7 +414,7 @@ mod signed_input_type_tests {
         .expect("independent complete declaration");
         ConnectorWriteFieldRequest::try_new_typed(
             Field::new(name, DataType::FixedSizeBinary(16), nullable).with_metadata(
-                [("provider.attribute".to_owned(), "opaque".to_owned())]
+                [("connector.attribute".to_owned(), "opaque".to_owned())]
                     .into_iter()
                     .collect::<std::collections::HashMap<String, String>>(),
             ),
@@ -460,7 +460,7 @@ mod signed_input_type_tests {
                 };
                 assert_eq!(binding.execution_type(), expected.execution_type());
                 assert_eq!(binding.field(), expected.field());
-                assert_eq!(binding.field().metadata()["provider.attribute"], "opaque");
+                assert_eq!(binding.field().metadata()["connector.attribute"], "opaque");
                 assert_eq!(
                     binding.execution_type().unwrap().data_type(),
                     &DataType::FixedSizeBinary(16)
@@ -519,7 +519,7 @@ mod signed_input_type_tests {
             .err()
             .expect("missing source declaration");
         match failure {
-            Failure::Provider(error) => {
+            Failure::Connector(error) => {
                 assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
                 assert_eq!(
                     error.message(),

@@ -53,7 +53,7 @@ use super::join_tests::{
 };
 use crate::exec::chunk::Chunk;
 use crate::exec::node::scan::ScanOp;
-use crate::exec::operators::scan::StreamScanSourceFactory;
+use crate::exec::operators::scan::StreamScanSourceOperatorFactory;
 use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory};
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::exec::pipeline::executor::{
@@ -1313,7 +1313,7 @@ fn an_expired_compiled_scan_wait_passes_rows_through_as_timed_out_once() {
 /// The gate deadline a scan source sets on its first read, bounded by the
 /// instants just before and after that read.
 fn first_read_wait(
-    factory: &StreamScanSourceFactory,
+    factory: &StreamScanSourceOperatorFactory,
     state: &RuntimeState,
 ) -> (Duration, Duration) {
     let mut operator = factory.create(1, 0);
@@ -1367,7 +1367,7 @@ fn a_compiled_scan_gate_honors_explicit_scan_specific_precedence() {
                 state.error_state(),
             )
             .expect("compiled consumers");
-        let compiled = StreamScanSourceFactory::new_compiled(
+        let compiled = StreamScanSourceOperatorFactory::new_compiled(
             SCAN_NODE,
             Arc::clone(&op) as Arc<dyn ScanOp>,
             Some(Arc::new(consumers)),
@@ -2231,9 +2231,9 @@ fn join_probe_owned_consumer_actual_root_and_runtime_membership_empty_unavailabl
 }
 
 #[test]
-fn join_probe_owned_shared_processor_gate_starts_at_input_and_has_exact_observable() {
+fn join_probe_owned_shared_operator_gate_starts_at_input_and_has_exact_observable() {
     use crate::exec::operators::runtime_filter::{
-        CompiledRuntimeFilterConsumers, WorkerRuntimeFilterProcessorFactory,
+        CompiledRuntimeFilterConsumers, WorkerRuntimeFilterOperatorFactory,
     };
     use crate::runtime::runtime_state::RuntimeErrorState;
     let base = single_join(false);
@@ -2258,7 +2258,7 @@ fn join_probe_owned_shared_processor_gate_starts_at_input_and_has_exact_observab
         Duration::from_secs(60),
         None,
     );
-    let factory = WorkerRuntimeFilterProcessorFactory::new_compiled(7, consumers.clone());
+    let factory = WorkerRuntimeFilterOperatorFactory::new_compiled(7, consumers.clone());
     let mut operator = factory.create(1, 0);
     operator.bind_runtime_state(&runtime).unwrap();
     operator.activate(&runtime).unwrap();
@@ -2626,7 +2626,7 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
                 state.error_state(),
             )
             .unwrap();
-        let factory = StreamScanSourceFactory::new_compiled(
+        let factory = StreamScanSourceOperatorFactory::new_compiled(
             SCAN_NODE,
             op.clone() as Arc<dyn ScanOp>,
             Some(Arc::new(consumers)),
@@ -2815,7 +2815,7 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
     use crate::exec::operators::hashjoin::{
         JoinParticipants,
         compiled_hash_join::{
-            CompiledHashJoinPlan, CompiledJoinFrame, CompiledJoinInputSinkFactory,
+            CompiledHashJoinPlan, CompiledJoinFrame, JoinInputSinkOperatorFactory,
             frame_fixture_chunks,
         },
         rpc_runtime_filter::WorkerRuntimeFilterProducerFactory,
@@ -2884,7 +2884,7 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
             Arc::clone(&tracker),
             Arc::clone(&error),
         );
-        let factory = CompiledJoinInputSinkFactory::new(
+        let factory = JoinInputSinkOperatorFactory::new(
             Arc::clone(&declaration),
             Arc::clone(&error),
             Some(rf),
@@ -3044,7 +3044,7 @@ fn b3_input_keeps_required_key_row_failure_and_fails_rf_without_empty_completion
     use crate::exec::operators::hashjoin::{
         JoinParticipants,
         compiled_hash_join::{
-            CompiledHashJoinPlan, CompiledJoinFrame, CompiledJoinInputSinkFactory,
+            CompiledHashJoinPlan, CompiledJoinFrame, JoinInputSinkOperatorFactory,
             frame_fixture_chunks,
         },
         rpc_runtime_filter::WorkerRuntimeFilterProducerFactory,
@@ -3088,7 +3088,7 @@ fn b3_input_keeps_required_key_row_failure_and_fails_rf_without_empty_completion
         Arc::clone(&error),
     );
     let factory =
-        CompiledJoinInputSinkFactory::new(Arc::clone(&declaration), Arc::clone(&error), Some(rf));
+        JoinInputSinkOperatorFactory::new(Arc::clone(&declaration), Arc::clone(&error), Some(rf));
     let mut input = factory.create(1, 0);
 
     input.set_construction_factory(Arc::clone(&construction));
@@ -3222,7 +3222,7 @@ fn compiled_scan_installs_final_membership_as_batch_live() {
     }
 }
 
-/// The real compiled membership processor consumes the scan/probe root over
+/// The real compiled membership operator consumes the scan/probe root over
 /// each caller-owned batch. The original graph and root identities are reused.
 fn live_batch_outputs(
     program: &Arc<LocalProgram>,
@@ -3233,7 +3233,7 @@ fn live_batch_outputs(
     between: impl FnOnce(&ControlledLiveSubscription),
 ) -> Vec<Chunk> {
     use crate::exec::operators::runtime_filter::{
-        CompiledRuntimeFilterConsumers, WorkerRuntimeFilterProcessorFactory,
+        CompiledRuntimeFilterConsumers, WorkerRuntimeFilterOperatorFactory,
     };
     use crate::exec::pipeline::test_driver::TestDriver;
     let subscription = Arc::new(ControlledLiveSubscription::default());
@@ -3251,7 +3251,7 @@ fn live_batch_outputs(
         )
         .unwrap(),
     );
-    let factory = WorkerRuntimeFilterProcessorFactory::new_compiled(7, consumers.clone());
+    let factory = WorkerRuntimeFilterOperatorFactory::new_compiled(7, consumers.clone());
     let mut operator = factory.create(1, 0);
     let tracker = crate::runtime::layout_probe::LayoutProbe::new("live membership construction");
 

@@ -234,11 +234,9 @@ fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
             ))),
         );
         let error = Arc::new(RuntimeErrorState::default());
-        let factory = CompiledProjectProcessorFactory::try_new_final_result_boundary(
-            program.clone(),
-            error.clone(),
-        )
-        .unwrap();
+        let factory =
+            ProjectOperatorFactory::try_new_final_result_boundary(program.clone(), error.clone())
+                .unwrap();
         let mut boundary = factory.create(1, 0);
         let tracker = LayoutProbe::new("root dictionary prefix fixture");
         tracker.reject_above(384 * 1024 * 1024);
@@ -361,7 +359,7 @@ fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
 }
 
 use crate::exec::chunk::{ChunkSchema, ChunkSchemaRef};
-use crate::exec::operators::compiled_expression::CompiledProjectProcessorFactory;
+use crate::exec::operators::compiled_expression::ProjectOperatorFactory;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::preparation_metadata::{CompiledSchemaPreparationScope, CompiledSchemaSite};
 use crate::runtime::runtime_state::RuntimeErrorState;
@@ -420,7 +418,7 @@ fn hosted_project_factory(
     error: Arc<RuntimeErrorState>,
     host: &mut RecordingSchemaScope,
 ) -> ExecutionResult<Box<dyn crate::exec::pipeline::operator::Operator>> {
-    let factory = CompiledProjectProcessorFactory::try_new(program, node, error)?;
+    let factory = ProjectOperatorFactory::try_new(program, node, error)?;
     prepare_project(factory, host)
 }
 fn hosted_final_factory(
@@ -428,11 +426,11 @@ fn hosted_final_factory(
     error: Arc<RuntimeErrorState>,
     host: &mut RecordingSchemaScope,
 ) -> ExecutionResult<Box<dyn crate::exec::pipeline::operator::Operator>> {
-    let factory = CompiledProjectProcessorFactory::try_new_final_result_boundary(program, error)?;
+    let factory = ProjectOperatorFactory::try_new_final_result_boundary(program, error)?;
     prepare_project(factory, host)
 }
 fn prepare_project(
-    factory: CompiledProjectProcessorFactory,
+    factory: ProjectOperatorFactory,
     host: &mut RecordingSchemaScope,
 ) -> ExecutionResult<Box<dyn crate::exec::pipeline::operator::Operator>> {
     let mut operator = factory.create(1, 0);
@@ -472,12 +470,9 @@ fn compiled_project_schema_scope_preserves_both_actual_factory_sites() {
         let node = program.graph().root();
         let error = Arc::new(RuntimeErrorState::default());
         let mut host = schema_scope(&program, CompiledSchemaSite::Project(node));
-        let direct = CompiledProjectProcessorFactory::try_new(
-            Arc::clone(&program),
-            node,
-            Arc::clone(&error),
-        )
-        .unwrap();
+        let direct =
+            ProjectOperatorFactory::try_new(Arc::clone(&program), node, Arc::clone(&error))
+                .unwrap();
         let hosted =
             hosted_project_factory(Arc::clone(&program), node, Arc::clone(&error), &mut host)
                 .unwrap();
@@ -486,7 +481,7 @@ fn compiled_project_schema_scope_preserves_both_actual_factory_sites() {
         assert!(host.output.is_some());
 
         let mut host = schema_scope(&program, CompiledSchemaSite::FinalResult);
-        let direct = CompiledProjectProcessorFactory::try_new_final_result_boundary(
+        let direct = ProjectOperatorFactory::try_new_final_result_boundary(
             Arc::clone(&program),
             Arc::clone(&error),
         )
@@ -548,13 +543,10 @@ fn compiled_project_schema_scope_keeps_original_early_factory_errors() {
     ] {
         let mut host = schema_scope(&program, CompiledSchemaSite::Project(node));
         let error = Arc::new(RuntimeErrorState::default());
-        let direct = CompiledProjectProcessorFactory::try_new(
-            Arc::clone(&program),
-            node,
-            Arc::clone(&error),
-        )
-        .err()
-        .unwrap();
+        let direct =
+            ProjectOperatorFactory::try_new(Arc::clone(&program), node, Arc::clone(&error))
+                .err()
+                .unwrap();
         let failure = hosted_project_factory(Arc::clone(&program), node, error, &mut host)
             .err()
             .unwrap();
@@ -585,7 +577,7 @@ fn compiled_project_schema_scope_keeps_original_early_factory_errors() {
     );
     let mut host = schema_scope(&program, CompiledSchemaSite::FinalResult);
     let error = Arc::new(RuntimeErrorState::default());
-    let direct = CompiledProjectProcessorFactory::try_new_final_result_boundary(
+    let direct = ProjectOperatorFactory::try_new_final_result_boundary(
         Arc::clone(&program),
         Arc::clone(&error),
     )

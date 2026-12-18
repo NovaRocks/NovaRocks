@@ -20,19 +20,19 @@
 //! compiler handoff, projection and explain observation boundary.
 use super::*;
 use novarocks_query::preparation::{
-    FinalPlanCompletionDriver, ProviderReadFactPort, ReadAccessSink, SystemTableSnapshotFactPort,
+    ConnectorReadFactPort, FinalPlanCompletionDriver, ReadAccessSink, SystemTableSnapshotFactPort,
 };
 use novarocks_sql::compiler::*;
 use std::sync::atomic::AtomicUsize;
 pub(super) struct NoExternalScans;
 #[async_trait]
-impl ProviderReadFactPort for NoExternalScans {
+impl ConnectorReadFactPort for NoExternalScans {
     type Access = ();
-    async fn resolve_provider_reads(
+    async fn resolve_connector_reads(
         &self,
-        _: &[ProviderReadNeed],
+        _: &[ConnectorReadNeed],
         _: &ReadAccessSink<()>,
-    ) -> Result<Vec<ProviderReadFact>, String> {
+    ) -> Result<Vec<ConnectorReadFact>, String> {
         panic!("a system relation cannot ask for an external scan")
     }
 }
@@ -118,8 +118,8 @@ async fn original_fe_completion_materializes_reads_joins_aggregates_and_analyze_
             1,
         ),
     ] {
-        let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
-        let fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
+        let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
+        let fixture = Fixture::new(&connector, ResultWindowClass::Client).await;
         let source = fixture.source();
         let counted = Arc::new(CountSnapshots {
             source: source.clone(),
@@ -171,7 +171,7 @@ async fn original_fe_completion_materializes_reads_joins_aggregates_and_analyze_
             "{sql}"
         );
         assert!(
-            provider.calls().is_empty(),
+            connector.calls().is_empty(),
             "static system declarations require no external I/O"
         );
         assert!(taken.into_taken().is_empty());
@@ -206,7 +206,7 @@ impl SystemTableSnapshotFactPort for WrongCarrierSnapshot {
             panic!("one original system occurrence")
         };
         self.calls.fetch_add(1, Ordering::Relaxed);
-        let provider = CoordinatorSystemTableProvider::new(
+        let connector = CoordinatorSystemTableProvider::new(
             self.source.owners.system_relations.clone(),
             self.source.clone(),
         );
@@ -218,11 +218,11 @@ impl SystemTableSnapshotFactPort for WrongCarrierSnapshot {
             self.source.planning().unwrap().batch_target_rows,
         )
         .unwrap();
-        let snapshot = provider.snapshot(&request).await.map_err(sql_error)?;
+        let snapshot = connector.snapshot(&request).await.map_err(sql_error)?;
         let batch = &snapshot.batches[0];
         assert_eq!(batch.num_columns(), 1);
         assert_eq!(batch.column(0).data_type(), &DataType::Utf8View);
-        // Deliberately violate the provider contract by changing only the
+        // Deliberately violate the connector contract by changing only the
         // carrier header. The original buffers and storage stay unchanged.
         let binary = arrow::array::make_array(
             batch
@@ -249,9 +249,9 @@ impl SystemTableSnapshotFactPort for WrongCarrierSnapshot {
     }
 }
 #[tokio::test]
-async fn original_fe_completion_rejects_a_provider_carrier_type_mismatch_as_internal() {
-    let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
-    let fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
+async fn original_fe_completion_rejects_a_connector_carrier_type_mismatch_as_internal() {
+    let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
+    let fixture = Fixture::new(&connector, ResultWindowClass::Client).await;
     let source = fixture.source();
     let faulty = Arc::new(WrongCarrierSnapshot {
         source: source.clone(),
@@ -299,14 +299,14 @@ async fn original_fe_completion_rejects_a_provider_carrier_type_mismatch_as_inte
         novarocks_query::preparation::FinalPlanCompletionError::Compiler { .. }
     ));
     // Ordinary Read uses this exact completion projector. A malformed
-    // provider carrier stays an internal compiler contract failure.
+    // connector carrier stays an internal compiler contract failure.
     let error = crate::query::compiler::CoordinatorQueryCompilerError::from_completion(&error);
     assert!(matches!(
         error,
         crate::query::compiler::CoordinatorQueryCompilerError::Engine(_)
     ));
     assert_eq!(faulty.calls.load(Ordering::Relaxed), 1);
-    assert!(provider.calls().is_empty());
+    assert!(connector.calls().is_empty());
     assert!(taken.into_taken().is_empty());
     drop(driver);
     drop(facts);

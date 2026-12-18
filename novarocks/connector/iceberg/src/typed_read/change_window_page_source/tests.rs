@@ -406,7 +406,7 @@ fn id_and_change_op(schema: &Schema) -> Vec<IcebergColumnHandle> {
 }
 
 /// Drain the source into `(id, __change_op)` pairs, proving the public sign
-/// remains Int32 throughout the provider page stream.
+/// remains Int32 throughout the connector page stream.
 fn drain(source: &mut DrivenStream<'_>) -> Vec<(i64, i32)> {
     let mut rows = Vec::new();
     for _ in 0..64 {
@@ -538,7 +538,7 @@ fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() 
         IcebergPageSourceProvider, IcebergPageSourceProviderOptions, IcebergPinnedDataFileSet,
     };
     use arrow::array::{DictionaryArray, StringViewArray, types::Int32Type};
-    use novarocks_connector_api::connector::read_stack::adapter::ProviderReadPageSourceProvider;
+    use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorPageSourceProvider;
     use novarocks_connector_api::connector::read_stack::{Assignment, ConnectorSession};
     use novarocks_connector_types::ConnectorValueType;
 
@@ -554,12 +554,12 @@ fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() 
     let window = change_window_handle(&schema);
     let data = fixture.data_split(Vec::new());
     let table = |files| table_handle(&fixture, &schema, &window, files);
-    let provider = IcebergPageSourceProvider::new(
+    let connector = IcebergPageSourceProvider::new(
         fixture.binding.clone(),
         fixture.context.clone(),
         IcebergPageSourceProviderOptions::default(),
     );
-    let provider: &dyn ProviderReadPageSourceProvider<IcebergExecutionReadRuntime> = &provider;
+    let connector: &dyn TypedConnectorPageSourceProvider<IcebergExecutionReadRuntime> = &connector;
     let session = ConnectorSession::try_new(
         "read-layout",
         "fixture",
@@ -616,7 +616,7 @@ fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() 
     ] {
         assert_eq!(relation.read_projection(), purpose);
         let (host, turn) = connector_test_turn();
-        let stream = provider
+        let stream = connector
             .create_page_stream(
                 &session,
                 &relation,
@@ -937,7 +937,7 @@ fn actual_row_reappearance_remains_explicitly_unsupported() {
 
 #[test]
 fn the_change_sign_matches_the_public_int32_declaration() {
-    // The page and the signed column handle agree at the provider boundary.
+    // The page and the signed column handle agree at the connector boundary.
     // The SQL-owned internal narrowing is a separate expression.
     let fixture = Fixture::new(&[50]);
     let schema = iceberg_schema();
@@ -1016,7 +1016,7 @@ fn an_added_rows_split_narrowed_to_row_ids_is_rejected_rather_than_guessed() {
 #[test]
 fn the_sign_column_the_coordinator_binds_is_the_one_this_reader_recognizes() {
     // The coordinator appends `change_op_column_handle()` to a change
-    // window's bindings, and the provider decodes each scan assignment from
+    // window's bindings, and the connector decodes each scan assignment from
     // its private wire value. A lossy round trip would make the sign look
     // like an impostor claiming its reserved field id.
     let column = change_op_column_handle().expect("change op");

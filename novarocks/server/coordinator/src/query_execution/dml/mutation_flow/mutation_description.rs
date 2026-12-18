@@ -5,7 +5,7 @@
 use super::{
     DmlExecutionKernel, build_update_mor_producer, merge_effect_set, validate_update_assignments,
 };
-use crate::catalog_application::resolver::TargetBackend;
+use crate::catalog_application::resolver::ResolvedTableTarget;
 use crate::connector::write_target::ConnectorWriteTargetBinding;
 use crate::dml::error::DmlExecutionError;
 use crate::query_execution::dml::{
@@ -22,7 +22,7 @@ use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use novarocks_sql::analyze_error::AnalyzeError;
 
 pub(super) struct DescribedMutationTarget {
-    pub(super) target: TargetBackend,
+    pub(super) target: ResolvedTableTarget,
     pub(super) reference: String,
     pub(super) binding: ConnectorWriteTargetBinding,
     pub(super) signed: ConnectorRowMutationPreparation,

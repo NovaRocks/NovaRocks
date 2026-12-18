@@ -51,7 +51,7 @@ async fn final_data_page_releases_the_statement_before_ack_and_terminal_replays_
         StatusCode::NOT_FOUND
     );
     drop(replay);
-    let column_backing = |page: &Page| {
+    let column_backing = |page: &QueryResultsResponse| {
         page.chunks
             .windows(2)
             .find(|pair| pair[0].as_ref() == b",\"columns\":")

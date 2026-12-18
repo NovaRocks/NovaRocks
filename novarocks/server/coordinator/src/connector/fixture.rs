@@ -27,12 +27,12 @@ use novarocks_connector_api::connector::{
     ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorControlResolver,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey,
+    CatalogName, ConnectorError, ConnectorErrorKind, LocalConnectorBindingKey,
 };
 
 #[derive(Clone, Default)]
 pub struct FixtureConnectorRegistry {
-    controls: Arc<Mutex<BTreeMap<ConnectorInstanceId, Arc<ConnectorControlBinding>>>>,
+    controls: Arc<Mutex<BTreeMap<CatalogName, Arc<ConnectorControlBinding>>>>,
 }
 
 impl FixtureConnectorRegistry {
@@ -44,12 +44,12 @@ impl FixtureConnectorRegistry {
         self.controls
             .lock()
             .expect("fixture connector control lock")
-            .insert(binding.descriptor().instance_id.clone(), Arc::new(binding));
+            .insert(binding.descriptor().catalog_name.clone(), Arc::new(binding));
     }
 
     fn binding(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<Arc<ConnectorControlBinding>, ConnectorError> {
         self.controls
             .lock()
@@ -59,7 +59,7 @@ impl FixtureConnectorRegistry {
                     "fixture connector control lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 ConnectorError::new(
@@ -71,10 +71,10 @@ impl FixtureConnectorRegistry {
 
     fn acquire(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorControlPlanningPin, ConnectorError> {
         Ok(ConnectorControlPlanningPin::new(
-            self.binding(instance_id)?,
+            self.binding(catalog_name)?,
             || {},
         ))
     }
@@ -93,26 +93,26 @@ impl FixtureControlResolver {
 impl ConnectorControlResolver for FixtureControlResolver {
     fn observe_current_binding(
         &self,
-        instance_id: &ConnectorInstanceId,
-    ) -> Result<ConnectorProviderBindingKey, ConnectorError> {
-        let binding = self.registry.binding(instance_id)?;
-        Ok(ConnectorProviderBindingKey {
-            instance_id: binding.descriptor().instance_id.clone(),
+        catalog_name: &CatalogName,
+    ) -> Result<LocalConnectorBindingKey, ConnectorError> {
+        let binding = self.registry.binding(catalog_name)?;
+        Ok(LocalConnectorBindingKey {
+            catalog_name: binding.descriptor().catalog_name.clone(),
             incarnation: binding.incarnation(),
         })
     }
 
     fn observe_current_control_runtime(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<novarocks_connector_types::ConnectorControlRuntimeId, ConnectorError> {
-        Ok(self.registry.binding(instance_id)?.control_runtime_id())
+        Ok(self.registry.binding(catalog_name)?.control_runtime_id())
     }
 
     fn acquire_current(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorControlPlanningPin, ConnectorError> {
-        self.registry.acquire(instance_id)
+        self.registry.acquire(catalog_name)
     }
 }

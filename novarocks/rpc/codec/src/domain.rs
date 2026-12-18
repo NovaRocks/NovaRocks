@@ -18,7 +18,7 @@
 //! Task and query-context domain codec.
 //!
 //! Two domains have no transport-neutral content type: a connector split
-//! batch is provider wire data, and a runtime filter envelope is a generated
+//! batch is connector wire data, and a runtime filter envelope is a generated
 //! message the filter runtime consumes directly. Both therefore travel as a
 //! [`WireContent`] handle, which answers the neutral `CodecOwnedContent`
 //! capability while keeping the typed message reachable for the role that
@@ -38,7 +38,7 @@ use novarocks_execution_types::task_execution::domain::{
     SplitSequence, SplitWatermark,
 };
 use novarocks_execution_types::task_execution::operation::{
-    CredentialUpdate, ParticipationDomainUpdate, PlanNodeSplitReceipt, SplitAssignmentIntent,
+    CredentialUpdate, NodeExecutionDomainUpdate, PlanNodeSplitReceipt, SplitAssignmentIntent,
     TaskDomainUpdate,
 };
 use novarocks_execution_types::{CatalogManagementMode, TaskIdentity};
@@ -46,7 +46,7 @@ use novarocks_proto::{catalog, novarocks};
 use prost::Message;
 use sha2::{Digest, Sha256};
 
-use crate::catalog::ParticipationCatalogAssignment;
+use crate::catalog::NodeExecutionCatalogAssignment;
 use crate::connector_read::SplitAssignment;
 use crate::lifecycle::{
     decode_credential_lease_descriptor, validate_initial_credential_lease_descriptors,
@@ -165,17 +165,17 @@ const TASK_FILTER_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.task_dynamic_fi
 pub const MANAGED_CATALOG_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.catalog_assignment.v1";
 
 pub(crate) fn decode_catalog_assignment(
-    assignment: Option<&catalog::ParticipationCatalogAssignment>,
+    assignment: Option<&catalog::NodeExecutionCatalogAssignment>,
     path: FieldPath,
 ) -> Result<(Arc<dyn CodecOwnedContent>, CatalogManagementMode), ProtocolError> {
     let path = path.field("catalog_assignment");
     let assignment = assignment.ok_or_else(|| {
         missing(
             path.clone(),
-            "a participation catalog assignment is required",
+            "a node execution catalog assignment is required",
         )
     })?;
-    let mode = ParticipationCatalogAssignment::from_proto(assignment, path)?.mode();
+    let mode = NodeExecutionCatalogAssignment::from_proto(assignment, path)?.mode();
     Ok((
         Arc::new(WireContent::new(
             MANAGED_CATALOG_DOMAIN_TAG,
@@ -557,28 +557,28 @@ pub fn encode_task_domain(value: &DecodedTaskDomain) -> novarocks::TaskDomainUpd
 /// sibling: its payload is a secret, so it is recovered through the
 /// confidential projection rather than the ordinary one, and the whole lease
 /// table travels with every rotation.
-pub fn encode_neutral_participation_domain(
-    value: &ParticipationDomainUpdate,
+pub fn encode_neutral_node_execution_domain(
+    value: &NodeExecutionDomainUpdate,
     path: FieldPath,
-) -> Result<novarocks::ParticipationDomainUpdate, ProtocolError> {
+) -> Result<novarocks::NodeExecutionDomainUpdate, ProtocolError> {
     let domain = match value {
-        ParticipationDomainUpdate::CatalogBinding { version, payload } => {
+        NodeExecutionDomainUpdate::CatalogBinding { version, payload } => {
             let assignment =
-                stored_message::<catalog::ParticipationCatalogAssignment>(payload.as_ref())
+                stored_message::<catalog::NodeExecutionCatalogAssignment>(payload.as_ref())
                     .ok_or_else(|| {
                         invalid(
                             path.field("catalog_binding"),
                             "catalog binding payload is not codec-produced",
                         )
                     })?;
-            novarocks::participation_domain_update::Domain::CatalogBinding(
-                novarocks::ParticipationCatalogDomain {
+            novarocks::node_execution_domain_update::Domain::CatalogBinding(
+                novarocks::NodeExecutionCatalogDomain {
                     version: version.get(),
                     catalog_assignment: Some(assignment.clone()),
                 },
             )
         }
-        ParticipationDomainUpdate::SharedDynamicFilter { version, payload } => {
+        NodeExecutionDomainUpdate::SharedDynamicFilter { version, payload } => {
             let contribution =
                 stored_message::<novarocks::RuntimeFilterContribution>(payload.as_ref())
                     .ok_or_else(|| {
@@ -587,22 +587,22 @@ pub fn encode_neutral_participation_domain(
                             "shared filter payload is not a codec-produced contribution",
                         )
                     })?;
-            novarocks::participation_domain_update::Domain::SharedDynamicFilter(
-                novarocks::ParticipationSharedDynamicFilterDomain {
+            novarocks::node_execution_domain_update::Domain::SharedDynamicFilter(
+                novarocks::NodeExecutionSharedDynamicFilterDomain {
                     version: version.get(),
                     contribution: Some(contribution.clone()),
                 },
             )
         }
-        ParticipationDomainUpdate::Credential(update) => {
+        NodeExecutionDomainUpdate::Credential(update) => {
             let material = stored_credential(update.material().as_ref()).ok_or_else(|| {
                 invalid(
                     path.field("credential"),
                     "credential payload is not codec-produced material",
                 )
             })?;
-            novarocks::participation_domain_update::Domain::Credential(
-                novarocks::ParticipationCredentialDomain {
+            novarocks::node_execution_domain_update::Domain::Credential(
+                novarocks::NodeExecutionCredentialDomain {
                     credential_domain_id: update.credential_domain_id().get(),
                     epoch: update.epoch().get(),
                     descriptors: material.descriptors().to_vec(),
@@ -610,7 +610,7 @@ pub fn encode_neutral_participation_domain(
             )
         }
     };
-    Ok(novarocks::ParticipationDomainUpdate {
+    Ok(novarocks::NodeExecutionDomainUpdate {
         domain: Some(domain),
     })
 }
@@ -712,7 +712,7 @@ pub fn encode_neutral_task_domain(
 }
 
 /// One decoded query-context domain change, with its typed content retained.
-pub enum DecodedParticipationDomain {
+pub enum DecodedNodeExecutionDomain {
     CatalogBinding {
         version: DomainVersion,
         content: Arc<dyn CodecOwnedContent>,
@@ -728,24 +728,24 @@ pub enum DecodedParticipationDomain {
     },
 }
 
-impl DecodedParticipationDomain {
+impl DecodedNodeExecutionDomain {
     /// The neutral view the domain classifier consumes.
-    pub fn as_neutral(&self) -> ParticipationDomainUpdate {
+    pub fn as_neutral(&self) -> NodeExecutionDomainUpdate {
         match self {
             Self::CatalogBinding { version, content } => {
-                ParticipationDomainUpdate::CatalogBinding {
+                NodeExecutionDomainUpdate::CatalogBinding {
                     version: *version,
                     payload: Arc::clone(content),
                 }
             }
             Self::SharedDynamicFilter { version, content } => {
-                ParticipationDomainUpdate::SharedDynamicFilter {
+                NodeExecutionDomainUpdate::SharedDynamicFilter {
                     version: *version,
                     payload: Arc::clone(content) as Arc<dyn CodecOwnedContent>,
                 }
             }
             Self::Credential { update, .. } => {
-                ParticipationDomainUpdate::Credential(update.clone())
+                NodeExecutionDomainUpdate::Credential(update.clone())
             }
         }
     }
@@ -753,9 +753,9 @@ impl DecodedParticipationDomain {
 
 /// Decodes a credential rotation.
 pub fn decode_credential_domain(
-    src: &novarocks::ParticipationCredentialDomain,
+    src: &novarocks::NodeExecutionCredentialDomain,
     path: FieldPath,
-) -> Result<DecodedParticipationDomain, ProtocolError> {
+) -> Result<DecodedNodeExecutionDomain, ProtocolError> {
     let epoch = CredentialEpoch::new(src.epoch)
         .map_err(|error| invalid(path.clone().field("epoch"), error.to_string()))?;
     if src.descriptors.len() > MAX_CREDENTIAL_DESCRIPTORS {
@@ -774,7 +774,7 @@ pub fn decode_credential_domain(
         epoch,
         Arc::clone(&material) as Arc<dyn ConfidentialContent>,
     );
-    Ok(DecodedParticipationDomain::Credential {
+    Ok(DecodedNodeExecutionDomain::Credential {
         update,
         descriptors: src.descriptors.clone(),
         material,
@@ -782,27 +782,27 @@ pub fn decode_credential_domain(
 }
 
 /// Decodes one query-context domain change.
-pub fn decode_participation_domain(
-    src: &novarocks::ParticipationDomainUpdate,
+pub fn decode_node_execution_domain(
+    src: &novarocks::NodeExecutionDomainUpdate,
     path: FieldPath,
-) -> Result<DecodedParticipationDomain, ProtocolError> {
+) -> Result<DecodedNodeExecutionDomain, ProtocolError> {
     let domain = src.domain.as_ref().ok_or_else(|| {
         missing(
             path.clone(),
-            "participation domain update requires a domain",
+            "node execution domain update requires a domain",
         )
     })?;
     match domain {
-        novarocks::participation_domain_update::Domain::CatalogBinding(catalog) => {
+        novarocks::node_execution_domain_update::Domain::CatalogBinding(catalog) => {
             let catalog_path = path.field("catalog_binding");
             let version = DomainVersion::new(catalog.version).map_err(|error| {
                 invalid(catalog_path.clone().field("version"), error.to_string())
             })?;
             let (content, _) =
                 decode_catalog_assignment(catalog.catalog_assignment.as_ref(), catalog_path)?;
-            Ok(DecodedParticipationDomain::CatalogBinding { version, content })
+            Ok(DecodedNodeExecutionDomain::CatalogBinding { version, content })
         }
-        novarocks::participation_domain_update::Domain::SharedDynamicFilter(filter) => {
+        novarocks::node_execution_domain_update::Domain::SharedDynamicFilter(filter) => {
             let filter_path = path.field("shared_dynamic_filter");
             let version = DomainVersion::new(filter.version).map_err(|error| {
                 invalid(filter_path.clone().field("version"), error.to_string())
@@ -813,12 +813,12 @@ pub fn decode_participation_domain(
                     "shared dynamic filter requires a contribution",
                 )
             })?;
-            Ok(DecodedParticipationDomain::SharedDynamicFilter {
+            Ok(DecodedNodeExecutionDomain::SharedDynamicFilter {
                 version,
                 content: Arc::new(WireContent::new(SHARED_FILTER_DOMAIN_TAG, contribution)),
             })
         }
-        novarocks::participation_domain_update::Domain::Credential(credential) => {
+        novarocks::node_execution_domain_update::Domain::Credential(credential) => {
             decode_credential_domain(credential, path.field("credential"))
         }
     }
@@ -953,7 +953,7 @@ mod tests {
         CredentialRenewalPath, CredentialRoutingContext,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageAccessDomainId,
+        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId,
         StorageCredentialScopePrefix,
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -994,7 +994,7 @@ mod tests {
                 CredentialLeaseId::try_from_bytes([1; 16]).expect("lease"),
                 epoch,
                 CatalogHandle::new(
-                    ConnectorInstanceId::parse("warehouse").expect("instance"),
+                    CatalogName::parse("warehouse").expect("instance"),
                     CatalogVersion::from_bytes([7; 32]),
                 ),
                 CredentialLeaseProvider::S3,
@@ -1022,7 +1022,7 @@ mod tests {
                 CredentialLeaseId::try_from_bytes([1; 16]).expect("lease"),
                 3,
                 CatalogHandle::new(
-                    ConnectorInstanceId::parse("warehouse").expect("instance"),
+                    CatalogName::parse("warehouse").expect("instance"),
                     CatalogVersion::from_bytes([7; 32]),
                 ),
                 CredentialLeaseProvider::S3,

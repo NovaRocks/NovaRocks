@@ -456,7 +456,7 @@ impl StaticLayout {
         legacy(|work| self.typed_projection_matches_inner(output_columns, expected, false, work))
     }
 
-    /// Writer execution values and provider row obligations have independent
+    /// Writer execution values and connector row obligations have independent
     /// root NULL guarantees. Every other slot/name/type/layout fact is exact.
     pub(crate) fn writer_projection_matches_for_compile(
         &self,

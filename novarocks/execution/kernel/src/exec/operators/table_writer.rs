@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The `TableWriter` operator: one writer per pipeline driver.
+//! The `TableWriter` operator: one writer per driver.
 //!
 //! `activate` starts a task-local actor which opens the driver's own
 //! [`ConnectorBatchWriter`](novarocks_connector_api::connector::write_stack::ConnectorBatchWriter)
@@ -181,7 +181,7 @@ struct TableWriterPlan {
     aggregate_guard: Arc<dyn TableWriteAggregateFaultHook>,
 }
 
-/// How one driver projects an input page onto the exact provider schema its
+/// How one driver projects an input page onto the exact connector schema its
 /// writer and every embedded aggregate share.
 pub(crate) trait WriterPageProjection: Send {
     fn prepare(
@@ -211,7 +211,7 @@ pub struct TableWriterOperatorFactory {
 
 impl TableWriterOperatorFactory {
     /// A compiled writer: its projection evaluates the program's
-    /// WriterProjection roots onto the exact provider schema, and its
+    /// WriterProjection roots onto the exact connector schema, and its
     /// statistics, if any, run the program's prepared partial calls. It reads
     /// no function set. The sparse packer, guard and row limits are shared.
     pub(crate) fn try_new_compiled(
@@ -571,7 +571,7 @@ impl OperatorLifecycle for TableWriterOperator {
                     .as_ref()
                     .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
                 let owner = factory.begin_compiled_layout_construction(&recipe.output_layout)?;
-                let mut partial = super::compiled_writer_statistics::CompiledWriterPartialFactory::create_prepared_in(
+                let mut partial = super::compiled_writer_statistics::WriterPartialOperatorFactory::create_prepared_in(
                     recipe.calls.clone(), recipe.input_layout.clone(), recipe.output_layout.clone(),
                     recipe.error.clone(), owner.as_ref(),
                 )?;
@@ -1551,14 +1551,14 @@ pub(crate) mod tests {
     use arrow::array::Int32Array;
     use arrow::datatypes::{DataType, Field, Schema};
     use novarocks_connector_api::connector::write_stack::{
-        ConnectorBatchWriter, ConnectorCommitFragment, ProviderWriteRuntime, WriteRuntimeAdapter,
-        WriterAuxiliaryChannel, WriterMultiplexSchema,
+        ConnectorBatchWriter, ConnectorCommitFragment, TypedConnectorWriteRuntime,
+        WriteRuntimeAdapter, WriterAuxiliaryChannel, WriterMultiplexSchema,
     };
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorError, ConnectorErrorKind,
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorError,
+        ConnectorErrorKind, ConnectorName, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
     use novarocks_local_program::SlotId;
     use tokio::sync::Notify;
@@ -1566,7 +1566,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::exec::chunk::ChunkSchema;
     use crate::exec::node::table_write_relation::WriterMultiplexRelationSchema;
-    use crate::exec::pipeline::driver::{DriverState, PipelineDriver};
+    use crate::exec::pipeline::driver::{Driver, DriverState};
     use crate::exec::pipeline::global_driver_executor::{DriverGroupCompletion, DriverRunner};
     use crate::exec::pipeline::task_context::TaskContext;
 
@@ -2115,35 +2115,35 @@ pub(crate) mod tests {
         }
     }
 
-    /// A minimal provider that owns nothing but a marker payload, so the tests
-    /// exercise the operator contract rather than a provider implementation.
+    /// A minimal connector that owns nothing but a marker payload, so the tests
+    /// exercise the operator contract rather than a connector implementation.
     pub(crate) struct TestWriteRuntime {
-        descriptor: ConnectorInstanceDescriptor,
+        descriptor: CatalogConnectorBinding,
         catalog_handle: CatalogHandle,
     }
 
     impl TestWriteRuntime {
         fn new() -> Arc<Self> {
-            let instance_id = ConnectorInstanceId::parse("test_connector").expect("instance id");
+            let catalog_name = CatalogName::parse("test_connector").expect("catalog name");
             Arc::new(Self {
-                descriptor: ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("test").expect("provider id"),
-                    instance_id: instance_id.clone(),
+                descriptor: CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("test").expect("connector name"),
+                    catalog_name: catalog_name.clone(),
                 },
                 catalog_handle: CatalogHandle::new(
-                    instance_id,
+                    catalog_name,
                     CatalogVersion::from_bytes([9; 32]),
                 ),
             })
         }
     }
 
-    impl ProviderWriteRuntime for TestWriteRuntime {
+    impl TypedConnectorWriteRuntime for TestWriteRuntime {
         type CommitSession = ();
         type WriterHandle = TestWriterRecipe;
         type CommitFragment = TestFragment;
 
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
@@ -2177,7 +2177,7 @@ pub(crate) mod tests {
     }
 
     /// Encoder port stub: the backend owns the real canonical codec, so a test
-    /// only has to hand back the bytes the provider fragment carries.
+    /// only has to hand back the bytes the connector fragment carries.
     pub(crate) struct TestFragmentEncoder;
 
     impl ConnectorCommitFragmentEncoder for TestFragmentEncoder {
@@ -2540,13 +2540,13 @@ pub(crate) mod tests {
         }
     }
 
-    /// Compile the real one-column writer slot projection with exact provider
+    /// Compile the real one-column writer slot projection with exact connector
     /// facts. The stream cut is authored explicitly; no actor or plan-tree
-    /// evaluator is constructed. Provider recipe validation and LocalCompiler
+    /// evaluator is constructed. Connector recipe validation and LocalCompiler
     /// remain the actual authors of the projection's checked frozen port.
     pub(crate) fn compiled_projection(
         ty: novarocks_scalar_types::FunctionValueType,
-        provider_schema: arrow::datatypes::SchemaRef,
+        connector_schema: arrow::datatypes::SchemaRef,
         errors: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
     ) -> (
         Arc<novarocks_local_program::LocalProgram>,
@@ -2554,24 +2554,24 @@ pub(crate) mod tests {
         novarocks_local_program::StaticLayout,
     ) {
         use novarocks_connector_api::{
-            ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-            PureProviderProgramDefinition,
+            ConnectorWriteRecipeCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+            PureConnectorProgramDefinition,
         };
         use novarocks_connector_types::{
             ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
             ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-            ConnectorWriteRecipeDraft, PureProviderCompileError,
+            ConnectorWriteRecipeDraft, PureConnectorCompileError,
         };
         use novarocks_expression_types::{ExprKind, RootScope};
         use novarocks_physical_plan::*;
         use novarocks_scalar_types::{EvaluationDemand, FunctionValueType, SemanticParameters};
         use std::collections::BTreeMap;
         let control = FixtureCompileControl;
-        assert_eq!(provider_schema.fields().len(), 1);
+        assert_eq!(connector_schema.fields().len(), 1);
         let binding = adapter().binding().clone();
         let payload = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
+                binding.descriptor().connector_name.clone(),
                 binding.catalog_handle().clone(),
                 ConnectorCodecCategory::WriteHandle,
             ),
@@ -2585,7 +2585,7 @@ pub(crate) mod tests {
                 fields: vec![
                     ConnectorWriteFieldBinding::try_new_typed(
                         token,
-                        provider_schema.fields()[0].as_ref().clone(),
+                        connector_schema.fields()[0].as_ref().clone(),
                         ty.clone(),
                     )
                     .unwrap(),
@@ -2740,7 +2740,7 @@ pub(crate) mod tests {
                     )
                     .unwrap(),
                 token,
-                provider_name: provider_schema.fields()[0].name().clone().into(),
+                provider_name: connector_schema.fields()[0].name().clone().into(),
                 input: projected,
                 ty: ty.clone(),
                 hidden: false,
@@ -2873,20 +2873,20 @@ pub(crate) mod tests {
                 &self,
                 draft: &ConnectorWriteRecipeDraft,
                 _: &dyn novarocks_scalar_types::PureCompileControl,
-            ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<ConnectorError>>
+            ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<ConnectorError>>
             {
                 Ok(draft.clone())
             }
         }
-        let provider = adapter().binding().descriptor().provider_id.clone();
-        let providers = PureProviderProgramCatalog::try_new(
-            &[PureProviderManifestEntry::new(
-                provider.clone(),
+        let connector = adapter().binding().descriptor().connector_name.clone();
+        let connectors = PureConnectorProgramCatalog::try_new(
+            &[PureConnectorManifestEntry::new(
+                connector.clone(),
                 false,
                 true,
             )],
-            vec![PureProviderProgramDefinition::new(
-                provider,
+            vec![PureConnectorProgramDefinition::new(
+                connector,
                 None,
                 Some(Arc::new(KeepDraft)
                     as Arc<
@@ -2896,9 +2896,9 @@ pub(crate) mod tests {
             &control,
         )
         .unwrap();
-        let validated = novarocks_local_compiler::validate_fragment_providers(
+        let validated = novarocks_local_compiler::validate_fragment_connectors(
             Arc::new(package),
-            &providers,
+            &connectors,
             &control,
         )
         .unwrap();
@@ -3162,7 +3162,7 @@ pub(crate) mod tests {
         }
 
         let foreign = CatalogHandle::new(
-            ConnectorInstanceId::parse("test_connector").expect("instance id"),
+            CatalogName::parse("test_connector").expect("catalog name"),
             CatalogVersion::from_bytes([8; 32]),
         );
         let error = WriterFixture::try_new(
@@ -3185,7 +3185,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn prepared_writer_does_not_open_provider_until_activation() {
+    fn prepared_writer_does_not_open_connector_until_activation() {
         let stats = Arc::new(WriteExecutionStats::default());
         let execution = Arc::new(TestWriteExecution::new(Arc::clone(&stats)));
         let state = test_runtime_state();
@@ -3370,7 +3370,7 @@ pub(crate) mod tests {
         assert!(error.detail().contains("PartialUpdate"), "{error}");
         assert!(
             writer_rows.lock().expect("writer rows").is_empty(),
-            "the reserved page must not reach the provider writer"
+            "the reserved page must not reach the connector writer"
         );
         assert!(
             operator
@@ -3480,7 +3480,7 @@ pub(crate) mod tests {
         assert_eq!(
             writer_rows.lock().expect("writer rows").as_slice(),
             &[(0, 5)],
-            "the provider writer must see exactly the pages counted by aggregation"
+            "the connector writer must see exactly the pages counted by aggregation"
         );
         let mut row_count_rows = 0usize;
         let mut observed_channels = vec![false; 1_024];
@@ -4092,7 +4092,7 @@ pub(crate) mod tests {
             ) -> Result<Box<dyn ConnectorBatchWriter>, ConnectorError> {
                 Err(ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::Unavailable,
-                    "provider refused to open a writer",
+                    "connector refused to open a writer",
                 ))
             }
         }
@@ -4225,7 +4225,7 @@ pub(crate) mod tests {
         let mut writer = factory.create(1, 0);
         bind(&mut writer, runtime_state.as_ref());
         let collected = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             0,
             vec![
                 Box::new(crate::exec::pipeline::shape::Source::new(OneChunkSource {
@@ -4486,7 +4486,7 @@ pub(crate) mod tests {
         let factory = writer_factory(&writer_fixture(execution), runtime_state.as_ref());
         let mut writer = factory.create(1, 0);
         bind(&mut writer, runtime_state.as_ref());
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             0,
             vec![
                 Box::new(crate::exec::pipeline::shape::Source::new(OneChunkSource {
@@ -4779,7 +4779,7 @@ pub(crate) mod tests {
         assert_eq!(
             stats.finished.load(Ordering::Acquire),
             0,
-            "provider finish cannot overtake child finalization"
+            "connector finish cannot overtake child finalization"
         );
         assert!(!operator.kernel_for_test().writer_finish_requested);
         assert!(

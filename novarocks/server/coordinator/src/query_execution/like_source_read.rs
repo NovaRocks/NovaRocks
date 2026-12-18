@@ -27,8 +27,8 @@ use crate::{
     query::product_command_service_error,
 };
 use novarocks_connector_api::connector::{
-    ConnectorTableMetadata, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
-    ConnectorTableResolution, ProviderMetadataCpuPort,
+    ConnectorMetadataCpuPort, ConnectorTableMetadata, ConnectorTableObjectBinding,
+    ConnectorTableObjectCaptureRequest, ConnectorTableResolution,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorTableObjectSelector};
 use novarocks_failure_types::SharedFailureCause;
@@ -100,7 +100,7 @@ pub(crate) struct LikeSourceRead {
     call: Call,
     io: Option<Arc<MetadataIoAdmission>>,
     completed_io: Option<Arc<MetadataIoAdmission>>,
-    port: Option<Arc<dyn ProviderMetadataCpuPort>>,
+    port: Option<Arc<dyn ConnectorMetadataCpuPort>>,
     setup_attempted: bool,
     bootstrap_ready: bool,
     port_created: bool,
@@ -265,7 +265,7 @@ impl LikeSourceRead {
             return;
         }
         let result = (|| {
-            // The provider CPU author needs the positive Root domains
+            // The connector CPU author needs the positive Root domains
             // installed by this I/O Source's first actual grant.
             let port = self
                 .cpu

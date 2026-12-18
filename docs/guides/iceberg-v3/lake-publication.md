@@ -87,7 +87,7 @@ abort/cleanup、不要删除 staging ref 或对象。**
 
 ANALYZE 只发布统计条目，不写新的 snapshot marker 或表属性 marker。其 Unknown 保留精确的统计
 发布证据，包括目标表身份、测得快照和版本、统计证据 revision、统计文件路径及完整发布事实，按
-统计 provider 的证据处理。这些事实不能通过下面的 marker 配方替代；本页不提供统计发布的公共
+统计 connector 的证据处理。这些事实不能通过下面的 marker 配方替代；本页不提供统计发布的公共
 reconciliation 命令。
 
 | 核对项 | Published 的必要条件 | 任一项缺失或漂移时 |

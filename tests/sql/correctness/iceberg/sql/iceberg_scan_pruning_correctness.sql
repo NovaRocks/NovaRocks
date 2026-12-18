@@ -150,7 +150,7 @@ SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE NOT (d IS NULL OR d>3);
 SET SESSION novarocks_enable_connector_static_predicate_pushdown = true;
 
 -- query 34
--- @explain_not_contains=provider-constraint
+-- @explain_not_contains=connector-constraint
 SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d+1 BETWEEN 2 AND 4;
 
 -- query 35
@@ -158,7 +158,7 @@ SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d+1 BETWEEN 2 AND 4;
 SELECT count(*) FROM ${case_db}.domain_rows WHERE 10/x BETWEEN 1 AND 12;
 
 -- query 36
--- @explain_not_contains=provider-constraint
+-- @explain_not_contains=connector-constraint
 SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d+1 BETWEEN 2 AND 4 LIMIT 1;
 
 -- query 37

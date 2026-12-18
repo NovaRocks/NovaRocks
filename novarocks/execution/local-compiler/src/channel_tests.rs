@@ -537,10 +537,10 @@ fn compile(
     source: Arc<FragmentPackage>,
     functions: &PureEngineFunctionCatalog,
 ) -> novarocks_local_program::LocalProgram {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
-    let validated = validate_fragment_providers(source, &providers, &FixtureControl).unwrap();
+    let validated = validate_fragment_connectors(source, &connectors, &FixtureControl).unwrap();
     compile_fragment(validated, functions, options(1), &FixtureControl).unwrap()
 }
 
@@ -850,11 +850,11 @@ fn downstream_value_uses_first_proven_repeated_child_output_without_collapsing_p
             ValueId::new(100)
         ]
     );
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     let validated =
-        validate_fragment_providers(repeated_rand, &providers, &FixtureControl).unwrap();
+        validate_fragment_connectors(repeated_rand, &connectors, &FixtureControl).unwrap();
     assert!(matches!(
         compile_fragment(validated, &functions, options(1), &FixtureControl),
         Err(FragmentCompileError::Invalid(
@@ -901,11 +901,11 @@ impl PureCompileControl for CallbackControl {
 fn every_actual_value_channel_callback_and_ordinary_tail_preserves_primary_control_prefix() {
     let functions = rng_subset();
     let source = package_with_outputs(&functions, BoundMode::Input, true, false);
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     let validate =
-        || validate_fragment_providers(source.clone(), &providers, &FixtureControl).unwrap();
+        || validate_fragment_connectors(source.clone(), &connectors, &FixtureControl).unwrap();
     let recorder = CallbackControl::new(CompileControlError::Cancelled, usize::MAX);
     let program = compile_fragment(validate(), &functions, options(1), &recorder).unwrap();
     assert_eq!(input_count(&program), 5);
@@ -936,7 +936,7 @@ fn every_actual_value_channel_callback_and_ordinary_tail_preserves_primary_contr
     // observation must still expose control, without retrying a primary cause.
     let source = package_with_outputs(&functions, BoundMode::Input, false, true);
     let validate =
-        || validate_fragment_providers(source.clone(), &providers, &FixtureControl).unwrap();
+        || validate_fragment_connectors(source.clone(), &connectors, &FixtureControl).unwrap();
     let recorder = CallbackControl::new(CompileControlError::Cancelled, usize::MAX);
     assert!(matches!(
         compile_fragment(validate(), &functions, options(1), &recorder),

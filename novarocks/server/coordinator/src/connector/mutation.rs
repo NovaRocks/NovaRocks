@@ -26,7 +26,7 @@ use novarocks_connector_api::connector::{
     ExternalMutationFinalization, ExternalMutationOutcome,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMutationOperationId,
+    CatalogName, ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId,
 };
 
 use novarocks_failure_types::{
@@ -42,7 +42,7 @@ pub struct CompletedCatalogMutation {
     pub cleanup: ExternalMutationFinalization,
 }
 
-/// Provider outcome after the application has performed its one permitted
+/// Connector outcome after the application has performed its one permitted
 /// authoritative reconciliation. Consumers that own durable state machines
 /// must use this instead of inferring commit state from an EngineError string.
 #[derive(Clone, Debug)]
@@ -57,8 +57,8 @@ pub enum ResolvedCatalogMutation {
         evidence: ExternalMutationEvidence,
     },
     /// A local SPI contract failure. This is deliberately distinct from a
-    /// provider outcome: a caller with durable recovery must know whether the
-    /// operation was definitely never sent to the provider.
+    /// connector outcome: a caller with durable recovery must know whether the
+    /// operation was definitely never sent to the connector.
     ContractFailure {
         error: ConnectorError,
         send_state: MutationSendState,
@@ -66,7 +66,7 @@ pub enum ResolvedCatalogMutation {
 }
 
 /// What the application can prove about send when the SPI boundary itself
-/// fails. It must not be inferred from a provider error string.
+/// fails. It must not be inferred from a connector error string.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MutationSendState {
     ConfirmedNotSent,
@@ -87,36 +87,36 @@ pub(crate) fn known_uncommitted_message(
     }
 }
 
-/// Executes an external mutation once. A provider may return `CommitUnknown`
+/// Executes an external mutation once. A connector may return `CommitUnknown`
 /// only with evidence; this adapter reconciles that evidence on the same
 /// generation-fenced lease and deliberately never replays the mutation.
 // Design: ADR-0017 (docs/adr/ADR-0017-connector-catalog-mutation-outcomes.md)
 pub fn execute_catalog_mutation(
     resolver: &dyn ConnectorCatalogMutationResolver,
-    instance_id: &ConnectorInstanceId,
+    catalog_name: &CatalogName,
     operation: ConnectorCatalogMutationOperation,
     context: ConnectorRequestContext,
 ) -> Result<CompletedCatalogMutation, String> {
     present_catalog_mutation_result(resolve_catalog_mutation(
         resolver,
-        instance_id,
+        catalog_name,
         operation,
         context,
     ))
 }
 
-/// CREATE's command boundary retains the original Provider fact and the
+/// CREATE's command boundary retains the original Connector fact and the
 /// independent publication verdict. Legacy String callers keep their existing
 /// presentation entry below; they cannot recover a typed fact from that text.
 pub(crate) fn execute_catalog_mutation_for_command(
     resolver: &dyn ConnectorCatalogMutationResolver,
-    instance_id: &ConnectorInstanceId,
+    catalog_name: &CatalogName,
     operation: ConnectorCatalogMutationOperation,
     context: ConnectorRequestContext,
 ) -> Result<CompletedCatalogMutation, CommandError> {
     present_catalog_mutation_command_result(resolve_catalog_mutation(
         resolver,
-        instance_id,
+        catalog_name,
         operation,
         context,
     ))
@@ -327,7 +327,7 @@ pub(crate) fn schema_not_empty_message(namespace: &str) -> String {
 }
 
 /// Project a definitive DROP SCHEMA rejection while retaining its original
-/// Provider diagnosis and cleanup as independent facts.
+/// Connector diagnosis and cleanup as independent facts.
 pub(crate) fn present_drop_namespace_result(
     namespace: &str,
     result: ResolvedCatalogMutation,
@@ -379,7 +379,7 @@ fn present_command_result(
         ResolvedCatalogMutation::ContractFailure { error, send_state } => (
             connector_failure_cause(error.clone()),
             match send_state {
-                // Lease or original capability validation failed before the Provider call.
+                // Lease or original capability validation failed before the Connector call.
                 MutationSendState::ConfirmedNotSent => Some(D::KnownUncommitted),
                 MutationSendState::PossiblySent => Some(D::CommitUnknown),
             },
@@ -407,14 +407,14 @@ fn present_command_result(
 
 /// Executes once and, only for `CommitUnknown`, reconciles once through the
 /// same generation-fenced lease. Outer errors are SPI contract failures; every
-/// provider/network/store result stays in the typed state space.
+/// connector/network/store result stays in the typed state space.
 pub fn resolve_catalog_mutation(
     resolver: &dyn ConnectorCatalogMutationResolver,
-    instance_id: &ConnectorInstanceId,
+    catalog_name: &CatalogName,
     operation: ConnectorCatalogMutationOperation,
     context: ConnectorRequestContext,
 ) -> ResolvedCatalogMutation {
-    let lease = match resolver.acquire_current_mutation(instance_id) {
+    let lease = match resolver.acquire_current_mutation(catalog_name) {
         Ok(lease) => lease,
         Err(error) => {
             return ResolvedCatalogMutation::ContractFailure {
@@ -461,10 +461,10 @@ pub fn resolve_catalog_mutation_with_lease(
     resolve_outcome(lease, outcome, context)
 }
 
-/// Invokes the catalog mutation provider once without reconciliation.
+/// Invokes the catalog mutation connector once without reconciliation.
 ///
 /// A caller that owns a publication identity with a terminal `CommitUnknown`
-/// contract must use this entry point.  It receives the provider's first
+/// contract must use this entry point.  It receives the connector's first
 /// outcome unchanged and must not inspect, replay, clean up, or project after
 /// an unknown result.
 pub fn invoke_catalog_mutation_once_with_lease(
@@ -504,7 +504,7 @@ pub async fn invoke_catalog_mutation_once_with_lease_async_in(
 }
 
 /// Project the first validated outcome from the receiving retained by the
-/// caller. The caller separately verifies the Provider's actual exit.
+/// caller. The caller separately verifies the Connector's actual exit.
 pub(crate) fn observed_catalog_mutation_result(
     receiving: &ConnectorCatalogMutationReceiving,
     call: Result<(), ConnectorError>,
@@ -522,7 +522,7 @@ pub(crate) fn observed_catalog_mutation_result(
     };
     ResolvedCatalogMutation::ContractFailure {
         error,
-        send_state: if observed.provider_call_started() {
+        send_state: if observed.connector_call_started() {
             MutationSendState::PossiblySent
         } else {
             MutationSendState::ConfirmedNotSent
@@ -623,24 +623,24 @@ mod tests {
     };
     use novarocks_connector_types::CreatePolicy;
     use novarocks_connector_types::{
-        ConnectorControlRuntimeId, ConnectorError, ConnectorInstanceDescriptor,
-        ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch,
+        CatalogConnectorBinding, CatalogName, ConnectorControlRuntimeId, ConnectorError,
+        ConnectorName, LocalConnectorBindingEpoch,
     };
     use novarocks_query::api::StatementExternalEffectDisposition;
 
     use super::*;
 
     struct UnknownMutation {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         negative_reconciliation: bool,
     }
 
     impl ConnectorCatalogMutation for UnknownMutation {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
         fn execute(
@@ -696,7 +696,7 @@ mod tests {
     impl ConnectorCatalogMutationResolver for Resolver {
         fn acquire_current_mutation(
             &self,
-            _instance_id: &ConnectorInstanceId,
+            _catalog_name: &CatalogName,
         ) -> Result<
             novarocks_connector_api::connector::ConnectorCatalogMutationSession,
             ConnectorError,
@@ -725,7 +725,7 @@ mod tests {
     impl ConnectorCatalogMutationResolver for MissingResolver {
         fn acquire_current_mutation(
             &self,
-            _instance_id: &ConnectorInstanceId,
+            _catalog_name: &CatalogName,
         ) -> Result<
             novarocks_connector_api::connector::ConnectorCatalogMutationSession,
             ConnectorError,
@@ -748,15 +748,15 @@ mod tests {
     }
 
     struct OuterErrorMutation {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
     }
 
     impl ConnectorCatalogMutation for OuterErrorMutation {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
         fn execute(
@@ -766,7 +766,7 @@ mod tests {
         {
             Err(ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::Internal,
-                "provider violated its outcome contract",
+                "connector violated its outcome contract",
             ))
         }
         fn reconcile(
@@ -782,7 +782,7 @@ mod tests {
     impl ConnectorCatalogMutationResolver for OuterErrorResolver {
         fn acquire_current_mutation(
             &self,
-            _instance_id: &ConnectorInstanceId,
+            _catalog_name: &CatalogName,
         ) -> Result<
             novarocks_connector_api::connector::ConnectorCatalogMutationSession,
             ConnectorError,
@@ -807,13 +807,11 @@ mod tests {
         }
     }
 
-    fn create_namespace_operation(
-        instance_id: ConnectorInstanceId,
-    ) -> ConnectorCatalogMutationOperation {
+    fn create_namespace_operation(catalog_name: CatalogName) -> ConnectorCatalogMutationOperation {
         ConnectorCatalogMutationOperation::CreateNamespace {
             properties: Vec::new(),
             namespace: novarocks_connector_types::ConnectorNamespaceIdentity {
-                instance_id,
+                catalog_name,
                 namespace: Arc::from("db"),
             },
             policy: CreatePolicy::FailIfExists,
@@ -832,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn drop_namespace_projects_non_empty_without_replacing_provider_diagnostics() {
+    fn drop_namespace_projects_non_empty_without_replacing_connector_diagnostics() {
         use novarocks_failure_types::connector_reason::DDL_SCHEMA_NOT_EMPTY;
         let failure = ConnectorMutationFailure::new(
             ConnectorMutationFailureKind::NamespaceNotEmpty,
@@ -899,23 +897,23 @@ mod tests {
     }
 
     struct AsyncNamespaceMutation {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         mode: NamespaceReconciliation,
         execute_calls: std::sync::atomic::AtomicUsize,
         reconciliations: std::sync::atomic::AtomicUsize,
     }
 
     type Outcome = ExternalMutationOutcome<ConnectorCatalogMutationReceipt>;
-    type ProviderFuture<'a> = std::pin::Pin<
+    type ConnectorFuture<'a> = std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Outcome, ConnectorError>> + Send + 'a>,
     >;
 
     impl ConnectorCatalogMutation for AsyncNamespaceMutation {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
         fn execute(&self, _: ConnectorCatalogMutationRequest) -> Result<Outcome, ConnectorError> {
@@ -931,7 +929,7 @@ mod tests {
             &'a self,
             request: ConnectorCatalogMutationRequest,
             _: &'a ConnectorCatalogMutationReceiving,
-        ) -> ProviderFuture<'a> {
+        ) -> ConnectorFuture<'a> {
             use std::sync::atomic::Ordering;
             Box::pin(async move {
                 self.execute_calls.fetch_add(1, Ordering::SeqCst);
@@ -965,7 +963,7 @@ mod tests {
             &'a self,
             request: ConnectorCatalogMutationReconcileRequest,
             _: &'a ConnectorCatalogMutationReceiving,
-        ) -> ProviderFuture<'a> {
+        ) -> ConnectorFuture<'a> {
             use std::sync::atomic::Ordering;
             Box::pin(async move {
                 self.reconciliations.fetch_add(1, Ordering::SeqCst);
@@ -1018,22 +1016,22 @@ mod tests {
             NamespaceReconciliation::Rejected,
             NamespaceReconciliation::Failed,
         ] {
-            let instance_id = ConnectorInstanceId::parse("ice").unwrap();
-            let provider = Arc::new(AsyncNamespaceMutation {
-                descriptor: ConnectorInstanceDescriptor {
-                    instance_id: instance_id.clone(),
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+            let catalog_name = CatalogName::parse("ice").unwrap();
+            let connector = Arc::new(AsyncNamespaceMutation {
+                descriptor: CatalogConnectorBinding {
+                    catalog_name: catalog_name.clone(),
+                    connector_name: ConnectorName::parse("iceberg").unwrap(),
                 },
-                incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+                incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
                 mode,
                 execute_calls: Default::default(),
                 reconciliations: Default::default(),
             });
             let lease = ConnectorCatalogMutationSession::new(
-                provider.descriptor.clone(),
+                connector.descriptor.clone(),
                 ConnectorControlRuntimeId::from_bytes([1; 16]),
-                provider.incarnation,
-                provider.clone(),
+                connector.incarnation,
+                connector.clone(),
                 || {},
             )
             .unwrap();
@@ -1041,7 +1039,7 @@ mod tests {
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ConnectorCatalogMutationOperation::DropNamespace {
                     namespace: ConnectorNamespaceIdentity {
-                        instance_id,
+                        catalog_name,
                         namespace: "db".into(),
                     },
                     policy: DropPolicy::FailIfMissing,
@@ -1061,15 +1059,15 @@ mod tests {
             .await;
             let second = reconcile.observation();
             let reconciles = !matches!(mode, NamespaceReconciliation::DefiniteRejection);
-            assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
             assert_eq!(
-                provider.reconciliations.load(Ordering::SeqCst),
+                connector.reconciliations.load(Ordering::SeqCst),
                 usize::from(reconciles)
             );
-            assert_eq!(second.provider_exited(), reconciles);
+            assert_eq!(second.connector_call_exited(), reconciles);
             assert!(!reconcile.foreign_exit_unproven());
             let first = execute.observation();
-            assert!(first.provider_exited());
+            assert!(first.connector_call_exited());
             assert!(!execute.foreign_exit_unproven());
             match (mode, result) {
                 (
@@ -1102,13 +1100,13 @@ mod tests {
 
     #[test]
     fn result_presentation_preserves_finalization_cleanup_unknown_and_contract_errors() {
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("catalog").unwrap(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("catalog").unwrap(),
         };
-        let incarnation = ProviderBindingEpoch::from_bytes([1; 16]);
+        let incarnation = LocalConnectorBindingEpoch::from_bytes([1; 16]);
         let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
-        let operation = create_namespace_operation(descriptor.instance_id.clone());
+        let operation = create_namespace_operation(descriptor.catalog_name.clone());
         let failure = ConnectorMutationFailure::new(
             ConnectorMutationFailureKind::Unavailable,
             "publication failed",
@@ -1227,7 +1225,7 @@ mod tests {
     fn command_presentation_retains_original_already_exists_and_cleanup_without_parsing() {
         let original = ConnectorMutationFailure::new(
             ConnectorMutationFailureKind::AlreadyExists,
-            "opaque provider detail",
+            "opaque connector detail",
         );
         let cleanup = ExternalMutationFinalization::Failed(ConnectorMutationFailure::new(
             ConnectorMutationFailureKind::Internal,
@@ -1324,15 +1322,15 @@ mod tests {
 
     #[test]
     fn command_presentation_keeps_unknown_committed_and_send_effects_independent() {
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("catalog").unwrap(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("catalog").unwrap(),
         };
-        let operation = create_namespace_operation(descriptor.instance_id.clone());
+        let operation = create_namespace_operation(descriptor.catalog_name.clone());
         let evidence = ExternalMutationEvidence::try_new(
             1,
             descriptor,
-            ProviderBindingEpoch::from_bytes([1; 16]),
+            LocalConnectorBindingEpoch::from_bytes([1; 16]),
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             operation.kind(),
             Bytes::from_static(b"original evidence"),
@@ -1428,19 +1426,19 @@ mod tests {
 
     #[test]
     fn unknown_is_reconciled_once_without_replaying_execute() {
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-            instance_id: ConnectorInstanceId::parse("catalog.analytics").expect("instance"),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").expect("connector"),
+            catalog_name: CatalogName::parse("catalog.analytics").expect("instance"),
         };
         let mutation = Arc::new(UnknownMutation {
             descriptor: descriptor.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([3; 16]),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([3; 16]),
             negative_reconciliation: false,
         });
         execute_catalog_mutation(
             &Resolver(mutation),
-            &descriptor.instance_id,
-            create_namespace_operation(descriptor.instance_id.clone()),
+            &descriptor.catalog_name,
+            create_namespace_operation(descriptor.catalog_name.clone()),
             test_context(),
         )
         .expect("reconciled committed result");
@@ -1448,35 +1446,35 @@ mod tests {
 
     #[test]
     fn negative_reconciliation_cannot_erase_the_original_unknown() {
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("catalog.analytics").unwrap(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("catalog.analytics").unwrap(),
         };
         let mutation = Arc::new(UnknownMutation {
             descriptor: descriptor.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([3; 16]),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([3; 16]),
             negative_reconciliation: true,
         });
         let result = resolve_catalog_mutation(
             &Resolver(mutation),
-            &descriptor.instance_id,
-            create_namespace_operation(descriptor.instance_id.clone()),
+            &descriptor.catalog_name,
+            create_namespace_operation(descriptor.catalog_name.clone()),
             test_context(),
         );
         let ResolvedCatalogMutation::CommitUnknown { failure, evidence } = result else {
             panic!("a negative read cannot authorize uncommitted cleanup");
         };
         assert_eq!(failure.message(), "response lost");
-        assert_eq!(evidence.provider_payload().as_ref(), b"test");
+        assert_eq!(evidence.connector_payload().as_ref(), b"test");
     }
 
     #[test]
     fn missing_mutation_lease_proves_no_send() {
-        let instance_id = ConnectorInstanceId::parse("catalog.analytics").expect("instance");
+        let catalog_name = CatalogName::parse("catalog.analytics").expect("instance");
         let resolution = resolve_catalog_mutation(
             &MissingResolver,
-            &instance_id,
-            create_namespace_operation(instance_id.clone()),
+            &catalog_name,
+            create_namespace_operation(catalog_name.clone()),
             test_context(),
         );
         assert!(matches!(
@@ -1490,18 +1488,18 @@ mod tests {
 
     #[test]
     fn outer_execute_contract_failure_is_conservative_about_send() {
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-            instance_id: ConnectorInstanceId::parse("catalog.analytics").expect("instance"),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").expect("connector"),
+            catalog_name: CatalogName::parse("catalog.analytics").expect("instance"),
         };
         let mutation = Arc::new(OuterErrorMutation {
             descriptor: descriptor.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
         });
         let denied = resolve_catalog_mutation(
             &OuterErrorResolver(mutation.clone()),
-            &descriptor.instance_id,
-            create_namespace_operation(descriptor.instance_id.clone()),
+            &descriptor.catalog_name,
+            create_namespace_operation(descriptor.catalog_name.clone()),
             test_context().with_statement_publication(None),
         );
         assert!(matches!(
@@ -1513,8 +1511,8 @@ mod tests {
         ));
         let resolution = resolve_catalog_mutation(
             &OuterErrorResolver(mutation),
-            &descriptor.instance_id,
-            create_namespace_operation(descriptor.instance_id.clone()),
+            &descriptor.catalog_name,
+            create_namespace_operation(descriptor.catalog_name.clone()),
             test_context(),
         );
         assert!(matches!(
@@ -1627,14 +1625,14 @@ mod tests {
     }
 
     #[test]
-    fn command_projection_keeps_unknown_evidence_and_provider_call_without_replay() {
+    fn command_projection_keeps_unknown_evidence_and_connector_call_without_replay() {
         use novarocks_query::api::StatementExternalEffectDisposition as D;
-        let descriptor = ConnectorInstanceDescriptor {
-            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+        let descriptor = CatalogConnectorBinding {
+            catalog_name: CatalogName::parse("ice").unwrap(),
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
         };
-        let incarnation = ProviderBindingEpoch::from_bytes([3; 16]);
-        let operation = create_namespace_operation(descriptor.instance_id.clone());
+        let incarnation = LocalConnectorBindingEpoch::from_bytes([3; 16]);
+        let operation = create_namespace_operation(descriptor.catalog_name.clone());
         let evidence = ExternalMutationEvidence::try_new(
             1,
             descriptor,

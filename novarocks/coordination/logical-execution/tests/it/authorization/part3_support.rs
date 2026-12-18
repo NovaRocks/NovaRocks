@@ -19,33 +19,33 @@
 //! reducer, permit, host owner or private core state is manufactured here.
 use crate::support::*;
 use novarocks_coordination_types::AttemptIssueSettlement;
-use novarocks_execution_types::{ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{NodeExecutionRef, TaskOperationId};
 
 pub(crate) fn operation(tag: u64) -> TaskOperationId {
     OperationIds::new(IdSeed::new(u128::from(tag) + 1000, 100)).issue()
 }
-pub(crate) fn roster(count: u8) -> Vec<ParticipationRef> {
+pub(crate) fn roster(count: u8) -> Vec<NodeExecutionRef> {
     (1..=count)
-        .map(|i| super::participation(u128::from(i)))
+        .map(|i| super::node_execution(u128::from(i)))
         .collect()
 }
-pub(crate) fn with_roster(count: u8) -> (Fixture, Vec<ParticipationRef>) {
+pub(crate) fn with_roster(count: u8) -> (Fixture, Vec<NodeExecutionRef>) {
     let participants = roster(count);
     let mut initial = start(LogicalOutputMode::CompletionOnly);
-    initial.first_attempt.participations = participants.clone().into_boxed_slice();
+    initial.first_attempt.node_executions = participants.clone().into_boxed_slice();
     let mut f = Fixture::with_start(initial);
     f.begin();
     (f, participants)
 }
 pub(crate) fn header(
     f: &mut Fixture,
-    p: ParticipationRef,
+    p: NodeExecutionRef,
     tag: u64,
     settlement: AttemptIssueSettlement,
 ) {
     f.port(AttemptToLogicalBody::HeaderDispatch {
         send: AttemptActionId::new(tag.try_into().unwrap()),
-        participation: p,
+        node_execution: p,
         operation_id: operation(tag),
         settlement,
     });

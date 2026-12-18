@@ -61,7 +61,7 @@ fn table() -> wire::SourceFieldTable {
             field_id: Some(0),
             metadata: vec![novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
                 key: String::from("nr.logical_type"),
-                value: String::from("unknown-provider-attribute"),
+                value: String::from("unknown-connector-attribute"),
             }],
             dictionary_id: None,
             dictionary_is_ordered: None,
@@ -147,7 +147,7 @@ fn sparse_zero_source_fields_preserve_attributes_without_semantic_identity() {
     assert!(field.is_nullable());
     assert_eq!(
         field.metadata().get("nr.logical_type").unwrap(),
-        "unknown-provider-attribute"
+        "unknown-connector-attribute"
     );
     assert!(table.shape.as_ref().unwrap().value_types.is_empty());
     assert!(
@@ -290,7 +290,7 @@ fn package_creator_source_fields_hold_the_real_construction_until_last_loan() {
             .metadata()
             .get("nr.logical_type")
             .unwrap(),
-        "unknown-provider-attribute"
+        "unknown-connector-attribute"
     );
     let source_loan = decoded.source_field_borrow(0).unwrap().storage_lifetime();
     drop(creation);
@@ -744,11 +744,11 @@ fn actual_wide_empty_metadata_constructor_fits_original_work_envelope() {
     }
 }
 
-// The original provider-root positive formerly used execution FieldDefinition
+// The original connector-root positive formerly used execution FieldDefinition
 // annotations. SourceFieldTable is now the sole owner of these opaque facts.
 #[test]
 #[allow(deprecated)]
-fn original_nested_provider_source_attributes_and_dictionary_identity() {
+fn original_nested_connector_source_attributes_and_dictionary_identity() {
     use wire::carrier_type_definition::Kind;
     let table = wire::SourceFieldTable {
         shape: Some(wire::TypeTable {
@@ -824,7 +824,7 @@ fn original_nested_provider_source_attributes_and_dictionary_identity() {
             wire::SourceArrowFieldFacts {
                 field_id: Some(9),
                 metadata: vec![novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
-                    key: "provider.field_id".into(),
+                    key: "connector.field_id".into(),
                     value: "17".into(),
                 }],
                 dictionary_id: Some(-37),
@@ -833,7 +833,7 @@ fn original_nested_provider_source_attributes_and_dictionary_identity() {
             wire::SourceArrowFieldFacts {
                 field_id: Some(10),
                 metadata: vec![novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
-                    key: "provider.source".into(),
+                    key: "connector.source".into(),
                     value: "nested-original".into(),
                 }],
                 dictionary_id: Some(0),
@@ -848,7 +848,7 @@ fn original_nested_provider_source_attributes_and_dictionary_identity() {
             wire::SourceArrowFieldFacts {
                 field_id: Some(17),
                 metadata: vec![novarocks_proto::arrow_type::ArrowFieldMetadataEntry {
-                    key: "provider.schema".into(),
+                    key: "connector.schema".into(),
                     value: "frozen".into(),
                 }],
                 dictionary_id: None,
@@ -873,13 +873,13 @@ fn original_nested_provider_source_attributes_and_dictionary_identity() {
     let root = decoded.field_observed(17, &mut work).unwrap().unwrap();
     assert_eq!(root.name(), "original_root");
     assert!(!root.is_nullable());
-    assert_eq!(root.metadata()["provider.schema"], "frozen");
+    assert_eq!(root.metadata()["connector.schema"], "frozen");
     let DataType::Struct(children) = root.data_type() else {
         panic!("source Struct")
     };
     assert_eq!(children[0].name(), "dictionary");
     assert!(!children[0].is_nullable());
-    assert_eq!(children[0].metadata()["provider.field_id"], "17");
+    assert_eq!(children[0].metadata()["connector.field_id"], "17");
     assert_eq!(children[0].dict_id(), Some(-37));
     assert_eq!(children[0].dict_is_ordered(), Some(true));
     assert_eq!(children[1].name(), "nested");
@@ -889,7 +889,7 @@ fn original_nested_provider_source_attributes_and_dictionary_identity() {
     };
     assert_eq!(item.name(), "item");
     assert!(item.is_nullable());
-    assert_eq!(item.metadata()["provider.source"], "nested-original");
+    assert_eq!(item.metadata()["connector.source"], "nested-original");
     assert_eq!(item.data_type(), children[0].data_type());
     assert!(novarocks_scalar_types::arrow_fields_exact(
         children[0].as_ref(),

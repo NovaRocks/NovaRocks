@@ -52,7 +52,7 @@ impl ReadMetadataIoSource {
         let mut original = self.original.lock().unwrap_or_else(|p| p.into_inner());
         if original.is_none() {
             // The actual local preparation source is the initial author. A
-            // Provider adds its exact selected route before its own request.
+            // Connector adds its exact selected route before its own request.
             *original = Some(
                 MetadataIoAdmission::new(
                     self.root.clone(),

@@ -46,7 +46,7 @@ use crate::exec::pipeline::{
 };
 use crate::runtime::task::ExecutionResult;
 
-pub struct CompiledRepeatProcessorFactory {
+pub struct RepeatOperatorFactory {
     name: String,
     /// The frozen input port; channels are read by position.
     input: SchemaRef,
@@ -58,7 +58,7 @@ pub struct CompiledRepeatProcessorFactory {
     grouping_values: Arc<[Vec<i64>]>,
 }
 
-impl CompiledRepeatProcessorFactory {
+impl RepeatOperatorFactory {
     pub(crate) fn try_new(program: &LocalProgram, node: ProgramNodeId) -> ExecutionResult<Self> {
         let nodes = program.graph().nodes();
         let at = node.index();
@@ -178,13 +178,13 @@ impl CompiledRepeatProcessorFactory {
     }
 }
 
-impl OperatorFactory for CompiledRepeatProcessorFactory {
+impl OperatorFactory for RepeatOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(CompiledRepeatProcessor {
+        Box::new(Transform::hydrating(RepeatOperator {
             name: self.name.clone(),
             input_schema: Arc::clone(&self.input),
             input_layout: self.input_layout.clone(),
@@ -199,7 +199,7 @@ impl OperatorFactory for CompiledRepeatProcessorFactory {
     }
 }
 
-struct CompiledRepeatProcessor {
+struct RepeatOperator {
     name: String,
     input_schema: SchemaRef,
     input_layout: novarocks_local_program::StaticLayout,
@@ -212,7 +212,7 @@ struct CompiledRepeatProcessor {
     next_set: usize,
 }
 
-impl CompiledRepeatProcessor {
+impl RepeatOperator {
     fn prepared_output(&self) -> ExecutionResult<&ChunkSchemaRef> {
         self.output.as_ref().ok_or_else(|| {
             crate::exec::pipeline::operator::ConstructionFailure::MissingOwner.into()
@@ -240,7 +240,7 @@ impl CompiledRepeatProcessor {
     }
 }
 
-impl OperatorLifecycle for CompiledRepeatProcessor {
+impl OperatorLifecycle for RepeatOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -277,8 +277,8 @@ impl OperatorLifecycle for CompiledRepeatProcessor {
         self.input = None;
     }
 }
-impl InputEncodingPolicy for CompiledRepeatProcessor {}
-impl TransformKernel for CompiledRepeatProcessor {
+impl InputEncodingPolicy for RepeatOperator {}
+impl TransformKernel for RepeatOperator {
     fn apply(
         &mut self,
         _: &mut DriverStep<'_>,

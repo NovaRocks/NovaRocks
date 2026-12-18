@@ -27,6 +27,7 @@ pub(crate) mod cohort_read;
 pub mod completion;
 pub(crate) mod completion_facts;
 pub(crate) mod connector_domain;
+pub(crate) mod connector_read_facts;
 pub mod contract;
 pub(crate) mod ddl_properties;
 #[cfg(test)]
@@ -61,7 +62,6 @@ pub mod post_compile;
 /// Completed read access and runtime-filter deployment facts.
 pub mod preparation;
 pub(crate) mod profile;
-pub(crate) mod provider_read_facts;
 pub mod required_constant_eval;
 pub(crate) mod runtime_filter_terminal_rollup;
 pub(crate) mod schedule;

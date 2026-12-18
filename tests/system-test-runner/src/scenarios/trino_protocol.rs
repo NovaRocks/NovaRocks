@@ -41,9 +41,9 @@ use novarocks_cluster_harness::{
     TestClusterOwner, isolated_iceberg_rest::LocalWarehouseRestFixture,
 };
 use novarocks_observation_markers::{
-    CONNECTOR_READER_CLOSE_HELD, FAILED_TASK_FINAL_COUNTERS_HELD, ObservationAction,
-    PARTICIPATION_TERMINATION_COMPLETED, TASK_CREATE_APPLIED, TASK_FINAL_COUNTERS_OBSERVED,
-    TASK_PREPARED_CLIENT_ROOT,
+    CONNECTOR_READER_CLOSE_HELD, FAILED_TASK_FINAL_COUNTERS_HELD,
+    NODE_EXECUTION_TERMINATION_COMPLETED, ObservationAction, TASK_CREATE_APPLIED,
+    TASK_FINAL_COUNTERS_OBSERVED, TASK_PREPARED_CLIENT_ROOT,
 };
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use reqwest::Method;
@@ -230,7 +230,7 @@ impl Scenario for TrinoProtocol {
                 overlay.set(
                     RoleTarget::AllBe,
                     RoleFile::Log,
-                    "novarocks_worker::control_runtime::participation_host::teardown",
+                    "novarocks_worker::control_runtime::node_execution_host::teardown",
                     "DEBUG",
                 );
             }
@@ -283,7 +283,7 @@ impl Scenario for TrinoProtocol {
                         .flat_map(|index| {
                             [
                                 ObservationAction::TaskProtocol,
-                                ObservationAction::ParticipationLifecycle,
+                                ObservationAction::NodeExecutionLifecycle,
                             ]
                             .map(|action| (index, action.as_str(), Some(1)))
                         })
@@ -1672,7 +1672,7 @@ impl<'a> MarkedTask<'a> {
             .as_array()?
             .iter()
             .map(|task| &task["nova"])
-            .find(|task| task["taskId"] == self.task && task["backendProcessId"] == self.backend)?;
+            .find(|task| task["taskId"] == self.task && task["workerProcessId"] == self.backend)?;
         Some((stage["stageId"].as_str()?, task))
     }
 
@@ -1741,7 +1741,7 @@ fn original_reader_retired(
     let attempt = format!("attempt={} ", parts.next().context("reader attempt")?);
     let worker = format!("backend={backend} ");
     Ok(log.lines().any(|line| {
-        line.contains("Worker Participation execution custody retired")
+        line.contains("Worker NodeExecution custody retired")
             && line.contains(&high)
             && line.contains(&low)
             && line.contains(&attempt)
@@ -1771,8 +1771,8 @@ fn same_worker_finished(context: &mut ScenarioContext, index: usize, process: &s
         proto::TaskState::Finished,
     )?;
     ensure!(
-        next.release(context)? == proto::ReleaseParticipationOutcome::Released,
-        "fresh same-worker Participation did not release"
+        next.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+        "fresh same-worker NodeExecution did not release"
     );
     Ok(())
 }
@@ -1844,15 +1844,15 @@ fn original_reader_close_details(
             .handle()
             .selected_execution_observation_binding(
                 backend,
-                ObservationAction::ParticipationLifecycle.as_str(),
+                ObservationAction::NodeExecutionLifecycle.as_str(),
                 &selected.token,
                 Some(task.attempt),
             )?
-            .context("missing original reader Participation observation binding")?;
+            .context("missing original reader NodeExecution observation binding")?;
         ensure!(
             binding.process()?.to_string() == task.backend
                 && binding.execution()?.query_id().to_string() == task.execution,
-            "reader Participation observation names a different Task owner"
+            "reader NodeExecution observation names a different Task owner"
         );
         let node: u64 = marker_value(held, "plan_node=")?.parse()?;
         let split: u64 = marker_value(held, "split_sequence=")?.parse()?;
@@ -1876,7 +1876,7 @@ fn original_reader_close_details(
             let live = require_detail_state(&details, "RUNNING")?;
             task.require_pending(&live)?;
             if query_detail_tasks(&live).any(|sibling| {
-                sibling["backendProcessId"] != task.backend
+                sibling["workerProcessId"] != task.backend
                     && sibling["acceptance"] == "accepted"
                     && sibling["exitCounters"]["version"].as_u64().is_some()
                     && sibling["operatorSummaries"]
@@ -1945,11 +1945,11 @@ fn original_reader_close_details(
         ensure!(
             context
                 .handle()
-                .i4_participation_records(backend, &selected.token, task.attempt)?
+                .i4_node_execution_records(backend, &selected.token, task.attempt)?
                 .iter()
                 .all(Option::is_none)
                 && !original_reader_retired(context, execution, task.backend)?,
-            "held reader produced early Participation convergence or retirement"
+            "held reader produced early NodeExecution convergence or retirement"
         );
         context.action(format!("only the held Task detached on BE[{backend}], which finished and released a fresh Task before the held reader exited"));
         release_selected_faults(context, &selected.token, armed.drain(..))?;
@@ -1981,7 +1981,7 @@ fn original_reader_close_details(
         }
         loop {
             context.remaining("wait for original abort receipt and physical retirement")?;
-            let [expired, completed] = context.handle().i4_participation_records(
+            let [expired, completed] = context.handle().i4_node_execution_records(
                 backend,
                 &selected.token,
                 task.attempt,
@@ -1993,7 +1993,7 @@ fn original_reader_close_details(
             if let Some(line) = completed {
                 ensure!(
                     line.split_ascii_whitespace().next()
-                        == Some(PARTICIPATION_TERMINATION_COMPLETED)
+                        == Some(NODE_EXECUTION_TERMINATION_COMPLETED)
                         && marker_value(&line, "execution_id=")? == execution
                         && marker_value(&line, "backend=")? == task.backend
                         && marker_value(&line, "coordinator=")? == coordinator
@@ -2131,7 +2131,7 @@ fn lose_running_backend(
         context.remaining("observe the original lost Task in details")?;
         let detail = require_detail_error(&details, &body)?;
         if query_detail_tasks(&detail).any(|task| {
-            task["backendProcessId"] == original_process
+            task["workerProcessId"] == original_process
                 && task["acceptance"] == "accepted"
                 && task["observation"]["state"] == "settled"
                 && task.get("operatorSummaries").is_none()
@@ -3017,7 +3017,7 @@ fn concurrent_delete_statistics(
             && query_detail_tasks(&row_detail).any(|task| {
                 task["acceptance"] == "accepted"
                     && task["taskId"].as_u64().is_some_and(|id| id != 0)
-                    && task["backendProcessId"]
+                    && task["workerProcessId"]
                         .as_str()
                         .is_some_and(|process| worker_processes.iter().any(|id| id == process))
             }),

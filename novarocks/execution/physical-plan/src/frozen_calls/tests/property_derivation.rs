@@ -684,7 +684,7 @@ fn replica_property_derivation_keeps_final_child_ordering_repeated_columns_and_c
             assert_eq!(fields[0].name(), "exact-child");
             assert!(
                 fields[0].metadata().is_empty(),
-                "provider facts do not become value layout identity"
+                "connector facts do not become value layout identity"
             );
             let selected_fields = match &fixture.fragment.nodes()[&fixture.fragment.root()].kind {
                 NodeKind::Project { expressions } => {

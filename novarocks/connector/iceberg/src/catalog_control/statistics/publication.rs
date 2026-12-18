@@ -43,8 +43,8 @@ pub(super) struct StatisticsDraftPreparer {
     pub(super) cpu:
         Option<std::sync::Weak<dyn novarocks_connector_api::connector::StatisticsCpuPort>>,
     pub(super) cpu_owner: Option<(
-        novarocks_connector_types::ConnectorInstanceDescriptor,
-        novarocks_connector_types::ProviderBindingEpoch,
+        novarocks_connector_types::CatalogConnectorBinding,
+        novarocks_connector_types::LocalConnectorBindingEpoch,
     )>,
 }
 
@@ -96,7 +96,7 @@ impl StatisticsDraftPreparer {
             let (descriptor, incarnation) = self
                 .cpu_owner
                 .as_ref()
-                .expect("scoped statistics preparer retains its Provider owner");
+                .expect("scoped statistics preparer retains its Connector owner");
             crate::stats_assembler::write_puffin_artifacts_allocated_scoped(
                 writer,
                 self.snapshot_id,
@@ -154,8 +154,8 @@ struct StatisticsRecovery {
 
 #[derive(Clone)]
 pub(super) struct Projection {
-    pub(super) descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
-    pub(super) incarnation: novarocks_connector_types::ProviderBindingEpoch,
+    pub(super) descriptor: novarocks_connector_types::CatalogConnectorBinding,
+    pub(super) incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
     pub(super) operation_id: novarocks_connector_types::ConnectorMutationOperationId,
     pub(super) target: crate::iceberg::TableIdent,
     pub(super) uuid: uuid::Uuid,
@@ -361,8 +361,8 @@ pub(super) fn publish(
         .sequence_number
         .ok_or_else(|| corrupt("Statistics session has no measured sequence"))?;
     let projection = Projection {
-        descriptor: session.provider.descriptor().clone(),
-        incarnation: session.provider.incarnation(),
+        descriptor: session.connector.descriptor().clone(),
+        incarnation: session.connector.incarnation(),
         operation_id: session.operation_id,
         target: session.physical_table.identifier().clone(),
         uuid: session.physical_table.metadata().uuid(),
@@ -383,14 +383,14 @@ pub(super) fn publish(
         intent.token(),
         session.physical_table.metadata().location(),
         session
-            .provider
+            .connector
             .runtime()
             .resources()
             .planning_binding()
             .clone(),
         session.context.clone(),
         session
-            .provider
+            .connector
             .runtime()
             .resources()
             .catalog_runtime()
@@ -409,12 +409,12 @@ pub(super) fn publish(
     STATISTICS_TRANSACTION_ADMISSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let journal = PublicationJournal::for_runtime(
         operation.token(),
-        session.provider.runtime().resources().catalog_runtime(),
+        session.connector.runtime().resources().catalog_runtime(),
     );
     let publisher = journal.observe_prepared(Arc::new(CatalogPublisher {
         expected_table_uuid: None,
         catalog_operation: crate::catalog::admission::CatalogOperation::Statistics,
-        catalog: Arc::clone(session.provider.runtime().novarocks_catalog()),
+        catalog: Arc::clone(session.connector.runtime().novarocks_catalog()),
         ident: projection.target.clone(),
         target_ref: "main".into(),
         operation: operation.token(),
@@ -436,10 +436,14 @@ pub(super) fn publish(
         policy,
     );
     if matches!(outcome, ExternalMutationOutcome::KnownCommitted { .. }) {
-        session.provider.runtime().control_state().invalidate_table(
-            &session.table_payload.namespace,
-            &session.table_payload.table,
-        );
+        session
+            .connector
+            .runtime()
+            .control_state()
+            .invalidate_table(
+                &session.table_payload.namespace,
+                &session.table_payload.table,
+            );
     }
     Ok(outcome)
 }
@@ -461,7 +465,7 @@ mod tests {
     use novarocks_connector_api::connector::ConnectorMutationFailureKind;
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_connector_types::{
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch,
+        CatalogConnectorBinding, CatalogName, ConnectorName, LocalConnectorBindingEpoch,
     };
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -538,11 +542,11 @@ mod tests {
             .metadata;
             let metadata = append_snapshot(metadata, 7);
             let projection = Projection {
-                descriptor: ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                    instance_id: ConnectorInstanceId::parse("statistics-operation-test").unwrap(),
+                descriptor: CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("iceberg").unwrap(),
+                    catalog_name: CatalogName::parse("statistics-operation-test").unwrap(),
                 },
-                incarnation: ProviderBindingEpoch::from_bytes([4; 16]),
+                incarnation: LocalConnectorBindingEpoch::from_bytes([4; 16]),
                 operation_id,
                 target: crate::iceberg::TableIdent::from_strs(["db", "t"]).unwrap(),
                 uuid: metadata.uuid(),
@@ -944,7 +948,7 @@ mod tests {
             STATISTICS_PUBLICATION_EVIDENCE_VERSION
         );
         let payload: StatisticsRecovery =
-            serde_json::from_slice(evidence.provider_payload()).unwrap();
+            serde_json::from_slice(evidence.connector_payload()).unwrap();
         payload.publication.validate(rig.operation.token()).unwrap();
         assert_eq!(payload.measured_snapshot_id, 7);
         assert_eq!(payload.measured_sequence_number, 1);
@@ -967,7 +971,7 @@ mod tests {
             panic!("expected unknown bridge outcome")
         };
         let payload: StatisticsRecovery =
-            serde_json::from_slice(evidence.provider_payload()).unwrap();
+            serde_json::from_slice(evidence.connector_payload()).unwrap();
         assert!(exists(&payload.statistics_path));
         assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
         assert_eq!(rig.operation.artifacts().unwrap().len(), 1);

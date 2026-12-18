@@ -86,7 +86,7 @@ enum Purpose {
     DynamicControl,
     DynamicReply,
     DiagnosticRead,
-    ParticipationRead,
+    NodeExecutionRead,
     DiagnosticDisposal,
     SplitStart,
     SplitControl,
@@ -177,9 +177,9 @@ impl AttemptPumpSource {
             Purpose::DiagnosticRead,
             Purpose::DiagnosticDisposal,
         ];
-        let participation_lanes = diagnostics
+        let node_execution_lanes = diagnostics
             .as_ref()
-            .map_or(0, |records| records.participation_lanes());
+            .map_or(0, |records| records.node_execution_lanes());
         let purposes = dynamic
             .is_some()
             .then_some(dynamic_lanes)
@@ -199,13 +199,13 @@ impl AttemptPumpSource {
                     .flatten(),
             )
             .chain(std::iter::repeat_n(
-                Purpose::ParticipationRead,
-                participation_lanes,
+                Purpose::NodeExecutionRead,
+                node_execution_lanes,
             ));
         let reserve =
             |class| Position::reserve_admitted(runtime, registration, source, class, parent);
         let mut lanes = Vec::with_capacity(
-            participation_lanes
+            node_execution_lanes
                 + Self::role_count(dynamic.is_some(), diagnostics.is_some())
                 + 2 * usize::from(split.is_some()),
         );
@@ -322,8 +322,8 @@ impl AttemptPumpSource {
             {
                 Some(Purpose::DynamicReply)
             }
-            EffectBody::CollectParticipationInfo { .. } if self.diagnostics.is_some() => {
-                Some(Purpose::ParticipationRead)
+            EffectBody::CollectNodeExecutionInfo { .. } if self.diagnostics.is_some() => {
+                Some(Purpose::NodeExecutionRead)
             }
             EffectBody::CollectDiagnostics { .. } if self.diagnostics.is_some() => {
                 Some(Purpose::DiagnosticRead)
@@ -348,14 +348,14 @@ impl AttemptPumpSource {
         if self.closing || !self.ready(effect) {
             return Ok(None);
         }
-        let lane = if let EffectBody::CollectParticipationInfo { participation, .. } =
+        let lane = if let EffectBody::CollectNodeExecutionInfo { node_execution, .. } =
             effect.protocol.body
         {
             let diagnostics = self.diagnostics.as_ref().unwrap();
             let index = diagnostics
-                .participation_lane(participation)
-                .expect("original short read requires that participation's deployment");
-            let lane = self.lanes.len() - diagnostics.participation_lanes() + index;
+                .node_execution_lane(node_execution)
+                .expect("original short read requires that node execution's deployment");
+            let lane = self.lanes.len() - diagnostics.node_execution_lanes() + index;
             self.lanes[lane].idle.is_some().then_some(lane)
         } else {
             self.lanes
@@ -549,7 +549,7 @@ impl AttemptPumpSource {
                     });
                 BoundPumpWork::Collect(effect, records.clone())
             }
-            EffectBody::CollectParticipationInfo { .. } => BoundPumpWork::Collect(
+            EffectBody::CollectNodeExecutionInfo { .. } => BoundPumpWork::Collect(
                 effect,
                 self.diagnostics
                     .as_ref()
@@ -628,7 +628,7 @@ impl AttemptPumpSource {
                             let (predecessor, event) = if matches!(
                                 live.effect.protocol.body,
                                 EffectBody::CollectDiagnostics { .. }
-                                    | EffectBody::CollectParticipationInfo { .. }
+                                    | EffectBody::CollectNodeExecutionInfo { .. }
                             ) {
                                 (
                                     Some(input),
@@ -808,7 +808,7 @@ impl AttemptPumpSource {
             return Ok(true);
         }
         // The original control effect can still have the Backend delivery
-        // as a capture even after the provider runner itself has returned.
+        // as a capture even after the connector runner itself has returned.
         let controls_exited = self
             .lanes
             .iter()
@@ -936,7 +936,7 @@ impl AttemptPumpSource {
                         .original()
                         .is_some_and(|original| original.unresolved().is_some())
                     {
-                        // The original provider obligation stays with SplitSource.
+                        // The original connector obligation stays with SplitSource.
                         // The raw health failure was returned by the runner.
                         return Ok(true);
                     }

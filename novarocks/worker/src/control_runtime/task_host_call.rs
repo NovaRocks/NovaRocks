@@ -46,7 +46,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 use novarocks_execution_types::{TaskFailurePhase, TaskIdentity};
-use novarocks_worker_decisions::participation::ParticipationEffect;
+use novarocks_worker_decisions::node_execution::NodeExecutionEffect;
 use std::{
     any::Any,
     mem::ManuallyDrop,
@@ -435,7 +435,7 @@ impl TaskHostCall {
     ) -> Result<TaskHostCallJob, TaskHostCallError> {
         if self.0.kind != TaskHostCallKind::RetireBorrowing
             || ticket.actor != self.0.actor
-            || !matches!(&ticket.effect, WorkerAction::Participation(ParticipationEffect::RetireTask {task,..} | ParticipationEffect::FinalizeTaskExecution {task,..}) if *task==self.0.task)
+            || !matches!(&ticket.effect, WorkerAction::NodeExecution(NodeExecutionEffect::RetireTask {task,..} | NodeExecutionEffect::FinalizeTaskExecution {task,..}) if *task==self.0.task)
             || !exited.matches(self.0.task, &self.0.scope)
         {
             return Err(TaskHostCallError::WrongTask);
@@ -472,7 +472,7 @@ impl TaskHostCall {
     ) -> Result<(), (TaskHostCallError, AdoptedCleanupEffect)> {
         if self.0.kind != TaskHostCallKind::Stop
             || effect.is_completed()
-            || !matches!(effect.effect(), WorkerAction::Participation(ParticipationEffect::StopTask { task, .. }) if *task == self.0.task)
+            || !matches!(effect.effect(), WorkerAction::NodeExecution(NodeExecutionEffect::StopTask { task, .. }) if *task == self.0.task)
         {
             return Err((TaskHostCallError::WrongTask, effect));
         }
@@ -539,7 +539,7 @@ impl TaskHostCall {
     ) -> Result<TaskHostCallJob, TaskHostCallError> {
         if self.0.kind != TaskHostCallKind::Stop
             || ticket.actor != self.0.actor
-            || !matches!(&ticket.effect, WorkerAction::Participation(ParticipationEffect::StopTask { task, .. }) if *task == self.0.task)
+            || !matches!(&ticket.effect, WorkerAction::NodeExecution(NodeExecutionEffect::StopTask { task, .. }) if *task == self.0.task)
         {
             return Err(TaskHostCallError::WrongTask);
         }

@@ -21,7 +21,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use super::{
-    BackendExecutionRuntimeInput, CompiledStaticPlan, ParticipationRef, UnroutedParticipationHost,
+    BackendExecutionRuntimeInput, CompiledStaticPlan, NodeExecutionRef, UnroutedNodeExecutionHost,
     UnroutedTaskExecutionHost, WorkerApplicationError, WorkerApplicationErrorKind,
     WorkerApplicationHost, WorkerServerConfig, combine_primary_and_shutdown,
     compose_worker_application_services,
@@ -78,19 +78,19 @@ fn the_production_timer_expires_the_original_early_abort() {
     use crate::worker_task_execution::tests::node_fixture::{
         RpcNodeFixture, await_original, factory_from_host,
     };
-    use novarocks_execution_types::{AbortCause, AbortParticipation, OperationOutcome};
+    use novarocks_execution_types::{AbortCause, AbortNodeExecution, OperationOutcome};
     use novarocks_execution_types::{QueryExecutionId, QueryId};
     use novarocks_worker::{WorkerAbortDelivery, WorkerControlReplyBody};
 
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let node = RpcNodeFixture::start(
         backend,
-        factory_from_host(Arc::new(UnroutedParticipationHost)),
+        factory_from_host(Arc::new(UnroutedNodeExecutionHost)),
         Arc::new(UnroutedTaskExecutionHost),
         Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
         1,
     );
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         QueryExecutionId::new(
             QueryId::new(5, 6),
             novarocks_execution_types::AttemptId::new(1).expect("nonzero attempt"),
@@ -99,9 +99,9 @@ fn the_production_timer_expires_the_original_early_abort() {
         novarocks_cluster_types::testkit::coordinator_process_id(),
         backend,
     );
-    let request = AbortParticipation::new(
+    let request = AbortNodeExecution::new(
         novarocks_execution_types::testkit::task_operation_id(),
-        participation,
+        node_execution,
         AbortCause::QueryFailed,
     );
     let WorkerAbortDelivery::Directory(delivery) =
@@ -111,7 +111,7 @@ fn the_production_timer_expires_the_original_early_abort() {
         panic!("no host exists")
     };
     assert!(
-        matches!(delivery.body(),WorkerControlReplyBody::Participation(ack) if ack.outcome==OperationOutcome::Accepted && ack.termination_cause==Some(AbortCause::QueryFailed))
+        matches!(delivery.body(),WorkerControlReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::Accepted && ack.termination_cause==Some(AbortCause::QueryFailed))
     );
     drop(delivery);
     let initial_deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -260,7 +260,7 @@ async fn connect_live_channel(grpc_port: u16) -> tonic::transport::Channel {
 /// that installed it.
 ///
 /// The task protocol installs its participant with
-/// `ParticipationCreationHeader` and creates no `InitQuery` manifest, so the
+/// `NodeExecutionCreationHeader` and creates no `InitQuery` manifest, so the
 /// fragment query lifecycle holds nothing for such an attempt. With only
 /// that owner wired, every producer contribution and every materialized
 /// artifact is refused at the peer as query-unavailable. Nothing fails --
@@ -283,7 +283,7 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
     use novarocks_worker::SharedFactsRequest;
     use novarocks_worker::runtime_filter::domain::BackendEnvelopeKind;
     use novarocks_worker::{
-        ParticipationHostFactory, ParticipationMaterializationControl, ParticipationWorkTestOwner,
+        NodeExecutionHostFactory, NodeExecutionMaterializationControl, NodeExecutionWorkTestOwner,
     };
 
     let exchange_flow_limits = super::ExchangeFlowLimits::try_new(
@@ -346,7 +346,7 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
     // The exact attempt the fixture envelope is addressed to, established
     // the way the task protocol establishes one.
     let envelope = delivery_envelope_for_test(BackendEnvelopeKind::CompletedWithoutArtifact);
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         participant_execution_id(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
@@ -386,32 +386,32 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
                 .expect("an empty rotation is legal"),
         ),
     );
-    let work_owner = ParticipationWorkTestOwner::new_for(participation);
+    let work_owner = NodeExecutionWorkTestOwner::new_for(node_execution);
     let instance = services
-        .participation_host
+        .node_execution_host
         .clone()
-        .create_instance(participation, work_owner.instance())
-        .expect("the original Participation grants its instance Work");
+        .create_instance(node_execution, work_owner.instance())
+        .expect("the original NodeExecution grants its instance Work");
     struct Active;
-    impl ParticipationMaterializationControl for Active {
+    impl NodeExecutionMaterializationControl for Active {
         fn is_stopped(&self) -> bool {
             false
         }
     }
     let established = instance.materialize(
         SharedFactsRequest::new(
-            participation,
+            node_execution,
             &catalogs,
             &filter,
             &options,
             &credential,
-            &crate::typed_connector_test_support::test_support::operation_identity(),
+            &crate::connector_scan_test_support::test_support::operation_identity(),
         ),
         &Active,
     );
 
     let authority: Arc<dyn crate::runtime_filter_ingress::WorkerRuntimeFilterParticipantAuthority> =
-        services.participation_host.clone();
+        services.node_execution_host.clone();
     let ingress = rpc_runtime_filter_envelope_ingress(authority);
     let reason = established.map(|()| {
         ingress
@@ -424,13 +424,13 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
     drop(instance);
     test_data_runtime().block_on(work_owner.finish());
     let reason = reason
-        .expect("establishing a participation with a participant is legal")
+        .expect("establishing a node execution with a participant is legal")
         .expect("a channel-less participant refuses this delivery itself");
     // Reaching the participant is the whole claim: it refuses the delivery
     // on its own route authority, which no composition refusal can say.
     assert!(
         reason.contains("[artifact-delivery]"),
-        "the envelope must be decided by the participant the participation \
+        "the envelope must be decided by the participant the node execution \
          installed, not refused for having no owner: {reason}"
     );
 }
@@ -621,14 +621,14 @@ fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
         let host = WorkerApplicationHost::prepare(config, test_data_runtime(), Some(stop.clone()))
             .expect("all local components installed");
         let worker = host.worker_node.task_control();
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(5, 6), AttemptId::new(1).unwrap()).unwrap(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             host.process_descriptor().process_id(),
         );
         let establish = || {
             let header = memory_info::creation_header(
-                &novarocks_rpc_codec::identity::encode_participation_ref(participation),
+                &novarocks_rpc_codec::identity::encode_node_execution_ref(node_execution),
             );
             let request = novarocks_rpc_codec::operation::decode_creation_header(
                 &header,
@@ -672,7 +672,7 @@ fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
             let delivery = establish().expect("the Worker opens only after local publication");
             assert!(matches!(
                             delivery.body(),
-            WorkerControlReplyBody::Participation(ack) if ack.outcome==OperationOutcome::Accepted
+            WorkerControlReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::Accepted
                         ));
         }
         request.request();
@@ -896,12 +896,12 @@ fn supervision_error_remains_primary_when_shutdown_also_fails() {
 /// composed ingress before any owner classifies it.
 #[test]
 fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
-    use novarocks_connector_api::PureProviderProgramCatalog;
+    use novarocks_connector_api::PureConnectorProgramCatalog;
     use novarocks_execution_types::task_execution::identity::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
     use novarocks_rpc_codec::identity::{
-        encode_participation_ref, encode_task_identity, encode_task_operation_id,
+        encode_node_execution_ref, encode_task_identity, encode_task_operation_id,
     };
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use prost::Message;
@@ -919,14 +919,14 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
     limits.wire.max_input_bytes = 64;
     let metadata = crate::test_catalogue::execution_function_set();
     let functions = crate::test_catalogue::rand_subset();
-    let providers =
-        PureProviderProgramCatalog::<std::convert::Infallible>::try_new(&[], vec![], &Unbounded)
-            .expect("empty provider catalog");
+    let connectors =
+        PureConnectorProgramCatalog::<std::convert::Infallible>::try_new(&[], vec![], &Unbounded)
+            .expect("empty connector catalog");
     let plan = CompiledStaticPlan::new(
         Arc::new(FragmentDecodeResourceModel::try_new(&Unbounded).expect("generated model")),
         limits,
         Arc::new(functions),
-        Arc::new(providers),
+        Arc::new(connectors),
     );
 
     let local_memory = novarocks_native_adapter::worker_test_support::test_local_memory();
@@ -977,7 +977,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         AttemptId::new(1).expect("nonzero attempt"),
     )
     .expect("nonzero query");
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         execution,
         novarocks_cluster_types::testkit::coordinator_process_id(),
         services.worker_process_id,
@@ -989,7 +989,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         services.worker_process_id,
     );
     let metadata = protocol::CreationMetadata {
-        participation: Some(encode_participation_ref(participation)),
+        node_execution: Some(encode_node_execution_ref(node_execution)),
         descriptor: Some(protocol::TaskDescriptor {
             identity: Some(encode_task_identity(identity)),
             task_key: Some(novarocks_proto::common::UniqueId { hi: 41, lo: 42 }),
@@ -1094,7 +1094,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
     assert!(
         services
             .task_control
-            .participation_for_task(identity)
+            .node_execution_for_task(identity)
             .is_none(),
         "a refused create leaves no task behind"
     );

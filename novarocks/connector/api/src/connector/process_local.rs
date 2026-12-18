@@ -18,21 +18,18 @@
 // Design: ADR-0177 (docs/adr/ADR-0177-attempt-local-maintenance-inputs-and-single-rewrite-plan.md)
 use std::{any::Any, fmt, sync::Arc};
 
-use super::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
+use super::{ConnectorError, ConnectorErrorKind, LocalConnectorBindingKey};
 
-/// Provider-owned immutable content carried only by values in one process.
+/// Connector-owned immutable content carried only by values in one process.
 /// Cloning shares ownership; neither Debug nor an identity comparison exposes content.
 #[derive(Clone)]
 pub struct ConnectorProcessLocalPayload {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     value: Arc<dyn Any + Send + Sync>,
 }
 
 impl ConnectorProcessLocalPayload {
-    pub fn new<T: Send + Sync + 'static>(
-        owner: ConnectorProviderBindingKey,
-        value: Arc<T>,
-    ) -> Self {
+    pub fn new<T: Send + Sync + 'static>(owner: LocalConnectorBindingKey, value: Arc<T>) -> Self {
         Self {
             owner,
             value: Arc::new(value),
@@ -43,22 +40,22 @@ impl ConnectorProcessLocalPayload {
     /// existing schema creator. The supplied Arc keeps its original lifetime;
     /// this constructor creates no grant or independent resource authority.
     pub fn try_new_with_creation<T: Send + Sync + 'static>(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         value: Arc<T>,
         creation: &mut super::read_stack::ConnectorReadSchemaCreation<'_>,
-    ) -> Result<Self, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Self, novarocks_connector_types::PureConnectorCompileError<ConnectorError>> {
         Ok(Self {
             owner,
             value: creation.arc(value)?,
         })
     }
 
-    /// Validate the complete provider generation before opening the content.
-    /// Providers use their retained binding key here: `value` checks the
+    /// Validate the complete connector generation before opening the content.
+    /// Connectors use their retained binding key here: `value` checks the
     /// instance and private type, but cannot establish the incarnation fence.
     pub fn validate_owner(
         &self,
-        expected: &ConnectorProviderBindingKey,
+        expected: &LocalConnectorBindingKey,
     ) -> Result<(), ConnectorError> {
         if &self.owner != expected {
             return Err(ConnectorError::new(
@@ -71,18 +68,18 @@ impl ConnectorProcessLocalPayload {
 
     pub fn value<T: Send + Sync + 'static>(
         &self,
-        expected_instance_id: &str,
+        expected_catalog_name: &str,
     ) -> Result<&Arc<T>, ConnectorError> {
-        if self.owner.instance_id() != expected_instance_id {
+        if self.owner.catalog_name() != expected_catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Internal,
-                "process-local payload belongs to another connector instance",
+                "process-local payload belongs to another catalog",
             ));
         }
         self.value.downcast_ref::<Arc<T>>().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::Internal,
-                "process-local payload has an unexpected provider type",
+                "process-local payload has an unexpected connector type",
             )
         })
     }
@@ -99,12 +96,12 @@ impl fmt::Debug for ConnectorProcessLocalPayload {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connector::ConnectorProviderBinding;
+    use crate::connector::LocalConnectorBinding;
 
-    fn owner() -> ConnectorProviderBindingKey {
-        ConnectorProviderBinding::try_new(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("valid static provider identity"),
+    fn owner() -> LocalConnectorBindingKey {
+        LocalConnectorBinding::try_new(
+            novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("valid static connector identity"),
             "catalog",
             [1; 16],
             "binding",
@@ -153,7 +150,7 @@ mod tests {
 
     #[test]
     fn observed_process_local_creation_retains_original_and_preserves_refusal() {
-        use novarocks_connector_types::PureProviderCompileError;
+        use novarocks_connector_types::PureConnectorCompileError;
         use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
         let original = Arc::new(String::from("original private source"));
         let weak = Arc::downgrade(&original);
@@ -172,7 +169,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             error,
-            PureProviderCompileError::Control(CompileControlError::ResourceExhausted)
+            PureConnectorCompileError::Control(CompileControlError::ResourceExhausted)
         ));
         assert_eq!(Arc::strong_count(&original), 1);
         let mut accept = |_| Ok(());
@@ -199,10 +196,10 @@ mod tests {
     fn process_local_payload_rejects_same_instance_from_another_incarnation() {
         let current = owner();
         let mut previous = current.clone();
-        previous.incarnation = super::super::ProviderBindingEpoch::from_bytes([2; 16]);
+        previous.incarnation = super::super::LocalConnectorBindingEpoch::from_bytes([2; 16]);
         let payload = ConnectorProcessLocalPayload::new(previous.clone(), Arc::new(17u64));
         // A matching private type and instance do not establish generation ownership.
-        assert_eq!(**payload.value::<u64>(current.instance_id()).unwrap(), 17);
+        assert_eq!(**payload.value::<u64>(current.catalog_name()).unwrap(), 17);
         payload.validate_owner(&previous).unwrap();
         let error = payload.validate_owner(&current).unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);

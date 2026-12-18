@@ -23,21 +23,21 @@ use novarocks_connector_api::connector::{
     ConnectorDocumentStorageManagement,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, LocalConnectorBindingEpoch,
 };
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone)]
 pub struct IcebergDocumentStorage {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     runtime: Arc<crate::metadata_context::IcebergMetadataContext>,
 }
 
 impl IcebergDocumentStorage {
     pub fn new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         runtime: Arc<crate::metadata_context::IcebergMetadataContext>,
     ) -> Self {
         Self {
@@ -51,11 +51,11 @@ impl IcebergDocumentStorage {
         &self.runtime
     }
 
-    pub(crate) fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub(crate) fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    pub(crate) const fn incarnation(&self) -> ProviderBindingEpoch {
+    pub(crate) const fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
 }
@@ -72,11 +72,11 @@ struct AdmissionTokenV1 {
 }
 
 impl ConnectorDocumentStorageManagement for IcebergDocumentStorage {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
 
@@ -136,7 +136,7 @@ pub(crate) fn validate_management_admission(
     admission: &novarocks_connector_api::connector::ConnectorDocumentManagementAdmission,
 ) -> Result<(), ConnectorError> {
     let token: AdmissionTokenV1 =
-        serde_json::from_slice(admission.provider_token()).map_err(|error| {
+        serde_json::from_slice(admission.connector_token()).map_err(|error| {
             ConnectorError::new(
                 ConnectorErrorKind::CorruptData,
                 format!("decode Iceberg document admission: {error}"),
@@ -187,9 +187,9 @@ mod tests {
         ConnectorRequestContext,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderBindingKey,
-        ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId,
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorName, ConnectorTableIdentity,
+        ConnectorTableObjectId, LocalConnectorBindingKey, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
 
     use super::super::admission_support::{AdmissionCatalogSpy, AdmissionFileIoSpy};
@@ -268,22 +268,22 @@ mod tests {
                 catalog.clone(),
             ),
         );
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("ice").unwrap(),
         };
-        let epoch = novarocks_connector_types::testkit::provider_binding_epoch();
+        let epoch = novarocks_connector_types::testkit::local_connector_binding_epoch();
         let storage = IcebergDocumentStorage::new(descriptor.clone(), epoch, runtime);
-        let owner = ConnectorProviderBindingKey {
-            instance_id: descriptor.instance_id.clone(),
+        let owner = LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name.clone(),
             incarnation: epoch,
         };
         let catalog_handle = CatalogHandle::new(
-            descriptor.instance_id.clone(),
+            descriptor.catalog_name.clone(),
             CatalogVersion::from_bytes([3; 32]),
         );
         let target = ConnectorTableIdentity {
-            instance_id: descriptor.instance_id,
+            catalog_name: descriptor.catalog_name,
             namespace: Arc::from("db"),
             table: Arc::from("mv"),
         };

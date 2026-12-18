@@ -253,7 +253,7 @@ impl ControlRequestCustody {
                     Some(EstablishIngressOutcome::Projected(projection)) => {
                         self.submit(ControlInput::CreationHeader {
                             request: projection.operation,
-                            participation: projection.participation,
+                            node_execution: projection.node_execution,
 
                             payload: projection.payload,
                             semantics: projection.semantics,
@@ -296,7 +296,7 @@ impl ControlRequestCustody {
         })?;
         if self.pending_disposal.is_none() {
             // These original gates require M's actual loan/call retirement or
-            // a cancelled replay's real Participation leg. A reply alone is no proof.
+            // a cancelled replay's real NodeExecution leg. A reply alone is no proof.
             self.pending_disposal = self
                 .take_consumed_creator_disposal()?
                 .or_else(|| self.take_retired_route_disposal());

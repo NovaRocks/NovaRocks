@@ -141,20 +141,20 @@ impl fmt::Display for DynamicFilterReadError {
     }
 }
 
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 
 #[derive(Debug, Clone)]
-pub enum FinalParticipationInfoRead {
+pub enum FinalNodeExecutionInfoRead {
     Available(novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry),
     Unavailable(OperationOutcome),
 }
 
 pub trait TaskResultTransport: Send + Sync + 'static {
-    fn final_participation_info(
+    fn final_node_execution_info(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         deadline: tokio::time::Instant,
-    ) -> BoxFuture<'_, Result<FinalParticipationInfoRead, String>>;
+    ) -> BoxFuture<'_, Result<FinalNodeExecutionInfoRead, String>>;
     /// Reads one stopped task's bounded final info without blocking a turn.
     /// The caller keeps this future in its original local owner while pending;
     /// a read result is not a Task lifecycle or resource-exit receipt.
@@ -368,22 +368,22 @@ fn classify_fetch_root_result_rpc_status(
 }
 
 impl TaskResultTransport for RpcTaskResultTransport {
-    fn final_participation_info(
+    fn final_node_execution_info(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         deadline: tokio::time::Instant,
-    ) -> BoxFuture<'_, Result<FinalParticipationInfoRead, String>> {
+    ) -> BoxFuture<'_, Result<FinalNodeExecutionInfoRead, String>> {
         Box::pin(async move {
             use novarocks_rpc_codec::operation::{
-                FinalParticipationRead, decode_final_participation_info,
-                encode_final_participation_read,
+                FinalNodeExecutionRead, decode_final_node_execution_info,
+                encode_final_node_execution_read,
             };
             let client = self
                 .clients
-                .get(&participation.worker_process_id())
-                .ok_or("final participation read is outside the frozen roster")?;
-            let method = RpcMethod::GetFinalParticipationInfo;
-            // This is the single read for the entire participation. Do not
+                .get(&node_execution.worker_process_id())
+                .ok_or("final node execution read is outside the frozen roster")?;
+            let method = RpcMethod::GetFinalNodeExecutionInfo;
+            // This is the single read for the entire node execution. Do not
             // retry or extend the diagnostic window after a late handshake.
             let mut grpc = client
                 .grpc_for_short_read(method, deadline)
@@ -394,27 +394,27 @@ impl TaskResultTransport for RpcTaskResultTransport {
                 .map_err(|err| err.to_string())?;
             let response_max_bytes =
                 std::num::NonZeroU64::new(client.method_message_limits(method).1 as u64)
-                    .ok_or("zero participation reply limit")?;
-            let request = encode_final_participation_read(FinalParticipationRead {
-                participation,
+                    .ok_or("zero node execution reply limit")?;
+            let request = encode_final_node_execution_read(FinalNodeExecutionRead {
+                node_execution,
                 max_wait,
                 response_max_bytes,
             });
             let response =
-                tokio::time::timeout_at(deadline, grpc.get_final_participation_info(request))
+                tokio::time::timeout_at(deadline, grpc.get_final_node_execution_info(request))
                     .await
-                    .map_err(|_| "final participation read expired")?
-                    .map_err(|err| format!("get_final_participation_info RPC failed: {err}"))?
+                    .map_err(|_| "final node execution read expired")?
+                    .map_err(|err| format!("get_final_node_execution_info RPC failed: {err}"))?
                     .into_inner();
-            match decode_final_participation_info(
+            match decode_final_node_execution_info(
                 &response,
-                participation,
-                FieldPath::root("final_participation_info"),
+                node_execution,
+                FieldPath::root("final_node_execution_info"),
             )
             .map_err(|e| e.to_string())?
             {
-                Ok(info) => Ok(FinalParticipationInfoRead::Available(info)),
-                Err(outcome) => Ok(FinalParticipationInfoRead::Unavailable(outcome)),
+                Ok(info) => Ok(FinalNodeExecutionInfoRead::Available(info)),
+                Err(outcome) => Ok(FinalNodeExecutionInfoRead::Unavailable(outcome)),
             }
         })
     }

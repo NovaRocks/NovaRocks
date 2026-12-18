@@ -18,16 +18,16 @@
 //! Original Worker directory for creation and early cancellation.
 use crate::{
     creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal, PayloadId, RequestReplyTag},
-    participation::{
+    node_execution::{
         CoreError, DomainRefusal, HeaderClaim, HeaderDecision, HeaderReplayRequest,
-        ParticipationAcknowledgement, ParticipationReplyBody, RequestResult, RequestSettlement,
+        NodeExecutionAcknowledgement, NodeExecutionReplyBody, RequestResult, RequestSettlement,
     },
     retention::{MonotonicInstant, RetentionOrigin},
 };
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::{
     AbortCause, ContentFingerprint, CreationHeaderIdentity, CredentialDomainId, CredentialEpoch,
-    OperationOutcome, ParticipationReceipt, ParticipationRef, ParticipationState, QueryExecutionId,
+    NodeExecutionReceipt, NodeExecutionRef, NodeExecutionState, OperationOutcome, QueryExecutionId,
     TaskIdentity, TaskOperationId,
 };
 use std::{
@@ -68,17 +68,17 @@ impl From<CreationHeaderIdentity> for HeaderFacts {
 pub enum ControlInput {
     CreationHeader {
         request: TaskOperationId,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         payload: PayloadId,
         semantics: HeaderFacts,
         generation: NonZeroU64,
     },
     Abort {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         cause: AbortCause,
     },
-    CreateWithoutParticipationAddress {
-        participation: ParticipationRef,
+    CreateWithoutNodeExecutionAddress {
+        node_execution: NodeExecutionRef,
         task: TaskIdentity,
     },
     /// The actual ingress getter failed before this RPC submitted its command.
@@ -89,34 +89,34 @@ pub enum ControlInput {
     /// An actual routed comparison or the target owner failed. The Root
     /// observes its own current time; a host cannot backdate this verdict.
     RoutedHeaderOwnerFailed {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         request: RequestReplyTag,
     },
     RoutedHeaderFinished {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         request: RequestReplyTag,
         result: Result<OperationOutcome, DomainRefusal>,
-        acknowledgement: Option<ParticipationAcknowledgement>,
+        acknowledgement: Option<NodeExecutionAcknowledgement>,
         decided_at: MonotonicInstant,
     },
     HeaderDecided {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         decision: HeaderDecision,
     },
     /// The original host proved execution custody actually retired. This
     /// releases bootstrap execution Work while preserving its metadata route.
     ExecutionRetired {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         retirement: NonZeroU64,
     },
-    /// The original Participation lifecycle emitted expiry at its own H deadline.
+    /// The original NodeExecution lifecycle emitted expiry at its own H deadline.
     /// Root neither starts another timer nor infers this fact from phase.
-    ParticipationExpired {
-        participation: ParticipationRef,
+    NodeExecutionExpired {
+        node_execution: NodeExecutionRef,
         retirement: NonZeroU64,
     },
     HostRemoved {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     },
     FenceCoordinator {
         coordinator: CoordinatorProcessId,
@@ -130,38 +130,38 @@ pub enum ControlInput {
 pub enum ControlEffect {
     /// The host forwards this request with the original deadline and settles the reply.
     RouteAbort {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         request: RequestReplyTag,
         cause: AbortCause,
     },
     Materialize {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         header: HeaderClaim,
         reservation: NonZeroU64,
         generation: NonZeroU64,
     },
     RouteHeader {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         request: HeaderReplayRequest,
     },
     /// Retire future read-only probe issuance after the original R deadline.
     /// Started calls and captures still need their actual exit observations.
     CancelHeaderRoute {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         request: RequestReplyTag,
     },
     Route {
-        participation: ParticipationRef,
-        state: ParticipationState,
+        node_execution: NodeExecutionRef,
+        state: NodeExecutionState,
         generation: NonZeroU64,
     },
-    AbortParticipation {
-        participation: ParticipationRef,
+    AbortNodeExecution {
+        node_execution: NodeExecutionRef,
         generation: NonZeroU64,
     },
     RetireReservation(NonZeroU64),
     RemoveHost {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     },
 }
 #[derive(Debug, Default)]
@@ -174,8 +174,8 @@ pub struct ControlStep {
 /// cache after another request with that operation has already been decided.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ControlReplyBody {
-    CreateParticipation(Arc<ParticipationReplyBody>),
-    Participation(ParticipationAcknowledgement),
+    CreateNodeExecution(Arc<NodeExecutionReplyBody>),
+    NodeExecution(NodeExecutionAcknowledgement),
     Domain(DomainRefusal),
     Verdict(RequestResult),
 }
@@ -185,8 +185,8 @@ impl ControlReplyBody {
     }
     fn result(&self) -> RequestResult {
         match self {
-            Self::CreateParticipation(body) => body.result(),
-            Self::Participation(ack) => RequestResult::Outcome(ack.outcome),
+            Self::CreateNodeExecution(body) => body.result(),
+            Self::NodeExecution(ack) => RequestResult::Outcome(ack.outcome),
             Self::Domain(refusal) => RequestResult::Outcome(refusal.outcome.outcome()),
             Self::Verdict(result) => *result,
         }
@@ -230,13 +230,13 @@ pub struct ControlCore {
     backend: WorkerProcessId,
     now: MonotonicInstant,
     config: ControlConfig,
-    directory: BTreeMap<ParticipationRef, DirectoryRecord>,
+    directory: BTreeMap<NodeExecutionRef, DirectoryRecord>,
     owners: BTreeMap<QueryExecutionId, CoordinatorProcessId>,
-    coordinator_members: BTreeMap<CoordinatorProcessId, BTreeSet<ParticipationRef>>,
+    coordinator_members: BTreeMap<CoordinatorProcessId, BTreeSet<NodeExecutionRef>>,
     fenced: BTreeSet<CoordinatorProcessId>,
     requests: BTreeMap<NonZeroU64, PendingControlRequest>,
     request_deadlines: BTreeSet<(MonotonicInstant, NonZeroU64)>,
-    early_deadlines: BTreeSet<(MonotonicInstant, ParticipationRef)>,
+    early_deadlines: BTreeSet<(MonotonicInstant, NodeExecutionRef)>,
     process_draining: bool,
     process_ingress_closed: bool,
 }
@@ -250,7 +250,7 @@ enum DirectoryRecord {
 }
 #[derive(Debug)]
 struct Hosted {
-    state: ParticipationState,
+    state: NodeExecutionState,
     generation: NonZeroU64,
     reservation: Option<NonZeroU64>,
     elected_at: MonotonicInstant,
@@ -262,7 +262,7 @@ struct Hosted {
 #[derive(Debug)]
 struct PendingControlRequest {
     request: RequestReplyTag,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     issued_at: MonotonicInstant,
     routed: bool,
 }
@@ -295,7 +295,7 @@ impl ControlCore {
         let metadata_bytes_estimate =
             self.directory
                 .len()
-                .checked_mul(size_of::<(ParticipationRef, DirectoryRecord)>())
+                .checked_mul(size_of::<(NodeExecutionRef, DirectoryRecord)>())
                 .and_then(|n| n.checked_add(size_of::<Self>()))
                 .and_then(|n| {
                     n.checked_add(
@@ -314,7 +314,7 @@ impl ControlCore {
                 .and_then(|n| {
                     n.checked_add(self.coordinator_members.len().checked_mul(size_of::<(
                         CoordinatorProcessId,
-                        BTreeSet<ParticipationRef>,
+                        BTreeSet<NodeExecutionRef>,
                     )>(
                     ))?)
                 })
@@ -322,7 +322,7 @@ impl ControlCore {
                     n.checked_add(
                         self.directory
                             .len()
-                            .checked_mul(size_of::<ParticipationRef>())?,
+                            .checked_mul(size_of::<NodeExecutionRef>())?,
                     )
                 });
         ControlRetentionInventory {
@@ -331,13 +331,13 @@ impl ControlCore {
             metadata_bytes_estimate,
         }
     }
-    pub fn route(&self, participation: ParticipationRef) -> ParticipationState {
-        match self.directory.get(&participation) {
-            None => ParticipationState::Absent,
-            Some(DirectoryRecord::EarlyAbort { .. }) => ParticipationState::TerminalRetained,
+    pub fn route(&self, node_execution: NodeExecutionRef) -> NodeExecutionState {
+        match self.directory.get(&node_execution) {
+            None => NodeExecutionState::Absent,
+            Some(DirectoryRecord::EarlyAbort { .. }) => NodeExecutionState::TerminalRetained,
             Some(DirectoryRecord::Hosted(row)) => {
                 if row.expired {
-                    ParticipationState::Gone
+                    NodeExecutionState::Gone
                 } else {
                     row.state
                 }
@@ -353,7 +353,7 @@ impl ControlCore {
             .min()
     }
 
-    fn insert(&mut self, p: ParticipationRef, row: DirectoryRecord) {
+    fn insert(&mut self, p: NodeExecutionRef, row: DirectoryRecord) {
         self.owners
             .insert(p.query_execution_id(), p.coordinator_process_id());
         self.coordinator_members
@@ -362,7 +362,7 @@ impl ControlCore {
             .insert(p);
         self.directory.insert(p, row);
     }
-    fn remove(&mut self, p: ParticipationRef) {
+    fn remove(&mut self, p: NodeExecutionRef) {
         if let Some(DirectoryRecord::EarlyAbort { origin, .. }) = self.directory.remove(&p) {
             self.early_deadlines.remove(&(origin.expires_at(), p));
         }
@@ -377,7 +377,7 @@ impl ControlCore {
             }
         }
     }
-    fn hosted(&mut self, p: ParticipationRef) -> Result<&mut Hosted, CoreError> {
+    fn hosted(&mut self, p: NodeExecutionRef) -> Result<&mut Hosted, CoreError> {
         match self.directory.get_mut(&p) {
             Some(DirectoryRecord::Hosted(row)) => Ok(row),
             _ => Err(CoreError::WrongIdentity),
@@ -411,7 +411,7 @@ impl ControlCore {
             let r = &self.requests[&token];
             if r.routed {
                 step.effects.push(ControlEffect::CancelHeaderRoute {
-                    participation: r.participation,
+                    node_execution: r.node_execution,
                     request: r.request,
                 });
             }
@@ -423,15 +423,15 @@ impl ControlCore {
         }
     }
     fn early_ack(
-        p: ParticipationRef,
+        p: NodeExecutionRef,
         cause: AbortCause,
         outcome: OperationOutcome,
     ) -> ControlReplyBody {
-        ControlReplyBody::Participation(ParticipationAcknowledgement {
+        ControlReplyBody::NodeExecution(NodeExecutionAcknowledgement {
             outcome,
-            receipt: Arc::new(ParticipationReceipt::new(
+            receipt: Arc::new(NodeExecutionReceipt::new(
                 p,
-                ParticipationState::TerminalRetained,
+                NodeExecutionState::TerminalRetained,
             )),
             termination_cause: Some(cause),
         })
@@ -449,12 +449,12 @@ impl ControlCore {
         let (operation, p) = match &input {
             ControlInput::CreationHeader {
                 request,
-                participation,
+                node_execution,
                 ..
-            } => (*request, *participation),
-            ControlInput::Abort { participation, .. }
-            | ControlInput::CreateWithoutParticipationAddress { participation, .. } => {
-                (request.operation, *participation)
+            } => (*request, *node_execution),
+            ControlInput::Abort { node_execution, .. }
+            | ControlInput::CreateWithoutNodeExecutionAddress { node_execution, .. } => {
+                (request.operation, *node_execution)
             }
             ControlInput::IngressOwnerFailed { request: op } if *op == request.operation => {
                 let mut step = self.begin(now)?;
@@ -477,12 +477,12 @@ impl ControlCore {
                 .is_some_and(|c| *c != p.coordinator_process_id())
             || matches!(
                 &input,
-                ControlInput::CreateWithoutParticipationAddress { task, .. }
-                    if task.verify_participation(p).is_err()
+                ControlInput::CreateWithoutNodeExecutionAddress { task, .. }
+                    if task.verify_node_execution(p).is_err()
             ) {
             Some(OperationOutcome::IdentityMismatch)
         } else if self.fenced.contains(&p.coordinator_process_id())
-            || self.route(p) == ParticipationState::Gone
+            || self.route(p) == NodeExecutionState::Gone
             || self.process_ingress_closed
         {
             Some(OperationOutcome::Gone)
@@ -505,16 +505,16 @@ impl ControlCore {
             Some(verdict(outcome))
         } else {
             match input {
-                ControlInput::CreateWithoutParticipationAddress { .. } => {
+                ControlInput::CreateWithoutNodeExecutionAddress { .. } => {
                     let outcome = match self.route(p) {
-                        ParticipationState::Absent => OperationOutcome::ParticipationNotEstablished,
-                        ParticipationState::Active | ParticipationState::Establishing => {
+                        NodeExecutionState::Absent => OperationOutcome::NodeExecutionNotEstablished,
+                        NodeExecutionState::Active | NodeExecutionState::Establishing => {
                             OperationOutcome::NotReady
                         }
-                        _ => OperationOutcome::ParticipationTerminalReceipt,
+                        _ => OperationOutcome::NodeExecutionTerminalReceipt,
                     };
-                    Some(ControlReplyBody::CreateParticipation(Arc::new(
-                        ParticipationReplyBody::Verdict(RequestResult::Outcome(outcome)),
+                    Some(ControlReplyBody::CreateNodeExecution(Arc::new(
+                        NodeExecutionReplyBody::Verdict(RequestResult::Outcome(outcome)),
                     )))
                 }
                 ControlInput::Abort { cause, .. } => match self.directory.get(&p) {
@@ -527,11 +527,11 @@ impl ControlCore {
                     Some(DirectoryRecord::EarlyAbort { cause, .. }) => Some(Self::early_ack(
                         p,
                         *cause,
-                        OperationOutcome::ParticipationTerminalReceipt,
+                        OperationOutcome::NodeExecutionTerminalReceipt,
                     )),
                     Some(DirectoryRecord::Hosted(_)) => {
                         step.effects.push(ControlEffect::RouteAbort {
-                            participation: p,
+                            node_execution: p,
                             request,
                             cause,
                         });
@@ -548,12 +548,12 @@ impl ControlCore {
                     Some(DirectoryRecord::EarlyAbort { cause, .. }) => Some(Self::early_ack(
                         p,
                         *cause,
-                        OperationOutcome::ParticipationTerminalReceipt,
+                        OperationOutcome::NodeExecutionTerminalReceipt,
                     )),
                     Some(DirectoryRecord::Hosted(_)) => {
                         self.register(request, p, true);
                         step.effects.push(ControlEffect::RouteHeader {
-                            participation: p,
+                            node_execution: p,
                             request: HeaderReplayRequest {
                                 request,
                                 payload,
@@ -563,8 +563,8 @@ impl ControlCore {
                         None
                     }
                     None if self.process_draining => Some(verdict(OperationOutcome::Gone)),
-                    None => match capacity.try_reserve(AdmissionNeed::Participation {
-                        participation: p,
+                    None => match capacity.try_reserve(AdmissionNeed::NodeExecution {
+                        node_execution: p,
                         generation,
                     }) {
                         Err(AdmissionRefusal::Verdict(outcome)) => Some(verdict(outcome)),
@@ -575,7 +575,7 @@ impl ControlCore {
                             self.insert(
                                 p,
                                 DirectoryRecord::Hosted(Hosted {
-                                    state: ParticipationState::Establishing,
+                                    state: NodeExecutionState::Establishing,
                                     generation,
                                     reservation: Some(reservation),
                                     elected_at: now,
@@ -587,7 +587,7 @@ impl ControlCore {
                             );
                             self.register(request, p, false);
                             step.effects.push(ControlEffect::Materialize {
-                                participation: p,
+                                node_execution: p,
                                 header: HeaderClaim {
                                     operation,
                                     payload,
@@ -613,7 +613,7 @@ impl ControlCore {
     fn register(
         &mut self,
         request: RequestReplyTag,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         routed: bool,
     ) {
         self.request_deadlines
@@ -622,7 +622,7 @@ impl ControlCore {
             request.token,
             PendingControlRequest {
                 request,
-                participation,
+                node_execution,
                 issued_at: self.now,
                 routed,
             },
@@ -631,15 +631,15 @@ impl ControlCore {
     fn finish_routed_header(
         &mut self,
         now: MonotonicInstant,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         request: RequestReplyTag,
         result: Result<OperationOutcome, DomainRefusal>,
-        acknowledgement: Option<ParticipationAcknowledgement>,
+        acknowledgement: Option<NodeExecutionAcknowledgement>,
         decided_at: MonotonicInstant,
         step: &mut ControlStep,
     ) -> Result<(), CoreError> {
         if let Some(ack) = &acknowledgement
-            && (result != Ok(ack.outcome) || ack.receipt.participation() != participation)
+            && (result != Ok(ack.outcome) || ack.receipt.node_execution() != node_execution)
         {
             return Err(CoreError::IllegalFact);
         }
@@ -650,8 +650,8 @@ impl ControlCore {
             if !original.routed {
                 return Err(CoreError::WrongIdentity);
             }
-            let (target, issued_at) = (original.participation, original.issued_at);
-            if target != participation || original.request != request {
+            let (target, issued_at) = (original.node_execution, original.issued_at);
+            if target != node_execution || original.request != request {
                 return Err(CoreError::WrongIdentity);
             }
             if decided_at < issued_at {
@@ -664,7 +664,7 @@ impl ControlCore {
                 match result {
                     Ok(outcome) => acknowledgement.map_or_else(
                         || ControlReplyBody::Verdict(RequestResult::Outcome(outcome)),
-                        ControlReplyBody::Participation,
+                        ControlReplyBody::NodeExecution,
                     ),
                     Err(refusal) => ControlReplyBody::Domain(refusal),
                 }
@@ -679,33 +679,33 @@ impl ControlCore {
 
     fn start_drain(
         &mut self,
-        p: ParticipationRef,
+        p: NodeExecutionRef,
         step: &mut ControlStep,
     ) -> Result<(), CoreError> {
         if let Some(DirectoryRecord::Hosted(row)) = self.directory.get_mut(&p)
             && matches!(
                 row.state,
-                ParticipationState::Active | ParticipationState::Establishing
+                NodeExecutionState::Active | NodeExecutionState::Establishing
             )
         {
-            row.state = ParticipationState::Aborting;
+            row.state = NodeExecutionState::Aborting;
             row.generation = row
                 .generation
                 .checked_add(1)
                 .ok_or(CoreError::CloseEpochExhausted)?;
             step.effects.push(ControlEffect::Route {
-                participation: p,
+                node_execution: p,
                 state: row.state,
                 generation: row.generation,
             });
-            step.effects.push(ControlEffect::AbortParticipation {
-                participation: p,
+            step.effects.push(ControlEffect::AbortNodeExecution {
+                node_execution: p,
                 generation: row.generation,
             });
         }
         Ok(())
     }
-    fn check_removal(&mut self, p: ParticipationRef, step: &mut ControlStep) {
+    fn check_removal(&mut self, p: NodeExecutionRef, step: &mut ControlStep) {
         if let Some(DirectoryRecord::Hosted(row)) = self.directory.get_mut(&p)
             && !row.removal_requested
             && row.reservation.is_none()
@@ -714,7 +714,7 @@ impl ControlCore {
         {
             row.removal_requested = true;
             step.effects
-                .push(ControlEffect::RemoveHost { participation: p });
+                .push(ControlEffect::RemoveHost { node_execution: p });
         }
     }
     pub fn handle(
@@ -727,14 +727,14 @@ impl ControlCore {
         match input {
             ControlInput::Tick => self.expire_requests(&mut step),
             ControlInput::RoutedHeaderFinished {
-                participation,
+                node_execution,
                 request,
                 result,
                 acknowledgement,
                 decided_at,
             } => self.finish_routed_header(
                 now,
-                participation,
+                node_execution,
                 request,
                 result,
                 acknowledgement,
@@ -742,11 +742,11 @@ impl ControlCore {
                 &mut step,
             )?,
             ControlInput::RoutedHeaderOwnerFailed {
-                participation,
+                node_execution,
                 request,
             } => self.finish_routed_header(
                 now,
-                participation,
+                node_execution,
                 request,
                 Ok(OperationOutcome::OwnerFailed),
                 None,
@@ -754,10 +754,10 @@ impl ControlCore {
                 &mut step,
             )?,
             ControlInput::HeaderDecided {
-                participation,
+                node_execution,
                 decision,
             } => {
-                let row = self.hosted(participation)?;
+                let row = self.hosted(node_execution)?;
                 let HeaderDecision {
                     state,
                     mut outcome,
@@ -766,35 +766,35 @@ impl ControlCore {
                 } = decision;
                 if matches!(
                     state,
-                    ParticipationState::Absent
-                        | ParticipationState::Establishing
-                        | ParticipationState::Gone
-                ) || (state == ParticipationState::Active)
+                    NodeExecutionState::Absent
+                        | NodeExecutionState::Establishing
+                        | NodeExecutionState::Gone
+                ) || (state == NodeExecutionState::Active)
                     != (outcome == Ok(OperationOutcome::Accepted))
                     || outcome == Ok(OperationOutcome::Idempotent)
                     || decided_at > now
                     || decided_at < row.elected_at
                     || acknowledgement.as_ref().is_some_and(|ack| {
                         outcome != Ok(ack.outcome)
-                            || ack.receipt.participation() != participation
+                            || ack.receipt.node_execution() != node_execution
                             || ack.receipt.state() != state
                     })
-                    || (acknowledgement.is_none() && state == ParticipationState::Active)
+                    || (acknowledgement.is_none() && state == NodeExecutionState::Active)
                 {
                     return Err(CoreError::IllegalFact);
                 }
 
                 if let Some(token) = row.original.take() {
-                    if row.state == ParticipationState::Establishing {
+                    if row.state == NodeExecutionState::Establishing {
                         row.state = state;
-                    } else if state == ParticipationState::Active {
-                        outcome = Ok(OperationOutcome::ParticipationTerminalReceipt);
+                    } else if state == NodeExecutionState::Active {
+                        outcome = Ok(OperationOutcome::NodeExecutionTerminalReceipt);
                         acknowledgement = None;
                         decided_at = now;
                     }
-                    if !row.expired && row.state != ParticipationState::TerminalRetained {
+                    if !row.expired && row.state != NodeExecutionState::TerminalRetained {
                         step.effects.push(ControlEffect::Route {
-                            participation,
+                            node_execution,
                             state: row.state,
                             generation: row.generation,
                         });
@@ -807,7 +807,7 @@ impl ControlCore {
                             match outcome {
                                 Ok(v) => acknowledgement.map_or(
                                     ControlReplyBody::Verdict(RequestResult::Outcome(v)),
-                                    ControlReplyBody::Participation,
+                                    ControlReplyBody::NodeExecution,
                                 ),
                                 Err(f) => ControlReplyBody::Domain(f),
                             }
@@ -815,30 +815,30 @@ impl ControlCore {
                         step.requests
                             .push(ControlRequestSettlement::new(request, body));
                     }
-                    self.check_removal(participation, &mut step);
+                    self.check_removal(node_execution, &mut step);
                 }
             }
             ControlInput::ExecutionRetired {
-                participation,
+                node_execution,
                 retirement,
             }
-            | ControlInput::ParticipationExpired {
-                participation,
+            | ControlInput::NodeExecutionExpired {
+                node_execution,
                 retirement,
             } => {
-                let row = self.hosted(participation)?;
+                let row = self.hosted(node_execution)?;
                 if row.retirement.is_some_and(|v| v != retirement) {
                     return Err(CoreError::WrongIdentity);
                 }
                 row.retirement = Some(retirement);
-                row.state = ParticipationState::TerminalRetained;
+                row.state = NodeExecutionState::TerminalRetained;
                 if matches!(input, ControlInput::ExecutionRetired { .. }) {
                     if let Some(reservation) = row.reservation.take() {
                         // Keep the original directory projection through the
                         // host's real retirement and its eventual removal.
                         step.effects.push(ControlEffect::Route {
-                            participation,
-                            state: ParticipationState::TerminalRetained,
+                            node_execution,
+                            state: NodeExecutionState::TerminalRetained,
                             generation: row.generation,
                         });
                         step.effects
@@ -847,19 +847,19 @@ impl ControlCore {
                 } else {
                     row.expired = true;
                 }
-                self.check_removal(participation, &mut step);
+                self.check_removal(node_execution, &mut step);
             }
-            ControlInput::HostRemoved { participation } => {
-                let row = self.hosted(participation)?;
+            ControlInput::HostRemoved { node_execution } => {
+                let row = self.hosted(node_execution)?;
                 if !row.removal_requested {
                     return Err(CoreError::IllegalFact);
                 }
                 step.effects.push(ControlEffect::Route {
-                    participation,
-                    state: ParticipationState::Gone,
+                    node_execution,
+                    state: NodeExecutionState::Gone,
                     generation: row.generation,
                 });
-                self.remove(participation);
+                self.remove(node_execution);
             }
             ControlInput::FenceCoordinator { coordinator } => {
                 if self.fenced.insert(coordinator)

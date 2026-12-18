@@ -49,7 +49,7 @@ pub struct QueryPreparationKernel {
     static_plan_carrier: CompiledPackageCarrier,
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-    typed_connector_control: Arc<ConnectorControlHost>,
+    connector_control_host: Arc<ConnectorControlHost>,
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     worker_topology: WorkerTopologyService,
 }
@@ -76,7 +76,7 @@ impl QueryPreparationKernel {
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-        typed_connector_control: Arc<ConnectorControlHost>,
+        connector_control_host: Arc<ConnectorControlHost>,
         unified_statistics: Arc<UnifiedStatisticsResolver>,
         worker_topology: WorkerTopologyService,
         constant_policy: novarocks_functions::ConstantValidation,
@@ -90,7 +90,7 @@ impl QueryPreparationKernel {
             static_plan_carrier,
             catalog_service,
             catalog_application,
-            typed_connector_control,
+            connector_control_host,
             unified_statistics,
             worker_topology,
         }
@@ -113,10 +113,10 @@ impl QueryPreparationKernel {
         &self.static_plan_carrier
     }
 
-    /// The typed connector controls this statement may resolve, frozen with
+    /// The connector controls this statement may resolve, frozen with
     /// the composition root's one registry.
-    pub(crate) fn typed_connector_control(&self) -> &Arc<ConnectorControlHost> {
-        &self.typed_connector_control
+    pub(crate) fn connector_control_host(&self) -> &Arc<ConnectorControlHost> {
+        &self.connector_control_host
     }
 
     pub(crate) fn catalog_service(&self) -> &Arc<QueryCatalogService> {
@@ -155,7 +155,7 @@ pub struct DmlExecutionKernel {
     system_relations: Arc<SystemTableRegistry>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    typed_connector_control: Arc<ConnectorControlHost>,
+    connector_control_host: Arc<ConnectorControlHost>,
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     mv_index: novarocks_mv::rewrite_index::RewriteIndex,
@@ -206,7 +206,7 @@ impl DmlExecutionKernel {
         planning: DmlPlanningServices,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        typed_connector_control: Arc<ConnectorControlHost>,
+        connector_control_host: Arc<ConnectorControlHost>,
         unified_statistics: Arc<UnifiedStatisticsResolver>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
         mv_index: novarocks_mv::rewrite_index::RewriteIndex,
@@ -230,7 +230,7 @@ impl DmlExecutionKernel {
             catalog_service,
             catalog_application,
             connector_control,
-            typed_connector_control,
+            connector_control_host,
             unified_statistics,
             mv_storage_observation,
             mv_index,
@@ -285,7 +285,7 @@ impl DmlExecutionKernel {
                 )?,
                 Arc::clone(&self.catalog_service),
                 self.catalog_application.clone(),
-                Arc::clone(&self.typed_connector_control),
+                Arc::clone(&self.connector_control_host),
                 Arc::clone(&self.unified_statistics),
                 self.mv_index.clone(),
                 Arc::clone(&self.mv_storage_observation),
@@ -340,9 +340,9 @@ impl DmlExecutionKernel {
         &self.static_plan_carrier
     }
 
-    /// The typed connector controls this statement may resolve.
-    pub(crate) fn typed_connector_control(&self) -> &Arc<ConnectorControlHost> {
-        &self.typed_connector_control
+    /// The connector controls this statement may resolve.
+    pub(crate) fn connector_control_host(&self) -> &Arc<ConnectorControlHost> {
+        &self.connector_control_host
     }
 
     pub(crate) fn catalog_service(&self) -> &Arc<QueryCatalogService> {
@@ -444,7 +444,7 @@ pub struct MaintenanceExecutionKernel {
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    typed_connector_control: Arc<ConnectorControlHost>,
+    connector_control_host: Arc<ConnectorControlHost>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     service: Arc<dyn TableMaintenanceService>,
 }
@@ -468,7 +468,7 @@ impl MaintenanceExecutionKernel {
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        typed_connector_control: Arc<ConnectorControlHost>,
+        connector_control_host: Arc<ConnectorControlHost>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
         service: Arc<dyn TableMaintenanceService>,
         constant_policy: novarocks_functions::ConstantValidation,
@@ -484,7 +484,7 @@ impl MaintenanceExecutionKernel {
             catalog_service,
             catalog_application,
             connector_control,
-            typed_connector_control,
+            connector_control_host,
             mv_storage_observation,
             service,
         }
@@ -515,9 +515,9 @@ impl MaintenanceExecutionKernel {
         &self.static_plan_carrier
     }
 
-    /// The typed connector controls a maintenance-owned read may resolve.
-    pub(crate) fn typed_connector_control(&self) -> &Arc<ConnectorControlHost> {
-        &self.typed_connector_control
+    /// The connector controls a maintenance-owned read may resolve.
+    pub(crate) fn connector_control_host(&self) -> &Arc<ConnectorControlHost> {
+        &self.connector_control_host
     }
 
     pub(crate) fn catalog_service(&self) -> &Arc<QueryCatalogService> {
@@ -626,11 +626,13 @@ impl novarocks_query::sql::session::registry::SessionCatalogPropertyPort
                 "external catalog configuration admission is not installed",
             )
         })?;
-        let instance = match novarocks_connector_types::ConnectorInstanceId::parse(catalog) {
-            Ok(instance) if instance.as_str() == catalog => instance,
+        let selected_catalog_name = match novarocks_connector_types::CatalogName::parse(catalog) {
+            Ok(selected_catalog_name) if selected_catalog_name.as_str() == catalog => {
+                selected_catalog_name
+            }
             _ => return Ok(SessionCatalogPropertyAdmission::Absent),
         };
-        match application.admit_catalog_configuration(&instance) {
+        match application.admit_catalog_configuration(&selected_catalog_name) {
             CatalogConfigurationAdmission::Absent => Ok(SessionCatalogPropertyAdmission::Absent),
             CatalogConfigurationAdmission::Unavailable { reason } => {
                 Ok(SessionCatalogPropertyAdmission::Unavailable(
@@ -642,8 +644,8 @@ impl novarocks_query::sql::session::registry::SessionCatalogPropertyPort
                 let identity = CatalogPropertyIdentity {
                     source_entry_id: runtime.source_entry_id,
                     control_runtime_id: facts.control_runtime_id,
-                    instance_id: runtime.instance_id,
-                    provider_id: runtime.provider_id,
+                    catalog_name: runtime.catalog_name,
+                    connector_name: runtime.connector_name,
                     generation: runtime.generation,
                     binding_key: facts.binding_key,
                 };
@@ -686,16 +688,16 @@ impl SessionCatalogPort for SessionCatalogResolver {
                 "external catalogs require a configured coordinator catalog application",
             )
         })?;
-        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(catalog_name)
-            .map_err(|error| {
+        let parsed_catalog =
+            novarocks_connector_types::CatalogName::parse(catalog_name).map_err(|error| {
                 QueryServiceError::new(
                     QueryServiceErrorKind::BadDatabase,
-                    format!("invalid catalog connector instance ID: {error}"),
+                    format!("invalid catalog name: {error}"),
                 )
             })?;
         application
-            .admit_catalog(&instance_id)
-            .require_ready(&instance_id)
+            .admit_catalog(&parsed_catalog)
+            .require_ready(&parsed_catalog)
             .map(|_| ())
             .map_err(|error| {
                 use novarocks_catalog::CatalogApplicationErrorKind;
@@ -840,7 +842,7 @@ mod session_catalog_tests {
     }
 
     #[tokio::test]
-    async fn cancelled_external_namespace_lookup_stops_before_provider_call() {
+    async fn cancelled_external_namespace_lookup_stops_before_connector_call() {
         let resolver = SessionCatalogResolver::new(
             Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service()),
             None,
@@ -866,7 +868,7 @@ mod session_catalog_tests {
         let error = resolver
             .external_namespace_exists(request, &capacity, "warehouse", "analytics")
             .await
-            .expect_err("cancelled request must not reach the provider");
+            .expect_err("cancelled request must not reach the connector");
         drop(capacity);
         root.owner.complete();
         root.business.release();

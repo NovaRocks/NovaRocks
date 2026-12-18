@@ -56,18 +56,18 @@ impl Core {
         .transpose()?;
         let (send, _) = self.issue()?;
         let batch = self.dispatch.batch(self.now, send, operations, cleanup)?;
-        if let Some(OperationIntent::CreationHeader { participation, .. }) = batch.header() {
-            let p = *participation;
+        if let Some(OperationIntent::CreationHeader { node_execution, .. }) = batch.header() {
+            let p = *node_execution;
             let id = self.headers[&p].operation;
             self.execution
-                .owner_mut(p)
+                .remote_node_execution_mut(p)
                 .ok_or(Error::UnknownOperation)?
                 .dispatch(id, send)?;
             self.push_port(
                 publication.expect("header batch has a publication").0,
                 Output::HeaderDispatch {
                     send,
-                    participation: p,
+                    node_execution: p,
                     operation_id: id,
                     settlement: Settlement::TransportOwned,
                 },
@@ -80,14 +80,15 @@ impl Core {
                         .execution
                         .task(identity.task_id())
                         .unwrap()
-                        .participation();
+                        .node_execution();
                     // A replay is another send for the same Task. Neither an
                     // actual stop nor permanent loss of its original source
                     // can be undone by reserving a new transport position.
                     if self.execution.accepted_task_counters(*identity).is_none() {
-                        let owner = self.execution.owner_mut(p).unwrap();
-                        if !owner.observation_lost {
-                            owner.counts.insert(*identity);
+                        let remote_node_execution =
+                            self.execution.remote_node_execution_mut(p).unwrap();
+                        if !remote_node_execution.observation_lost {
+                            remote_node_execution.counts.insert(*identity);
                         }
                     }
                 }
@@ -108,14 +109,14 @@ impl Core {
         });
         Ok(send)
     }
-    // Design: ADR-0350 (docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md)
+    // Design: ADR-0350 (docs/adr/ADR-0350-create-node-executions-with-tasks-and-confirm-closure-independently.md)
     pub(super) fn create(&mut self, p: Part) -> Result<(), Error> {
         if self.closed_business || self.closure_started.contains_key(&p) {
             return Ok(());
         }
         let confirmed = self
             .execution
-            .owner(p)
+            .remote_node_execution(p)
             .ok_or(Error::UnknownOperation)?
             .acknowledged();
         let header = self.headers.get_mut(&p).ok_or(Error::UnknownOperation)?;
@@ -157,7 +158,7 @@ impl Core {
                     Kind::CreationHeader,
                     self.caps.for_kind(Kind::CreationHeader),
                 ),
-                participation: p,
+                node_execution: p,
                 material: header.material.material,
             }];
             for &task in &chosen {
@@ -210,7 +211,7 @@ impl Core {
                 .execution
                 .task_by_identity(task)
                 .ok_or(Error::UnknownOperation)?;
-            let p = row.participation();
+            let p = row.node_execution();
             let possible = row.may_contribute();
             let create = row.create_operation();
             let payload = row.take_released_payload();
@@ -226,7 +227,11 @@ impl Core {
                 self.retries.remove(&create);
             }
             if !possible {
-                self.execution.owner_mut(p).unwrap().counts.remove(&task);
+                self.execution
+                    .remote_node_execution_mut(p)
+                    .unwrap()
+                    .counts
+                    .remove(&task);
             }
             if terminal || withdrawn {
                 self.info_candidates.insert(p);
@@ -241,7 +246,7 @@ impl Core {
                 && !self.execution.requires_task_observation(p)
                 && !self
                     .execution
-                    .owner(p)
+                    .remote_node_execution(p)
                     .ok_or(Error::UnknownOperation)?
                     .acknowledged()
             {
@@ -271,7 +276,7 @@ impl Core {
         }
         self.dispatch.finish(self.headers[&p].operation);
         self.retries.remove(&self.headers[&p].operation);
-        for &task in self.execution.participants_tasks(p) {
+        for &task in self.execution.tasks_for_node_execution(p) {
             let create = self
                 .execution
                 .task(task.task_id())
@@ -280,7 +285,10 @@ impl Core {
             self.dispatch.finish(create);
             self.retries.remove(&create);
         }
-        let row = self.execution.owner(p).ok_or(Error::UnknownOperation)?;
+        let row = self
+            .execution
+            .remote_node_execution(p)
+            .ok_or(Error::UnknownOperation)?;
         let admitted = row.acknowledged();
         if !row.may_have_started() {
             self.cleanup_end(p);
@@ -293,9 +301,9 @@ impl Core {
         }
         let id = self.execution.issue_operation_id();
         let op = if admitted && !abort {
-            OperationIntent::ReleaseParticipation(ReleaseParticipation::new(id, p))
+            OperationIntent::ReleaseNodeExecution(ReleaseNodeExecution::new(id, p))
         } else {
-            OperationIntent::AbortParticipation(AbortParticipation::new(
+            OperationIntent::AbortNodeExecution(AbortNodeExecution::new(
                 id,
                 p,
                 AbortCause::QueryFailed,
@@ -308,16 +316,16 @@ impl Core {
     pub(super) fn actor_abort(
         &mut self,
         action: Action,
-        request: AbortParticipation,
+        request: AbortNodeExecution,
     ) -> Result<(), Error> {
-        let p = request.participation();
+        let p = request.node_execution();
         let id = request.envelope().operation_id();
         if !self.headers.contains_key(&p) || self.aborts.contains_key(&id) {
             return Err(Error::UnknownOperation);
         }
         let end = self.cleanup_end(p);
         let send = match self.send(
-            vec![OperationIntent::AbortParticipation(request)],
+            vec![OperationIntent::AbortNodeExecution(request)],
             Some(end),
         ) {
             Ok(send) => send,
@@ -327,7 +335,7 @@ impl Core {
                     abort_action: action,
                     generation,
                     receipt_generation: None,
-                    participation: p,
+                    node_execution: p,
                     operation_id: id,
                     settlement: AbortIssueSettlement::DefinitelyUnsent,
                 })?;
@@ -343,10 +351,10 @@ impl Core {
     // It can arrive before or after the final local demand disappears.
     pub(super) fn allow_normal_release(&mut self) {
         if !std::mem::replace(&mut self.normal_release_permitted, true) && self.closed_business {
-            self.close_participations(false);
+            self.close_node_executions(false);
         }
     }
-    pub(super) fn close_participations(&mut self, abort: bool) {
+    pub(super) fn close_node_executions(&mut self, abort: bool) {
         for p in self.headers.keys().copied().collect::<Vec<_>>() {
             if let Err(error) = self.close_part(p, abort) {
                 self.diagnostic_failure.get_or_insert(protocol(error));
@@ -374,10 +382,10 @@ impl Core {
             self.emit(EffectClass::Cleanup, EffectBody::Withdraw { effect })?;
         }
         if success && self.normal_release_permitted {
-            self.close_participations(false);
+            self.close_node_executions(false);
         }
         for p in self.headers.keys().copied().collect::<Vec<_>>() {
-            for task in self.execution.participants_tasks(p).to_vec() {
+            for task in self.execution.tasks_for_node_execution(p).to_vec() {
                 let mut row = self.execution.task_by_identity(task).unwrap();
                 row.discard_creation_after_attempt_failure();
                 let op = row.create_operation();
@@ -396,7 +404,7 @@ impl Core {
         self.retries.retain(|_, op| {
             matches!(
                 op.kind(),
-                Kind::AbortParticipation | Kind::ReleaseParticipation
+                Kind::AbortNodeExecution | Kind::ReleaseNodeExecution
             )
         });
         Ok(())
@@ -408,7 +416,7 @@ impl Core {
             if let Some(p) = header
                 && self
                     .execution
-                    .owner(p)
+                    .remote_node_execution(p)
                     .is_some_and(|o| o.may_have_started())
             {
                 self.fail(protocol(Error::PreReadyHeaderTransportUnknown {
@@ -417,7 +425,7 @@ impl Core {
             } else if matches!(
                 err,
                 Error::OperationDeadlineExpired {
-                    kind: Kind::AbortParticipation | Kind::ReleaseParticipation,
+                    kind: Kind::AbortNodeExecution | Kind::ReleaseNodeExecution,
                     ..
                 }
             ) {
@@ -434,15 +442,15 @@ impl Core {
                 continue;
             };
             let cleanup = match &op {
-                OperationIntent::CreationHeader { participation, .. } => {
-                    self.create(*participation)?;
+                OperationIntent::CreationHeader { node_execution, .. } => {
+                    self.create(*node_execution)?;
                     continue;
                 }
-                OperationIntent::ReleaseParticipation(r) => {
-                    Some(self.closure_started[&r.participation()])
+                OperationIntent::ReleaseNodeExecution(r) => {
+                    Some(self.closure_started[&r.node_execution()])
                 }
-                OperationIntent::AbortParticipation(r) => {
-                    Some(self.closure_started[&r.participation()])
+                OperationIntent::AbortNodeExecution(r) => {
+                    Some(self.closure_started[&r.node_execution()])
                 }
                 _ if self.closed_business => continue,
                 OperationIntent::CreateTask { identity, .. } => {
@@ -450,7 +458,7 @@ impl Core {
                     if t.creation_size().is_none() {
                         continue;
                     }
-                    let p = t.participation();
+                    let p = t.node_execution();
                     if self.closure_started.contains_key(&p) {
                         continue;
                     }
@@ -463,7 +471,7 @@ impl Core {
                     let mut t = self.execution.task_by_identity(*identity).unwrap();
                     if !t.update_request_matches(id)
                         || t.is_terminal()
-                        || self.closure_started.contains_key(&t.participation())
+                        || self.closure_started.contains_key(&t.node_execution())
                     {
                         continue;
                     }
@@ -472,7 +480,7 @@ impl Core {
                 }
                 OperationIntent::CancelTask(r) => {
                     let mut t = self.execution.task_by_identity(r.identity()).unwrap();
-                    if t.is_terminal() || self.closure_started.contains_key(&t.participation()) {
+                    if t.is_terminal() || self.closure_started.contains_key(&t.node_execution()) {
                         continue;
                     }
                     if t.tracks_unknown_cancel(id) {
@@ -486,7 +494,7 @@ impl Core {
         }
         Ok(())
     }
-    fn activate_participation(&mut self, p: Part) -> Result<(), Error> {
+    fn activate_node_execution(&mut self, p: Part) -> Result<(), Error> {
         if !self.closed_business && !self.closure_started.contains_key(&p) {
             self.subscriptions.activate(self.now, p)?;
             self.confirmed_headers.insert(p);
@@ -504,7 +512,7 @@ impl Core {
                 && (reply.is_applied()
                     || matches!(
                         reply.kind,
-                        Kind::ReleaseParticipation | Kind::AbortParticipation
+                        Kind::ReleaseNodeExecution | Kind::AbortNodeExecution
                     ) && reply.worker_outcome().is_some())
                 && let Some(op) = self.dispatch.late(send, id)
             {
@@ -527,25 +535,29 @@ impl Core {
         });
         match op {
             OperationIntent::CreationHeader {
-                participation: p, ..
+                node_execution: p, ..
             } => {
-                let owner = self.execution.owner(*p).unwrap();
-                let already = owner.acknowledged();
-                let prior_unknown = owner.has_unknown_dispatch();
+                let remote_node_execution = self.execution.remote_node_execution(*p).unwrap();
+                let already = remote_node_execution.acknowledged();
+                let prior_unknown = remote_node_execution.has_unknown_dispatch();
                 let settlement = self
                     .execution
-                    .owner_mut(*p)
+                    .remote_node_execution_mut(*p)
                     .unwrap()
                     .settle(send, reply.as_ref());
                 self.port(Output::HeaderDispatch {
                     send,
-                    participation: *p,
+                    node_execution: *p,
                     operation_id: id,
                     settlement: settlement.clone().unwrap_or(Settlement::TransportUnknown),
                 })?;
                 let _ = settlement?;
                 if self.convergence.end.is_some()
-                    && !self.execution.owner(*p).unwrap().may_have_started()
+                    && !self
+                        .execution
+                        .remote_node_execution(*p)
+                        .unwrap()
+                        .may_have_started()
                 {
                     self.convergence.observe(*p, Evidence::NeverEstablished);
                 }
@@ -555,11 +567,11 @@ impl Core {
                     && !retry
                 {
                     if r.is_applied() {
-                        self.activate_participation(*p)?;
+                        self.activate_node_execution(*p)?;
                     } else if let Some(rejection) = r.worker_header() {
                         return Err(Error::PreReadyHeaderRejected {
                             prior_unknown,
-                            participation: *p,
+                            node_execution: *p,
                             operation_id: id,
                             rejection,
                         });
@@ -568,18 +580,21 @@ impl Core {
                     }
                 }
             }
-            OperationIntent::AbortParticipation(_) | OperationIntent::ReleaseParticipation(_) => {
+            OperationIntent::AbortNodeExecution(_) | OperationIntent::ReleaseNodeExecution(_) => {
                 let p = self
                     .execution
                     .graph()
-                    .participation_on_backend(op.worker_process_id())
+                    .node_execution_on_backend(op.worker_process_id())
                     .ok_or(Error::UnknownOperation)?;
                 let closure = reply.as_ref().and_then(|r| closure(p, r));
-                if self.execution.owner(p).unwrap().closed() {
+                if self.execution.remote_node_execution(p).unwrap().closed() {
                     retry = false;
                 }
                 if closure.is_some() {
-                    self.execution.owner_mut(p).unwrap().confirm_closure();
+                    self.execution
+                        .remote_node_execution_mut(p)
+                        .unwrap()
+                        .confirm_closure();
                     self.convergence.ack(p);
                     self.info_candidates.insert(p);
                 }
@@ -608,7 +623,7 @@ impl Core {
                         abort_action: action,
                         generation: send,
                         receipt_generation: closure.map(|_| send),
-                        participation: p,
+                        node_execution: p,
                         operation_id: id,
                         settlement,
                     })?;
@@ -619,7 +634,7 @@ impl Core {
                     && let Some(r) = &reply
                     && !unknown
                 {
-                    if r.kind == Kind::AbortParticipation
+                    if r.kind == Kind::AbortNodeExecution
                         && r.worker_outcome() == Some(OperationOutcome::OwnerFailed)
                     {
                         self.record_abort_failure(p, r)?;
@@ -632,7 +647,11 @@ impl Core {
             }
             _ => {
                 let task = target(op).ok_or(Error::UnknownOperation)?;
-                let p = self.execution.task(task.task_id()).unwrap().participation();
+                let p = self
+                    .execution
+                    .task(task.task_id())
+                    .unwrap()
+                    .node_execution();
                 if let Some(r) = &reply {
                     let result = self.execution.acknowledge_task_reply(
                         task.stage_id(),
@@ -668,7 +687,12 @@ impl Core {
                 if self.closure_started.contains_key(&p) || self.closed_business {
                     retry = false;
                 }
-                if op.kind() == Kind::CreateTask && !self.execution.owner(p).unwrap().acknowledged()
+                if op.kind() == Kind::CreateTask
+                    && !self
+                        .execution
+                        .remote_node_execution(p)
+                        .unwrap()
+                        .acknowledged()
                 {
                     // Header and item share a physical send. Replay is driven by that header.
                     if retry {
@@ -684,7 +708,7 @@ impl Core {
             && (!self.closed_business
                 || matches!(
                     op.kind(),
-                    Kind::ReleaseParticipation | Kind::AbortParticipation
+                    Kind::ReleaseNodeExecution | Kind::AbortNodeExecution
                 ))
         {
             self.retries.insert(id, op.clone());
@@ -701,7 +725,11 @@ impl Core {
             .unwrap()
             .may_contribute()
         {
-            self.execution.owner_mut(p).unwrap().counts.remove(&task);
+            self.execution
+                .remote_node_execution_mut(p)
+                .unwrap()
+                .counts
+                .remove(&task);
             if self.expected_sent {
                 self.emit(
                     EffectClass::Publication,
@@ -719,7 +747,7 @@ impl Core {
         self.fail(protocol(Error::OperationFailed {
             task: None,
             create_rejected_without_custody: false,
-            participation: p,
+            node_execution: p,
             operation_id: reply.operation_id,
             kind: reply.kind,
             rejection,
@@ -734,31 +762,34 @@ impl Core {
     ) -> Result<(), Error> {
         let id = op.operation_id();
         if let OperationIntent::CreationHeader {
-            participation: p, ..
+            node_execution: p, ..
         } = op
         {
-            let owner = self.execution.owner_mut(p).ok_or(Error::UnknownOperation)?;
-            let already = owner.acknowledged();
-            let settlement = owner.record_reply(reply)?;
+            let remote_node_execution = self
+                .execution
+                .remote_node_execution_mut(p)
+                .ok_or(Error::UnknownOperation)?;
+            let already = remote_node_execution.acknowledged();
+            let settlement = remote_node_execution.record_reply(reply)?;
             self.port(Output::HeaderDispatch {
                 send,
-                participation: p,
+                node_execution: p,
                 operation_id: id,
                 settlement,
             })?;
             self.retries.remove(&id);
             self.dispatch.finish(id);
             if !already {
-                self.activate_participation(p)?;
+                self.activate_node_execution(p)?;
             }
         } else if matches!(
             op.kind(),
-            Kind::ReleaseParticipation | Kind::AbortParticipation
+            Kind::ReleaseNodeExecution | Kind::AbortNodeExecution
         ) {
             let p = self
                 .execution
                 .graph()
-                .participation_on_backend(op.worker_process_id())
+                .node_execution_on_backend(op.worker_process_id())
                 .ok_or(Error::UnknownOperation)?;
             if reply.kind != op.kind() || reply.operation_id != id {
                 return Err(Error::UnknownOperation);
@@ -773,7 +804,7 @@ impl Core {
                         abort_action: action,
                         generation: send,
                         receipt_generation: None,
-                        participation: p,
+                        node_execution: p,
                         operation_id: id,
                         settlement: AbortIssueSettlement::FailedClosed,
                     })?;
@@ -789,7 +820,10 @@ impl Core {
                 }
                 return Ok(());
             };
-            self.execution.owner_mut(p).unwrap().confirm_closure();
+            self.execution
+                .remote_node_execution_mut(p)
+                .unwrap()
+                .confirm_closure();
             self.convergence.ack(p);
             self.info_candidates.insert(p);
             self.retries.remove(&id);
@@ -799,7 +833,7 @@ impl Core {
                     abort_action: action,
                     generation: send,
                     receipt_generation: Some(send),
-                    participation: p,
+                    node_execution: p,
                     operation_id: id,
                     settlement: AbortIssueSettlement::Worker(verdict),
                 })?;
@@ -863,8 +897,8 @@ fn target(op: &OperationIntent) -> Option<Task> {
 fn closure(p: Part, r: &OperationReply) -> Option<OperationOutcome> {
     let verdict = r.worker_outcome()?;
     let receipt = match r.payload() {
-        AckPayload::Participation(receipt) if r.kind == Kind::AbortParticipation => receipt,
-        AckPayload::Release { receipt, .. } if r.kind == Kind::ReleaseParticipation => receipt,
+        AckPayload::NodeExecution(receipt) if r.kind == Kind::AbortNodeExecution => receipt,
+        AckPayload::Release { receipt, .. } if r.kind == Kind::ReleaseNodeExecution => receipt,
         _ => return None,
     };
     abort_worker_closure(p, verdict, receipt)

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{AttemptEstablishMaterial, SendKey, SendPayloads};
+use super::{AttemptCreationHeaderMaterial, SendKey, SendPayloads};
 use crate::{
     control_runtime::transport_withdrawal::AttemptEffectEnvelope,
     task_execution::{
@@ -45,7 +45,7 @@ use std::{
 #[derive(Default)]
 pub(crate) struct FrozenSendRequests {
     split_payloads: BTreeMap<PayloadRef, FrozenSplitPayload>,
-    establish: Option<Arc<AttemptEstablishMaterial>>,
+    creation_header: Option<Arc<AttemptCreationHeaderMaterial>>,
 }
 
 struct FrozenSplitPayload {
@@ -99,9 +99,11 @@ impl SplitPayloadStore for BackendSplitPayloadStore<'_> {
 }
 
 impl FrozenSendRequests {
-    pub(crate) fn with_establish(establish: Arc<AttemptEstablishMaterial>) -> Self {
+    pub(crate) fn with_creation_header(
+        creation_header: Arc<AttemptCreationHeaderMaterial>,
+    ) -> Self {
         Self {
-            establish: Some(establish),
+            creation_header: Some(creation_header),
             ..Self::default()
         }
     }
@@ -201,19 +203,19 @@ impl FrozenSendRequests {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.split_payloads.is_empty() && self.establish.is_none()
+        self.split_payloads.is_empty() && self.creation_header.is_none()
     }
     fn resolve(&self, passive: &ProtocolIntent) -> Result<OperationIntent, SendBindingError> {
         let original = match passive {
             ProtocolIntent::CancelTask(request) => OperationIntent::CancelTask(*request),
-            ProtocolIntent::AbortParticipation(request) => {
-                OperationIntent::AbortParticipation(*request)
+            ProtocolIntent::AbortNodeExecution(request) => {
+                OperationIntent::AbortNodeExecution(*request)
             }
-            ProtocolIntent::ReleaseParticipation(request) => {
-                OperationIntent::ReleaseParticipation(*request)
+            ProtocolIntent::ReleaseNodeExecution(request) => {
+                OperationIntent::ReleaseNodeExecution(*request)
             }
             ProtocolIntent::CreationHeader { .. } => OperationIntent::CreationHeader(
-                self.establish
+                self.creation_header
                     .as_ref()
                     .ok_or(SendBindingError::MissingRequest)?
                     .resolve(passive)?,

@@ -245,7 +245,7 @@ fn actual_publication_keeps_primary_control_every_callback_and_ordinary_tail() {
             let field = Arc::new(
                 Field::new(format!("child-{i:04}"), DataType::Int64, false).with_metadata(
                     std::collections::HashMap::from([(
-                        format!("provider.key.{i:04}"),
+                        format!("connector.key.{i:04}"),
                         "keep".to_owned(),
                     )]),
                 ),

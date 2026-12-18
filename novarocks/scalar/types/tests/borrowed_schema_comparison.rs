@@ -120,7 +120,7 @@ fn metadata(reverse: bool) -> HashMap<String, String> {
     let entries = [
         (format!("{}A", "k".repeat(2050)), "v".repeat(3075)),
         (format!("{}B", "k".repeat(2050)), "w".repeat(2049)),
-        ("provider".into(), "source".into()),
+        ("connector".into(), "source".into()),
     ];
     let mut result = HashMap::new();
     if reverse {
@@ -202,7 +202,7 @@ fn borrowed_metadata_matches_unordered_exact_keys_and_values() {
     let left = Field::new("v", DataType::Utf8, true).with_metadata(metadata(false));
     let equal = Field::new("v", DataType::Utf8, true).with_metadata(metadata(true));
     let mut changed_key = metadata(true);
-    let value = changed_key.remove("provider").unwrap();
+    let value = changed_key.remove("connector").unwrap();
     changed_key.insert("provideR".into(), value);
     let changed_key = Field::new("v", DataType::Utf8, true).with_metadata(changed_key);
     let mut changed_value = metadata(true);
@@ -276,7 +276,7 @@ fn borrowed_observer_first_failure_stops_every_real_success_and_false_prefix() {
     let changed_metadata = HashMap::from([
         (format!("{}A", "k".repeat(2050)), "v".repeat(3075)),
         (format!("{}B", "k".repeat(2050)), "w".repeat(2049)),
-        ("provider".into(), "sourcE".into()),
+        ("connector".into(), "sourcE".into()),
     ]);
     let DataType::Struct(fields) = equal.data_type() else {
         unreachable!("fixture is a Struct");

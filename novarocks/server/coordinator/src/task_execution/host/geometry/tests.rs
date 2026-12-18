@@ -20,7 +20,7 @@
 use super::*;
 
 #[test]
-fn three_participants_pay_causal_predecessors_and_each_send_report() {
+fn three_node_executions_pay_causal_predecessors_and_each_send_report() {
     let pumps = [
         (PayloadRef(NonZeroU64::MIN), PumpKind::SplitAssignment),
         (
@@ -103,11 +103,11 @@ fn independent_control_roles_survive_wide_original_task_batches() {
 
 #[test]
 fn ordered_read_retirement_and_dispatch_fit_beyond_six_backends() {
-    for participants in [7, 16, 128] {
+    for node_execution_count in [7, 16, 128] {
         let config = AttemptHostGeometry::derive(
             ScopeId::new(1).unwrap(),
-            NonZeroUsize::new(participants).unwrap(),
-            participants,
+            NonZeroUsize::new(node_execution_count).unwrap(),
+            node_execution_count,
             4,
             &[],
             false,
@@ -118,7 +118,7 @@ fn ordered_read_retirement_and_dispatch_fit_beyond_six_backends() {
         .unwrap();
         // The ordered host must fit every read-progress role plus its
         // original writer and the independent Backend retirement visit.
-        assert!(config.turn_budget >= participants + 2);
+        assert!(config.turn_budget >= node_execution_count + 2);
         let sources = config.mailbox.iter().sum::<usize>();
         assert!(config.turn_budget - sources >= config.max_step_work * sources);
     }

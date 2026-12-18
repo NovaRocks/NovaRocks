@@ -126,9 +126,9 @@ fn instance(
 }
 
 pub(in crate::runtime::task) fn sql_gather_receiver_program() -> Arc<LocalProgram> {
-    use novarocks_connector_api::PureProviderProgramCatalog;
+    use novarocks_connector_api::PureConnectorProgramCatalog;
     use novarocks_local_compiler::{
-        LocalCompileOptions, compile_fragment, validate_fragment_providers,
+        LocalCompileOptions, compile_fragment, validate_fragment_connectors,
     };
     use novarocks_local_program::KernelAbiVersion;
     use novarocks_physical_plan::{
@@ -184,7 +184,7 @@ pub(in crate::runtime::task) fn sql_gather_receiver_program() -> Arc<LocalProgra
     let source = SqlCompiler::start(request, &control)
         .unwrap()
         .into_complete()
-        .expect("SELECT 1 needs no provider observation")
+        .expect("SELECT 1 needs no connector observation")
         .into_parts()
         .0;
     let mut pruning = BTreeMap::new();
@@ -228,11 +228,11 @@ pub(in crate::runtime::task) fn sql_gather_receiver_program() -> Arc<LocalProgra
         &control,
     )
     .unwrap();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &control).unwrap();
-    let validated = validate_fragment_providers(
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &control).unwrap();
+    let validated = validate_fragment_connectors(
         Arc::new(packages.remove(&receiver_fragment).unwrap()),
-        &providers,
+        &connectors,
         &control,
     )
     .unwrap();

@@ -57,7 +57,7 @@ pub(crate) use contract_lowering::lower_final_physical_plan;
 pub(crate) use contract_lowering::{
     ContractLoweringError, FinalChangeStreamWriteLowering, FinalWriteLowering,
     lower_final_change_stream_write_plan, lower_final_change_stream_write_plan_with_scope,
-    lower_final_physical_plan_with_provider_reads, lower_final_physical_plan_with_root_semantics,
+    lower_final_physical_plan_with_connector_reads, lower_final_physical_plan_with_root_semantics,
     lower_final_physical_write_plan,
 };
 

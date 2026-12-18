@@ -36,8 +36,8 @@ PLAN FRAGMENT 1
         7:HASH JOIN (BROADCAST, INNER, eq: [b.k = a.k]) bcast_verdict=feasible stats={rows=2}
           8:SCAN ${case_db}.customer_demographics (alias=b) stats={rows=3}
                TABLE: ${case_db}.customer_demographics
-               provider-filter scan=pr0 disposition=pruning-only
-                 provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+               connector-filter scan=cr0 disposition=pruning-only
+                 connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
                columns: k
                min-max stats
                predicates: b.k IS NOT NULL
@@ -53,9 +53,9 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 11:SCAN ${case_db}.ra (alias=a) stats={rows=2}
      TABLE: ${case_db}.ra
-     provider-filter scan=pr1 disposition=pruning-only
-       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       provider-constraint occurrence=1 column=v ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     connector-filter scan=cr1 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=1 column=v ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k, v
      min-max stats
      predicates: a.k IS NOT NULL AND a.v IS NOT NULL
@@ -72,8 +72,8 @@ PLAN FRAGMENT 3
     14:HASH JOIN (BROADCAST, INNER, eq: [d.k = c.k]) bcast_verdict=feasible stats={rows=2}
       15:SCAN ${case_db}.customer_demographics (alias=d) stats={rows=3}
            TABLE: ${case_db}.customer_demographics
-           provider-filter scan=pr2 disposition=pruning-only
-             provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+           connector-filter scan=cr2 disposition=pruning-only
+             connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
            columns: k
            min-max stats
            predicates: d.k IS NOT NULL
@@ -88,9 +88,9 @@ PLAN FRAGMENT 4
     PARTITION: BROADCAST
 17:SCAN ${case_db}.ra (alias=c) stats={rows=2}
      TABLE: ${case_db}.ra
-     provider-filter scan=pr3 disposition=pruning-only
-       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       provider-constraint occurrence=1 column=v ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     connector-filter scan=cr3 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=1 column=v ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k, v
      min-max stats
      predicates: c.k IS NOT NULL AND c.v IS NOT NULL
@@ -124,8 +124,8 @@ PLAN FRAGMENT 1
   4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible stats={rows=3}
     5:SCAN ${case_db}.rf_x_probe (alias=p) stats={rows=90000}
          TABLE: ${case_db}.rf_x_probe
-         provider-filter scan=pr0 disposition=pruning-only
-           provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+         connector-filter scan=cr0 disposition=pruning-only
+           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: k
          min-max stats
          predicates: p.k IS NOT NULL
@@ -140,8 +140,8 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 7:SCAN ${case_db}.rf_x_build (alias=b) stats={rows=3}
      TABLE: ${case_db}.rf_x_build
-     provider-filter scan=pr1 disposition=pruning-only
-       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     connector-filter scan=cr1 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k
      min-max stats
      predicates: b.k IS NOT NULL

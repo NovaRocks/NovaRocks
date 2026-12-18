@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral application bridge for one FE-only data mutation.
+//! Connector-neutral application bridge for one FE-only data mutation.
 
 use crate::connector::schema_creation::CoordinatorSchemaLoad;
 use std::fmt;
@@ -29,15 +29,15 @@ use novarocks_connector_api::connector::{
     ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
 };
 use novarocks_connector_types::{
+    CatalogName, ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId,
+    ConnectorTableHandle, ConnectorTableIdentity,
+};
+use novarocks_connector_types::{
     ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutationOperation,
     ConnectorDataMutationReceipt, ConnectorDeleteCondition, REGISTER_EXISTING_FILES_KIND,
 };
-use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMutationOperationId,
-    ConnectorTableHandle, ConnectorTableIdentity,
-};
 
-/// The statement-level operation before its provider-owned table handle is
+/// The statement-level operation before its connector-owned table handle is
 /// loaded through the exact-generation metadata capability.
 #[derive(Clone, Debug)]
 pub enum DataMutationIntent {
@@ -114,19 +114,19 @@ pub struct CompletedDataMutation {
 }
 
 /// A known-uncommitted result can originate either from read-only planning or
-/// from an explicit provider outcome. Keeping those sources distinct avoids
+/// from an explicit connector outcome. Keeping those sources distinct avoids
 /// pretending that a planning `ConnectorError` crossed the send boundary.
 #[derive(Clone, Debug)]
 pub enum KnownUncommittedDataMutation {
     Planning(ConnectorError),
-    Provider(ConnectorMutationFailure),
+    Connector(ConnectorMutationFailure),
 }
 
 impl fmt::Display for KnownUncommittedDataMutation {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Planning(error) => write!(formatter, "{error}"),
-            Self::Provider(failure) => write!(formatter, "{failure}"),
+            Self::Connector(failure) => write!(formatter, "{failure}"),
         }
     }
 }
@@ -161,13 +161,13 @@ pub enum ResolvedDataMutation {
 ///
 /// The operation ID is supplied by the caller. Planning is read-only and any
 /// planning error is therefore known uncommitted. Once execute is called, an
-/// outer SPI error is conservatively possibly sent. A provider unknown
+/// outer SPI error is conservatively possibly sent. A connector unknown
 /// is reconciled once through the retained lease and is never re-executed.
 #[cfg(test)]
 pub fn resolve_data_mutation(
     resolver: &dyn ConnectorDataMutationResolver,
 
-    instance_id: &ConnectorInstanceId,
+    catalog_name: &CatalogName,
     operation_id: ConnectorMutationOperationId,
     table: ConnectorTableIdentity,
     intent: DataMutationIntent,
@@ -175,7 +175,7 @@ pub fn resolve_data_mutation(
 ) -> ResolvedDataMutation {
     let mut session = match DataMutationSession::plan(
         resolver,
-        instance_id,
+        catalog_name,
         operation_id,
         table,
         intent,
@@ -212,13 +212,13 @@ enum DataMutationSessionPhase {
 impl DataMutationSession {
     pub fn plan(
         resolver: &dyn ConnectorDataMutationResolver,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
         operation_id: ConnectorMutationOperationId,
         table: ConnectorTableIdentity,
         intent: DataMutationIntent,
         context: ConnectorRequestContext,
     ) -> Result<Self, ResolvedDataMutation> {
-        if &table.instance_id != instance_id {
+        if &table.catalog_name != catalog_name {
             return Err(contract_failure(
                 ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
@@ -228,7 +228,7 @@ impl DataMutationSession {
             ));
         }
         let session = resolver
-            .acquire_current_data_mutation(instance_id)
+            .acquire_current_data_mutation(catalog_name)
             .map_err(|error| contract_failure(error, DataMutationSendState::ConfirmedNotSent))?;
         Self::plan_on_session(session, operation_id, table, intent, context)
     }
@@ -241,7 +241,7 @@ impl DataMutationSession {
         intent: DataMutationIntent,
         context: ConnectorRequestContext,
     ) -> Result<Self, ResolvedDataMutation> {
-        if session.descriptor().instance_id != table.instance_id {
+        if session.descriptor().catalog_name != table.catalog_name {
             return Err(contract_failure(
                 ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
@@ -280,7 +280,7 @@ impl DataMutationSession {
                 (metadata.table, None)
             }
         };
-        if target.owner() != &session.descriptor().instance_id {
+        if target.owner() != &session.descriptor().catalog_name {
             return Err(contract_failure(
                 ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
@@ -321,11 +321,11 @@ impl DataMutationSession {
         &self.plan
     }
 
-    pub fn descriptor_ref(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    pub fn descriptor_ref(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         self.session.descriptor()
     }
 
-    /// Invoke the provider once with the retained plan.
+    /// Invoke the connector once with the retained plan.
     ///
     /// A commit-unknown outcome is deliberately returned without adjudication.
     /// The caller may make one same-statement, read-only adjudication with the
@@ -424,7 +424,7 @@ impl DataMutationSession {
             );
         }
         // Wire carriers validate identity, while the same-statement session
-        // retains the original provider owner and its exact journal entry.
+        // retains the original connector owner and its exact journal entry.
         let original_failure = original_failure.clone();
         let original_evidence = expected.as_ref().clone();
         let mut context = self.context.clone();
@@ -490,7 +490,7 @@ fn resolve_terminal_outcome(
         }
         ExternalMutationOutcome::KnownUncommitted { failure, cleanup } => {
             ResolvedDataMutation::KnownUncommitted {
-                failure: KnownUncommittedDataMutation::Provider(failure),
+                failure: KnownUncommittedDataMutation::Connector(failure),
                 cleanup,
             }
         }
@@ -521,8 +521,8 @@ mod tests {
         ConnectorTableMetadata,
     };
     use novarocks_connector_types::{
-        ConnectorControlRuntimeId, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
-        ConnectorProviderId, ConnectorTablePlanningFacts, ProviderBindingEpoch,
+        CatalogConnectorBinding, ConnectorControlRuntimeId, ConnectorName,
+        ConnectorTablePlanningFacts, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
     use novarocks_connector_types::{ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary};
 
@@ -535,7 +535,7 @@ mod tests {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         // This fixture explicitly declares a zero-column table.
         let schema = creation.arc(Schema::empty())?;
@@ -548,11 +548,11 @@ mod tests {
                 storage,
                 |layout| {
                     request(layout)
-                        .map_err(novarocks_connector_types::PureProviderCompileError::Control)
+                        .map_err(novarocks_connector_types::PureConnectorCompileError::Control)
                 },
                 |units| {
                     work(units)
-                        .map_err(novarocks_connector_types::PureProviderCompileError::Control)
+                        .map_err(novarocks_connector_types::PureConnectorCompileError::Control)
                 },
             )?
         };
@@ -574,9 +574,9 @@ mod tests {
 
     struct PlanningObservation;
 
-    struct FakeProvider {
-        descriptor: ConnectorInstanceDescriptor,
-        key: ConnectorProviderBindingKey,
+    struct FakeConnector {
+        descriptor: CatalogConnectorBinding,
+        key: LocalConnectorBindingKey,
         control_runtime_id: ConnectorControlRuntimeId,
         mode: Mode,
         metadata_calls: AtomicUsize,
@@ -587,18 +587,18 @@ mod tests {
         events: Arc<Mutex<Vec<&'static str>>>,
     }
 
-    impl FakeProvider {
+    impl FakeConnector {
         fn new(mode: Mode) -> Arc<Self> {
-            let instance_id = ConnectorInstanceId::parse("catalog.analytics").expect("instance");
-            let descriptor = ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("fake-data").expect("provider"),
-                instance_id: instance_id.clone(),
+            let catalog_name = CatalogName::parse("catalog.analytics").expect("instance");
+            let descriptor = CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("fake-data").expect("connector"),
+                catalog_name: catalog_name.clone(),
             };
             Arc::new(Self {
                 descriptor,
-                key: ConnectorProviderBindingKey {
-                    instance_id,
-                    incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+                key: LocalConnectorBindingKey {
+                    catalog_name,
+                    incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
                 },
                 control_runtime_id: ConnectorControlRuntimeId::from_bytes([8; 16]),
                 mode,
@@ -639,16 +639,16 @@ mod tests {
             .with_process_local_payload(
                 novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
                     self.key.clone(),
-                    Arc::new(String::from("original provider owner")),
+                    Arc::new(String::from("original connector owner")),
                 ),
             )
             .expect("exact local owner")
         }
     }
 
-    impl ConnectorMetadata for FakeProvider {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.descriptor.instance_id
+    impl ConnectorMetadata for FakeConnector {
+        fn catalog_name(&self) -> &CatalogName {
+            &self.descriptor.catalog_name
         }
 
         fn namespace_exists(
@@ -675,7 +675,7 @@ mod tests {
             creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             self.metadata_calls.fetch_add(1, Ordering::SeqCst);
             if matches!(self.mode, Mode::MetadataFailure) {
@@ -694,7 +694,7 @@ mod tests {
                     version: None,
                     statistics_data_version: None,
                     table: novarocks_connector_types::ConnectorTableHandle::try_new(
-                        self.descriptor.instance_id.clone(),
+                        self.descriptor.catalog_name.clone(),
                         Bytes::from_static(b"table"),
                     )?,
                 },
@@ -703,12 +703,12 @@ mod tests {
         }
     }
 
-    impl ConnectorDataMutation for FakeProvider {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    impl ConnectorDataMutation for FakeConnector {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
-        fn binding_key(&self) -> &ConnectorProviderBindingKey {
+        fn binding_key(&self) -> &LocalConnectorBindingKey {
             &self.key
         }
 
@@ -741,7 +741,7 @@ mod tests {
             if matches!(self.mode, Mode::ExecuteContractFailure) {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::Internal,
-                    "provider violated execute outcome contract",
+                    "connector violated execute outcome contract",
                 ));
             }
             if matches!(
@@ -769,7 +769,7 @@ mod tests {
                         novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
                 });
             }
-            self.events.lock().expect("events").push("provider");
+            self.events.lock().expect("events").push("connector");
             Ok(ExternalMutationOutcome::KnownCommitted {
                 cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
                 effect: ExternalMutationEffect::Applied,
@@ -789,10 +789,10 @@ mod tests {
                     .evidence
                     .process_local_payload()
                     .unwrap()
-                    .value::<String>(self.descriptor.instance_id.as_str())
+                    .value::<String>(self.descriptor.catalog_name.as_str())
                     .unwrap()
                     .as_str(),
-                "original provider owner"
+                "original connector owner"
             );
             if matches!(self.mode, Mode::UnknownThenReadError) {
                 return Err(ConnectorError::new(
@@ -818,7 +818,7 @@ mod tests {
                     evidence: request.evidence,
                 });
             }
-            self.events.lock().expect("events").push("provider");
+            self.events.lock().expect("events").push("connector");
             Ok(ExternalMutationOutcome::KnownCommitted {
                 cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
                 effect: ExternalMutationEffect::Applied,
@@ -839,14 +839,14 @@ mod tests {
     }
 
     struct Resolver {
-        provider: Arc<FakeProvider>,
+        connector: Arc<FakeConnector>,
         releases: Arc<AtomicUsize>,
     }
 
     impl Resolver {
-        fn new(provider: Arc<FakeProvider>) -> Self {
+        fn new(connector: Arc<FakeConnector>) -> Self {
             Self {
-                provider,
+                connector,
                 releases: Arc::new(AtomicUsize::new(0)),
             }
         }
@@ -855,15 +855,15 @@ mod tests {
     impl ConnectorDataMutationResolver for Resolver {
         fn acquire_current_data_mutation(
             &self,
-            _instance_id: &ConnectorInstanceId,
+            _catalog_name: &CatalogName,
         ) -> Result<ConnectorDataMutationSession, ConnectorError> {
             let releases = self.releases.clone();
             ConnectorDataMutationSession::new(
-                self.provider.descriptor.clone(),
-                self.provider.control_runtime_id,
-                self.provider.key.incarnation,
-                self.provider.clone(),
-                self.provider.clone(),
+                self.connector.descriptor.clone(),
+                self.connector.control_runtime_id,
+                self.connector.key.incarnation,
+                self.connector.clone(),
+                self.connector.clone(),
                 move || {
                     releases.fetch_add(1, Ordering::SeqCst);
                 },
@@ -883,7 +883,7 @@ mod tests {
     impl ConnectorDataMutationResolver for MissingResolver {
         fn acquire_current_data_mutation(
             &self,
-            _instance_id: &ConnectorInstanceId,
+            _catalog_name: &CatalogName,
         ) -> Result<ConnectorDataMutationSession, ConnectorError> {
             Err(ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
@@ -910,9 +910,9 @@ mod tests {
         .expect("context")
     }
 
-    fn table(instance_id: &ConnectorInstanceId) -> ConnectorTableIdentity {
+    fn table(catalog_name: &CatalogName) -> ConnectorTableIdentity {
         ConnectorTableIdentity {
-            instance_id: instance_id.clone(),
+            catalog_name: catalog_name.clone(),
             namespace: Arc::from("db"),
             table: Arc::from("orders"),
         }
@@ -950,12 +950,12 @@ mod tests {
         DataMutationIntent::truncate("main")
     }
 
-    fn resolve(provider: &Arc<FakeProvider>) -> ResolvedDataMutation {
+    fn resolve(connector: &Arc<FakeConnector>) -> ResolvedDataMutation {
         resolve_data_mutation(
-            &Resolver::new(provider.clone()),
-            &provider.descriptor.instance_id,
+            &Resolver::new(connector.clone()),
+            &connector.descriptor.catalog_name,
             ConnectorMutationOperationId::from_bytes([9; 16]),
-            table(&provider.descriptor.instance_id),
+            table(&connector.descriptor.catalog_name),
             truncate_intent(),
             context(),
         )
@@ -969,7 +969,7 @@ mod tests {
                 &self,
                 _bytes: usize,
             ) -> Result<ConnectorPayloadRetentionGuard, ConnectorError> {
-                unreachable!("the provider's synthetic receipt allocates no payload")
+                unreachable!("the connector's synthetic receipt allocates no payload")
             }
         }
         ConnectorPayloadRetentionGuard::from_byte_budget(Arc::new(TestAuthor))
@@ -977,14 +977,14 @@ mod tests {
 
     #[test]
     fn missing_registration_author_refuses_before_send() {
-        let provider = FakeProvider::new(Mode::Committed);
+        let connector = FakeConnector::new(Mode::Committed);
 
-        let resolver = Resolver::new(provider.clone());
+        let resolver = Resolver::new(connector.clone());
         let mut session = DataMutationSession::plan(
             &resolver,
-            &provider.descriptor.instance_id,
+            &connector.descriptor.catalog_name,
             ConnectorMutationOperationId::from_bytes([8; 16]),
-            table(&provider.descriptor.instance_id),
+            table(&connector.descriptor.catalog_name),
             DataMutationIntent::register_existing_files(
                 Some("s3://bucket/import".into()),
                 Some(ConnectorAddFilesFormat::Parquet),
@@ -1000,20 +1000,20 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
     fn exact_lease_loads_plans_executes_and_finalizes_once() {
-        let provider = FakeProvider::new(Mode::Committed);
+        let connector = FakeConnector::new(Mode::Committed);
 
         let operation_id = ConnectorMutationOperationId::from_bytes([8; 16]);
-        let resolver = Resolver::new(provider.clone());
+        let resolver = Resolver::new(connector.clone());
         let mut session = DataMutationSession::plan(
             &resolver,
-            &provider.descriptor.instance_id,
+            &connector.descriptor.catalog_name,
             operation_id,
-            table(&provider.descriptor.instance_id),
+            table(&connector.descriptor.catalog_name),
             DataMutationIntent::register_existing_files(
                 Some("s3://bucket/import".into()),
                 Some(ConnectorAddFilesFormat::Parquet),
@@ -1031,26 +1031,26 @@ mod tests {
         assert_eq!(resolver.releases.load(Ordering::SeqCst), 0);
         drop(session);
         assert_eq!(resolver.releases.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.metadata_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.plan_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.reconcile_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 0);
         assert_eq!(
-            provider.events.lock().expect("events").as_slice(),
-            ["provider"]
+            connector.events.lock().expect("events").as_slice(),
+            ["connector"]
         );
     }
 
     #[test]
     fn unknown_waits_for_explicit_reconcile_on_the_same_session() {
-        let provider = FakeProvider::new(Mode::UnknownThenCommitted);
+        let connector = FakeConnector::new(Mode::UnknownThenCommitted);
 
-        let resolver = Resolver::new(provider.clone());
+        let resolver = Resolver::new(connector.clone());
         let mut session = DataMutationSession::plan(
             &resolver,
-            &provider.descriptor.instance_id,
+            &connector.descriptor.catalog_name,
             ConnectorMutationOperationId::from_bytes([11; 16]),
-            table(&provider.descriptor.instance_id),
+            table(&connector.descriptor.catalog_name),
             truncate_intent(),
             context(),
         )
@@ -1059,8 +1059,8 @@ mod tests {
         let ResolvedDataMutation::CommitUnknown { evidence, .. } = session.execute_once() else {
             panic!("expected commit unknown");
         };
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.reconcile_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 0);
         assert_eq!(resolver.releases.load(Ordering::SeqCst), 0);
 
         let decoded =
@@ -1071,10 +1071,10 @@ mod tests {
             session.adjudicate_once(decoded),
             ResolvedDataMutation::KnownCommitted(_)
         ));
-        assert_eq!(provider.metadata_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.plan_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.reconcile_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 1);
         assert!(matches!(
             session.execute_once(),
             ResolvedDataMutation::ContractFailure {
@@ -1082,13 +1082,13 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn main_truncate_reconcile_refreshes_the_original_observation_only() {
         for main_truncate in [true, false] {
-            let provider = FakeProvider::new(Mode::UnknownThenCommitted);
+            let connector = FakeConnector::new(Mode::UnknownThenCommitted);
 
             let context = context();
             let deadline = context.deadline();
@@ -1099,10 +1099,10 @@ mod tests {
                 DataMutationIntent::truncate("main")
             };
             let mut session = DataMutationSession::plan(
-                &Resolver::new(provider.clone()),
-                &provider.descriptor.instance_id,
+                &Resolver::new(connector.clone()),
+                &connector.descriptor.catalog_name,
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                table(&provider.descriptor.instance_id),
+                table(&connector.descriptor.catalog_name),
                 intent,
                 context,
             )
@@ -1116,27 +1116,27 @@ mod tests {
                 ResolvedDataMutation::KnownCommitted(_)
             ));
 
-            let observed = provider.observed_reconcile_context.lock().unwrap();
+            let observed = connector.observed_reconcile_context.lock().unwrap();
             let observed = observed.as_ref().unwrap();
             assert_eq!(observed.deadline(), deadline);
             assert_eq!(observed.fresh_catalog_observation_required(), main_truncate);
             let scope = observed.request_scope_extension_or_insert_with(|| PlanningObservation);
             assert_eq!(Arc::ptr_eq(&planning, &scope), !main_truncate);
-            assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
-            assert_eq!(provider.reconcile_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 1);
         }
     }
 
     #[test]
     fn negative_reconciliation_preserves_the_original_unknown_and_its_owner() {
         for mode in [Mode::UnknownThenNegative, Mode::UnknownThenReadError] {
-            let provider = FakeProvider::new(mode);
+            let connector = FakeConnector::new(mode);
 
             let mut session = DataMutationSession::plan(
-                &Resolver::new(provider.clone()),
-                &provider.descriptor.instance_id,
+                &Resolver::new(connector.clone()),
+                &connector.descriptor.catalog_name,
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                table(&provider.descriptor.instance_id),
+                table(&connector.descriptor.catalog_name),
                 truncate_intent(),
                 context(),
             )
@@ -1155,21 +1155,21 @@ mod tests {
             assert_eq!(after, evidence);
             assert!(after.process_local_payload().is_some());
             assert_eq!(original, failure);
-            assert!(provider.events.lock().unwrap().is_empty());
-            assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
-            assert_eq!(provider.reconcile_calls.load(Ordering::SeqCst), 1);
+            assert!(connector.events.lock().unwrap().is_empty());
+            assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 1);
         }
     }
 
     #[test]
     fn mismatched_evidence_fails_before_reconcile_call() {
-        let provider = FakeProvider::new(Mode::UnknownThenCommitted);
+        let connector = FakeConnector::new(Mode::UnknownThenCommitted);
 
         let mut session = DataMutationSession::plan(
-            &Resolver::new(provider.clone()),
-            &provider.descriptor.instance_id,
+            &Resolver::new(connector.clone()),
+            &connector.descriptor.catalog_name,
             ConnectorMutationOperationId::from_bytes([12; 16]),
-            table(&provider.descriptor.instance_id),
+            table(&connector.descriptor.catalog_name),
             truncate_intent(),
             context(),
         )
@@ -1183,7 +1183,7 @@ mod tests {
             evidence.incarnation(),
             ConnectorMutationOperationId::from_bytes([99; 16]),
             evidence.operation_kind(),
-            evidence.provider_payload().clone(),
+            evidence.connector_payload().clone(),
         )
         .expect("mismatched evidence");
 
@@ -1194,97 +1194,97 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(provider.reconcile_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 0);
         assert!(matches!(
             session.adjudicate_once(evidence),
             ResolvedDataMutation::KnownCommitted(_)
         ));
-        assert_eq!(provider.reconcile_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn planning_failure_is_known_uncommitted_without_execute() {
-        let provider = FakeProvider::new(Mode::PlanningFailure);
+        let connector = FakeConnector::new(Mode::PlanningFailure);
 
         assert!(matches!(
-            resolve(&provider),
+            resolve(&connector),
             ResolvedDataMutation::KnownUncommitted {
                 failure: KnownUncommittedDataMutation::Planning(_),
                 cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete
             }
         ));
-        assert_eq!(provider.plan_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
     fn metadata_failure_is_known_uncommitted_without_planning() {
-        let provider = FakeProvider::new(Mode::MetadataFailure);
+        let connector = FakeConnector::new(Mode::MetadataFailure);
 
         assert!(matches!(
-            resolve(&provider),
+            resolve(&connector),
             ResolvedDataMutation::KnownUncommitted {
                 failure: KnownUncommittedDataMutation::Planning(_),
                 cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete
             }
         ));
-        assert_eq!(provider.metadata_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.plan_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
     fn unknown_reconciles_once_without_reexecuting() {
-        let provider = FakeProvider::new(Mode::UnknownThenCommitted);
+        let connector = FakeConnector::new(Mode::UnknownThenCommitted);
 
         assert!(matches!(
-            resolve(&provider),
+            resolve(&connector),
             ResolvedDataMutation::KnownCommitted(_)
         ));
-        assert_eq!(provider.plan_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.reconcile_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
-    fn provider_uncommitted_does_not_finalize_cache() {
-        let provider = FakeProvider::new(Mode::Uncommitted);
+    fn connector_uncommitted_does_not_finalize_cache() {
+        let connector = FakeConnector::new(Mode::Uncommitted);
 
         assert!(matches!(
-            resolve(&provider),
+            resolve(&connector),
             ResolvedDataMutation::KnownUncommitted {
-                failure: KnownUncommittedDataMutation::Provider(_),
+                failure: KnownUncommittedDataMutation::Connector(_),
                 cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete
             }
         ));
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.reconcile_calls.load(Ordering::SeqCst), 0);
-        assert!(provider.events.lock().expect("events").is_empty());
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 0);
+        assert!(connector.events.lock().expect("events").is_empty());
     }
 
     #[test]
     fn unresolved_unknown_is_returned_after_one_reconcile() {
-        let provider = FakeProvider::new(Mode::UnknownStaysUnknown);
+        let connector = FakeConnector::new(Mode::UnknownStaysUnknown);
 
         assert!(matches!(
-            resolve(&provider),
+            resolve(&connector),
             ResolvedDataMutation::CommitUnknown { .. }
         ));
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.reconcile_calls.load(Ordering::SeqCst), 1);
-        assert!(provider.events.lock().expect("events").is_empty());
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 1);
+        assert!(connector.events.lock().expect("events").is_empty());
     }
 
     #[test]
     fn missing_lease_is_contract_failure_before_send() {
-        let instance_id = ConnectorInstanceId::parse("catalog.analytics").expect("instance");
+        let catalog_name = CatalogName::parse("catalog.analytics").expect("instance");
 
         assert!(matches!(
             resolve_data_mutation(
                 &MissingResolver,
-                &instance_id,
+                &catalog_name,
                 ConnectorMutationOperationId::from_bytes([9; 16]),
-                table(&instance_id),
+                table(&catalog_name),
                 truncate_intent(),
                 context(),
             ),
@@ -1297,10 +1297,10 @@ mod tests {
 
     #[test]
     fn outer_execute_error_is_conservatively_possibly_sent() {
-        let provider = FakeProvider::new(Mode::ExecuteContractFailure);
+        let connector = FakeConnector::new(Mode::ExecuteContractFailure);
 
         assert!(matches!(
-            resolve(&provider),
+            resolve(&connector),
             ResolvedDataMutation::ContractFailure {
                 send_state: DataMutationSendState::PossiblySent,
                 ..

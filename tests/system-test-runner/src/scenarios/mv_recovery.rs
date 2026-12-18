@@ -3361,8 +3361,8 @@ impl MvContentRefresh {
             ensure!(
                 terminal.execution_id.as_deref() == Some(execution_id.as_str())
                     && terminal.failure_fact.is_none()
-                    && terminal.worker_participations_converged,
-                "content refresh did not converge its exact original Worker participations: {terminal:?}"
+                    && terminal.worker_node_executions_converged,
+                "content refresh did not converge its exact original Worker node executions: {terminal:?}"
             );
             let action_exit = wait_for_content_action_exit(
                 context,
@@ -3384,7 +3384,7 @@ impl MvContentRefresh {
                     "execution_id": execution_id,
                     "root": root.root.to_string(),
                     "installed_status_version": root.status_version.get(),
-                    "worker_participations_converged": terminal.worker_participations_converged,
+                    "worker_node_executions_converged": terminal.worker_node_executions_converged,
                     "action_actual_exit": action_exit,
                     "original_root_summary_events": summary_evidence,
                 }))?,

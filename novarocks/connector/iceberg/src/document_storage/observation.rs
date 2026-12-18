@@ -23,8 +23,8 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind,
+    ConnectorTableObjectBindingFailure, ConnectorTableObjectId, LocalConnectorBindingEpoch,
 };
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,7 +56,7 @@ pub(crate) fn committed_version(
     committed_version_from_metadata(table.metadata(), table.metadata_location())
 }
 
-/// The metadata and catalog pointer must come from one frozen provider read.
+/// The metadata and catalog pointer must come from one frozen connector read.
 pub(crate) fn committed_version_from_metadata(
     metadata: &crate::iceberg::spec::TableMetadata,
     metadata_location: Option<&str>,
@@ -364,12 +364,12 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         use novarocks_connector_api::connector::{
             ConnectorMvPartitionRemoval, ConnectorProcessLocalPayload,
         };
-        use novarocks_connector_types::ConnectorProviderBindingKey;
+        use novarocks_connector_types::LocalConnectorBindingKey;
 
         Box::pin(async move {
             super::context::check_context(&context)?;
-            let owner = ConnectorProviderBindingKey {
-                instance_id: self.descriptor().instance_id.clone(),
+            let owner = LocalConnectorBindingKey {
+                catalog_name: self.descriptor().catalog_name.clone(),
                 incarnation: self.incarnation(),
             };
             let source = table.source_read_facts().ok_or_else(|| {
@@ -424,19 +424,19 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         KeyedDocumentReadError,
     > {
         use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
-        use novarocks_connector_types::ConnectorProviderBindingKey;
+        use novarocks_connector_types::LocalConnectorBindingKey;
 
         super::context::check_context(context)?;
-        let owner = ConnectorProviderBindingKey {
-            instance_id: self.descriptor().instance_id.clone(),
+        let owner = LocalConnectorBindingKey {
+            catalog_name: self.descriptor().catalog_name.clone(),
             incarnation: self.incarnation(),
         };
-        if table.identity.instance_id != owner.instance_id
-            || table.table.owner() != &owner.instance_id
+        if table.identity.catalog_name != owner.catalog_name
+            || table.table.owner() != &owner.catalog_name
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Iceberg snapshot projection belongs to another connector instance",
+                "Iceberg snapshot projection belongs to another catalog",
             )
             .into());
         }
@@ -448,7 +448,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         })?;
         source.validate_owner(&owner)?;
         let observed =
-            source.value::<IcebergObservedSourceReadFacts>(owner.instance_id.as_str())?;
+            source.value::<IcebergObservedSourceReadFacts>(owner.catalog_name.as_str())?;
         let identifier = observed.access.identifier();
         if identifier.namespace().to_url_string() != table.identity.namespace.as_ref()
             || identifier.name() != table.identity.table.as_ref()
@@ -504,12 +504,12 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
     > {
         Box::pin(async move {
             request.validate()?;
-            if request.owner.instance_id != self.descriptor().instance_id
+            if request.owner.catalog_name != self.descriptor().catalog_name
                 || request.owner.incarnation != self.incarnation()
             {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
-                    "keyed definition belongs to a different provider generation",
+                    "keyed definition belongs to a different connector generation",
                 )
                 .into());
             }
@@ -539,7 +539,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
                             ConnectorErrorKind::Unsupported,
                             format!(
                                 "Relation '{}.{}.{}' is a view, not a materialized view",
-                                request.target.instance_id.as_str(),
+                                request.target.catalog_name.as_str(),
                                 request.target.namespace,
                                 request.target.table,
                             ),
@@ -627,17 +627,17 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         let invalid = |message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message);
         if evidence.descriptor() != self.descriptor()
             || evidence.incarnation() != self.incarnation()
-            || request.owner.instance_id != self.descriptor().instance_id
+            || request.owner.catalog_name != self.descriptor().catalog_name
             || request.owner.incarnation != self.incarnation()
             || evidence.schema_version()
                 != crate::reconcile_payload::ICEBERG_MUTATION_EVIDENCE_VERSION
             || evidence.operation_kind() != "keyed-documents"
         {
             return Err(invalid(
-                "MV storage reset evidence belongs to another provider or operation",
+                "MV storage reset evidence belongs to another connector or operation",
             ));
         }
-        let payload = decode_mutation_evidence(evidence.provider_payload())
+        let payload = decode_mutation_evidence(evidence.connector_payload())
             .map_err(|message| ConnectorError::new(ConnectorErrorKind::CorruptData, message))?;
         let IcebergMutationEvidenceTarget::KeyedStorageReset {
             namespace,
@@ -754,11 +754,11 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         })
     }
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         self.descriptor()
     }
 
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation()
     }
 
@@ -778,10 +778,10 @@ fn project_keyed_original(
     use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
 
     request.validate()?;
-    if request.owner.instance_id != storage.descriptor().instance_id
+    if request.owner.catalog_name != storage.descriptor().catalog_name
         || request.owner.incarnation != storage.incarnation()
         || request.target != table.identity
-        || table.table.owner() != &request.owner.instance_id
+        || table.table.owner() != &request.owner.catalog_name
     {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
@@ -825,7 +825,7 @@ fn original_layout_observation<'a>(
 ) -> Result<&'a crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts, ConnectorError>{
     use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
 
-    if admission.owner().instance_id != storage.descriptor().instance_id
+    if admission.owner().catalog_name != storage.descriptor().catalog_name
         || admission.owner().incarnation != storage.incarnation()
         || admission.target() != &table.identity
     {
@@ -861,18 +861,17 @@ fn decode_keyed_slot_evidence(
     let invalid = |message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message);
     if evidence.descriptor() != storage.descriptor()
         || evidence.incarnation() != storage.incarnation()
-        || request.owner.instance_id != storage.descriptor().instance_id
+        || request.owner.catalog_name != storage.descriptor().catalog_name
         || request.owner.incarnation != storage.incarnation()
         || evidence.schema_version() != crate::reconcile_payload::ICEBERG_MUTATION_EVIDENCE_VERSION
         || evidence.operation_kind() != "keyed-documents"
     {
         return Err(invalid(
-            "slot evidence belongs to a different provider or operation kind",
+            "slot evidence belongs to a different connector or operation kind",
         ));
     }
-    let payload =
-        crate::reconcile_payload::decode_mutation_evidence(evidence.provider_payload())
-            .map_err(|message| ConnectorError::new(ConnectorErrorKind::CorruptData, message))?;
+    let payload = crate::reconcile_payload::decode_mutation_evidence(evidence.connector_payload())
+        .map_err(|message| ConnectorError::new(ConnectorErrorKind::CorruptData, message))?;
     use crate::reconcile_payload::IcebergMutationEvidenceTarget;
     let (
         namespace,
@@ -1007,12 +1006,12 @@ async fn load_keyed_table_async(
     mode: crate::catalog::SnapshotLoading,
 ) -> Result<crate::iceberg::table::Table, ConnectorError> {
     request.validate()?;
-    if request.owner.instance_id != storage.descriptor().instance_id
+    if request.owner.catalog_name != storage.descriptor().catalog_name
         || request.owner.incarnation != storage.incarnation()
     {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
-            "keyed observation belongs to a different provider generation",
+            "keyed observation belongs to a different connector generation",
         ));
     }
     super::context::check_context(&request.context)?;

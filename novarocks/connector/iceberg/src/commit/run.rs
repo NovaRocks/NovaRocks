@@ -47,7 +47,7 @@ fn operation_for_test(
 /// Seed test state through the same frozen request and catalog owner as a write.
 #[cfg(test)]
 pub(crate) async fn append_snapshot_for_test(
-    provider: crate::metadata::IcebergMetadata,
+    connector: crate::metadata::IcebergMetadata,
     table: crate::iceberg::table::Table,
     files: Vec<super::WrittenFile>,
     target_ref: String,
@@ -62,14 +62,14 @@ pub(crate) async fn append_snapshot_for_test(
             )
         })
         .collect::<crate::iceberg::Result<Vec<_>>>()?;
-    append_contents_for_test(provider, table, contents, target_ref, summary).await
+    append_contents_for_test(connector, table, contents, target_ref, summary).await
 }
 
 /// Seed exact caller-authored logical data through normal staging and the
 /// prepared owner. Each item carries its original explicit partition spec.
 #[cfg(test)]
 pub(crate) async fn append_contents_for_test(
-    provider: crate::metadata::IcebergMetadata,
+    connector: crate::metadata::IcebergMetadata,
     table: crate::iceberg::table::Table,
     contents: Vec<super::model::AddedContent>,
     target_ref: String,
@@ -80,7 +80,7 @@ pub(crate) async fn append_contents_for_test(
         StartSnapshot, TableTarget,
     };
     use super::staging::{StagingBase, StagingEngine};
-    let runtime = provider.runtime();
+    let runtime = connector.runtime();
     let operation = operation_for_test(runtime.as_ref(), &table)?;
     let attempt = operation.begin_attempt()?;
     let source = table.metadata();
@@ -138,8 +138,8 @@ pub(crate) async fn append_contents_for_test(
     let request = engine.freeze()?;
     let outcome = crate::catalog::admission_test_support::publish_frozen(
         std::sync::Arc::clone(runtime.novarocks_catalog()),
-        provider.descriptor().clone(),
-        provider.incarnation(),
+        connector.descriptor().clone(),
+        connector.incarnation(),
         request,
         crate::catalog::admission::CatalogOperation::Append,
         operation.request_context().clone(),
@@ -211,9 +211,9 @@ mod keyed_publication_trace_tests {
         ExternalMutationFinalization, ExternalMutationOutcome,
     };
     use novarocks_connector_types::{
-        CatalogProperties, ConnectorMutationOperationId, ConnectorProviderBindingKey,
-        ConnectorTableIdentity, ConnectorTableObjectId, ConnectorWriteFieldRequest,
-        ConnectorWriteOperationId,
+        CatalogProperties, ConnectorMutationOperationId, ConnectorTableIdentity,
+        ConnectorTableObjectId, ConnectorWriteFieldRequest, ConnectorWriteOperationId,
+        LocalConnectorBindingKey,
     };
 
     use super::*;
@@ -351,7 +351,7 @@ mod keyed_publication_trace_tests {
     struct Fixture {
         catalog: Arc<RecordingCatalog>,
         table: Table,
-        provider: crate::metadata::IcebergMetadata,
+        connector: crate::metadata::IcebergMetadata,
         catalog_handle: novarocks_connector_types::CatalogHandle,
         _warehouse: Option<crate::testkit::rest_catalog::RestTestCatalog>,
         load_modes: Arc<Mutex<Vec<crate::catalog::SnapshotLoading>>>,
@@ -366,11 +366,11 @@ mod keyed_publication_trace_tests {
     }
 
     impl ConnectorDocumentStorageManagement for LocalDocumentTestCapability {
-        fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
             self.storage.descriptor()
         }
 
-        fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
+        fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
             self.storage.incarnation()
         }
 
@@ -460,15 +460,16 @@ mod keyed_publication_trace_tests {
             .build()
             .expect("schema");
         let catalog = RecordingCatalog::new(inner);
-        let descriptor = novarocks_connector_types::ConnectorInstanceDescriptor {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("provider id"),
-            instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice")
-                .expect("instance id"),
+        let descriptor = novarocks_connector_types::CatalogConnectorBinding {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("connector name"),
+            catalog_name: novarocks_connector_types::CatalogName::parse("ice")
+                .expect("catalog name"),
         };
-        let incarnation = novarocks_connector_types::ProviderBindingEpoch::from_bytes([6; 16]);
+        let incarnation =
+            novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([6; 16]);
         let catalog_handle = novarocks_connector_types::CatalogHandle::new(
-            descriptor.instance_id.clone(),
+            descriptor.catalog_name.clone(),
             novarocks_connector_types::CatalogVersion::from_bytes([17; 32]),
         );
         let configuration = crate::catalog_config::parse_catalog_configuration(
@@ -537,12 +538,12 @@ mod keyed_publication_trace_tests {
                 .build(),
         )
         .await;
-        let provider = crate::metadata::IcebergMetadata::new(descriptor, incarnation, runtime);
+        let connector = crate::metadata::IcebergMetadata::new(descriptor, incarnation, runtime);
         Fixture {
             load_modes,
             catalog,
             table,
-            provider,
+            connector,
             catalog_handle,
             _warehouse: Some(warehouse),
         }
@@ -557,12 +558,12 @@ mod keyed_publication_trace_tests {
     }
 
     fn document_control_planning_pin(fixture: &Fixture) -> ConnectorControlPlanningPin {
-        let descriptor = fixture.provider.descriptor().clone();
-        let incarnation = fixture.provider.incarnation();
+        let descriptor = fixture.connector.descriptor().clone();
+        let incarnation = fixture.connector.incarnation();
         let storage = Arc::new(crate::document_storage::IcebergDocumentStorage::new(
             descriptor.clone(),
             incarnation,
-            Arc::clone(fixture.provider.runtime()),
+            Arc::clone(fixture.connector.runtime()),
         ));
         let management: Arc<dyn ConnectorDocumentStorageManagement> =
             if fixture.catalog.inner.is_some() {
@@ -579,11 +580,13 @@ mod keyed_publication_trace_tests {
             Some(management),
         )
         .expect("document storage binding");
-        let capability = Arc::new(fixture.provider.clone());
-        let distribution = Arc::new(crate::provider_binding::IcebergInstanceDistribution::new(
-            descriptor.clone(),
-            incarnation,
-        ));
+        let capability = Arc::new(fixture.connector.clone());
+        let distribution = Arc::new(
+            crate::local_connector_binding::IcebergInstanceDistribution::new(
+                descriptor.clone(),
+                incarnation,
+            ),
+        );
         let binding = ConnectorControlBinding::try_new(
             descriptor.clone(),
             incarnation,
@@ -597,7 +600,7 @@ mod keyed_publication_trace_tests {
             binding.with_catalog_properties(
                 CatalogProperties::new(
                     fixture.catalog_handle.clone(),
-                    descriptor.provider_id.clone(),
+                    descriptor.connector_name.clone(),
                     1,
                     Vec::new(),
                     Vec::new(),
@@ -648,7 +651,7 @@ mod keyed_publication_trace_tests {
 
     async fn seed_empty_snapshot(fixture: &Fixture) {
         append_snapshot_for_test(
-            fixture.provider.clone(),
+            fixture.connector.clone(),
             fixture.table.clone(),
             Vec::new(),
             "main".into(),
@@ -661,7 +664,7 @@ mod keyed_publication_trace_tests {
         .expect("seed row-mutation base snapshot");
         fixture.catalog.clear();
         fixture
-            .provider
+            .connector
             .runtime()
             .control_state()
             .invalidate_table_cache("db", "t");
@@ -694,7 +697,7 @@ mod keyed_publication_trace_tests {
     }
 
     async fn live_data_paths(fixture: &Fixture, table: &Table) -> Vec<String> {
-        live_data_for_test(fixture.provider.runtime().as_ref(), table)
+        live_data_for_test(fixture.connector.runtime().as_ref(), table)
             .await
             .expect("observe canonical live data entries")
             .into_keys()
@@ -705,10 +708,10 @@ mod keyed_publication_trace_tests {
         fixture: &Fixture,
     ) -> crate::commit::write_stack::control::IcebergWriteSessionControl {
         crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-            fixture.provider.descriptor().clone(),
-            fixture.provider.incarnation(),
+            fixture.connector.descriptor().clone(),
+            fixture.connector.incarnation(),
             fixture.catalog_handle.clone(),
-            Arc::clone(fixture.provider.runtime()),
+            Arc::clone(fixture.connector.runtime()),
         )
     }
 
@@ -717,7 +720,7 @@ mod keyed_publication_trace_tests {
         plan: &'a novarocks_connector_api::connector::write_stack::session::ConnectorWriteSessionPlan,
     ) -> &'a crate::commit::write_stack::domain::IcebergWriteCommitSession {
         crate::commit::write_stack::runtime::build_write_adapter(
-            fixture.provider.descriptor().clone(),
+            fixture.connector.descriptor().clone(),
             fixture.catalog_handle.clone(),
         )
         .commit_session(plan.commit_session())
@@ -751,7 +754,7 @@ mod keyed_publication_trace_tests {
     async fn ordinary_zero_row_append_preserves_live_data_and_sends_no_commit() {
         let fixture = fixture().await;
         append_snapshot_for_test(
-            fixture.provider.clone(),
+            fixture.connector.clone(),
             fixture.table.clone(),
             vec![written_file(&fixture.table, "ordinary-zero-row-base")],
             "main".into(),
@@ -761,7 +764,7 @@ mod keyed_publication_trace_tests {
         .expect("seed populated ordinary append target");
         fixture.catalog.clear();
         fixture
-            .provider
+            .connector
             .runtime()
             .control_state()
             .invalidate_table_cache("db", "t");
@@ -771,7 +774,7 @@ mod keyed_publication_trace_tests {
             .await
             .expect("load populated base");
         let base_snapshot_id = before.metadata().current_snapshot_id();
-        let before_live = live_data_for_test(fixture.provider.runtime().as_ref(), &before)
+        let before_live = live_data_for_test(fixture.connector.runtime().as_ref(), &before)
             .await
             .expect("observe base live files");
         let control = write_control(&fixture);
@@ -827,7 +830,7 @@ mod keyed_publication_trace_tests {
             .load_table(fixture.table.identifier())
             .await
             .expect("load zero-row append result");
-        let after_live = live_data_for_test(fixture.provider.runtime().as_ref(), &after)
+        let after_live = live_data_for_test(fixture.connector.runtime().as_ref(), &after)
             .await
             .expect("observe resulting live files");
         assert_eq!(after_live, before_live);

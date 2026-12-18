@@ -842,7 +842,7 @@ pub(crate) fn validate_edge(
                 matches!(root.kind, NodeKind::TableWriter { .. })
                     && edge.delivery == crate::DeliveryRequirement::MustDrain
             }
-            crate::OutputRole::ProviderRoute { .. } => {
+            crate::OutputRole::ConnectorRoute { .. } => {
                 matches!(source.sink(), FragmentSink::Router { .. })
                     && edge.delivery == crate::DeliveryRequirement::MustDrain
             }
@@ -971,7 +971,7 @@ pub(crate) fn validate_edge(
                     .map(|field| (field.token, field.input))
                     .collect::<BTreeMap<_, _>>();
                 let imports = ValueMappingIndex::from_pairs(&edge.destination.receive_mapping);
-                header.provider_id() == &recipe.binding().descriptor().provider_id
+                header.connector_name() == &recipe.binding().descriptor().connector_name
                     && header.catalog() == recipe.binding().catalog_handle()
                     && recipe.inputs().len() == key_inputs.len()
                     && recipe.inputs().iter().zip(key_inputs).all(|(token, key)| {
@@ -985,7 +985,7 @@ pub(crate) fn validate_edge(
         if !matches {
             errors.push(ValidationError::new(
                 &path,
-                "partition affinity does not belong to its exact destination writer provider",
+                "partition affinity does not belong to its exact destination writer connector",
             ));
         }
     }
@@ -1195,14 +1195,14 @@ pub(crate) fn validate_sinks(plan: &PhysicalPlan, errors: &mut ValidationContext
                         {
                             if edge.source.port != crate::FragmentOutputPort::Root
                                 || edge.role
-                                    != (crate::OutputRole::ProviderRoute {
+                                    != (crate::OutputRole::ConnectorRoute {
                                         target: route.write_target_ordinal,
                                     })
                                 || edge.delivery != crate::DeliveryRequirement::MustDrain
                             {
                                 errors.push(ValidationError::new(
                                     &path,
-                                    "provider route edge role or delivery differs",
+                                    "connector route edge role or delivery differs",
                                 ));
                             }
                             if !edge
@@ -1764,7 +1764,7 @@ pub(crate) fn validate_write_layout_recipes<'a>(
     if expected.is_some() && !found {
         errors.push(ValidationError::new(
             &path,
-            "write layout key node has no provider recipe",
+            "write layout key node has no connector recipe",
         ));
     }
 }

@@ -19,28 +19,28 @@ use crate::ConnectorReadRelationKind;
 use std::collections::BTreeMap;
 
 use crate::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadBinding, ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft,
-    ConnectorValue, Domain, ValueSet,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding,
+    ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft, ConnectorValue, Domain,
+    ValueSet,
 };
 use bytes::Bytes;
 
 use super::*;
 
 fn recipe() -> ConnectorReadRelationRecipeDraft {
-    let instance = ConnectorInstanceId::try_from_canonical("lake").unwrap();
+    let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
     let binding = ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: instance.clone(),
+        CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: selected_catalog_name.clone(),
         },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([1; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([1; 32])),
     );
     let payload = |category| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
+                binding.descriptor().connector_name.clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),

@@ -88,12 +88,12 @@ pub struct WorkerNodeMetricsSnapshot {
     pub preparing_tasks: u64,
     pub preparing_bytes: u64,
     pub requests: u64,
-    pub participations: u64,
+    pub node_executions: u64,
 }
 impl WorkerNodeMetricsSnapshot {
     pub(super) fn sample(
         usage: &PreparationUsage,
-        participations: usize,
+        node_executions: usize,
         active_tasks: u64,
         registered: usize,
     ) -> Self {
@@ -102,8 +102,8 @@ impl WorkerNodeMetricsSnapshot {
             preparing_tasks: usage.live.load(Relaxed),
             preparing_bytes: usage.bytes.load(Relaxed),
             requests: u64::try_from(registered).expect("registered requests fit u64"),
-            participations: u64::try_from(participations)
-                .expect("Participation metadata count fits u64"),
+            node_executions: u64::try_from(node_executions)
+                .expect("NodeExecution metadata count fits u64"),
         }
     }
 }
@@ -128,7 +128,7 @@ pub enum WorkerPreparationObservationError {
 impl WorkerPreparationSnapshot {
     pub(super) fn sample(
         preparation: &super::host_executor::HostExecutorHandle<
-            super::participation_host::task_io::TaskIoHostJob,
+            super::node_execution_host::task_io::TaskIoHostJob,
         >,
     ) -> Result<Option<Self>, WorkerPreparationObservationError> {
         let Some(queue) = preparation
@@ -169,7 +169,7 @@ pub struct WorkerExecutionQuiescenceSnapshot {
     pub preparing_tasks: u64,
     pub preparing_bytes: u64,
     pub requests: u64,
-    pub participations_with_execution_custody: u64,
+    pub node_executions_with_execution_custody: u64,
     pub root_producers_running: u64,
     pub root_data_positions: u64,
     pub root_payload_bytes: u64,
@@ -177,7 +177,7 @@ pub struct WorkerExecutionQuiescenceSnapshot {
     pub root_deliveries: u64,
     pub root_retained_reservations: u64,
     pub root_metadata_holders: u64,
-    pub participation_records: u64,
+    pub node_execution_records: u64,
     pub root_channels: u64,
     pub root_metadata_bytes: u64,
 }
@@ -185,8 +185,8 @@ impl WorkerExecutionQuiescenceSnapshot {
     pub(super) fn sample(
         usage: &PreparationUsage,
         registered: usize,
-        participations_with_execution_custody: u64,
-        participation_records: usize,
+        node_executions_with_execution_custody: u64,
+        node_execution_records: usize,
         active_tasks: u64,
         root: crate::root_result_channel::RootOwnershipSnapshot,
     ) -> Option<Self> {
@@ -195,8 +195,8 @@ impl WorkerExecutionQuiescenceSnapshot {
             preparing_tasks: usage.live.load(Relaxed),
             preparing_bytes: usage.bytes.load(Relaxed),
             requests: u64::try_from(registered).ok()?,
-            participation_records: u64::try_from(participation_records).ok()?,
-            participations_with_execution_custody,
+            node_execution_records: u64::try_from(node_execution_records).ok()?,
+            node_executions_with_execution_custody,
             root_producers_running: u64::try_from(root.producers_running).ok()?,
             root_data_positions: u64::try_from(root.data_positions).ok()?,
             root_payload_bytes: u64::try_from(root.payload_bytes).ok()?,
@@ -214,17 +214,17 @@ impl WorkerExecutionQuiescenceSnapshot {
 /// receipt. Estimates cover only documented inline fields; all indirect backing
 /// and allocator overhead remain unmeasured. No estimate is a capacity grant.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct WorkerParticipationRetentionSnapshot {
-    pub compact_participations: usize,
+pub struct WorkerNodeExecutionRetentionSnapshot {
+    pub compact_node_executions: usize,
     pub failed_custodians: usize,
     pub decided_task_records: Option<usize>,
     pub metadata_bytes_estimate: Option<usize>,
 }
-impl WorkerParticipationRetentionSnapshot {
+impl WorkerNodeExecutionRetentionSnapshot {
     pub(super) fn try_add(&mut self, other: Self) -> Option<()> {
-        self.compact_participations = self
-            .compact_participations
-            .checked_add(other.compact_participations)?;
+        self.compact_node_executions = self
+            .compact_node_executions
+            .checked_add(other.compact_node_executions)?;
         self.failed_custodians = self
             .failed_custodians
             .checked_add(other.failed_custodians)?;
@@ -248,6 +248,6 @@ impl WorkerParticipationRetentionSnapshot {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WorkerProtocolRetentionSnapshot {
-    pub participations: WorkerParticipationRetentionSnapshot,
+    pub node_executions: WorkerNodeExecutionRetentionSnapshot,
     pub control: novarocks_worker_decisions::control::ControlRetentionInventory,
 }

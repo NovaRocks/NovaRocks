@@ -16,10 +16,12 @@
 // under the License.
 
 use super::{ExecutionFailure, sink_failure};
-use crate::exec::fragment::sink::DataStreamSinkFactoryInput;
+use crate::exec::fragment::sink::DataStreamSinkOperatorFactoryInput;
 use crate::exec::operators::StreamOutputPolicy;
 use crate::exec::operators::compiled_multicast::{CompiledMulticastFactory, RetainedMulticast};
-use crate::exec::operators::{CompiledPartitionKeys, DataStreamSinkFactory, NoopSinkFactory};
+use crate::exec::operators::{
+    CompiledPartitionKeys, DataStreamSinkOperatorFactory, NoopSinkOperatorFactory,
+};
 use crate::exec::pipeline::{
     builder::IndependentSinkPipeline, driver_step::WorkPages, operator_factory::OperatorFactory,
 };
@@ -72,7 +74,9 @@ pub(crate) fn materialize_compiled_sink(
             TaskSinkAssignment::None,
         ) => result_sink
             .ok_or_else(|| materialization_contract("compiled RESULT_SINK requires a result sink")),
-        (StaticSinkProgram::Noop, TaskSinkAssignment::None) => Ok(Box::new(NoopSinkFactory::new())),
+        (StaticSinkProgram::Noop, TaskSinkAssignment::None) => {
+            Ok(Box::new(NoopSinkOperatorFactory::new()))
+        }
         (
             StaticSinkProgram::DataStream { branch, .. },
             TaskSinkAssignment::StreamDestinations {
@@ -151,12 +155,12 @@ fn materialize_stream_branch(
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
     send_buffer: Arc<ExchangeSendBuffer>,
     work_pages: WorkPages,
-) -> Result<DataStreamSinkFactory, LocalTaskLaunchError> {
+) -> Result<DataStreamSinkOperatorFactory, LocalTaskLaunchError> {
     let partition_keys = compiled_partition_keys(program, branch)?;
     let graph = program.graph();
     let root = graph.root().index();
     let plan_node_id = sink_failure::root_identity(root).map_err(materialization_error)?;
-    let input = DataStreamSinkFactoryInput::try_from_static_program(
+    let input = DataStreamSinkOperatorFactoryInput::try_from_static_program(
         branch.dest_node_id(),
         branch.partition_type(),
         branch.contract().delivery,
@@ -164,7 +168,7 @@ fn materialize_stream_branch(
         destinations.to_vec(),
     )
     .map_err(materialization_error)?;
-    let factory = DataStreamSinkFactory::new(
+    let factory = DataStreamSinkOperatorFactory::new(
         input,
         task_key,
         sender_id,
@@ -368,7 +372,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
 ) -> Result<MaterializedCompiledSink, LocalTaskLaunchError> {
     use crate::exec::operators::{
         compiled_change_router::CompiledChangeRouterFactory,
-        logical_change_summary::SummarySourceFactory,
+        logical_change_summary::SummarySourceOperatorFactory,
     };
     use novarocks_local_program::StaticSummaryAuthor;
     use novarocks_result_types::SummaryKind;
@@ -426,7 +430,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                 materialization_contract("compiled RESULT_SINK requires a result sink")
             })?
         }
-        StaticSinkProgram::Noop => Box::new(NoopSinkFactory::new()),
+        StaticSinkProgram::Noop => Box::new(NoopSinkOperatorFactory::new()),
         StaticSinkProgram::DataStream { branch, .. } => Box::new(materialize_stream_branch(
             program,
             root_layout,
@@ -466,13 +470,13 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                     .map_err(|_| materialization_contract("router branch index exceeds usize"))?;
                 let branch = branches
                     .get(index)
-                    .ok_or_else(|| materialization_contract("router provider branch is absent"))?;
+                    .ok_or_else(|| materialization_contract("router connector branch is absent"))?;
                 factories.push(Arc::new(materialize_stream_branch(
                     program,
                     root_layout,
                     branch,
                     assigned.get(index).ok_or_else(|| {
-                        materialization_contract("router provider assignment is absent")
+                        materialization_contract("router connector assignment is absent")
                     })?,
                     assigned.sender_id(),
                     task_key,
@@ -483,7 +487,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                 )?));
                 let mut dense_route = route.clone();
                 dense_route.branch = u32::try_from(dense)
-                    .map_err(|_| materialization_contract("router provider count exceeds u32"))?;
+                    .map_err(|_| materialization_contract("router connector count exceeds u32"))?;
                 dense_routes.push(dense_route);
             }
             Box::new(
@@ -549,7 +553,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
         independent.push(IndependentSinkPipeline {
             dop: NonZeroUsize::MIN,
             source: Box::new(
-                SummarySourceFactory::new(state.clone(), output.layout().clone())
+                SummarySourceOperatorFactory::new(state.clone(), output.layout().clone())
                     .map_err(materialization_error)?,
             ),
             sink: summary_sink,

@@ -58,7 +58,7 @@ impl TaskConvergenceSnapshot {
         self.output_released
     }
 
-    /// The original Participation now owns retained output; no physical release is implied.
+    /// The original NodeExecution now owns retained output; no physical release is implied.
     pub const fn output_transferred(self) -> bool {
         self.output_transferred
     }

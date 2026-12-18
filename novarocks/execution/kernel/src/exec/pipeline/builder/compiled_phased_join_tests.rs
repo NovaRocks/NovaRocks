@@ -22,8 +22,8 @@ use crate::exec::{
     operators::hashjoin::{
         JoinParticipants,
         compiled_hash_join::{
-            CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
-            CompiledJoinInputSinkFactory, CompiledJoinProbeProcessorFactory,
+            CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
+            JoinInputSinkOperatorFactory, JoinProbeOperatorFactory,
         },
     },
     pipeline::{
@@ -177,9 +177,9 @@ fn b3_phased_e2_f2_q4_preserves_compiled_hash_and_nl_multisets() {
             tracker.clone(),
             error.clone(),
         );
-        let e = CompiledJoinInputSinkFactory::new(declaration.clone(), error.clone(), None);
-        let f = CompiledJoinFinalizeSourceFactory::new(declaration.clone(), error.clone());
-        let q = CompiledJoinProbeProcessorFactory::new(declaration.clone(), error.clone());
+        let e = JoinInputSinkOperatorFactory::new(declaration.clone(), error.clone(), None);
+        let f = JoinFinalizeSourceOperatorFactory::new(declaration.clone(), error.clone());
+        let q = JoinProbeOperatorFactory::new(declaration.clone(), error.clone());
         assert!(q.bind_pipeline_dop(3).is_err());
         let mut inputs: Vec<_> = (0..2).map(|id| e.create(2, id)).collect();
         let mut finalizers: Vec<_> = (0..2).map(|id| f.create(2, id)).collect();
@@ -254,12 +254,12 @@ fn time_slice_hot_hash_probe_drains_rejected_candidates_within_one_long_turn() {
     use super::super::family_fixture::delivery::{DeliveryBuffer, RecordingSink};
     use crate::exec::{
         operators::{
-            LocalExchangeSourceFactory,
-            local_exchanger::{LocalExchangePartitionSpec, LocalExchanger},
+            LocalExchangeSourceOperatorFactory,
+            local_exchange::{LocalExchange, LocalExchangePartitionSpec},
         },
         pipeline::{
             OperatorInstance,
-            driver::{DriverState, PipelineDriver, PipelineDriverBindings},
+            driver::{Driver, DriverBindings, DriverState},
         },
     };
     use crate::runtime::task::io::NoopTaskEventSink;
@@ -300,11 +300,11 @@ fn time_slice_hot_hash_probe_drains_rejected_candidates_within_one_long_turn() {
             tracker.clone(),
             error.clone(),
         );
-        let mut build = CompiledJoinInputSinkFactory::new(declaration.clone(), error.clone(), None)
+        let mut build = JoinInputSinkOperatorFactory::new(declaration.clone(), error.clone(), None)
             .create(1, 0);
         let mut finalizers =
             [
-                CompiledJoinFinalizeSourceFactory::new(declaration.clone(), error.clone())
+                JoinFinalizeSourceOperatorFactory::new(declaration.clone(), error.clone())
                     .create(1, 0),
             ];
         bind(build.as_mut(), &runtime, &tracker, &construction);
@@ -321,15 +321,15 @@ fn time_slice_hot_hash_probe_drains_rejected_candidates_within_one_long_turn() {
         finalize(&mut finalizers, &runtime);
 
         let exchange =
-            LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 128);
+            LocalExchange::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 128);
         exchange
             .accept(input(&program, &construction, true, &probe_rows))
             .unwrap();
         assert!(exchange.finish_producer());
-        let source = LocalExchangeSourceFactory::new(1, 1, exchange).create(1, 0);
+        let source = LocalExchangeSourceOperatorFactory::new(1, 1, exchange).create(1, 0);
         let output = DeliveryBuffer::default();
         let sink = RecordingSink::new(output.clone()).create(1, 0);
-        let probe = CompiledJoinProbeProcessorFactory::new(declaration, error.clone()).create(1, 0);
+        let probe = JoinProbeOperatorFactory::new(declaration, error.clone()).create(1, 0);
         let operators = [source, probe, sink]
             .into_iter()
             .enumerate()
@@ -340,11 +340,10 @@ fn time_slice_hot_hash_probe_drains_rejected_candidates_within_one_long_turn() {
                 OperatorInstance::new(ordinal, operator, error.clone())
             })
             .collect();
-        let bindings = PipelineDriverBindings::new(Arc::new(NoopTaskEventSink))
+        let bindings = DriverBindings::new(Arc::new(NoopTaskEventSink))
             .with_work_pages(pages)
             .with_query_memory(runtime.query_memory().cloned());
-        let mut driver =
-            PipelineDriver::from_prepared(0, operators, None, vec![], runtime, None, bindings);
+        let mut driver = Driver::from_prepared(0, operators, None, vec![], runtime, None, bindings);
 
         let mut state = driver.process(slice);
         if slice.is_zero() {
@@ -399,11 +398,10 @@ fn empty_build_probe(
         error.clone(),
     );
     let mut e =
-        CompiledJoinInputSinkFactory::new(declaration.clone(), error.clone(), None).create(1, 0);
+        JoinInputSinkOperatorFactory::new(declaration.clone(), error.clone(), None).create(1, 0);
     let mut f =
-        CompiledJoinFinalizeSourceFactory::new(declaration.clone(), error.clone()).create(1, 0);
-    let mut q =
-        CompiledJoinProbeProcessorFactory::new(declaration.clone(), error.clone()).create(1, 0);
+        JoinFinalizeSourceOperatorFactory::new(declaration.clone(), error.clone()).create(1, 0);
+    let mut q = JoinProbeOperatorFactory::new(declaration.clone(), error.clone()).create(1, 0);
     for op in [&mut e, &mut f, &mut q] {
         bind(op.as_mut(), &runtime, &tracker, &construction);
     }
@@ -441,11 +439,10 @@ pub(crate) fn with_open_nested_mark_probe(inspect: impl FnOnce(&mut dyn Operator
         error.clone(),
     );
     let mut build =
-        CompiledJoinInputSinkFactory::new(declaration.clone(), error.clone(), None).create(1, 0);
+        JoinInputSinkOperatorFactory::new(declaration.clone(), error.clone(), None).create(1, 0);
     let mut finalize_build =
-        CompiledJoinFinalizeSourceFactory::new(declaration.clone(), error.clone()).create(1, 0);
-    let mut probe =
-        CompiledJoinProbeProcessorFactory::new(declaration.clone(), error.clone()).create(1, 0);
+        JoinFinalizeSourceOperatorFactory::new(declaration.clone(), error.clone()).create(1, 0);
+    let mut probe = JoinProbeOperatorFactory::new(declaration.clone(), error.clone()).create(1, 0);
     for operator in [&mut build, &mut finalize_build, &mut probe] {
         bind(operator.as_mut(), &runtime, &tracker, &construction);
     }
@@ -563,7 +560,7 @@ fn empty_build_in_drain_fragment_waits_for_probe_eos() {
 
 #[test]
 fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
-    use crate::exec::operators::ExchangeSourceFactory;
+    use crate::exec::operators::ExchangeOperatorFactory;
     use crate::runtime::task::io::ExchangeReceiverKey;
     use novarocks_execution_types::{ExchangeCloseDisposition, ExchangeStreamClose};
 
@@ -625,7 +622,8 @@ fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
                 .unwrap();
             let node = i32::try_from(input.receiver_node).unwrap();
             let mut source =
-                ExchangeSourceFactory::new_compiled(node, bindings.get(node).unwrap()).create(1, 0);
+                ExchangeOperatorFactory::new_compiled(node, bindings.get(node).unwrap())
+                    .create(1, 0);
             bind(source.as_mut(), &runtime, &tracker, &construction);
             let chunks = TestDriver::new(source.as_mut(), &runtime)
                 .collect_until_finished()
@@ -657,12 +655,11 @@ fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
                 tails: 0,
             },
         );
-        let mut build = CompiledJoinInputSinkFactory::new(declaration.clone(), error.clone(), None)
+        let mut build = JoinInputSinkOperatorFactory::new(declaration.clone(), error.clone(), None)
             .create(1, 0);
         let mut finalize_build =
-            CompiledJoinFinalizeSourceFactory::new(declaration.clone(), error.clone()).create(1, 0);
-        let mut probe =
-            CompiledJoinProbeProcessorFactory::new(declaration, error.clone()).create(1, 0);
+            JoinFinalizeSourceOperatorFactory::new(declaration.clone(), error.clone()).create(1, 0);
+        let mut probe = JoinProbeOperatorFactory::new(declaration, error.clone()).create(1, 0);
         for operator in [&mut build, &mut finalize_build, &mut probe] {
             bind(operator.as_mut(), &runtime, &tracker, &construction);
         }
@@ -750,9 +747,8 @@ fn b3_b0_retains_receiver_owned_throwing_probe_key_and_original_required_error()
 #[test]
 fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consumer_close() {
     use crate::exec::operators::{
-        LocalExchangeSinkFactory, LocalExchangeSourceFactory,
-        hashjoin::compiled_hash_join::CompiledJoinTailSourceFactory,
-        local_exchanger::LocalExchanger,
+        LocalExchangeSinkOperatorFactory, LocalExchangeSourceOperatorFactory,
+        hashjoin::compiled_hash_join::JoinTailSourceOperatorFactory, local_exchange::LocalExchange,
     };
     for kind in [
         novarocks_local_program::JoinType::RightOuter,
@@ -771,7 +767,7 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
         let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
         let plan =
             Arc::new(CompiledHashJoinPlan::try_new(&program, program.graph().root()).unwrap());
-        let handoff = LocalExchanger::new_handoff(6, 2, 1);
+        let handoff = LocalExchange::new_handoff(6, 2, 1);
         let declaration = Arc::new(CompiledJoinFrame::new(
             program.clone(),
             plan,
@@ -790,17 +786,17 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
             tracker.clone(),
             error.clone(),
         );
-        let e = CompiledJoinInputSinkFactory::new(declaration.clone(), error.clone(), None);
-        let f = CompiledJoinFinalizeSourceFactory::new(declaration.clone(), error.clone());
-        let q = CompiledJoinProbeProcessorFactory::new(declaration.clone(), error.clone());
-        let t = CompiledJoinTailSourceFactory::new(declaration.clone(), error.clone());
+        let e = JoinInputSinkOperatorFactory::new(declaration.clone(), error.clone(), None);
+        let f = JoinFinalizeSourceOperatorFactory::new(declaration.clone(), error.clone());
+        let q = JoinProbeOperatorFactory::new(declaration.clone(), error.clone());
+        let t = JoinTailSourceOperatorFactory::new(declaration.clone(), error.clone());
         let mut inputs: Vec<_> = (0..2).map(|id| e.create(2, id)).collect();
         let mut finalizers: Vec<_> = (0..2).map(|id| f.create(2, id)).collect();
         let mut probes: Vec<_> = (0..4).map(|id| q.create(4, id)).collect();
         let mut tails: Vec<_> = (0..2).map(|id| t.create(2, id)).collect();
-        let sink = LocalExchangeSinkFactory::new(0, handoff.clone());
+        let sink = LocalExchangeSinkOperatorFactory::new(0, handoff.clone());
         let mut sinks: Vec<_> = (0..6).map(|id| sink.create(6, id)).collect();
-        let consumer = LocalExchangeSourceFactory::new(0, 1, handoff.clone());
+        let consumer = LocalExchangeSourceOperatorFactory::new(0, 1, handoff.clone());
         let mut consumers: Vec<_> = (0..2).map(|id| consumer.create(2, id)).collect();
         for op in inputs
             .iter_mut()
@@ -967,9 +963,8 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
 #[test]
 fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
     use crate::exec::operators::{
-        LocalExchangeSinkFactory, LocalExchangeSourceFactory,
-        hashjoin::compiled_hash_join::CompiledJoinTailSourceFactory,
-        local_exchanger::LocalExchanger,
+        LocalExchangeSinkOperatorFactory, LocalExchangeSourceOperatorFactory,
+        hashjoin::compiled_hash_join::JoinTailSourceOperatorFactory, local_exchange::LocalExchange,
     };
     use crate::exec::pipeline::{shape::SourceDrain, step::StepResult};
 
@@ -979,7 +974,7 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
     let spec = Spec::hash(JoinKind::RightOuter, true);
     let mut packages = packages(&single_plan(spec, &[], &RIGHT_ROWS[..1]));
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
-    let handoff = LocalExchanger::new_handoff(3, 1, 1);
+    let handoff = LocalExchange::new_handoff(3, 1, 1);
     let declaration = Arc::new(CompiledJoinFrame::new(
         program.clone(),
         Arc::new(CompiledHashJoinPlan::try_new(&program, program.graph().root()).unwrap()),
@@ -999,16 +994,15 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
         error.clone(),
     );
     let mut build =
-        CompiledJoinInputSinkFactory::new(declaration.clone(), error.clone(), None).create(1, 0);
+        JoinInputSinkOperatorFactory::new(declaration.clone(), error.clone(), None).create(1, 0);
     let mut finalizers =
-        [CompiledJoinFinalizeSourceFactory::new(declaration.clone(), error.clone()).create(1, 0)];
-    let mut probe =
-        CompiledJoinProbeProcessorFactory::new(declaration.clone(), error.clone()).create(1, 0);
-    let factory = CompiledJoinTailSourceFactory::new(declaration.clone(), error.clone());
+        [JoinFinalizeSourceOperatorFactory::new(declaration.clone(), error.clone()).create(1, 0)];
+    let mut probe = JoinProbeOperatorFactory::new(declaration.clone(), error.clone()).create(1, 0);
+    let factory = JoinTailSourceOperatorFactory::new(declaration.clone(), error.clone());
     let mut tails = [factory.create(2, 0), factory.create(2, 1)];
-    let sink = LocalExchangeSinkFactory::new(0, handoff.clone());
+    let sink = LocalExchangeSinkOperatorFactory::new(0, handoff.clone());
     let mut sinks = [sink.create(3, 0), sink.create(3, 1), sink.create(3, 2)];
-    let mut consumer = LocalExchangeSourceFactory::new(0, 1, handoff.clone()).create(1, 0);
+    let mut consumer = LocalExchangeSourceOperatorFactory::new(0, 1, handoff.clone()).create(1, 0);
     for operator in [&mut build, &mut finalizers[0], &mut probe]
         .into_iter()
         .chain(tails.iter_mut())

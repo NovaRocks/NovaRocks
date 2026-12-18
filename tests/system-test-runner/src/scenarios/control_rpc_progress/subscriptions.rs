@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Distinct Task-free participations for the authorized FE observation fixture.
+//! Distinct Task-free node executions for the authorized FE observation fixture.
 use super::*;
 use crate::scenarios::{
     rpc,
@@ -73,10 +73,10 @@ fn provision(
     while sessions.len() < total {
         let mut session = with_query(seed, RawBackendSession::declare_identity().0);
         let header =
-            rpc::raw_creation_header(session.participation_under(seed.coordinator, 1), mode);
+            rpc::raw_creation_header(session.node_execution_under(seed.coordinator, 1), mode);
         session.creation_header = Some(header.clone());
         sessions.push(session);
-        let reply = seed.apply_header(header, "subscribe to an empty participation")?;
+        let reply = seed.apply_header(header, "subscribe to an empty node execution")?;
         ensure!(
             outcome(&reply)? == proto::TaskOperationOutcome::Accepted,
             "subscription header failed at {}: {reply:?}",
@@ -89,13 +89,13 @@ fn cleanup(context: &mut ScenarioContext, sessions: &[RawBackendSession]) -> Res
     let mut failures = Vec::new();
     for session in sessions {
         match session.release(context) {
-            Ok(proto::ReleaseParticipationOutcome::Released) => {}
+            Ok(proto::ReleaseNodeExecutionOutcome::Released) => {}
             other => failures.push(format!("{}: {other:?}", session.query_id.lo)),
         }
     }
     ensure!(failures.is_empty(), "unconfirmed releases: {failures:?}");
     context.action(format!(
-        "verified closure of {} distinct subscription participations",
+        "verified closure of {} distinct subscription node executions",
         sessions.len()
     ));
     Ok(())

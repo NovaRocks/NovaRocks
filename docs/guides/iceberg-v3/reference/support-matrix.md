@@ -93,7 +93,7 @@ under the License.
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
 | variant（读） | ✅ 顶层 | 含 shredded；嵌套与 manifest bounds 限制见 [Variant](../variant.md) |
-| variant（INSERT / UPDATE / MERGE 数据写出） | ❌ | Provider 提前拒绝，含只插入 MERGE |
+| variant（INSERT / UPDATE / MERGE 数据写出） | ❌ | Connector 提前拒绝，含只插入 MERGE |
 | Variant 表 DELETE / TRUNCATE / equality delete | 有条件支持 | DV DELETE、元数据 truncate 与非 Variant 等值键；Variant 等值键拒绝 |
 | variant shredding（`typed_value` 子树） | 顶层读 ✅ / 写 ❌ | `write.parquet.variant-shredding.` 属性拒绝 |
 | variant default value（`initial-default` / `write-default`） | ❌ | |

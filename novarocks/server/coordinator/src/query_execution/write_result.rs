@@ -180,7 +180,7 @@ impl RootWriteDecodeFailure {
 }
 
 /// Root facts after EOF. The production decoder has already handed every
-/// fragment to the Provider. Test fixtures can also supply canonical fragments.
+/// fragment to the Connector. Test fixtures can also supply canonical fragments.
 #[derive(Debug)]
 pub(crate) struct DecodedPreparedWriteSet {
     pub(super) row_count: u64,

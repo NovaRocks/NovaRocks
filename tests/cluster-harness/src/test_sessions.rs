@@ -882,36 +882,36 @@ impl ClusterTestSessionPlan {
             .map(|(binding, _)| binding))
     }
 
-    pub(crate) fn i4_participation_records(
+    pub(crate) fn i4_node_execution_records(
         &self,
         index: usize,
         token: &str,
         attempt: u64,
     ) -> Result<[Option<String>; 2]> {
-        use novarocks_dev_controls::target_binding::ParticipationObservationRecord;
+        use novarocks_dev_controls::target_binding::NodeExecutionObservationRecord;
         use novarocks_observation_markers::ObservationAction;
 
         let Some((_, path)) = self.selected_execution_observation(
             index,
-            ObservationAction::ParticipationLifecycle.as_str(),
+            ObservationAction::NodeExecutionLifecycle.as_str(),
             token,
             Some(attempt),
         )?
         else {
             return Ok([None, None]);
         };
-        let read = |kind: ParticipationObservationRecord| match kind.read_private(&path) {
+        let read = |kind: NodeExecutionObservationRecord| match kind.read_private(&path) {
             Ok(line) => Ok(Some(line)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error).context("read private participation observation"),
+            Err(error) => Err(error).context("read private node execution observation"),
         };
         // Read the second publication first: when termination is visible, the
         // prior local expiry must already have committed on this same BE.
-        let terminated = read(ParticipationObservationRecord::TerminationCompleted)?;
-        let expired = read(ParticipationObservationRecord::Abandoned)?;
+        let terminated = read(NodeExecutionObservationRecord::TerminationCompleted)?;
+        let expired = read(NodeExecutionObservationRecord::Abandoned)?;
         ensure!(
             Instant::now() < self.deadline,
-            "participation observation completed after original deadline"
+            "node execution observation completed after original deadline"
         );
         Ok([expired, terminated])
     }

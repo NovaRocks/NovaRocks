@@ -39,7 +39,7 @@ use std::task::Poll;
 use std::time::Instant;
 
 use super::original_exit::{OriginalAssociation, OriginalLogicalExit};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_execution_types::{QueryExecutionId, QueryId};
 use tokio::sync::Notify;
 
@@ -48,7 +48,7 @@ use novarocks_coordination_types::LogicalExecutionActorId;
 use novarocks_logical_execution::input::RegistryClose;
 
 #[cfg(test)]
-use novarocks_logical_execution::input::RegistryParticipationConvergence;
+use novarocks_logical_execution::input::RegistryNodeExecutionConvergence;
 
 static NEXT_REGISTRY_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -184,7 +184,7 @@ enum RegistryEntry {
 
 struct ReservedEntry {
     generation: u64,
-    participations: BTreeSet<ParticipationRef>,
+    node_executions: BTreeSet<NodeExecutionRef>,
     original_exit: Option<Arc<OriginalLogicalExit>>,
     spawn_started: bool,
 }
@@ -206,8 +206,8 @@ pub enum LogicalExecutionRuntimeRegistryError {
     UnknownRegistration,
     ForeignRegistry,
     StaleGeneration,
-    InvalidParticipationSet,
-    ParticipationNotRegistered,
+    InvalidNodeExecutionSet,
+    NodeExecutionNotRegistered,
     ConfigDoesNotMatchReservation,
     JoinNotReady,
     JoinAlreadyCompleted,
@@ -266,8 +266,8 @@ impl novarocks_execution_types::failure::FailureProjection
             Self::UnknownRegistration => (FailureClass::Control, 64, true),
             Self::ForeignRegistry => (FailureClass::Invariant, 65, false),
             Self::StaleGeneration => (FailureClass::Control, 66, true),
-            Self::InvalidParticipationSet => (FailureClass::Invariant, 67, false),
-            Self::ParticipationNotRegistered => (FailureClass::Invariant, 68, false),
+            Self::InvalidNodeExecutionSet => (FailureClass::Invariant, 67, false),
+            Self::NodeExecutionNotRegistered => (FailureClass::Invariant, 68, false),
             Self::ConfigDoesNotMatchReservation => (FailureClass::Invariant, 69, false),
             Self::JoinNotReady => (FailureClass::Control, 70, false),
             Self::JoinAlreadyCompleted => (FailureClass::Control, 71, true),
@@ -302,11 +302,11 @@ impl LogicalExecutionRuntimeRegistryError {
             Self::StaleGeneration => {
                 "logical execution registration generation is no longer current"
             }
-            Self::InvalidParticipationSet => {
-                "runtime reservation has duplicate or foreign execution participations"
+            Self::InvalidNodeExecutionSet => {
+                "runtime reservation has duplicate node executions or entries for another execution"
             }
-            Self::ParticipationNotRegistered => {
-                "participation convergence names an unregistered participation"
+            Self::NodeExecutionNotRegistered => {
+                "node execution convergence names an unregistered node execution"
             }
             Self::ConfigDoesNotMatchReservation => {
                 "actor configuration does not match its runtime reservation"
@@ -460,7 +460,7 @@ impl LogicalExecutionRuntimeRegistry {
     /// This method borrows the unique owner so cancelling the wait or reaching
     /// the deadline cannot detach an actor task or lose its join handle. On an
     /// error the caller must retain this owner and may retry with a later
-    /// deadline after additional participation-convergence facts arrive.
+    /// deadline after additional node-execution-convergence facts arrive.
     pub async fn shutdown_until(
         &mut self,
         deadline: Instant,
@@ -567,7 +567,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
         &self,
         registration: &LogicalExecutionRegistration,
         execution: QueryExecutionId,
-        participations: &[ParticipationRef],
+        node_executions: &[NodeExecutionRef],
     ) -> Result<super::BackendActivationReservationObligation, LogicalExecutionRuntimeRegistryError>
     {
         self.validate_registry(registration)?;
@@ -591,7 +591,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
         };
         validate_generation(generation, registration.generation)?;
         if execution.query_id() != registration.initial_execution.query_id() {
-            return Err(LogicalExecutionRuntimeRegistryError::InvalidParticipationSet);
+            return Err(LogicalExecutionRuntimeRegistryError::InvalidNodeExecutionSet);
         }
         let reserved = self.inner.active_backend.reserve_with_original_exit(
             super::BackendActiveCustodyKey {
@@ -599,7 +599,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
                 generation: registration.generation,
                 execution,
             },
-            participations,
+            node_executions,
             original_exit.map_or_else(std::sync::Weak::new, Arc::downgrade),
         );
         if reserved.is_some()
@@ -608,7 +608,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
             source.backend_reserved_silent();
         }
         drop(state);
-        reserved.ok_or(LogicalExecutionRuntimeRegistryError::InvalidParticipationSet)
+        reserved.ok_or(LogicalExecutionRuntimeRegistryError::InvalidNodeExecutionSet)
     }
 
     /// Cleanup-only recovery of the same successful activation output. Existing
@@ -894,24 +894,24 @@ impl LogicalExecutionRuntimeRegistryHandle {
     pub(crate) fn reserve(
         &self,
         initial_execution: QueryExecutionId,
-        frozen_participations: Vec<ParticipationRef>,
+        frozen_node_executions: Vec<NodeExecutionRef>,
     ) -> Result<LogicalExecutionRuntimeReservation, LogicalExecutionRuntimeRegistryError> {
-        self.reserve_with_original_exit(initial_execution, frozen_participations, None)
+        self.reserve_with_original_exit(initial_execution, frozen_node_executions, None)
     }
 
     pub(super) fn reserve_with_original_exit(
         &self,
         initial_execution: QueryExecutionId,
-        frozen_participations: Vec<ParticipationRef>,
+        frozen_node_executions: Vec<NodeExecutionRef>,
         original_exit: Option<Arc<OriginalLogicalExit>>,
     ) -> Result<LogicalExecutionRuntimeReservation, LogicalExecutionRuntimeRegistryError> {
-        let participations: BTreeSet<_> = frozen_participations.iter().copied().collect();
-        if participations.len() != frozen_participations.len()
-            || participations
+        let node_executions: BTreeSet<_> = frozen_node_executions.iter().copied().collect();
+        if node_executions.len() != frozen_node_executions.len()
+            || node_executions
                 .iter()
-                .any(|participation| participation.query_execution_id() != initial_execution)
+                .any(|node_execution| node_execution.query_execution_id() != initial_execution)
         {
-            return Err(LogicalExecutionRuntimeRegistryError::InvalidParticipationSet);
+            return Err(LogicalExecutionRuntimeRegistryError::InvalidNodeExecutionSet);
         }
         let query = initial_execution.query_id();
         let mut state = self.lock();
@@ -937,7 +937,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
             query,
             RegistryEntry::Reserved(ReservedEntry {
                 generation,
-                participations,
+                node_executions,
                 original_exit,
                 spawn_started: false,
             }),
@@ -953,15 +953,15 @@ impl LogicalExecutionRuntimeRegistryHandle {
     }
 
     #[cfg(test)]
-    pub(crate) async fn observe_participation_never_established(
+    pub(crate) async fn observe_node_execution_never_established(
         &self,
         registration: &LogicalExecutionRegistration,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Result<(), LogicalExecutionRuntimeRegistryError> {
-        self.observe_participation_convergence(
+        self.observe_node_execution_convergence(
             registration,
-            participation,
-            RegistryParticipationConvergence::NeverEstablished,
+            node_execution,
+            RegistryNodeExecutionConvergence::NeverEstablished,
         )
         .await
     }
@@ -1334,11 +1334,11 @@ impl LogicalExecutionRuntimeRegistryHandle {
     }
 
     #[cfg(test)]
-    async fn observe_participation_convergence(
+    async fn observe_node_execution_convergence(
         &self,
         registration: &LogicalExecutionRegistration,
-        participation: ParticipationRef,
-        convergence: RegistryParticipationConvergence,
+        node_execution: NodeExecutionRef,
+        convergence: RegistryNodeExecutionConvergence,
     ) -> Result<(), LogicalExecutionRuntimeRegistryError> {
         if let Some(carrier) = self.runtime_carrier(registration)? {
             let activation = {
@@ -1351,12 +1351,12 @@ impl LogicalExecutionRuntimeRegistryHandle {
                 };
                 *entry
                     .activations
-                    .get(&participation.query_execution_id())
-                    .ok_or(LogicalExecutionRuntimeRegistryError::ParticipationNotRegistered)?
+                    .get(&node_execution.query_execution_id())
+                    .ok_or(LogicalExecutionRuntimeRegistryError::NodeExecutionNotRegistered)?
             };
-            let reply = carrier.enqueue_fact(LogicalHostFact::RegistryParticipation {
+            let reply = carrier.enqueue_fact(LogicalHostFact::RegistryNodeExecution {
                 activation,
-                participation,
+                node_execution,
                 convergence,
             });
             return carrier
@@ -1477,12 +1477,12 @@ impl LogicalExecutionRuntimeReservation {
                     start.validate().is_err()
                         || start.first_attempt.activation.execution() != self.initial_execution
                         || start.actor_instance != self.actor_instance()
-                        || start.first_attempt.participations.len() != entry.participations.len()
+                        || start.first_attempt.node_executions.len() != entry.node_executions.len()
                         || start
                             .first_attempt
-                            .participations
+                            .node_executions
                             .iter()
-                            .any(|p| !entry.participations.contains(p))
+                            .any(|p| !entry.node_executions.contains(p))
                 }
                 _ => true,
             }
@@ -1612,7 +1612,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
     }
 
     /// Installation/activation author records the exact activation once. This
-    /// does not freeze a successor to the initial backend participation count.
+    /// does not freeze a successor to the initial backend node execution count.
     pub(crate) fn register_runtime_activation(
         &self,
         registration: &LogicalExecutionRegistration,
@@ -1630,7 +1630,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
         if activation.actor() != entry.actor_id
             || activation.execution().query_id() != registration.initial_execution.query_id()
         {
-            return Err(LogicalExecutionRuntimeRegistryError::ParticipationNotRegistered);
+            return Err(LogicalExecutionRuntimeRegistryError::NodeExecutionNotRegistered);
         }
         match entry.activations.entry(activation.execution()) {
             std::collections::btree_map::Entry::Vacant(slot) => {

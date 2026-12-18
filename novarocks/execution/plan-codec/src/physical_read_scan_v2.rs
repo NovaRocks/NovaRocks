@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Complete public frozen reads and a separate flat provider expression algebra.
-//! Original constructors retain their laws. This component neither seals provider
+//! Complete public frozen reads and a separate flat connector expression algebra.
+//! Original constructors retain their laws. This component neither seals connector
 //! private facts nor admits a whole FragmentPackage or a host allocation grant.
 
 use crate::host_projection_v2::ProjectionFailure;
@@ -24,13 +24,13 @@ use crate::{
     allocation_exit_v2::reserve_exit,
     binding_index_v2::{BindingIndex, lookup_work_upper_bound, prepare_work_upper_bound},
     physical_binding_v2::BindingCodecError,
+    physical_connector_binding_v2::{
+        ConnectorBindingCodecError, DecodedConnectorBindings, EncodedConnectorBindings,
+    },
     physical_connector_payload_v2::{
         ConnectorPayloadCodecError, DecodedConnectorPayloads, EncodedConnectorPayloads,
     },
     physical_node_v2::NodeCodecError,
-    physical_provider_binding_v2::{
-        DecodedProviderBindings, EncodedProviderBindings, ProviderBindingCodecError,
-    },
     physical_schema_v2::{DecodedSchemas, EncodedSchemas, SchemaCodecError},
     physical_type_v2::TypeCodecError,
 };
@@ -46,12 +46,12 @@ type E = ReadScanCodecError;
 #[derive(Debug)]
 pub enum ReadScanCodecError {
     Control(CompileControlError),
-    Provider(c::ConnectorError),
+    Connector(c::ConnectorError),
     Scan(c::StaticConnectorScanError),
     Recipe(c::ConnectorReadRelationRecipeError),
     Protocol(ProtocolError),
     Domain(codec::DomainCodecError),
-    Binding(ProviderBindingCodecError),
+    Binding(ConnectorBindingCodecError),
     Payload(ConnectorPayloadCodecError),
     Schema(SchemaCodecError),
     Type(TypeCodecError),
@@ -68,7 +68,7 @@ impl fmt::Display for E {
             Self::Control(e) => e.fmt(f),
             Self::InvalidSourceSchema(e) => e.fmt(f),
             Self::ConstructionResource(e) => write!(f, "read schema construction: {e:?}"),
-            Self::Provider(e) => e.fmt(f),
+            Self::Connector(e) => e.fmt(f),
             Self::Scan(e) => e.fmt(f),
             Self::Recipe(e) => e.fmt(f),
             Self::Protocol(e) => e.fmt(f),
@@ -87,7 +87,7 @@ impl std::error::Error for ReadScanCodecError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Control(source) => Some(source),
-            Self::Provider(source) => Some(source),
+            Self::Connector(source) => Some(source),
             Self::Scan(source) => Some(source),
             Self::Recipe(source) => Some(source),
             Self::Protocol(source) => Some(source),
@@ -126,7 +126,7 @@ impl From<CompileControlError> for E {
 }
 impl From<c::ConnectorError> for E {
     fn from(e: c::ConnectorError) -> Self {
-        Self::Provider(e)
+        Self::Connector(e)
     }
 }
 impl From<c::StaticConnectorScanError> for E {
@@ -160,18 +160,18 @@ macro_rules! controlled_error {
         }
     };
 }
-controlled_error!(ProviderBindingCodecError, Binding);
+controlled_error!(ConnectorBindingCodecError, Binding);
 controlled_error!(ConnectorPayloadCodecError, Payload);
 controlled_error!(SchemaCodecError, Schema);
 controlled_error!(TypeCodecError, Type);
 controlled_error!(BindingCodecError, Index);
 controlled_error!(NodeCodecError, Node);
 controlled_error!(codec::DomainCodecError, Domain);
-impl From<c::PureProviderCompileError<c::ConnectorError>> for E {
-    fn from(e: c::PureProviderCompileError<c::ConnectorError>) -> Self {
+impl From<c::PureConnectorCompileError<c::ConnectorError>> for E {
+    fn from(e: c::PureConnectorCompileError<c::ConnectorError>) -> Self {
         match e {
-            c::PureProviderCompileError::Control(c) => Self::Control(c),
-            c::PureProviderCompileError::Provider(e) => Self::Provider(e),
+            c::PureConnectorCompileError::Control(c) => Self::Control(c),
+            c::PureConnectorCompileError::Connector(e) => Self::Connector(e),
         }
     }
 }
@@ -285,7 +285,7 @@ pub struct ReadScanSource<'a> {
 }
 #[derive(Clone, Copy)]
 pub struct ReadScanEncodeContext<'a, 's, 'c> {
-    pub bindings: &'a EncodedProviderBindings<'s, 'c>,
+    pub bindings: &'a EncodedConnectorBindings<'s, 'c>,
     pub payloads: &'a EncodedConnectorPayloads<'s, 'c>,
     pub schemas: &'a EncodedSchemas<'a, 's, 'c>,
     pub source_schemas:
@@ -293,7 +293,7 @@ pub struct ReadScanEncodeContext<'a, 's, 'c> {
 }
 #[derive(Clone, Copy)]
 pub struct ReadScanDecodeContext<'a, 'w, 'c> {
-    pub bindings: &'a DecodedProviderBindings<'w, 'c>,
+    pub bindings: &'a DecodedConnectorBindings<'w, 'c>,
     pub payloads: &'a DecodedConnectorPayloads<'w, 'c>,
     pub schemas: &'a DecodedSchemas<'a, 'c>,
     pub source_schemas:
@@ -1459,7 +1459,7 @@ fn same_control(
 }
 
 /// Caller-work port: the containing owner supplies the one Encode scope/footer.
-/// Schema and provider/payload IDs certify the exact same-emission source loan.
+/// Schema and connector/payload IDs certify the exact same-emission source loan.
 pub fn encode_read_scans_observed(
     sources: &[ReadScanSource<'_>],
     context: ReadScanEncodeContext<'_, '_, '_>,
@@ -1651,7 +1651,7 @@ pub fn encode_read_scans_observed(
     for source in sources {
         let scan = source.read.scan();
         let recipe = scan.recipe();
-        let provider_binding_id = context
+        let connector_binding_id = context
             .bindings
             .source_id_observed(recipe.binding(), work)?;
         let table_payload_id = context
@@ -1694,7 +1694,7 @@ pub fn encode_read_scans_observed(
         scans.push(w::FrozenReadScan {
             node_id: Some(source.node.get()),
             recipe: Some(w::ConnectorReadRecipe {
-                provider_binding_id: Some(provider_binding_id),
+                connector_binding_id: Some(connector_binding_id),
                 kind: relation_encode(recipe.relation().kind()),
                 table_payload_id: Some(table_payload_id),
                 view_payload_id: Some(view_payload_id),
@@ -1738,35 +1738,35 @@ fn merge_child_control(error: E) -> CompileControlError {
         _ => unreachable!("the parent numerical facts author has no ordinary branch"),
     }
 }
-impl From<c::PureProviderCompileError<c::ReadScanOwnedError>> for E {
-    fn from(e: c::PureProviderCompileError<c::ReadScanOwnedError>) -> Self {
+impl From<c::PureConnectorCompileError<c::ReadScanOwnedError>> for E {
+    fn from(e: c::PureConnectorCompileError<c::ReadScanOwnedError>) -> Self {
         match e {
-            c::PureProviderCompileError::Control(c) => Self::Control(c),
-            c::PureProviderCompileError::Provider(c::ReadScanOwnedError::Contract(e)) => {
+            c::PureConnectorCompileError::Control(c) => Self::Control(c),
+            c::PureConnectorCompileError::Connector(c::ReadScanOwnedError::Contract(e)) => {
                 Self::Scan(e)
             }
-            c::PureProviderCompileError::Provider(c::ReadScanOwnedError::Resources(e)) => {
-                Self::Provider(e)
+            c::PureConnectorCompileError::Connector(c::ReadScanOwnedError::Resources(e)) => {
+                Self::Connector(e)
             }
         }
     }
 }
-impl From<c::PureProviderCompileError<c::ReadRecipeOwnedError>> for E {
-    fn from(e: c::PureProviderCompileError<c::ReadRecipeOwnedError>) -> Self {
+impl From<c::PureConnectorCompileError<c::ReadRecipeOwnedError>> for E {
+    fn from(e: c::PureConnectorCompileError<c::ReadRecipeOwnedError>) -> Self {
         match e {
-            c::PureProviderCompileError::Control(c) => Self::Control(c),
-            c::PureProviderCompileError::Provider(c::ReadRecipeOwnedError::Contract(e)) => {
+            c::PureConnectorCompileError::Control(c) => Self::Control(c),
+            c::PureConnectorCompileError::Connector(c::ReadRecipeOwnedError::Contract(e)) => {
                 Self::Recipe(e)
             }
-            c::PureProviderCompileError::Provider(c::ReadRecipeOwnedError::Resources(e)) => {
-                Self::Provider(e)
+            c::PureConnectorCompileError::Connector(c::ReadRecipeOwnedError::Resources(e)) => {
+                Self::Connector(e)
             }
         }
     }
 }
 
 /// One receiver scope, borrowed from the original namespaces. Residual graphs
-/// expand into the existing ConnectorExpression owner; no provider is sealed.
+/// expand into the existing ConnectorExpression owner; no connector is sealed.
 pub fn decode_read_scans_observed(
     scans: &[w::FrozenReadScan],
     expressions: &[w::ConnectorExpressionDefinition],
@@ -1968,13 +1968,13 @@ fn decode_read_scans_core<H>(
         let binding = required(
             context.bindings.binding_observed(
                 required(
-                    recipe.provider_binding_id,
-                    "read provider binding ID absent",
+                    recipe.connector_binding_id,
+                    "read connector binding ID absent",
                     work,
                 )?,
                 work,
             )?,
-            "read provider binding absent",
+            "read connector binding absent",
             work,
         )?;
         let table = required(
@@ -2190,7 +2190,7 @@ fn decode_read_scans_core<H>(
                     while remaining != 0 {
                         let quantum = remaining.min(256) as u32;
                         work.control().checkpoint(
-                            novarocks_scalar_types::CompilePhase::ProviderValidation,
+                            novarocks_scalar_types::CompilePhase::ConnectorValidation,
                             quantum,
                         )?;
                         remaining -= quantum as usize;
@@ -2261,7 +2261,7 @@ read_projection_error!(
     SchemaCodecError,
     c::ConnectorError,
     BindingCodecError,
-    ProviderBindingCodecError,
+    ConnectorBindingCodecError,
     ConnectorPayloadCodecError,
     codec::DomainCodecError,
     novarocks_scalar_types::owned_resources::layout::LayoutResourceError

@@ -257,7 +257,7 @@ pub(crate) fn prepare(
     }
     let cpu = services
         .blocking
-        .provider_creator_cpu()
+        .connector_creator_cpu()
         .map_err(|error| CommandError::from_failure_cause(SharedFailureCause::new(error)))?;
     let scope = capacity.root_scope().clone();
     Ok(Box::new(Action {
@@ -541,7 +541,7 @@ impl State {
                 let capacity = self.io.as_ref().unwrap().root_capacity().map_err(work)?;
                 let source = self
                     .cpu
-                    .provider_creator_source(&self.scope)
+                    .connector_creator_source(&self.scope)
                     .map_err(work)?;
                 Ok::<_, QueryServiceError>((capacity.try_window_alias().map_err(work)?, source))
             })();

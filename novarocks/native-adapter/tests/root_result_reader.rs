@@ -20,7 +20,7 @@
     reason = "Integration tests own and join their threads and runtime tasks; see ADR-0218."
 )]
 
-//! Real Worker participation/admission tests for the transport-independent reader.
+//! Real Worker node execution/admission tests for the transport-independent reader.
 //! These tests install no RPC and make no HTTP/H2 ownership claim.
 
 use novarocks_execution::runtime::task::{
@@ -28,13 +28,13 @@ use novarocks_execution::runtime::task::{
 };
 use novarocks_worker::control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits};
 use novarocks_worker::{
-    NodeControlConfig, NodeGeometry, NodeGeometryInputs, NodeParticipationCoreConfig, NodeWorkers,
-    ObservationProjection, ParticipationHostFactory, ParticipationHostInstance,
+    NodeControlConfig, NodeExecutionConfig, NodeExecutionHostFactory, NodeExecutionHostInstance,
+    NodeGeometry, NodeGeometryInputs, NodeWorkers, ObservationProjection,
     TaskCompletionReservation, TaskCompletionSupervisor, TaskIngressRetirement,
     TaskPreparationCapture, TaskPreparationChild, TaskPreparationChildExit,
     TaskPreparationOutputExit, TaskTerminalAction, TaskTerminalIntent, TaskTerminalObservation,
-    WorkerControlReplyBody, WorkerCreateReply, WorkerNodeConfig, WorkerNodeRuntime,
-    WorkerParticipationReplyBody, WorkerTaskControl,
+    WorkerControlReplyBody, WorkerCreateReply, WorkerNodeConfig, WorkerNodeExecutionReplyBody,
+    WorkerNodeRuntime, WorkerTaskControl,
 };
 use std::any::Any;
 use std::future::{Future, poll_fn};
@@ -68,13 +68,13 @@ use novarocks_execution_types::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
     CredentialEpoch, PlanNodeId,
 };
-use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::task_execution::operation::{
-    CreateTask, CredentialUpdate, OperationOutcome, ParticipationCreationHeader,
-    ReleaseParticipation, TaskDomainUpdate,
+    CreateTask, CredentialUpdate, NodeExecutionCreationHeader, OperationOutcome,
+    ReleaseNodeExecution, TaskDomainUpdate,
 };
 use novarocks_execution_types::task_execution::status::{AbortCause, CancelReason};
-use novarocks_execution_types::task_execution::transition::ParticipationState;
+use novarocks_execution_types::task_execution::transition::NodeExecutionState;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_native_adapter::root_result_reader::{
     RpcRootReadResponse, RpcRootResultReader, RpcRootResultReply, rpc_root_send_metadata_bytes,
@@ -86,7 +86,7 @@ use novarocks_result_types::{
 use novarocks_worker::result_buffer::ResultRetainedBudget;
 use novarocks_worker::root_result_channel::RootResultChannel;
 use novarocks_worker::{
-    FinalParticipationEvidence, HostRejection, ManualClock, PreparedTaskInstallation, RunnableTask,
+    FinalNodeExecutionEvidence, HostRejection, ManualClock, PreparedTaskInstallation, RunnableTask,
     SharedFactsRequest, TaskExecutionHost, TaskExecutionMetrics, TaskExecutionPorts,
     TaskProtocolEvent, TaskProtocolObserver, TaskResultLifecycle, TaskStatusReporter,
     WorkerResultRetainedLimits,
@@ -132,37 +132,37 @@ impl ConfidentialContent for Secret {
         other.encoded_len() == 16
     }
 }
-struct FixtureParticipationHost(ParticipationRef);
-impl ParticipationHostFactory for FixtureParticipationFactory {
+struct FixtureNodeExecutionHost(NodeExecutionRef);
+impl NodeExecutionHostFactory for FixtureNodeExecutionFactory {
     fn create_instance(
         self: Arc<Self>,
-        participation: ParticipationRef,
-        grant: novarocks_worker::ParticipationInstanceGrant,
-    ) -> Result<Arc<dyn ParticipationHostInstance>, HostRejection> {
+        node_execution: NodeExecutionRef,
+        grant: novarocks_worker::NodeExecutionInstanceGrant,
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
         Ok(grant
-            .bind_test_instance(Arc::new(FixtureParticipationHost(participation)))
+            .bind_test_instance(Arc::new(FixtureNodeExecutionHost(node_execution)))
             .expect("fixture instance uses its original grant"))
     }
 }
-struct FixtureParticipationFactory;
-impl ParticipationHostInstance for FixtureParticipationHost {
-    fn participation(&self) -> ParticipationRef {
+struct FixtureNodeExecutionFactory;
+impl NodeExecutionHostInstance for FixtureNodeExecutionHost {
+    fn node_execution(&self) -> NodeExecutionRef {
         self.0
     }
     fn materialize(
         &self,
         request: SharedFactsRequest<'_>,
-        _control: &dyn novarocks_worker::ParticipationMaterializationControl,
+        _control: &dyn novarocks_worker::NodeExecutionMaterializationControl,
     ) -> Result<(), HostRejection> {
-        assert_eq!(request.participation(), self.0);
+        assert_eq!(request.node_execution(), self.0);
         Ok(())
     }
-    fn release(&self) -> FinalParticipationEvidence {
-        FinalParticipationEvidence::none()
+    fn release(&self) -> FinalNodeExecutionEvidence {
+        FinalNodeExecutionEvidence::none()
     }
     fn advance_shared_domain(
         &self,
-        _: &novarocks_execution_types::ParticipationDomainUpdate,
+        _: &novarocks_execution_types::NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
         Ok(())
     }
@@ -269,7 +269,7 @@ impl Runnable {
                     // No kernel/fragment was started by this mock. Its unique
                     // dormant body owns the original permit and completion.
                     // The real stop fence authorizes physical withdrawal even
-                    // when provider rollback never invokes commit_creation.
+                    // when connector rollback never invokes commit_creation.
                     state.phase = RunnablePhase::Cancelling;
                     let previous = state.outcome.take();
                     let original = (
@@ -332,7 +332,7 @@ impl RunnableTask for Runnable {
             match state.phase {
                 RunnablePhase::Dormant => state.phase = RunnablePhase::Activating,
                 // The same real stop already claimed this unstarted mock
-                // body. A late provider invocation cannot publish Running.
+                // body. A late connector invocation cannot publish Running.
                 RunnablePhase::Cancelling | RunnablePhase::Completed => return,
                 RunnablePhase::Activating | RunnablePhase::Active => {
                     panic!("original reader activation was invoked twice");
@@ -375,7 +375,7 @@ struct RootChild(Arc<RootResultChannel>);
 impl TaskPreparationChild for RootChild {
     fn request_rollback(&self) {
         self.0.close(
-            novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationReleased,
+            novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionReleased,
         );
     }
     fn poll_exit(&self) -> TaskPreparationChildExit {
@@ -426,8 +426,8 @@ struct Host {
     completion: Arc<TaskCompletionSupervisor>,
 }
 impl TaskExecutionHost for Host {
-    fn close_participation_admission(&self, _: ParticipationRef) {}
-    fn forget_participation_admission(&self, _: ParticipationRef) {}
+    fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
+    fn forget_node_execution_admission(&self, _: NodeExecutionRef) {}
     fn install_receiver(
         &self,
         _: &TaskDescriptor,
@@ -567,13 +567,13 @@ struct Fixture {
     ingress: Arc<tokio::sync::Semaphore>,
     control: WorkerTaskControl,
     completion_runtime: Option<tokio::runtime::Runtime>,
-    release: Mutex<Option<std::thread::JoinHandle<ParticipationState>>>,
+    release: Mutex<Option<std::thread::JoinHandle<NodeExecutionState>>>,
     reader: RpcRootResultReader,
     root: Arc<RootResultChannel>,
     budget: Arc<ResultRetainedBudget>,
     host: Arc<Host>,
     clock: Arc<ManualClock>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
 }
 impl Fixture {
     fn new(count_only: bool) -> Self {
@@ -592,7 +592,7 @@ impl Fixture {
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let execution =
             QueryExecutionId::new(QueryId::new(32100, 32101), AttemptId::new(1).unwrap()).unwrap();
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             execution,
             novarocks_cluster_types::testkit::coordinator_process_id(),
             backend,
@@ -668,9 +668,9 @@ impl Fixture {
         let (node, ingress) = start_node(backend, clock.clone(), host.clone(), health, history);
         let control = node.task_control();
         let established = await_original(control.establish(
-            ParticipationCreationHeader::new(
+            NodeExecutionCreationHeader::new(
                 novarocks_execution_types::testkit::task_operation_id(),
-                participation,
+                node_execution,
                 Arc::new(Content),
                 Arc::new(Content),
                 Arc::new(Content),
@@ -685,7 +685,7 @@ impl Fixture {
         ))
         .unwrap();
         assert!(
-            matches!(established.body(), WorkerControlReplyBody::Participation(ack) if ack.outcome == OperationOutcome::Accepted)
+            matches!(established.body(), WorkerControlReplyBody::NodeExecution(ack) if ack.outcome == OperationOutcome::Accepted)
         );
         drop(established);
         Self {
@@ -699,7 +699,7 @@ impl Fixture {
             budget,
             host,
             clock,
-            participation,
+            node_execution,
         }
     }
     fn ingress_responsibility(&self) -> novarocks_worker::WorkerIngressResponsibility {
@@ -723,7 +723,7 @@ impl Fixture {
         .unwrap();
         let create = CreateTask::try_new(
             novarocks_execution_types::testkit::task_operation_id(),
-            self.participation,
+            self.node_execution,
             descriptor,
             Vec::new(),
         )
@@ -741,7 +741,7 @@ impl Fixture {
         .unwrap();
         assert!(matches!(
             reply.reply(),
-            WorkerCreateReply::Participation(WorkerParticipationReplyBody::Create {
+            WorkerCreateReply::NodeExecution(WorkerNodeExecutionReplyBody::Create {
                 outcome: OperationOutcome::Accepted,
                 ..
             })
@@ -811,18 +811,18 @@ impl Fixture {
     }
     fn seal(&self) {
         let control = self.control.clone();
-        let participation = self.participation;
+        let node_execution = self.node_execution;
         *self.release.lock().unwrap() = Some(std::thread::spawn(move || {
             let reply = await_original(control.release(
-                ReleaseParticipation::new(
+                ReleaseNodeExecution::new(
                     novarocks_execution_types::testkit::task_operation_id(),
-                    participation,
+                    node_execution,
                 ),
                 deadline(&control),
             ))
             .unwrap();
             match reply.body() {
-                WorkerParticipationReplyBody::Release { state, .. } => *state,
+                WorkerNodeExecutionReplyBody::Release { state, .. } => *state,
                 other => panic!("unexpected release {other:?}"),
             }
         }));
@@ -830,7 +830,7 @@ impl Fixture {
     }
     fn released(&self) {
         let release = self.release.lock().unwrap().take().unwrap();
-        assert_eq!(release.join().unwrap(), ParticipationState::Releasing);
+        assert_eq!(release.join().unwrap(), NodeExecutionState::Releasing);
     }
 }
 impl Drop for Fixture {
@@ -925,7 +925,7 @@ fn start_node(
         observation: observation_projection(),
         backend,
         clock,
-        participation_factory: Arc::new(FixtureParticipationFactory),
+        node_execution_factory: Arc::new(FixtureNodeExecutionFactory),
         execution,
         execution_ports: TaskExecutionPorts::new(
             novarocks_execution::runtime::termination::Termination::worker(
@@ -939,7 +939,7 @@ fn start_node(
         control: NodeControlConfig {
             info_max_age: INFO_MAX_AGE,
         },
-        participation: NodeParticipationCoreConfig {
+        node_execution: NodeExecutionConfig {
             client_timeout: Duration::from_secs(30),
             info_max_age: INFO_MAX_AGE,
             metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
@@ -947,8 +947,8 @@ fn start_node(
         geometry,
         workers: NodeWorkers {
             pollers: nz(1),
-            participation_materialization: nz(1),
-            participation_cleanup: nz(1),
+            node_execution_materialization: nz(1),
+            node_execution_cleanup: nz(1),
             establish_getters: nz(1),
             establish_cleanup: nz(1),
             loading: nz(1),
@@ -1251,15 +1251,15 @@ mod root_observation_tests {
         fixture.seal();
         // Replay the original close while the first delivery still owns its read.
         let replay = await_original(fixture.control.release(
-            ReleaseParticipation::new(
+            ReleaseNodeExecution::new(
                 novarocks_execution_types::testkit::task_operation_id(),
-                fixture.participation,
+                fixture.node_execution,
             ),
             deadline(&fixture.control),
         ))
         .unwrap();
         assert!(
-            matches!(replay.body(),WorkerParticipationReplyBody::Release{participation,release:novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,state:ParticipationState::Releasing,..}if *participation==fixture.participation)
+            matches!(replay.body(),WorkerNodeExecutionReplyBody::Release{node_execution,release:novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,state:NodeExecutionState::Releasing,..}if *node_execution==fixture.node_execution)
         );
         drop(replay);
         let reply = owned(
@@ -1351,14 +1351,14 @@ async fn pending<F: Future>(future: std::pin::Pin<&mut F>) {
 }
 
 #[tokio::test]
-async fn participation_read_survives_task_retirement_and_horizon() {
+async fn node_execution_read_survives_task_retirement_and_horizon() {
     let fixture = Fixture::new(false);
     fixture.finish();
-    // A covered status subscription keeps this participation live beyond H.
+    // A covered status subscription keeps this node execution live beyond H.
     let mut stream = fixture
         .control
         .begin_status_subscription(
-            fixture.participation,
+            fixture.node_execution,
             novarocks_execution_types::testkit::task_operation_id(),
             deadline(&fixture.control),
             1,
@@ -1685,13 +1685,13 @@ async fn acknowledged_original_alias_keeps_its_own_backing_until_exit() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn final_participation_snapshot_and_release_do_not_wait_for_the_original_root_delivery() {
+async fn final_node_execution_snapshot_and_release_do_not_wait_for_the_original_root_delivery() {
     let fixture = Fixture::new(false);
     fixture.finish();
     let reply = owned(fixture.reader.read(&fixture.request(Some(1), 0, 1)).await);
     let short_read = || {
-        fixture.control.get_final_participation_info(
-            fixture.participation,
+        fixture.control.get_final_node_execution_info(
+            fixture.node_execution,
             Instant::now() + Duration::from_secs(5),
         )
     };
@@ -1757,7 +1757,7 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
     let fired = Arc::new(AtomicBool::new(false));
     let once = Arc::clone(&fired);
     let control = fixture.control.clone();
-    let participation = fixture.participation;
+    let node_execution = fixture.node_execution;
     let release = Arc::new(Mutex::new(None));
     let callback_release = release.clone();
     let root = Arc::downgrade(&fixture.root);
@@ -1772,17 +1772,17 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
             let control = control.clone();
             *callback_release.lock().unwrap() = Some(std::thread::spawn(move || {
                 let result = await_original(control.release(
-                    ReleaseParticipation::new(
+                    ReleaseNodeExecution::new(
                         novarocks_execution_types::testkit::task_operation_id(),
-                        participation,
+                        node_execution,
                     ),
                     deadline(&control),
                 ))
                 .unwrap();
                 assert!(matches!(
                     result.body(),
-                    WorkerParticipationReplyBody::Release {
-                        state: ParticipationState::Releasing,
+                    WorkerNodeExecutionReplyBody::Release {
+                        state: NodeExecutionState::Releasing,
                         ..
                     }
                 ));
@@ -2265,7 +2265,7 @@ async fn unary_unpolled_body_holds_exact_encoding_buffer_without_copy_credit() {
 }
 
 #[tokio::test]
-async fn unary_last_data_slice_outlives_body_and_participation_seal() {
+async fn unary_last_data_slice_outlives_body_and_node_execution_seal() {
     let fixture = UnaryFixture::new(false);
     fixture.finish();
     let read = fixture.request(Some(1), 0, 1);
@@ -2440,7 +2440,7 @@ async fn unary_closed_route_preserves_actual_ack_without_new_root_holder() {
     drop(owned(
         fixture.reader.read(&fixture.request(Some(1), 0, 1)).await,
     ));
-    // Keep the existing participation in Releasing rather than its already retired
+    // Keep the existing node execution in Releasing rather than its already retired
     // horizon, where lookup correctly becomes UnknownRoot.
     let old_credit = granted(fixture.root.try_reserve(1).unwrap());
     fixture.seal();

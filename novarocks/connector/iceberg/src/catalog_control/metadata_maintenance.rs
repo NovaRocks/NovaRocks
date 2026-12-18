@@ -56,8 +56,8 @@ use novarocks_connector_api::connector::{
     ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId,
-    ConnectorProviderBindingKey,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId,
+    LocalConnectorBindingKey,
 };
 
 use super::maintenance_admission::{RetentionProcedure, validate_retention_procedure};
@@ -154,8 +154,8 @@ pub(crate) struct IcebergMetadataMaintenanceAdapter {
 }
 
 pub(crate) struct MaintenanceEngine {
-    key: ConnectorProviderBindingKey,
-    descriptor: ConnectorInstanceDescriptor,
+    key: LocalConnectorBindingKey,
+    descriptor: CatalogConnectorBinding,
     runtime: Arc<IcebergMetadataContext>,
 }
 
@@ -168,12 +168,12 @@ impl std::ops::Deref for IcebergMetadataMaintenanceAdapter {
 
 impl IcebergMetadataMaintenanceAdapter {
     pub(crate) fn new(
-        key: ConnectorProviderBindingKey,
+        key: LocalConnectorBindingKey,
         runtime: Arc<IcebergMetadataContext>,
     ) -> Result<Self, ConnectorError> {
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")?,
-            instance_id: key.instance_id.clone(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")?,
+            catalog_name: key.catalog_name.clone(),
         };
         Ok(Self {
             engine: Arc::new(MaintenanceEngine {
@@ -197,7 +197,7 @@ impl IcebergMetadataMaintenanceAdapter {
 }
 
 impl MaintenanceEngine {
-    fn ensure_owner(&self, owner: &ConnectorProviderBindingKey) -> Result<(), ConnectorError> {
+    fn ensure_owner(&self, owner: &LocalConnectorBindingKey) -> Result<(), ConnectorError> {
         if owner != &self.key {
             return Err(invalid(
                 "Iceberg metadata maintenance does not match the exact connector generation",
@@ -311,8 +311,10 @@ impl MaintenanceEngine {
         &self,
         plan: &ConnectorMetadataMaintenancePlan,
     ) -> Result<IcebergMetadataMaintenancePlanPayloadV1, ConnectorError> {
-        let payload: IcebergMetadataMaintenancePlanPayloadV1 =
-            decode_canonical_json(plan.provider_payload(), "Iceberg metadata maintenance plan")?;
+        let payload: IcebergMetadataMaintenancePlanPayloadV1 = decode_canonical_json(
+            plan.connector_payload(),
+            "Iceberg metadata maintenance plan",
+        )?;
         validate_payload_for_plan(plan, &payload)?;
         Ok(payload)
     }
@@ -701,7 +703,7 @@ impl MaintenanceEngine {
                                 .ok_or_else(|| invalid("Retention dictionary backing overflow"))?;
                         }
                         retained_decisions = retained_decisions.checked_add(decision).ok_or_else(||invalid("retention journal backing overflow"))?;
-                        let initial = 2*(novarocks_connector_api::connector::MAX_CONNECTOR_METADATA_MAINTENANCE_PROVIDER_PAYLOAD_BYTES+novarocks_connector_api::connector::MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES) as u64;
+                        let initial = 2*(novarocks_connector_api::connector::MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES+novarocks_connector_api::connector::MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES) as u64;
                         let required = retained_decisions.checked_add(initial).and_then(std::num::NonZeroU64::new).ok_or_else(||invalid("retention journal backing overflow"))?;
                         // The source reserves old journal decisions plus the new
                         // decision before any owned retention clone is formed.
@@ -918,7 +920,7 @@ pub fn metadata_maintenance_io_geometry() -> Result<
     // at their actual formation points, not hidden in this initial bound.
     let initial = 2usize
         .checked_mul(
-            novarocks_connector_api::connector::MAX_CONNECTOR_METADATA_MAINTENANCE_PROVIDER_PAYLOAD_BYTES,
+            novarocks_connector_api::connector::MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES,
         )
         .and_then(|n| {
             n.checked_add(
@@ -943,11 +945,11 @@ pub fn metadata_maintenance_io_geometry() -> Result<
 }
 
 impl ConnectorMetadataMaintenance for IcebergMetadataMaintenanceAdapter {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn binding_key(&self) -> &ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &LocalConnectorBindingKey {
         &self.key
     }
 
@@ -975,12 +977,12 @@ impl ConnectorMetadataMaintenance for IcebergMetadataMaintenanceAdapter {
                 ))
                 .map_err(connector_unsupported)?;
             let (payload, intent_digest, summary) = self.plan_payload(&request).await?;
-            let provider_payload = canonical_json(&payload, "Iceberg metadata maintenance plan")?;
+            let connector_payload = canonical_json(&payload, "Iceberg metadata maintenance plan")?;
             let plan = ConnectorMetadataMaintenancePlan::try_new(
                 &request,
                 intent_digest,
                 summary,
-                provider_payload,
+                connector_payload,
             )?;
             Ok(plan)
         })
@@ -1056,12 +1058,12 @@ impl ConnectorMetadataMaintenance for IcebergMetadataMaintenanceAdapter {
     fn begin_read_max_compactable_data_files(
         &self,
         request: ConnectorMaxCompactableDataFilesRequest,
-        cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorMaxCompactableDataFilesExecution,
         ConnectorError,
     > {
-        if request.table.owner() != &self.key.instance_id {
+        if request.table.owner() != &self.key.catalog_name {
             return Err(invalid("compaction observation has a foreign table owner"));
         }
         Ok(
@@ -1230,7 +1232,7 @@ fn public_outcome(
                     public.plan_digest(),
                     public.intent_digest(),
                     summary,
-                    public.provider_payload().clone(),
+                    public.connector_payload().clone(),
                 ) {
                     Ok(enriched) => public = enriched,
                     Err(error) => {
@@ -1284,8 +1286,8 @@ fn record_reclamation_result(
 }
 
 struct ReceiptSeed {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: novarocks_connector_types::ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
     plan: ConnectorMetadataMaintenancePlan,
 }
 impl ReceiptSeed {
@@ -1460,14 +1462,14 @@ fn metadata_location_digest(value: Option<&str>) -> [u8; 32] {
 }
 
 fn identity_digest(
-    descriptor: &ConnectorInstanceDescriptor,
-    key: &ConnectorProviderBindingKey,
+    descriptor: &CatalogConnectorBinding,
+    key: &LocalConnectorBindingKey,
     plan: &ConnectorMetadataMaintenancePlan,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(IDENTITY_DOMAIN);
-    digest_bytes(&mut hasher, descriptor.provider_id.as_str().as_bytes());
-    digest_bytes(&mut hasher, descriptor.instance_id.as_str().as_bytes());
+    digest_bytes(&mut hasher, descriptor.connector_name.as_str().as_bytes());
+    digest_bytes(&mut hasher, descriptor.catalog_name.as_str().as_bytes());
     hasher.update(key.incarnation.to_bytes());
     hasher.update(plan.operation_id().to_bytes());
     digest_bytes(&mut hasher, plan.operation_kind().as_bytes());

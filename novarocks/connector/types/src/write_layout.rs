@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pure provider-owned partition facts used before the write exchange.
+//! Pure connector-owned partition facts used before the write exchange.
 
 use crate::{
     ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorError, ConnectorErrorKind,
@@ -38,9 +38,9 @@ impl ConnectorWriteLayoutRecipeDraft {
     ) -> Result<Self, ConnectorError> {
         let inputs = inputs.into();
         let header = payload.header();
-        if header.provider_id() != &binding.descriptor().provider_id
+        if header.connector_name() != &binding.descriptor().connector_name
             || header.catalog() != binding.catalog_handle()
-            || binding.catalog_handle().catalog_name() != &binding.descriptor().instance_id
+            || binding.catalog_handle().catalog_name() != &binding.descriptor().catalog_name
             || header.category() != ConnectorCodecCategory::WriteLayout
             || payload.payload().is_empty()
             || inputs.is_empty()
@@ -52,7 +52,7 @@ impl ConnectorWriteLayoutRecipeDraft {
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "write layout recipe must bind one exact provider, payload and nonempty input sequence",
+                "write layout recipe must bind one exact connector, payload and nonempty input sequence",
             ));
         }
         Ok(Self {
@@ -92,6 +92,6 @@ impl ConnectorWriteLayoutRecipeDraft {
 fn public_facts_changed() -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::InvalidRequest,
-        "write layout recipe public facts changed during provider canonicalization",
+        "write layout recipe public facts changed during connector canonicalization",
     )
 }

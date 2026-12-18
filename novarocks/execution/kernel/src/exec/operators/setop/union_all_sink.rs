@@ -21,7 +21,7 @@
 //! - Marks branch completion for source-side termination detection.
 //!
 //! Key exported interfaces:
-//! - Types: `UnionAllSinkFactory`.
+//! - Types: `UnionAllSinkOperatorFactory`.
 //!
 //! Current limitations:
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
@@ -44,12 +44,12 @@ use super::union_all_shared::UnionAllSharedState;
 use crate::runtime::runtime_state::RuntimeState;
 
 /// Factory for UNION ALL sink branches that enqueue branch chunks into shared state.
-pub struct UnionAllSinkFactory {
+pub struct UnionAllSinkOperatorFactory {
     name: String,
     state: UnionAllSharedState,
 }
 
-impl UnionAllSinkFactory {
+impl UnionAllSinkOperatorFactory {
     pub(crate) fn new(state: UnionAllSharedState, node_id: i32) -> Self {
         let name = if node_id >= 0 {
             format!("UnionAllSink (id={node_id})")
@@ -60,7 +60,7 @@ impl UnionAllSinkFactory {
     }
 }
 
-impl OperatorFactory for UnionAllSinkFactory {
+impl OperatorFactory for UnionAllSinkOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }

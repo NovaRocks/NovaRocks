@@ -29,7 +29,7 @@ use novarocks_connector_api::connector::{
     DiscoveryColumnProjection, DiscoveryTableColumnsStage, DiscoveryTableColumnsUnavailable,
     read_stack::ConnectorReadSchemaCreation,
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, PureProviderCompileError};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, PureConnectorCompileError};
 use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -82,7 +82,7 @@ fn assert_rejected(metadata: &TableMetadata, kind: ConnectorErrorKind) {
             ),
         )
         .unwrap_err();
-        let PureProviderCompileError::Provider(error) = error else {
+        let PureConnectorCompileError::Connector(error) = error else {
             panic!("expected declaration rejection")
         };
         assert_eq!(
@@ -127,7 +127,7 @@ fn declaration_limit_preserves_the_resource_error_and_earlier_control_stop() {
         assert_eq!(calls, stop);
         assert!(matches!(
             error,
-            PureProviderCompileError::Control(CompileControlError::DeadlineExceeded)
+            PureConnectorCompileError::Control(CompileControlError::DeadlineExceeded)
         ));
     }
 }

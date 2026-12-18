@@ -182,7 +182,7 @@ impl RuntimeEndpoint {
 /// One frozen destination of one push exchange edge.
 ///
 /// It carries both addresses on purpose. The task identity is the protocol
-/// fence; the fragment instance id is the execution kernel's key, and it is
+/// fence; the fragment catalog name is the execution kernel's key, and it is
 /// what an actual exchange frame carries. Freezing the one-to-one mapping here
 /// is what makes the two provably the same target rather than two
 /// independently derived guesses.

@@ -204,7 +204,7 @@ fn numeric_arithmetic_project_preserves_concrete_carriers_through_the_root_bound
             } else {
                 Arc::new(Int64Array::from(vec![Some(6), Some(2), Some(5), None]))
             };
-            // The actual provider recipe keeps relation declaration order;
+            // The actual connector recipe keeps relation declaration order;
             // its frozen transport names are not the SQL column labels.
             // compiler_results_with_declared_read_fields checks each original
             // relation field against fields[ordinal] before freezing the scan.

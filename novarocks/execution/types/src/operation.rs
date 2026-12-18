@@ -39,11 +39,11 @@ use crate::task_execution::domain::{
     SplitOffer, SplitWatermark, TaskDomainKind,
 };
 use crate::task_execution::identity::{
-    IdentityMismatch, ParticipationRef, TaskIdentity, TaskOperationId,
+    IdentityMismatch, NodeExecutionRef, TaskIdentity, TaskOperationId,
 };
 use crate::task_execution::status::{AbortCause, CancelReason, TaskStatus};
 use crate::task_execution::task_stop::FinalTaskInfoKey;
-use crate::task_execution::transition::ParticipationState;
+use crate::task_execution::transition::NodeExecutionState;
 
 /// The operations that make up the task control and observation surface.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -51,13 +51,13 @@ pub enum OperationKind {
     CreationHeader,
     CreateTask,
     UpdateTask,
-    UpdateParticipation,
+    UpdateNodeExecution,
     CancelTask,
-    AbortParticipation,
-    ReleaseParticipation,
+    AbortNodeExecution,
+    ReleaseNodeExecution,
     FetchTaskDynamicFilters,
     GetFinalTaskInfo,
-    GetFinalParticipationInfo,
+    GetFinalNodeExecutionInfo,
 }
 
 impl OperationKind {
@@ -66,13 +66,13 @@ impl OperationKind {
             Self::CreationHeader => "CreationHeader",
             Self::CreateTask => "CreateTask",
             Self::UpdateTask => "UpdateTask",
-            Self::UpdateParticipation => "UpdateParticipation",
+            Self::UpdateNodeExecution => "UpdateNodeExecution",
             Self::CancelTask => "CancelTask",
-            Self::AbortParticipation => "AbortParticipation",
-            Self::ReleaseParticipation => "ReleaseParticipation",
+            Self::AbortNodeExecution => "AbortNodeExecution",
+            Self::ReleaseNodeExecution => "ReleaseNodeExecution",
             Self::FetchTaskDynamicFilters => "FetchTaskDynamicFilters",
             Self::GetFinalTaskInfo => "GetFinalTaskInfo",
-            Self::GetFinalParticipationInfo => "GetFinalParticipationInfo",
+            Self::GetFinalNodeExecutionInfo => "GetFinalNodeExecutionInfo",
         }
     }
 }
@@ -292,23 +292,23 @@ pub enum OperationOutcome {
     OperationTimedOut,
     /// A different task, stage, query, or backend process.
     IdentityMismatch,
-    /// The operation requires a previously admitted participation.
-    ParticipationNotEstablished,
+    /// The operation requires a previously admitted node execution.
+    NodeExecutionNotEstablished,
     /// The creation header conflicts with the original shared facts.
-    ParticipationConflict,
+    NodeExecutionConflict,
     /// A domain token was replayed with different content, skipped a value, or
     /// arrived after a seal.
     DomainConflict,
-    /// A late operation reached a retained terminal participation without
+    /// A late operation reached a retained terminal node execution without
     /// conflicting.
-    ParticipationTerminalReceipt,
+    NodeExecutionTerminalReceipt,
     /// Malformed, out of bounds, or an illegal state transition.
     InvalidStateOrRequest,
     /// A terminal task received a new update it never applied.
     TerminalRejected,
     /// The retained record is gone.
     Gone,
-    /// A per-participation or per-backend capacity bound was reached. This fails
+    /// A per-node-execution or per-backend capacity bound was reached. This fails
     /// closed rather than degrading: there is no older path to fall back to.
     ResourceExhausted,
     /// The original creation is being installed. No new work was accepted.
@@ -396,9 +396,9 @@ impl TaskDomainReceipt {
     }
 }
 
-/// The receipt of one participation domain.
+/// The receipt of one node execution domain.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ParticipationDomainReceipt {
+pub enum NodeExecutionDomainReceipt {
     CatalogBinding {
         accepted_version: Option<DomainVersion>,
         progression: DomainProgression,
@@ -416,7 +416,7 @@ pub enum ParticipationDomainReceipt {
     },
 }
 
-impl ParticipationDomainReceipt {
+impl NodeExecutionDomainReceipt {
     pub const fn progression(&self) -> DomainProgression {
         match self {
             Self::CatalogBinding { progression, .. }
@@ -500,37 +500,37 @@ impl UpdateTaskReceipt {
     }
 }
 
-/// The acknowledgement of a participation operation.
+/// The acknowledgement of a node execution operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ParticipationReceipt {
-    participation: ParticipationRef,
-    state: ParticipationState,
-    domains: Vec<ParticipationDomainReceipt>,
+pub struct NodeExecutionReceipt {
+    node_execution: NodeExecutionRef,
+    state: NodeExecutionState,
+    domains: Vec<NodeExecutionDomainReceipt>,
 }
 
-impl ParticipationReceipt {
-    pub const fn new(participation: ParticipationRef, state: ParticipationState) -> Self {
+impl NodeExecutionReceipt {
+    pub const fn new(node_execution: NodeExecutionRef, state: NodeExecutionState) -> Self {
         Self {
-            participation,
+            node_execution,
             state,
             domains: Vec::new(),
         }
     }
 
-    pub fn with_domains(mut self, domains: Vec<ParticipationDomainReceipt>) -> Self {
+    pub fn with_domains(mut self, domains: Vec<NodeExecutionDomainReceipt>) -> Self {
         self.domains = domains;
         self
     }
 
-    pub const fn participation(&self) -> ParticipationRef {
-        self.participation
+    pub const fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
 
-    pub const fn state(&self) -> ParticipationState {
+    pub const fn state(&self) -> NodeExecutionState {
         self.state
     }
 
-    pub fn domains(&self) -> &[ParticipationDomainReceipt] {
+    pub fn domains(&self) -> &[NodeExecutionDomainReceipt] {
         &self.domains
     }
 }
@@ -540,7 +540,7 @@ impl ParticipationReceipt {
 pub enum ReleaseOutcome {
     /// Admission closed and the Worker took responsibility for cleanup.
     Released,
-    /// The participation was already terminal. The receipt reports the original
+    /// The node execution was already terminal. The receipt reports the original
     /// cause.
     AlreadyTerminal,
 }
@@ -623,7 +623,7 @@ impl TaskDomainUpdate {
     }
 }
 
-/// A credential rotation of one participation.
+/// A credential rotation of one node execution.
 ///
 /// The material is confidential, so this type has a hand-written `Debug` that
 /// renders a placeholder. Nothing here can fingerprint or print the secret.
@@ -676,9 +676,9 @@ impl fmt::Debug for CredentialUpdate {
     }
 }
 
-/// A closed participation domain change.
+/// A closed node execution domain change.
 #[derive(Clone, Debug)]
-pub enum ParticipationDomainUpdate {
+pub enum NodeExecutionDomainUpdate {
     CatalogBinding {
         version: DomainVersion,
         payload: Arc<dyn CodecOwnedContent>,
@@ -693,9 +693,9 @@ pub enum ParticipationDomainUpdate {
 /// Why a request is not a legal value.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RequestError {
-    /// A create request's participation reference does not address the same query
+    /// A create request's node execution reference does not address the same query
     /// and backend process as its descriptor.
-    ParticipationMismatch(IdentityMismatch),
+    NodeExecutionMismatch(IdentityMismatch),
     /// An update carrying no domain change at all.
     EmptyUpdate,
     /// An edge-open naming no edge.
@@ -705,7 +705,7 @@ pub enum RequestError {
 impl fmt::Display for RequestError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ParticipationMismatch(mismatch) => write!(formatter, "create request {mismatch}"),
+            Self::NodeExecutionMismatch(mismatch) => write!(formatter, "create request {mismatch}"),
             Self::EmptyUpdate => formatter.write_str("update request carries no domain change"),
             Self::EmptyEdgeSet => formatter.write_str("edge-open request names no edge"),
         }
@@ -718,7 +718,7 @@ impl crate::failure::FailureProjection for RequestError {
     fn failure_fact(&self) -> crate::failure::FailureFact {
         use crate::failure::{FailureClass, FailureFact, FailureReason, domain};
         let code = match self {
-            Self::ParticipationMismatch(_) => 1032,
+            Self::NodeExecutionMismatch(_) => 1032,
             Self::EmptyUpdate => 1033,
             Self::EmptyEdgeSet => 1034,
         };
@@ -737,7 +737,7 @@ impl crate::failure::FailureProjection for RequestError {
 #[derive(Clone, Debug)]
 pub struct CreateTask {
     envelope: OperationEnvelope,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     descriptor: TaskDescriptor,
     initial_domains: Vec<TaskDomainUpdate>,
 }
@@ -751,17 +751,17 @@ impl CreateTask {
 
     pub fn try_new(
         operation_id: TaskOperationId,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         descriptor: TaskDescriptor,
         initial_domains: Vec<TaskDomainUpdate>,
     ) -> Result<Self, RequestError> {
         descriptor
             .identity()
-            .verify_participation(participation)
-            .map_err(RequestError::ParticipationMismatch)?;
+            .verify_node_execution(node_execution)
+            .map_err(RequestError::NodeExecutionMismatch)?;
         Ok(Self {
             envelope: OperationEnvelope::with_default_wait(operation_id, OperationKind::CreateTask),
-            participation,
+            node_execution,
             descriptor,
             initial_domains,
         })
@@ -775,8 +775,8 @@ impl CreateTask {
         self.descriptor.identity()
     }
 
-    pub const fn participation(&self) -> ParticipationRef {
-        self.participation
+    pub const fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
 
     pub const fn descriptor(&self) -> &TaskDescriptor {
@@ -937,12 +937,12 @@ impl CreationHeaderIdentity {
     }
 }
 
-/// Create one participation and install its shared facts atomically.
+/// Create one node execution and install its shared facts atomically.
 #[derive(Clone, Debug)]
-pub struct ParticipationCreationHeader {
+pub struct NodeExecutionCreationHeader {
     identity: OperationIdentity,
     envelope: OperationEnvelope,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     catalog_binding: Arc<dyn CodecOwnedContent>,
     requires_task_catalogs: bool,
     initial_runtime_filter: Arc<dyn CodecOwnedContent>,
@@ -955,10 +955,10 @@ pub struct ParticipationCreationHeader {
 /// Moving these fields performs no opaque getter, clone or destructor. The
 /// carrier itself grants no admission, execution or retirement authority.
 /// Consumers must supervise each external field independently during disposal.
-pub struct ParticipationCreationHeaderParts {
+pub struct NodeExecutionCreationHeaderParts {
     pub identity: OperationIdentity,
     pub envelope: OperationEnvelope,
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     pub catalog_binding: Arc<dyn CodecOwnedContent>,
     pub requires_task_catalogs: bool,
     pub initial_runtime_filter: Arc<dyn CodecOwnedContent>,
@@ -967,18 +967,18 @@ pub struct ParticipationCreationHeaderParts {
     pub query_deadline: Option<std::time::Instant>,
 }
 
-impl ParticipationCreationHeader {
+impl NodeExecutionCreationHeader {
     /// Set the remaining call budget without changing the original operation identity.
     pub fn with_max_wait(mut self, wait: MaxWait) -> Self {
         self.envelope.max_wait = wait;
         self
     }
 
-    pub fn into_owned_parts(self) -> ParticipationCreationHeaderParts {
+    pub fn into_owned_parts(self) -> NodeExecutionCreationHeaderParts {
         let Self {
             identity,
             envelope,
-            participation,
+            node_execution,
             catalog_binding,
             requires_task_catalogs,
             initial_runtime_filter,
@@ -986,10 +986,10 @@ impl ParticipationCreationHeader {
             initial_credential,
             query_deadline,
         } = self;
-        ParticipationCreationHeaderParts {
+        NodeExecutionCreationHeaderParts {
             identity,
             envelope,
-            participation,
+            node_execution,
             catalog_binding,
             requires_task_catalogs,
             initial_runtime_filter,
@@ -1000,7 +1000,7 @@ impl ParticipationCreationHeader {
     }
     pub fn new(
         operation_id: TaskOperationId,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         catalog_binding: Arc<dyn CodecOwnedContent>,
         initial_runtime_filter: Arc<dyn CodecOwnedContent>,
         query_options: Arc<dyn CodecOwnedContent>,
@@ -1013,7 +1013,7 @@ impl ParticipationCreationHeader {
                 operation_id,
                 OperationKind::CreationHeader,
             ),
-            participation,
+            node_execution,
             catalog_binding,
             requires_task_catalogs: false,
             initial_runtime_filter,
@@ -1041,8 +1041,8 @@ impl ParticipationCreationHeader {
         self.envelope
     }
 
-    pub const fn participation(&self) -> ParticipationRef {
-        self.participation
+    pub const fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
 
     pub fn identity(&self) -> &OperationIdentity {
@@ -1057,7 +1057,7 @@ impl ParticipationCreationHeader {
         &self.initial_runtime_filter
     }
 
-    /// The immutable execution options shared by every task in this participation.
+    /// The immutable execution options shared by every task in this node execution.
     pub fn query_options(&self) -> &Arc<dyn CodecOwnedContent> {
         &self.query_options
     }
@@ -1080,18 +1080,18 @@ impl ParticipationCreationHeader {
     }
 }
 
-/// Advance one shared domain of an existing participation.
+/// Advance one shared domain of an existing node execution.
 ///
-/// This type cannot create a participation. A backend that receives it against a
-/// genuinely absent participation fails closed rather than establishing one.
+/// This type cannot create a node execution. A backend that receives it against a
+/// genuinely absent node execution fails closed rather than establishing one.
 #[derive(Clone, Debug)]
-pub struct AdvanceParticipationDomain {
+pub struct AdvanceNodeExecutionDomain {
     envelope: OperationEnvelope,
-    participation: ParticipationRef,
-    domain: ParticipationDomainUpdate,
+    node_execution: NodeExecutionRef,
+    domain: NodeExecutionDomainUpdate,
 }
 
-impl AdvanceParticipationDomain {
+impl AdvanceNodeExecutionDomain {
     /// Set the remaining call budget without changing the original operation identity.
     pub fn with_max_wait(mut self, wait: MaxWait) -> Self {
         self.envelope.max_wait = wait;
@@ -1103,22 +1103,22 @@ impl AdvanceParticipationDomain {
         self,
     ) -> (
         OperationEnvelope,
-        ParticipationRef,
-        ParticipationDomainUpdate,
+        NodeExecutionRef,
+        NodeExecutionDomainUpdate,
     ) {
-        (self.envelope, self.participation, self.domain)
+        (self.envelope, self.node_execution, self.domain)
     }
     pub fn new(
         operation_id: TaskOperationId,
-        participation: ParticipationRef,
-        domain: ParticipationDomainUpdate,
+        node_execution: NodeExecutionRef,
+        domain: NodeExecutionDomainUpdate,
     ) -> Self {
         Self {
             envelope: OperationEnvelope::with_default_wait(
                 operation_id,
-                OperationKind::UpdateParticipation,
+                OperationKind::UpdateNodeExecution,
             ),
-            participation,
+            node_execution,
             domain,
         }
     }
@@ -1127,11 +1127,11 @@ impl AdvanceParticipationDomain {
         self.envelope
     }
 
-    pub const fn participation(&self) -> ParticipationRef {
-        self.participation
+    pub const fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
 
-    pub const fn domain(&self) -> &ParticipationDomainUpdate {
+    pub const fn domain(&self) -> &NodeExecutionDomainUpdate {
         &self.domain
     }
 }
@@ -1176,15 +1176,15 @@ impl CancelTask {
     }
 }
 
-/// Force one participation and all its tasks down.
+/// Force one node execution and all its tasks down.
 #[derive(Copy, Clone, Debug)]
-pub struct AbortParticipation {
+pub struct AbortNodeExecution {
     envelope: OperationEnvelope,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     cause: AbortCause,
 }
 
-impl AbortParticipation {
+impl AbortNodeExecution {
     /// Set the remaining call budget without changing the original operation identity.
     pub fn with_max_wait(mut self, wait: MaxWait) -> Self {
         self.envelope.max_wait = wait;
@@ -1193,15 +1193,15 @@ impl AbortParticipation {
 
     pub fn new(
         operation_id: TaskOperationId,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         cause: AbortCause,
     ) -> Self {
         Self {
             envelope: OperationEnvelope::with_default_wait(
                 operation_id,
-                OperationKind::AbortParticipation,
+                OperationKind::AbortNodeExecution,
             ),
-            participation,
+            node_execution,
             cause,
         }
     }
@@ -1210,8 +1210,8 @@ impl AbortParticipation {
         self.envelope
     }
 
-    pub const fn participation(self) -> ParticipationRef {
-        self.participation
+    pub const fn node_execution(self) -> NodeExecutionRef {
+        self.node_execution
     }
 
     pub const fn cause(self) -> AbortCause {
@@ -1221,25 +1221,25 @@ impl AbortParticipation {
 
 /// Close admission and transfer cleanup responsibility to the Worker.
 #[derive(Copy, Clone, Debug)]
-pub struct ReleaseParticipation {
+pub struct ReleaseNodeExecution {
     envelope: OperationEnvelope,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
 }
 
-impl ReleaseParticipation {
+impl ReleaseNodeExecution {
     /// Set the remaining call budget without changing the original operation identity.
     pub fn with_max_wait(mut self, wait: MaxWait) -> Self {
         self.envelope.max_wait = wait;
         self
     }
 
-    pub fn new(operation_id: TaskOperationId, participation: ParticipationRef) -> Self {
+    pub fn new(operation_id: TaskOperationId, node_execution: NodeExecutionRef) -> Self {
         Self {
             envelope: OperationEnvelope::with_default_wait(
                 operation_id,
-                OperationKind::ReleaseParticipation,
+                OperationKind::ReleaseNodeExecution,
             ),
-            participation,
+            node_execution,
         }
     }
 
@@ -1247,8 +1247,8 @@ impl ReleaseParticipation {
         self.envelope
     }
 
-    pub const fn participation(self) -> ParticipationRef {
-        self.participation
+    pub const fn node_execution(self) -> NodeExecutionRef {
+        self.node_execution
     }
 }
 
@@ -1463,7 +1463,7 @@ mod request_failure_projection_tests {
     fn request_shapes_keep_distinct_owner_reasons_without_task_acceptance() {
         for (error, code) in [
             (
-                RequestError::ParticipationMismatch(IdentityMismatch::new(
+                RequestError::NodeExecutionMismatch(IdentityMismatch::new(
                     IdentityField::BackendProcess,
                 )),
                 1032,

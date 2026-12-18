@@ -57,14 +57,14 @@ impl RewriteEntries {
                 continue;
             }
             let file = entry.data_file();
-            live = add(live, 1).map_err(scoped_provider)?;
-            variable = add(variable, file.file_path().len()).map_err(scoped_provider)?;
+            live = add(live, 1).map_err(scoped_connector)?;
+            variable = add(variable, file.file_path().len()).map_err(scoped_connector)?;
             let fields = file.partition().fields();
             variable = add(
                 variable,
-                array_bytes::<Option<Literal>>(fields.len()).map_err(scoped_provider)?,
+                array_bytes::<Option<Literal>>(fields.len()).map_err(scoped_connector)?,
             )
-            .map_err(scoped_provider)?;
+            .map_err(scoped_connector)?;
             for literal in fields.iter().flatten() {
                 active()?;
                 let bytes = match literal {
@@ -72,31 +72,31 @@ impl RewriteEntries {
                     Literal::Primitive(PrimitiveLiteral::Binary(bytes)) => bytes.len(),
                     Literal::Primitive(_) => 0,
                     _ => {
-                        return Err(scoped_provider(corrupt(
+                        return Err(scoped_connector(corrupt(
                             "Iceberg rewrite partition field is not primitive",
                         )));
                     }
                 };
-                variable = add(variable, bytes).map_err(scoped_provider)?;
+                variable = add(variable, bytes).map_err(scoped_connector)?;
             }
             if file.content_type() != DataContentType::Data {
                 let (delete_ordinal, delete) = deletes.next().ok_or_else(|| {
-                    scoped_provider(corrupt(
+                    scoped_connector(corrupt(
                         "Iceberg rewrite delete is missing from its original manifest observation",
                     ))
                 })?;
                 if *delete_ordinal != Some(ordinal) {
-                    return Err(scoped_provider(corrupt(
+                    return Err(scoped_connector(corrupt(
                         "Iceberg rewrite delete ordinal differs from its observation",
                     )));
                 }
                 if let DeleteKind::DeletionVector { exact_target } = &delete.file.kind {
-                    variable = add(variable, exact_target.len()).map_err(scoped_provider)?;
+                    variable = add(variable, exact_target.len()).map_err(scoped_connector)?;
                 }
             }
         }
         if deletes.next().is_some() {
-            return Err(scoped_provider(corrupt(
+            return Err(scoped_connector(corrupt(
                 "Iceberg rewrite manifest observation has an unexpected delete entry",
             )));
         }
@@ -105,13 +105,13 @@ impl RewriteEntries {
         }
 
         let present = self.entries.len();
-        let required = add(present, live).map_err(scoped_provider)?;
+        let required = add(present, live).map_err(scoped_connector)?;
         let capacity = self.entries.capacity();
         let new_capacity = if required > capacity {
             required.max(
                 capacity
                     .checked_mul(2)
-                    .ok_or_else(|| scoped_provider(capacity_failure()))?,
+                    .ok_or_else(|| scoped_connector(capacity_failure()))?,
             )
         } else {
             0
@@ -119,18 +119,18 @@ impl RewriteEntries {
         // The selection borrows one identity per chosen entry and moves the
         // chosen values into an Arc slice. Prepay the final spine as well as
         // the inventory's old/new coexistence during geometric growth.
-        let selection = array_bytes::<FrozenEntry>(live).map_err(scoped_provider)?;
-        let sort_keys = array_bytes::<&str>(live).map_err(scoped_provider)?;
+        let selection = array_bytes::<FrozenEntry>(live).map_err(scoped_connector)?;
+        let sort_keys = array_bytes::<&str>(live).map_err(scoped_connector)?;
         let bytes = add(
-            add(variable, selection).map_err(scoped_provider)?,
+            add(variable, selection).map_err(scoped_connector)?,
             sort_keys,
         )
-        .map_err(scoped_provider)?;
+        .map_err(scoped_connector)?;
         let bytes = add(
             bytes,
-            array_bytes::<FrozenEntry>(new_capacity).map_err(scoped_provider)?,
+            array_bytes::<FrozenEntry>(new_capacity).map_err(scoped_connector)?,
         )
-        .map_err(scoped_provider)?;
+        .map_err(scoped_connector)?;
         let bytes = if present == 0 {
             add(
                 bytes,
@@ -138,7 +138,7 @@ impl RewriteEntries {
                     + size_of::<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>(
                     ),
             )
-            .map_err(scoped_provider)?
+            .map_err(scoped_connector)?
         } else {
             bytes
         };
@@ -146,14 +146,14 @@ impl RewriteEntries {
             let bytes = u64::try_from(bytes)
                 .ok()
                 .and_then(NonZeroU64::new)
-                .ok_or_else(|| scoped_provider(capacity_failure()))?;
+                .ok_or_else(|| scoped_connector(capacity_failure()))?;
             gate.reserve_owned_backing(bytes).await?;
         }
         active()?;
         if new_capacity != 0 {
             self.entries
                 .try_reserve_exact(new_capacity - present)
-                .map_err(|_| scoped_provider(capacity_failure()))?;
+                .map_err(|_| scoped_connector(capacity_failure()))?;
         }
         for entry in source.bind(manifest).map_err(raw_failure)? {
             active()?;
@@ -164,7 +164,7 @@ impl RewriteEntries {
             }
         }
         if self.entries.len() != required {
-            return Err(scoped_provider(corrupt(
+            return Err(scoped_connector(corrupt(
                 "Iceberg rewrite manifest changed within its original observation",
             )));
         }
@@ -254,7 +254,7 @@ fn raw_failure(error: crate::iceberg::Error) -> ReadFailure {
     )
 }
 
-fn scoped_provider(error: ConnectorError) -> ReadFailure {
+fn scoped_connector(error: ConnectorError) -> ReadFailure {
     ReadFailure::Original(error.into())
 }
 

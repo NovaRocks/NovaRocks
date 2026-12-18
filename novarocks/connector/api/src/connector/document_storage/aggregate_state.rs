@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Private aggregate state ownership and provider snapshot observations.
+//! Private aggregate state ownership and connector snapshot observations.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -57,7 +57,7 @@ pub struct ConnectorAggregateStateLayoutDefinition {
     pub sort_columns: Vec<Option<String>>,
 }
 
-/// The provider's prospective storage for a complete state publication. Clones
+/// The connector's prospective storage for a complete state publication. Clones
 /// retain the same process-local preview used to bind the new keyed layout.
 #[derive(Clone, Debug)]
 pub struct ConnectorPreparedAggregateStateLayout(Arc<AggregateStateLayoutPreview>);

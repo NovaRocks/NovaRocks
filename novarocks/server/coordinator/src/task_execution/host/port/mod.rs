@@ -162,15 +162,15 @@ impl AttemptPortEndpoints {
             self.facts.original_producer_exited();
         }
     }
-    pub(crate) fn abort_participation_count(&self) -> usize {
-        self.abort.participation_count()
+    pub(crate) fn abort_node_execution_count(&self) -> usize {
+        self.abort.node_execution_count()
     }
     pub(crate) fn progress_abort_occurrence_after(
         &self,
-        after: Option<novarocks_execution_types::ParticipationRef>,
+        after: Option<novarocks_execution_types::NodeExecutionRef>,
         failed: bool,
     ) -> Result<
-        Option<(novarocks_execution_types::ParticipationRef, bool)>,
+        Option<(novarocks_execution_types::NodeExecutionRef, bool)>,
         novarocks_control_runtime::actor_turn::ActorTurnError,
     > {
         self.abort.progress_occurrence_after(after, failed)

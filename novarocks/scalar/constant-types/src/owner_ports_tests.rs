@@ -628,9 +628,9 @@ fn actual_nested_unknown_source_attributes_are_retained_counted_and_never_semant
     let attributes = HashMap::from([
         (
             novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.into(),
-            "provider.unknown.future-type".into(),
+            "connector.unknown.future-type".into(),
         ),
-        ("provider.large.fact".into(), "x".repeat(2049)),
+        ("connector.large.fact".into(), "x".repeat(2049)),
     ]);
     let child = Arc::new(
         Field::new("payload", DataType::LargeBinary, false).with_metadata(attributes.clone()),

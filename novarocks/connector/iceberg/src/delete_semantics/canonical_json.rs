@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Canonical provider fact encodings, distinct from raw metadata-file bytes.
+//! Canonical connector fact encodings, distinct from raw metadata-file bytes.
 //!
 //! Only SDK set/map-backed collections are reordered. Schema fields, transform
 //! fields, sort fields, snapshot/metadata logs and physical blob lists keep their

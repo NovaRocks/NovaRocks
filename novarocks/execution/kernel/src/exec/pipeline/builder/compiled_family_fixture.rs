@@ -34,11 +34,11 @@ use std::time::Duration;
 
 use arrow::array::{Array, Int64Array};
 use arrow::datatypes::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::ConstantValidation;
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::{
@@ -490,10 +490,10 @@ pub(crate) fn try_compile(
     dop: usize,
 ) -> Result<Arc<LocalProgram>, String> {
     let functions = crate::test_catalogue::operators();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
-    let validated = validate_fragment_providers(package, &providers, &FixtureControl).unwrap();
+    let validated = validate_fragment_connectors(package, &connectors, &FixtureControl).unwrap();
     compile_fragment(validated, functions, options(dop), &FixtureControl)
         .map(Arc::new)
         .map_err(|error| error.to_string())

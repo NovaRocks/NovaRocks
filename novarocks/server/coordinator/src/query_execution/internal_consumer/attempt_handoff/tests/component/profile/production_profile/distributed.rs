@@ -158,10 +158,11 @@ pub(super) fn description(
     .into_internal_computation()
     .unwrap();
     // An empty original sidecar is exact: this program declares no scan.
-    let access =
-        ReadAccessSink::<crate::query_execution::provider_read_facts::FrozenProviderRead>::new()
-            .try_into_access()
-            .unwrap_or_else(|(error, _)| panic!("empty component access: {error}"));
+    let access = ReadAccessSink::<
+        crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
+    >::new()
+    .try_into_access()
+    .unwrap_or_else(|(error, _)| panic!("empty component access: {error}"));
     let paired = CompletedPlanWithAccess::try_pair(candidate, access)
         .unwrap_or_else(|(error, _)| panic!("pair the original empty component: {error}"));
     let encoded =
@@ -182,7 +183,7 @@ pub(super) async fn complete(
     first: &Arc<crate::query_execution::backend_execution_adapter::original_install_fixture::OriginalInstallRow>,
     descriptors: &[WorkerProcessDescriptor],
 ) {
-    assert_eq!(first.participations.len(), descriptors.len());
+    assert_eq!(first.node_executions.len(), descriptors.len());
     let root_peer = descriptors
         .iter()
         .position(|descriptor| descriptor.process_id() == first.root.worker_process_id())
@@ -200,13 +201,13 @@ pub(super) async fn complete(
             configure_original_peer(peer, first.root, &local_tasks);
             peer.defer_single_root_terminal().unwrap();
         } else {
-            let participation = first
-                .participations
+            let node_execution = first
+                .node_executions
                 .iter()
                 .copied()
                 .find(|part| part.worker_process_id() == descriptor.process_id())
                 .unwrap();
-            peer.enable_original_participation_lifecycle(descriptor, participation, &local_tasks)
+            peer.enable_original_node_execution_lifecycle(descriptor, node_execution, &local_tasks)
                 .unwrap();
             for task in local_tasks {
                 peer.enable_original_final_task_info(task, Vec::new(), false)
@@ -344,13 +345,13 @@ pub(super) async fn complete(
     assert!(first.actual_exit_observed());
     assert!(
         original.peers[root_peer].single_root_release_observed()
-            && first.participations.iter().all(|part| {
+            && first.node_executions.iter().all(|part| {
                 let index = descriptors
                     .iter()
                     .position(|descriptor| descriptor.process_id() == part.worker_process_id())
                     .unwrap();
                 index == root_peer
-                    || original.peers[index].original_participation_release_observed(*part)
+                    || original.peers[index].original_node_execution_release_observed(*part)
             })
     );
     assert!(probe.candidate(1).is_none() && probe.row(1).is_none());

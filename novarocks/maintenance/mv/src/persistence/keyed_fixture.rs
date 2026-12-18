@@ -15,9 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::{
-    ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
-};
+use novarocks_connector_types::{CatalogName, ConnectorTableIdentity, ConnectorTableObjectId};
 use std::sync::Arc;
 /// Mutable keyed projection inputs for application tests; every build decodes an actual keyed Current view.
 pub struct KeyedProjectionFixture {
@@ -94,7 +92,7 @@ impl KeyedProjectionFixture {
         let snapshot = self.metadata_version.snapshot_id();
         let (_, mut view, _) = keyed_view_fixture(snapshot, false);
         view.table = ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse(
+            catalog_name: CatalogName::parse(
                 self.target
                     .catalog()
                     .ok_or("fixture target catalog missing")?,
@@ -120,10 +118,10 @@ impl KeyedProjectionFixture {
             versions = published_versions(&public, &self.interpretation, versions, &p.inputs)?;
         }
         let catalog = novarocks_connector_types::CatalogHandle::new(
-            view.table.instance_id.clone(),
+            view.table.catalog_name.clone(),
             novarocks_connector_types::CatalogVersion::from_bytes([1; 32]),
         );
-        view.owner.instance_id = view.table.instance_id.clone();
+        view.owner.catalog_name = view.table.catalog_name.clone();
         view.object_id = self.object_id;
         view.metadata_version = self.metadata_version;
         view.current_snapshot_file_totals = self.file_totals;
@@ -192,13 +190,13 @@ pub fn fixture_public_view(
     use sha2::{Digest, Sha256};
 
     let identity = ConnectorViewIdentity {
-        instance_id: storage.instance_id.clone(),
+        catalog_name: storage.catalog_name.clone(),
         namespace: storage.namespace.clone(),
         view: format!("v_{}", storage.table).into(),
     };
     let locator = format!(
         "{}.{}.{}",
-        identity.instance_id.as_str(),
+        identity.catalog_name.as_str(),
         identity.namespace,
         identity.view
     );
@@ -259,11 +257,11 @@ fn fixture_view_with_observation(
                     .iter()
                     .map(|output| {
                         use novarocks_connector_types::{
-                            IcebergSourcePrimitive as Primitive, IcebergSourceTypeNode,
-                            ProviderSourceType,
+                            ConnectorSourceType, IcebergSourcePrimitive as Primitive,
+                            IcebergSourceTypeNode,
                         };
                         let field = outputs[&output.identity()];
-                        let ProviderSourceType::Iceberg(ty) = &field.source_type;
+                        let ConnectorSourceType::Iceberg(ty) = &field.source_type;
                         let ty = match ty.nodes() {
                             [IcebergSourceTypeNode::Primitive(Primitive::Long)] => "Int64",
                             [IcebergSourceTypeNode::Primitive(Primitive::Int)] => "Int32",
@@ -364,7 +362,7 @@ pub fn observed_current_keyed(
     use crate::persistence::keyed_documents::*;
     let source = facts.source_revision();
     let (_, mut view, _) = keyed_view_fixture(facts.metadata_version().snapshot_id(), false);
-    view.owner.instance_id = source.target.instance_id.clone();
+    view.owner.catalog_name = source.target.catalog_name.clone();
     view.table = source.target.clone();
     view.object_id = source.target_object_id.clone();
     view.metadata_version = facts.metadata_version().clone();

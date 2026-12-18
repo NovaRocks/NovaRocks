@@ -25,14 +25,14 @@
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
 mod aggregate;
-pub(crate) use aggregate::persistent_group_hash::PersistentGroupingHashFactory;
+pub(crate) use aggregate::persistent_group_hash::PersistentGroupingHashOperatorFactory;
 pub use aggregate::topn_boundary::AggregateTopNBoundaryError;
 pub(crate) use aggregate::topn_boundary::OwnedTopNBoundaryError;
 #[cfg(test)]
 #[path = "../pipeline/builder/compiled_aggregate_fixture.rs"]
 pub(crate) mod aggregate_fixture;
 pub(crate) mod analytic_shared;
-mod assert_num_rows_processor;
+mod assert_num_rows_operator;
 mod blocked_duration;
 pub(crate) mod compiled_aggregate;
 mod compiled_aggregate_topn;
@@ -67,10 +67,10 @@ mod exchange_source;
 #[path = "../pipeline/builder/compiled_family_fixture.rs"]
 pub(crate) mod family_fixture;
 pub(crate) mod hashjoin;
-mod limit_processor;
+mod limit_operator;
+pub(crate) mod local_exchange;
 mod local_exchange_sink;
 mod local_exchange_source;
-pub(crate) mod local_exchanger;
 pub(crate) mod logical_change_summary;
 mod noop_sink;
 #[cfg(test)]
@@ -95,34 +95,34 @@ mod values_source;
 pub(crate) mod write_layout_key;
 mod write_spread;
 
-pub use assert_num_rows_processor::AssertNumRowsProcessorFactory;
-pub use data_stream_sink::DataStreamSinkFactory;
+pub use assert_num_rows_operator::AssertNumRowsOperatorFactory;
+pub use data_stream_sink::DataStreamSinkOperatorFactory;
 #[cfg(test)]
 pub(crate) use data_stream_sink::partition_chunk_by_hash_arrays;
 pub(crate) use data_stream_sink::{CompiledPartitionKeys, StreamOutputPolicy};
-pub use exchange_source::ExchangeSourceFactory;
-pub use limit_processor::LimitProcessorFactory;
-pub use local_exchange_sink::LocalExchangeSinkFactory;
-pub use local_exchange_source::LocalExchangeSourceFactory;
-pub use noop_sink::NoopSinkFactory;
+pub use exchange_source::ExchangeOperatorFactory;
+pub use limit_operator::LimitOperatorFactory;
+pub use local_exchange_sink::LocalExchangeSinkOperatorFactory;
+pub use local_exchange_source::LocalExchangeSourceOperatorFactory;
+pub use noop_sink::NoopSinkOperatorFactory;
 #[cfg(test)]
 pub(crate) use project_processor::{
     ProjectEncodingSource, materialize_project_output, materialize_project_output_owned,
     project_reserve,
 };
-pub use result_buffer_sink::ResultBufferSinkFactory;
+pub use result_buffer_sink::ResultBufferSinkOperatorFactory;
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) use result_sink::{ResultSinkBuffer, ResultSinkFactory};
-pub use root_result_sink::RootResultSinkFactory;
+pub use root_result_sink::RootResultSinkOperatorFactory;
 pub(crate) use setop::UnionAllSharedState;
-pub use setop::{UnionAllSinkFactory, UnionAllSourceFactory};
-pub(crate) use statistics_materializer::StatisticsMaterializerFactory;
+pub use setop::{UnionAllSinkOperatorFactory, UnionAllSourceOperatorFactory};
+pub(crate) use statistics_materializer::StatisticsMaterializerOperatorFactory;
 pub use table_finish::TableFinishOperatorFactory;
 pub use table_writer::TableWriterOperatorFactory;
 pub use values_source::ValuesSourceFactory;
 
 #[cfg(novarocks_dev_controls)]
-pub use compiled_expression::{CompiledProjectProcessorFactory, prepare_project_factory_for_test};
+pub use compiled_expression::{ProjectOperatorFactory, prepare_project_factory_for_test};
 
 #[cfg(novarocks_dev_controls)]
-pub use compiled_window::{CompiledWindowProcessorFactory, prepare_window_factory_for_test};
+pub use compiled_window::{WindowOperatorFactory, prepare_window_factory_for_test};

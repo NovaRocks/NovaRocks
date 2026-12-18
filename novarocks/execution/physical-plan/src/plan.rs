@@ -25,8 +25,8 @@ use novarocks_connector_types::{
 };
 
 use crate::{
-    AggregateBinding, AggregateCallId, EdgeId, FragmentId, NodeId, NullOrdering, PlanVersionId,
-    ProviderColumnReference, Relation, RootOrdinal, RuntimeFilterId, SortDirection, SortExpr,
+    AggregateBinding, AggregateCallId, ConnectorColumnReference, EdgeId, FragmentId, NodeId,
+    NullOrdering, PlanVersionId, Relation, RootOrdinal, RuntimeFilterId, SortDirection, SortExpr,
     ValueId, ValueType,
 };
 
@@ -56,9 +56,9 @@ pub enum ValueOrigin {
     Summary {
         field: crate::SummaryField,
     },
-    ProviderField {
+    ConnectorField {
         scan_node: NodeId,
-        field: ProviderColumnReference,
+        field: ConnectorColumnReference,
     },
     Expr {
         node: NodeId,
@@ -589,7 +589,7 @@ pub enum SetOperationKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WriterTarget {
-    /// Provider-private write handle with an exact public binding header.
+    /// Connector-private write handle with an exact public binding header.
     pub handle: ConnectorEncodedPayload,
     pub write_target_ordinal: WriteTargetOrdinal,
     pub input: Box<[ValueId]>,
@@ -602,14 +602,14 @@ pub struct WriterTarget {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WriterTargetField {
     pub token: ConnectorWriteFieldToken,
-    /// Exact provider name frozen alongside this token. It is validated
+    /// Exact connector name frozen alongside this token. It is validated
     /// against the same private target before a runtime writer is created.
     pub provider_name: Box<str>,
     pub input: ValueId,
     /// Exact output of this field's writer-private projection.
     pub projected: ValueId,
     pub ty: ValueType,
-    /// Independent Provider storage target; absence permits only exact leaves.
+    /// Independent Connector storage target; absence permits only exact leaves.
     pub storage_type: Option<ValueType>,
     pub hidden: bool,
 }
@@ -973,16 +973,16 @@ pub struct ContentApplySpec {
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeKind {
     Scan {
-        /// Query-local identity of this exact provider-read occurrence.
+        /// Query-local identity of this exact connector-read occurrence.
         ///
-        /// Two scans may intentionally share one frozen provider relation and
+        /// Two scans may intentionally share one frozen connector relation and
         /// input version. The occurrence keeps their runtime-private
-        /// capabilities distinct without changing provider relation identity.
-        occurrence: crate::ProviderReadOccurrenceId,
+        /// capabilities distinct without changing connector relation identity.
+        occurrence: crate::ConnectorReadOccurrenceId,
         relation: Box<Relation>,
-        provider_outputs: Box<[(ProviderColumnReference, ValueId)]>,
+        connector_outputs: Box<[(ConnectorColumnReference, ValueId)]>,
         /// Predicates that the engine must evaluate at the scan. This may also
-        /// contain an `Exact` provider guarantee when deliberate rechecking is
+        /// contain an `Exact` connector guarantee when deliberate rechecking is
         /// required, and may contain predicates that were never pushed down.
         residuals: Box<[RootOrdinal]>,
     },
@@ -1087,7 +1087,7 @@ pub enum NodeKind {
     PositionShard(PositionShardAggregation),
     /// Apply weighted result content and author the Task's delete verification.
     ContentApply(ContentApplySpec),
-    /// Appends the provider's partition key with the task's layout spread.
+    /// Appends the connector's partition key with the task's layout spread.
     WriteLayoutKey {
         key_inputs: Box<[ValueId]>,
         output_key: ValueId,
@@ -1658,7 +1658,7 @@ impl ExchangeInputOrder {
         match role {
             crate::OutputRole::PositionShards { .. } => Self::OrderedPerStream,
             crate::OutputRole::Relational
-            | crate::OutputRole::ProviderRoute { .. }
+            | crate::OutputRole::ConnectorRoute { .. }
             | crate::OutputRole::WriterResults
             | crate::OutputRole::Summary(_) => Self::Unordered,
         }
@@ -1875,7 +1875,7 @@ pub enum RuntimeFilterConsumerActivation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterConsumerTarget {
     /// Gate an exclusive probe scan on the exact complete build's presence.
-    /// No provider field is named. The FE owns this mandatory activation.
+    /// No connector field is named. The FE owns this mandatory activation.
     RequiredScopeScan {
         producer: crate::RuntimeFilterWitnessId,
     },
@@ -1995,7 +1995,7 @@ pub struct RuntimeFilterConsumer {
 
 impl RuntimeFilterConsumer {
     /// This scan waits for coordinator authorization before opening its split source.
-    /// Its original cut names the scan, with no provider column or task-local
+    /// Its original cut names the scan, with no connector column or task-local
     /// consumer binding.
     pub const fn is_required_scope_scan(&self) -> bool {
         matches!(
@@ -2006,7 +2006,7 @@ impl RuntimeFilterConsumer {
 
     /// Exclude source activation gates from the connector's column projection.
     /// The ordinary filter's exact endpoint width is checked by its consumers.
-    pub const fn constrains_provider_scan_value(&self) -> bool {
+    pub const fn constrains_connector_scan_value(&self) -> bool {
         matches!(self.apply_point, RuntimeFilterApplyPoint::ScanSource)
             && !self.is_required_scope_scan()
     }

@@ -76,7 +76,7 @@ fn parts(
     .unwrap();
     let shape = ConnectorSourceSchemaShape::try_new(
         Arc::new(Schema::new(vec![Field::new(
-            "provider-value",
+            "connector-value",
             carrier,
             false,
         )])),
@@ -85,7 +85,8 @@ fn parts(
     .unwrap();
     let default = ConnectorSourceInitialDefault::json(Arc::from("[null]"), pure());
     let text = "原始\0".repeat(300);
-    let (field_attributes, field_invoice) = fresh_attributes(&[("provider.opaque", text.as_str())]);
+    let (field_attributes, field_invoice) =
+        fresh_attributes(&[("connector.opaque", text.as_str())]);
     let (schema_attributes, schema_invoice) = fresh_attributes(&[("source-version", "exact")]);
     let fields = vec![
         ConnectorSourceFieldFacts::try_new_observed(
@@ -93,7 +94,7 @@ fn parts(
             Some(id),
             Some(default),
             field_attributes,
-            &["provider.id", "provider.default"],
+            &["connector.id", "connector.default"],
             pure(),
             field_invoice,
             |_| Ok::<_, ConnectorError>(()),
@@ -144,7 +145,7 @@ fn public_typed_read_separates_source_identity_from_complete_execution_binding()
             .schema()
             .field(0)
             .name(),
-        "provider-value"
+        "connector-value"
     );
     assert_eq!(first.schema().field(0).name(), "scan-value");
     assert!(first.matches_value_type(0, &ty));
@@ -196,7 +197,7 @@ struct Control {
 }
 impl novarocks_scalar_types::PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert_eq!(phase, CompilePhase::ProviderValidation);
+        assert_eq!(phase, CompilePhase::ConnectorValidation);
         assert!(units <= 256);
         let mut trace = self.trace.lock().unwrap();
         let at = trace.len();
@@ -213,9 +214,9 @@ impl novarocks_scalar_types::PureCompileControl for Control {
 fn invoke(
     control: &Control,
     admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
-) -> Result<ConnectorReadPublicFacts, PureProviderCompileError<ConnectorError>> {
+) -> Result<ConnectorReadPublicFacts, PureConnectorCompileError<ConnectorError>> {
     let (execution, source, _) = parts(17);
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
     let result = ConnectorReadPublicFacts::try_new_typed_observed(
         super::super::tests::source(),
         None,
@@ -227,8 +228,8 @@ fn invoke(
         &mut work,
     );
     match result {
-        Err(PureProviderCompileError::Control(cause)) => {
-            Err(PureProviderCompileError::Control(cause))
+        Err(PureConnectorCompileError::Control(cause)) => {
+            Err(PureConnectorCompileError::Control(cause))
         }
         other => {
             work.finish()?;
@@ -263,7 +264,7 @@ fn prepared_source_retained_and_real_new_projection_requests_preserve_all_refusa
                 stop: Some((stop, cause.clone())),
             };
             assert!(
-                matches!(invoke(&control,&mut |_|Ok(())),Err(PureProviderCompileError::Control(actual)) if actual==cause)
+                matches!(invoke(&control,&mut |_|Ok(())),Err(PureConnectorCompileError::Control(actual)) if actual==cause)
             );
             assert_eq!(*control.trace.lock().unwrap(), trace[..=stop]);
         }
@@ -293,7 +294,7 @@ fn prepared_source_retained_and_real_new_projection_requests_preserve_all_refusa
             if !pass {
                 assert!(matches!(
                     result,
-                    Err(PureProviderCompileError::Control(
+                    Err(PureConnectorCompileError::Control(
                         CompileControlError::ResourceExhausted
                     ))
                 ));
@@ -331,7 +332,7 @@ fn pure_typed_publication_keeps_complete_semantics_and_every_original_control_pr
                 ..Default::default()
             };
             assert!(
-                matches!(invoke(&control),Err(PureProviderCompileError::Control(actual)) if actual==cause)
+                matches!(invoke(&control),Err(PureConnectorCompileError::Control(actual)) if actual==cause)
             );
             assert_eq!(*control.trace.lock().unwrap(), expected[..=stop]);
         }
@@ -339,7 +340,7 @@ fn pure_typed_publication_keeps_complete_semantics_and_every_original_control_pr
 }
 
 /// These fixture creators retain only finite construction responsibility.
-/// They contain no query/provider service and introduce no FE quota.
+/// They contain no query/connector service and introduce no FE quota.
 struct CreatorHold(Arc<std::sync::atomic::AtomicUsize>);
 impl novarocks_scalar_types::ValueTypeStorageHold for CreatorHold {}
 impl Drop for CreatorHold {
@@ -358,7 +359,7 @@ fn typed_public_creator_first_refusal_keeps_borrowed_host_cause_and_control_pref
     }
     impl novarocks_scalar_types::PureCompileControl for PrefixControl {
         fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            assert_eq!(phase, CompilePhase::ProviderValidation);
+            assert_eq!(phase, CompilePhase::ConnectorValidation);
             assert!(units <= 256);
             if self.refused.load(Ordering::SeqCst) {
                 self.after.fetch_add(1, Ordering::SeqCst);
@@ -390,7 +391,8 @@ fn typed_public_creator_first_refusal_keeps_borrowed_host_cause_and_control_pref
     let mut creation =
         novarocks_scalar_types::ValueSchemaCreation::new(pure(), &mut exact, &mut opaque);
     let (execution, source, _) = parts(17);
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+    let mut work =
+        CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
     let result = ConnectorReadPublicFacts::try_new_typed_with_creator(
         super::super::tests::source(),
         None,
@@ -437,7 +439,8 @@ fn last_typed_public_reference_keeps_created_labels_and_original_schema_independ
         &mut exact,
         &mut opaque,
     );
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+    let mut work =
+        CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
     let facts = ConnectorReadPublicFacts::try_new_typed_with_creator(
         super::super::tests::source(),
         None,
@@ -472,7 +475,7 @@ fn last_typed_public_reference_keeps_created_labels_and_original_schema_independ
             .schema()
             .field(0)
             .name(),
-        "provider-value"
+        "connector-value"
     );
     assert!(retained.matches_value_type(0, &ty));
     drop(retained);

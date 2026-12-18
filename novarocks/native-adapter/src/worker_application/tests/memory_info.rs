@@ -16,7 +16,7 @@
 // under the License.
 
 //! Exercise the actual authenticated listener, memory manager, task host
-//! and participation owner together. A small HTTP/2 receive window holds one
+//! and node execution owner together. A small HTTP/2 receive window holds one
 //! response open without installing a test hook in any production path.
 
 use super::*;
@@ -28,7 +28,7 @@ use novarocks_execution_types::{
 use novarocks_memory::ExternalRef;
 use novarocks_rpc_codec::{
     TransportMessageLimits,
-    identity::{encode_participation_ref, encode_task_identity, encode_task_operation_id},
+    identity::{encode_node_execution_ref, encode_task_identity, encode_task_operation_id},
     memory_info::MemoryInfoRequest,
     rpc::RpcMethod,
 };
@@ -115,20 +115,20 @@ async fn apply(
 }
 
 pub(super) fn creation_header(
-    participation: &protocol::ParticipationRef,
-) -> protocol::ParticipationCreationHeader {
-    protocol::ParticipationCreationHeader {
+    node_execution: &protocol::NodeExecutionRef,
+) -> protocol::NodeExecutionCreationHeader {
+    protocol::NodeExecutionCreationHeader {
         envelope: Some(envelope()),
         identity: Some(
-            protocol::participation_creation_header::Identity::Background(Default::default()),
+            protocol::node_execution_creation_header::Identity::Background(Default::default()),
         ),
         catalog_assignment: Some(
-            novarocks_rpc_codec::catalog::ParticipationCatalogAssignment::Static(vec![])
+            novarocks_rpc_codec::catalog::NodeExecutionCatalogAssignment::Static(vec![])
                 .into_proto(),
         ),
-        participation: Some(participation.clone()),
+        node_execution: Some(node_execution.clone()),
         initial_runtime_filter: Some(Default::default()),
-        initial_credential: Some(protocol::ParticipationCredentialDomain {
+        initial_credential: Some(protocol::NodeExecutionCredentialDomain {
             credential_domain_id: 1,
             epoch: 1,
             descriptors: vec![],
@@ -140,8 +140,8 @@ pub(super) fn creation_header(
         query_deadline_remaining_ms: None,
     }
 }
-async fn establish(data: &mut Peer, participation: &protocol::ParticipationRef) {
-    let header = creation_header(participation);
+async fn establish(data: &mut Peer, node_execution: &protocol::NodeExecutionRef) {
+    let header = creation_header(node_execution);
     let envelope = header.envelope.clone().unwrap();
     let max = TransportMessageLimits::DEFAULT.ordinary_response_max_bytes;
     let reply = send(
@@ -156,23 +156,23 @@ async fn establish(data: &mut Peer, participation: &protocol::ParticipationRef) 
     )
     .await;
     assert!(reply.receipts.is_empty());
-    let Ack::Participation(active) = ack(reply, envelope, protocol::TaskOperationOutcome::Accepted)
+    let Ack::NodeExecution(active) = ack(reply, envelope, protocol::TaskOperationOutcome::Accepted)
     else {
-        panic!("missing participation")
+        panic!("missing node execution")
     };
-    assert_eq!(active.participation.as_ref(), Some(participation));
+    assert_eq!(active.node_execution.as_ref(), Some(node_execution));
 }
 
 async fn abort(
     control: &mut Peer,
-    participation: &protocol::ParticipationRef,
+    node_execution: &protocol::NodeExecutionRef,
     expected: protocol::TaskOperationOutcome,
 ) {
     let envelope = envelope();
-    let command = protocol::task_control_operation::Control::AbortParticipation(
-        protocol::AbortParticipationRequest {
-            participation: Some(participation.clone()),
-            cause: protocol::ParticipationAbortCause::QueryFailed as i32,
+    let command = protocol::task_control_operation::Control::AbortNodeExecution(
+        protocol::AbortNodeExecutionRequest {
+            node_execution: Some(node_execution.clone()),
+            cause: protocol::NodeExecutionAbortCause::QueryFailed as i32,
         },
     );
     let response = send(
@@ -188,17 +188,21 @@ async fn abort(
         TransportMessageLimits::DEFAULT.control_response_max_bytes,
     )
     .await;
-    let Ack::Participation(receipt) = ack(response, envelope, expected) else {
+    let Ack::NodeExecution(receipt) = ack(response, envelope, expected) else {
         panic!("missing abort receipt")
     };
-    assert_eq!(receipt.participation.as_ref(), Some(participation));
+    assert_eq!(receipt.node_execution.as_ref(), Some(node_execution));
     assert_eq!(
         receipt.termination_cause,
-        Some(protocol::ParticipationAbortCause::QueryFailed as i32)
+        Some(protocol::NodeExecutionAbortCause::QueryFailed as i32)
     );
 }
 
-async fn run_root(data: &mut Peer, participation: &protocol::ParticipationRef, task: TaskIdentity) {
+async fn run_root(
+    data: &mut Peer,
+    node_execution: &protocol::NodeExecutionRef,
+    task: TaskIdentity,
+) {
     use protocol::TaskOperationOutcome::{Accepted, Idempotent};
 
     let body = Body::bounded_root(
@@ -206,7 +210,7 @@ async fn run_root(data: &mut Peer, participation: &protocol::ParticipationRef, t
         &[4, 5, 6],
     );
     let metadata = protocol::CreationMetadata {
-        participation: Some(participation.clone()),
+        node_execution: Some(node_execution.clone()),
         descriptor: Some(protocol::TaskDescriptor {
             identity: Some(encode_task_identity(task)),
             task_key: Some(novarocks_proto::common::UniqueId { hi: 41, lo: 42 }),
@@ -545,17 +549,17 @@ async fn real_control_reads_allow_abort_receipts_and_installed_root_progress() {
 
         let execution =
             QueryExecutionId::new(QueryId::new(31, 37), AttemptId::new(1).unwrap()).unwrap();
-        let participation =
-            encode_participation_ref(ParticipationRef::new(execution, coordinator, process));
+        let node_execution =
+            encode_node_execution_ref(NodeExecutionRef::new(execution, coordinator, process));
         let mut data = Peer::new(data_channel);
-        establish(&mut data, &participation).await;
+        establish(&mut data, &node_execution).await;
         // Keep the original Root running while control receipts for another execution flow.
-        let aborted = encode_participation_ref(ParticipationRef::new(
+        let aborted = encode_node_execution_ref(NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(31, 38), AttemptId::new(1).unwrap()).unwrap(),
             coordinator,
             process,
         ));
-        use protocol::TaskOperationOutcome::{Accepted, ParticipationTerminalReceipt};
+        use protocol::TaskOperationOutcome::{Accepted, NodeExecutionTerminalReceipt};
         let task = TaskIdentity::new(
             execution,
             StageId::new(7).unwrap(),
@@ -641,12 +645,12 @@ async fn real_control_reads_allow_abort_receipts_and_installed_root_progress() {
         abort(&mut mutations, &aborted, Accepted).await;
         while_memory_response_is_blocked(control_port, &trust, large, async {
             tokio::join!(
-                abort(&mut mutations, &aborted, ParticipationTerminalReceipt),
-                run_root(&mut data, &participation, task)
+                abort(&mut mutations, &aborted, NodeExecutionTerminalReceipt),
+                run_root(&mut data, &node_execution, task)
             );
         })
         .await;
-        abort(&mut mutations, &aborted, ParticipationTerminalReceipt).await;
+        abort(&mut mutations, &aborted, NodeExecutionTerminalReceipt).await;
         let mut expired = tonic::Request::new(large.to_proto());
         expired
             .metadata_mut()
@@ -659,7 +663,7 @@ async fn real_control_reads_allow_abort_receipts_and_installed_root_progress() {
             ),
             "{error}"
         );
-        abort(&mut mutations, &aborted, ParticipationTerminalReceipt).await;
+        abort(&mut mutations, &aborted, NodeExecutionTerminalReceipt).await;
         drop(contexts);
         let recovered = small
             .decode(

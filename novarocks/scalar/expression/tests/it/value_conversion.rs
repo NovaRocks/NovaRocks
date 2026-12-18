@@ -394,7 +394,7 @@ fn actual_compiled_value_conversion_largeint_float_direct_rounding_avoids_f64_in
 fn tagged_field(name: &str, carrier: DataType, tag: Option<&str>, field_id: &str) -> Arc<Field> {
     let mut metadata = std::collections::HashMap::from([
         ("PARQUET:field_id".to_owned(), field_id.to_owned()),
-        ("provider.fact".to_owned(), "immutable-source".to_owned()),
+        ("connector.fact".to_owned(), "immutable-source".to_owned()),
     ]);
     if let Some(tag) = tag {
         metadata.insert(NR_LOGICAL_TYPE_KEY.to_owned(), tag.to_owned());

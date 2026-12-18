@@ -482,10 +482,10 @@ impl QueryJob {
                         "trino_error_type":error.error_type,"message":error.message}),
                     )
                 }
-                (Outcome::NodeQueryLimit(..), Err(failure)) => {
+                (Outcome::QueryMemoryLimitPerNode(..), Err(failure)) => {
                     let error = expected_failure(failure, expected)?;
                     Ok(
-                        json!({"outcome":"node_query_limit","client_query_id":self.client_query_id,
+                        json!({"outcome":"query_memory_limit_per_node","client_query_id":self.client_query_id,
                         "trino_error_code":error.error_code,"trino_error_name":error.error_name,
                         "trino_error_type":error.error_type,"message":error.message}),
                     )
@@ -519,29 +519,29 @@ impl QueryJob {
                 self.deadline,
             );
         cleanup = combine(cleanup, terminal.and_then(|terminal| {
-            if let Outcome::NodeQueryLimit(limit, held_producer) = expected {
+            if let Outcome::QueryMemoryLimitPerNode(limit, held_producer) = expected {
                 let Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
                     identity,
                     phase: novarocks_execution_types::TaskFailurePhase::Execution,
                 }) = terminal.failure_site.as_ref() else {
-                    bail!("the node query limit did not originate during Task execution: {terminal:?}");
+                    bail!("the per-node query memory limit did not originate during Task execution: {terminal:?}");
                 };
                 ensure!(
                     identity.query_execution_id() == held_producer.query_execution_id()
                         && identity.worker_process_id() == held_producer.worker_process_id(),
-                    "the node query limit did not originate in the held attempt on its Worker: {terminal:?}"
+                    "the per-node query memory limit did not originate in the held attempt on its Worker: {terminal:?}"
                 );
-                let fact = terminal.failure_fact.context("original node query limit fact is absent")?;
-                super::execution_failure::assert_node_query_memory_fact(fact, terminal.failure_detail.as_deref(), limit)?;
+                let fact = terminal.failure_fact.context("original per-node query memory limit fact is absent")?;
+                super::execution_failure::assert_query_memory_per_node_fact(fact, terminal.failure_detail.as_deref(), limit)?;
                 let detail = terminal.failure_detail.as_deref().context("original memory failure detail")?;
                 let memory = novarocks_execution_types::local_memory::LocalMemoryLimitFacts::from_failure(fact,detail)
                     .context("original query memory refusal")?;
-                let resource = fact.resource().expect("checked node query limit resources");
+                let resource = fact.resource().expect("checked per-node query memory limit resources");
                 ensure!(
-                    terminal.worker_participations_converged,
+                    terminal.worker_node_executions_converged,
                     "the refused query did not converge its original Worker owners: {terminal:?}"
                 );
-                let node_query_limit = json!({
+                let query_memory_limit_per_node = json!({
                     "failure_site": format!("{:?}", terminal.failure_site),
                     "query_id": identity.query_execution_id().query_id().to_string(),
                     "attempt_id": identity.query_execution_id().attempt_id().get(),
@@ -556,11 +556,11 @@ impl QueryJob {
                     "requested": resource.requested,
                     "required_growth": resource.required_growth,
                     "live": resource.live,
-                    "worker_participations_converged": terminal.worker_participations_converged,
+                    "worker_node_executions_converged": terminal.worker_node_executions_converged,
                 });
-                retain(context, "cte-retained-original-node-query-limit.json", &node_query_limit)?;
+                retain(context, "cte-retained-original-query-memory-limit-per-node.json", &query_memory_limit_per_node)?;
                 if let Ok(primary) = &mut primary {
-                    primary["node_query_limit"] = node_query_limit;
+                    primary["query_memory_limit_per_node"] = query_memory_limit_per_node;
                 }
             }
             Ok(())
@@ -654,8 +654,8 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
                         && error.error_name == "USER_CANCELED"
                         && error.error_type == "USER_ERROR"
                 }
-                Outcome::NodeQueryLimit(..) => {
-                    super::execution_failure::assert_node_query_memory_error(&error).is_ok()
+                Outcome::QueryMemoryLimitPerNode(..) => {
+                    super::execution_failure::assert_query_memory_per_node_error(&error).is_ok()
                 }
                 Outcome::Rows => false,
             } =>
@@ -670,7 +670,7 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
 #[derive(Clone, Copy)]
 enum Outcome {
     Rows,
-    NodeQueryLimit(u64, novarocks_execution_types::TaskIdentity),
+    QueryMemoryLimitPerNode(u64, novarocks_execution_types::TaskIdentity),
     Deadline,
     Cancelled,
 }

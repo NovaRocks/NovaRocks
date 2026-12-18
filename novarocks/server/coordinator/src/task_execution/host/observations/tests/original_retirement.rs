@@ -171,7 +171,7 @@ async fn original_stop(hold_drop: bool, cancelled_borrow: bool, publisher_full: 
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
     let source =
-        SubscriptionSource::from_parent(f.key.participation, &scope, f.input.clone()).unwrap();
+        SubscriptionSource::from_parent(f.key.node_execution, &scope, f.input.clone()).unwrap();
     let original_scope = source.scope().unwrap();
     let key = StreamKey {
         generation: NonZeroU64::new(2).unwrap(),
@@ -179,7 +179,7 @@ async fn original_stop(hold_drop: bool, cancelled_borrow: bool, publisher_full: 
     };
     let phase = f.phase(2);
     let request = Arc::new(SubscriptionRequest {
-        participation: key.participation,
+        node_execution: key.node_execution,
         generation: key.generation,
         resume: 0,
     });

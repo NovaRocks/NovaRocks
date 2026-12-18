@@ -18,7 +18,7 @@
 //! Closed Rewrite admission continuation in the original WriteControl.
 use super::*;
 use novarocks_connector_api::connector::{
-    ConnectorOriginalResultScope, ConnectorRewriteWriteBeginSource, ProviderMetadataCpuPort,
+    ConnectorMetadataCpuPort, ConnectorOriginalResultScope, ConnectorRewriteWriteBeginSource,
     RewriteCpuInput, RewriteCpuPort, RewritePlanCpuSource,
 };
 use std::{
@@ -37,8 +37,8 @@ struct BeginBody {
     actual_joined: bool,
 }
 pub(super) struct RewriteBeginOriginal {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     _capture: ConnectorOriginalResultScope,
     body: Mutex<Option<BeginBody>>,
 }
@@ -65,10 +65,10 @@ impl Drop for BodyLoan<'_> {
     }
 }
 impl RewritePlanCpuSource for RewriteBeginOriginal {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
     fn run_plan(&self) {
@@ -124,7 +124,7 @@ impl ConnectorRewriteWriteBeginSource for RewriteBeginSource {
     fn prepare<'a>(
         &'a self,
         cpu: &'a dyn RewriteCpuPort,
-        _metadata_cpu: &'a Arc<dyn ProviderMetadataCpuPort>,
+        _metadata_cpu: &'a Arc<dyn ConnectorMetadataCpuPort>,
     ) -> Pin<Box<dyn Future<Output = Result<(), ConnectorError>> + Send + 'a>> {
         Box::pin(self.prepare_original(cpu))
     }

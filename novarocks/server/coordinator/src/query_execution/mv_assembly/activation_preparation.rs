@@ -33,7 +33,7 @@ use super::{
     },
     refresh_preparation::{
         async_original::{MvCatalogCaptureInput, MvCatalogCaptureQuery, capture_catalog},
-        io_gate::{MvRefreshPreparationIo, contract_error, provider_error},
+        io_gate::{MvRefreshPreparationIo, connector_error, contract_error},
     },
 };
 use crate::{
@@ -119,11 +119,11 @@ pub(crate) async fn prepare_analysis(
                         input.target.metadata(),
                         input.context.clone(),
                     )
-                    .map_err(provider_error)?;
+                    .map_err(connector_error)?;
                     let object = input
                         .session
                         .pending_publication_declaration()
-                        .map_err(provider_error)?
+                        .map_err(connector_error)?
                         .target_object_id()
                         .clone();
                     let target = super::query_local_bindings::bind_private_aggregate_state_target(
@@ -194,9 +194,9 @@ pub(crate) async fn prepare_analysis(
             seal_analysis_write_targets(&input.session)?;
             let routes = incremental_change_stream_routes(
                 &input.session,
-                &crate::catalog_application::resolver::TargetBackend {
-                    provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                        .expect("static provider"),
+                &crate::catalog_application::resolver::ResolvedTableTarget {
+                    connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+                        .expect("static connector"),
                     catalog: request.target_catalog.clone(),
                     namespace: request.target_namespace.clone(),
                     table: request.target_name,
@@ -286,7 +286,7 @@ pub(crate) async fn prepare_analysis(
             let required = input
                 .session
                 .statistics_requirements(ordinal)
-                .map_err(provider_error)?
+                .map_err(connector_error)?
                 .to_vec();
             let (capture, rewrite) = match prepared.into_execution_artifact() {
                 MvFirstRefreshExecutionArtifact::Sql(source) => {
@@ -434,8 +434,8 @@ pub(crate) async fn prepare_analysis(
             validate_target(&input.target, &input.planning, &identity)?;
             if input.target.planning_pin().control_runtime_id()
                 != input.planning.control_runtime_id()
-                || request.observed_binding.instance_id
-                    != input.planning.binding().descriptor().instance_id
+                || request.observed_binding.catalog_name
+                    != input.planning.binding().descriptor().catalog_name
                 || request.observed_binding.incarnation != input.planning.binding().incarnation()
             {
                 return Err(contract_error(
@@ -463,9 +463,8 @@ pub(crate) async fn prepare_analysis(
                 )
                 .map_err(contract_error)?;
             seal_analysis_write_targets(&input.session)?;
-            let target = crate::catalog_application::resolver::TargetBackend {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                    .unwrap(),
+            let target = crate::catalog_application::resolver::ResolvedTableTarget {
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
                 catalog: request.target_catalog,
                 namespace: request.target_namespace,
                 table: request.target_name,
@@ -577,7 +576,7 @@ fn validate_target(
     planning: &ConnectorControlPlanningPin,
     identity: &novarocks_catalog_types::naming::TableIdentity,
 ) -> Result<(), MvApplicationError> {
-    if target.identity().instance_id.as_str() != identity.catalog
+    if target.identity().catalog_name.as_str() != identity.catalog
         || target.identity().namespace.as_ref() != identity.namespace
         || target.identity().table.as_ref() != identity.table
         || target.planning_pin().control_runtime_id() != planning.control_runtime_id()
@@ -590,9 +589,9 @@ fn validate_target(
 }
 
 /// Validate the same session's actual sealed recipes before analysis consumes
-/// their ordinals. The original Connector refusal remains a Provider failure.
+/// their ordinals. The original Connector refusal remains a Connector failure.
 fn seal_analysis_write_targets(session: &ConnectorWriteSession) -> Result<(), MvApplicationError> {
-    session.seal_write_targets().map_err(provider_error)?;
+    session.seal_write_targets().map_err(connector_error)?;
     Ok(())
 }
 

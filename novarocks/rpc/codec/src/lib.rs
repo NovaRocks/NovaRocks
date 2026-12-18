@@ -29,10 +29,10 @@ pub use error::{FieldPath, FieldPathSegment, ProtocolError, ProtocolErrorKind};
 pub mod catalog;
 pub mod catalog_manifest;
 
-/// Strict public envelope codec for provider-owned connector formats.
+/// Strict public envelope codec for connector-owned connector formats.
 pub mod connector_common;
 
-/// Structural validation and canonical encoding for the typed connector read wire.
+/// Structural validation and canonical encoding for the connector read wire.
 pub mod connector_read;
 
 /// Shared projection of the exact SQL temporal type on the RPC wire.

@@ -548,10 +548,10 @@ fn role_secrets_replace_the_builtin_namespace() {
 
     fixture.write(
         "secrets.toml",
-        "[env]\nsecrets-provider.name = 'private-unsupported-provider'\n",
+        "[env]\nsecrets-connector.name = 'private-unsupported-connector'\n",
     );
     let invalid = fixture.refuses("fe", DiagnosticKind::UnsupportedSecretProvider, None);
-    assert!(!format!("{invalid:#}").contains("private-unsupported-provider"));
+    assert!(!format!("{invalid:#}").contains("private-unsupported-connector"));
 }
 
 #[test]

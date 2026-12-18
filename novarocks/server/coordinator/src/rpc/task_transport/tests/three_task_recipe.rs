@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Two or three declared protocol Tasks over the SAME finite peer/socket/participation.
+//! Two or three declared protocol Tasks over the SAME finite peer/socket/node execution.
 //! No Worker execution, exchange delivery or writer runtime is claimed here.
 use super::*;
 
@@ -251,7 +251,7 @@ impl Loopback {
     /// No declared-but-uncreated Task is made observable by this snapshot.
     pub(crate) fn original_created_task_statuses(&self) -> Vec<TaskStatus> {
         let state = self.peer.state.lock().expect("peer state");
-        if let Some(original) = state.participation_only.as_ref() {
+        if let Some(original) = state.node_execution_only.as_ref() {
             return original.statuses();
         }
         let Some(script) = state.single_root.as_ref() else {
@@ -514,7 +514,7 @@ impl TaskWirePeer {
             single_root, held, ..
         } = &mut *state;
         let script = single_root.as_mut().expect("same declared three-task root");
-        script.bind_participation(decoded.participation)?;
+        script.bind_node_execution(decoded.node_execution)?;
         let resume = decoded.resume_revision;
         if !matches!(script.other_tasks.len(), 1 | 2)
             || resume > script.revision

@@ -23,13 +23,13 @@ use crate::{
     input::{ReadStateSnapshot, ReceptionCoverage},
 };
 use novarocks_coordination_types::{AttemptRequestToken, MonotonicInstant};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ReadConfirmation {
     pub token: AttemptRequestToken,
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     pub generation: NonZeroU64,
     pub requested_at: MonotonicInstant,
 }
@@ -62,7 +62,7 @@ impl ReadConfirmation {
             )
         };
         if snapshot.request != self.token
-            || snapshot.participation != self.participation
+            || snapshot.node_execution != self.node_execution
             || snapshot.generation != self.generation
             || snapshot.snapshot_at < self.requested_at
         {
@@ -144,13 +144,13 @@ mod tests {
         let generation = NonZeroU64::new(1).unwrap();
         let request = ReadConfirmation {
             token,
-            participation: task.participation(),
+            node_execution: task.node_execution(),
             generation,
             requested_at: at(5000),
         };
         let snapshot = ReadStateSnapshot {
             request: token,
-            participation: task.participation(),
+            node_execution: task.node_execution(),
             generation,
             snapshot_at: at(8000),
             opening_started_at: Some(at(0)),

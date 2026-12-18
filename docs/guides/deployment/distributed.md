@@ -21,7 +21,7 @@ under the License.
 
 分布式部署将 NovaRocks 的协调节点和计算节点拆分为不同进程。coordinator 角色提供 Trino HTTP 客户端入口、SQL 解析、优化和 fragment 调度；worker 角色通过独立的 Data 与 Control gRPC listener 执行 fragment 和处理控制请求。
 
-该模式不依赖 StarRocks coordinator。当前 Server 的封闭 provider manifest 保留 Iceberg 与 Paimon；Iceberg 保留现有读写能力。Paimon 保留注册、catalog 配置与投影，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复须等待 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138 的授权读取边界，见 [ADR-0204](../../adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md)。StarRocks 源码仅供参考，Server 未注册该连接器。
+该模式不依赖 StarRocks coordinator。当前 Server 的封闭 connector manifest 保留 Iceberg 与 Paimon；Iceberg 保留现有读写能力。Paimon 保留注册、catalog 配置与投影，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复须等待 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138 的授权读取边界，见 [ADR-0204](../../adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md)。StarRocks 源码仅供参考，Server 未注册该连接器。
 
 ## 部署拓扑
 
@@ -130,7 +130,7 @@ handler 前拒绝错误域，不转发到另一条 listener：
 
 | worker endpoint | 接受的方法 |
 | --- | --- |
-| Data | `ApplyTaskOperations`、`SubscribeTaskStatus`、`FetchRootResult`、`FetchTaskDynamicFilters`、`GetFinalTaskInfo`、`GetFinalParticipationInfo`、`PruneCatalogs`、`DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`、`TransmitRuntimeFilterEnvelope` |
+| Data | `ApplyTaskOperations`、`SubscribeTaskStatus`、`FetchRootResult`、`FetchTaskDynamicFilters`、`GetFinalTaskInfo`、`GetFinalNodeExecutionInfo`、`PruneCatalogs`、`DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`、`TransmitRuntimeFilterEnvelope` |
 | Control | `ApplyTaskControlOperations`、`Heartbeat`、`FetchCatalogManifestPage`、`GetMemoryInfo` |
 
 `TaskStatus.split_progress` 从 Installed 所在版本起报告全部已绑定扫描节点。每个节点分别给出接收和出队水位、在队项数、描述留存字节、窗口与关闭状态。关闭时丢弃的项不计出队。FE 按已采纳的快照和未覆盖项控制后续发送，重连读取更新的完整版本。操作 ACK 只结算原投递。48 MiB 组批目标和队列软窗口都不决定单项能否传输，完整请求仍须满足两端有效的方法上限。详见 [ADR-0347](../../adr/ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md)。
@@ -437,9 +437,9 @@ Scope 失效和按类型分类的容量事务结果；`exhausted` 仍是普通�
 保留准确类别，该区间不输出，其它原指标仍可采集。
 Work 的 queued/started/body-exited 阶段与原 Report/owned-position 库存分别列出；
 queued 不等于实际执行器排队，body 退出也不等于报告已消费或额度已归还。
-`novarocks_protocol_retention{owner,resource}` 按 `participation`、`control` 和 `inbound`
+`novarocks_protocol_retention{owner,resource}` 按 `node_execution`、`control` 和 `inbound`
 区分记录。删除旧票据的库存和重放面板。参与目录、执行中的 Task 和实际持有的资源分别观察。
-`compact_participations` 来自同原 Core 已提交的压缩事实；`failed_custodians` 来自实际失败
+`compact_node_executions` 来自同原 Core 已提交的压缩事实；`failed_custodians` 来自实际失败
 保管者，冷 Core 后失败时二者可以重叠。失败 Core 未提供的 `decided_task_records`
 明确不可用，不从目录数或 Task 地址反推。`control{directory_records}` 仅是 Root 原目录行数，
 不等同于保留 Context 数。

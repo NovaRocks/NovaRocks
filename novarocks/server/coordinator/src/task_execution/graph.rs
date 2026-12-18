@@ -33,7 +33,7 @@ use novarocks_cluster_types::UniqueId;
 use novarocks_execution::exec::fragment::program::FragmentNodeId;
 use novarocks_execution::exec::fragment::sink::DataStreamPartitionType;
 use novarocks_execution::task_execution::{
-    ExchangeEdgeId, ParticipationRef, PlanNodeId, TaskIdentity,
+    ExchangeEdgeId, NodeExecutionRef, PlanNodeId, TaskIdentity,
 };
 use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
 use novarocks_rpc_codec::TransportBudget;
@@ -163,7 +163,7 @@ pub trait TaskPlanSource {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskNode {
     identity: TaskIdentity,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     fragment_id: FragmentId,
     #[cfg(test)]
     instance_index: usize,
@@ -178,8 +178,8 @@ impl TaskNode {
     }
 
     #[cfg(test)]
-    pub const fn participation(&self) -> ParticipationRef {
-        self.participation
+    pub const fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
 
     pub const fn task_id(&self) -> TaskId {
@@ -298,7 +298,7 @@ pub struct TaskGraph {
     #[cfg(test)]
     stages: BTreeMap<StageId, StageNode>,
     edges: BTreeMap<ExchangeEdgeId, EdgeNode>,
-    participations: BTreeSet<ParticipationRef>,
+    node_executions: BTreeSet<NodeExecutionRef>,
     seeds: BTreeMap<TaskId, TaskCreationSeed>,
 }
 
@@ -411,10 +411,10 @@ impl TaskGraph {
         Some(StatementDetailPlan { stages, edges })
     }
 
-    /// Every participation this attempt establishes: exactly one per backend
+    /// Every node execution this attempt establishes: exactly one per backend
     /// process carrying at least one task.
-    pub fn participations(&self) -> impl ExactSizeIterator<Item = &ParticipationRef> + '_ {
-        self.participations.iter()
+    pub fn node_executions(&self) -> impl ExactSizeIterator<Item = &NodeExecutionRef> + '_ {
+        self.node_executions.iter()
     }
 
     /// Takes the creation seeds out so each one is owned by exactly one task
@@ -460,7 +460,7 @@ impl TaskGraph {
                     // list. Static scan ranges are not split assignments.
                     initial_splits: Box::new([]),
                     identity: node.identity,
-                    participation: node.participation,
+                    node_execution: node.node_execution,
                     task_key: node.task_key,
                     fragment_id: node.fragment_id,
                     split_plan_nodes: node.split_plan_nodes.into_boxed_slice(),
@@ -578,7 +578,7 @@ fn bind_creation_seed(
         sink_edges,
         TaskCreationFacts {
             identity: node.identity,
-            participation: node.participation,
+            node_execution: node.node_execution,
             task_key: node.task_key,
             pipeline_dop: assignment.pipeline_dop(),
             split_plan_nodes: node.split_plan_nodes.clone(),
@@ -592,7 +592,7 @@ fn bind_creation_seed(
 /// Builds the Task protocol graph from the exact application-bound manifest.
 ///
 /// This path mints no identity and consults no
-/// scheduling plan. Every Task, participation, endpoint, edge id, and sender ordinal
+/// scheduling plan. Every Task, node execution, endpoint, edge id, and sender ordinal
 /// is projected from the manifest that already joined the actor schedule to
 /// its originating topology snapshot.
 pub(crate) fn build_task_graph_from_manifest(
@@ -601,39 +601,39 @@ pub(crate) fn build_task_graph_from_manifest(
     _transport_budget: TransportBudget,
 ) -> Result<TaskGraph, TaskExecutionError> {
     let coordinator_process_id = manifest
-        .participations()
+        .node_executions()
         .first()
         .ok_or_else(|| {
-            TaskExecutionError::Schedule("attempt manifest has no participation".to_owned())
+            TaskExecutionError::Schedule("attempt manifest has no node execution".to_owned())
         })?
-        .participation()
+        .node_execution()
         .coordinator_process_id();
     let mut endpoints_by_process = BTreeMap::new();
-    let mut participations = BTreeSet::new();
-    for participation in manifest.participations() {
-        if participation.participation().query_execution_id() != manifest.execution()
-            || participation.participation().coordinator_process_id() != coordinator_process_id
-            || participation.participation().worker_process_id()
-                != participation.backend().process_id()
+    let mut node_executions = BTreeSet::new();
+    for node_execution in manifest.node_executions() {
+        if node_execution.node_execution().query_execution_id() != manifest.execution()
+            || node_execution.node_execution().coordinator_process_id() != coordinator_process_id
+            || node_execution.node_execution().worker_process_id()
+                != node_execution.backend().process_id()
         {
             return Err(TaskExecutionError::Schedule(format!(
-                "attempt manifest participation {} disagrees with its execution or backend binding",
-                participation.participation()
+                "attempt manifest node execution {} disagrees with its execution or backend binding",
+                node_execution.node_execution()
             )));
         }
         if endpoints_by_process
             .insert(
-                participation.backend().process_id(),
-                participation.backend().endpoint().clone(),
+                node_execution.backend().process_id(),
+                node_execution.backend().endpoint().clone(),
             )
             .is_some()
         {
             return Err(TaskExecutionError::Schedule(format!(
                 "attempt manifest repeats backend process {}",
-                participation.backend().process_id()
+                node_execution.backend().process_id()
             )));
         }
-        participations.insert(participation.participation());
+        node_executions.insert(node_execution.node_execution());
     }
 
     let mut tasks = BTreeMap::<TaskId, TaskNode>::new();
@@ -644,11 +644,11 @@ pub(crate) fn build_task_graph_from_manifest(
     for task in manifest.tasks() {
         let identity = task.identity();
         if identity.query_execution_id() != manifest.execution()
-            || identity.worker_process_id() != task.participation().worker_process_id()
-            || !participations.contains(&task.participation())
+            || identity.worker_process_id() != task.node_execution().worker_process_id()
+            || !node_executions.contains(&task.node_execution())
         {
             return Err(TaskExecutionError::Schedule(format!(
-                "attempt manifest task {identity} disagrees with its execution or participation"
+                "attempt manifest task {identity} disagrees with its execution or node execution"
             )));
         }
         match stage_fragments.insert(identity.stage_id(), task.fragment_id()) {
@@ -681,7 +681,7 @@ pub(crate) fn build_task_graph_from_manifest(
             .collect::<Result<Vec<_>, _>>()?;
         let node = TaskNode {
             identity,
-            participation: task.participation(),
+            node_execution: task.node_execution(),
             fragment_id: task.fragment_id(),
             #[cfg(test)]
             instance_index: task.instance_index(),
@@ -897,7 +897,7 @@ pub(crate) fn build_task_graph_from_manifest(
         #[cfg(test)]
         stages,
         edges,
-        participations,
+        node_executions,
         seeds,
     })
 }

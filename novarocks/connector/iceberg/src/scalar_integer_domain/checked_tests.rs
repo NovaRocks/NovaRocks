@@ -38,18 +38,18 @@ impl Drop for Canary {
     }
 }
 enum Cause {
-    Provider,
+    Connector,
     Check(Box<Canary>),
 }
 impl From<ConnectorError> for Cause {
     fn from(_: ConnectorError) -> Self {
-        Self::Provider
+        Self::Connector
     }
 }
 impl std::fmt::Debug for Cause {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Provider => "Provider",
+            Self::Connector => "Connector",
             Self::Check(_) => "Check",
         })
     }

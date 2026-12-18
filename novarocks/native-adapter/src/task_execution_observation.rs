@@ -17,13 +17,13 @@
 
 //! RPC rendering of already-decided Worker task lifecycle facts.
 //!
-//! The Worker remains the only task/participation lifecycle owner. This adapter
+//! The Worker remains the only task/node execution lifecycle owner. This adapter
 //! renders its settled facts as role-local evidence, metrics, and result-buffer
 //! cleanup without gaining a second transition or admission authority.
 
 use std::sync::Arc;
 
-use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_worker::{
     RuntimeFilterSealObservation, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolEvent,
     TaskProtocolObserver, TaskResultLifecycle,
@@ -69,8 +69,8 @@ pub fn worker_task_execution_ports(
     #[cfg(novarocks_dev_controls)] observations: Option<
         Arc<crate::test_observation_controls::WorkerObservationControls>,
     >,
-    #[cfg(novarocks_dev_controls)] participation_observer: Option<
-        Arc<dyn novarocks_worker::ParticipationLifecycleObserver>,
+    #[cfg(novarocks_dev_controls)] node_execution_observer: Option<
+        Arc<dyn novarocks_worker::NodeExecutionLifecycleObserver>,
     >,
 ) -> TaskExecutionPorts {
     let adapter = Arc::new(RpcTaskExecutionPorts {
@@ -88,38 +88,38 @@ pub fn worker_task_execution_ports(
         execution_health,
     );
     #[cfg(novarocks_dev_controls)]
-    let ports = match participation_observer {
-        Some(observer) => ports.with_participation_observer(observer),
+    let ports = match node_execution_observer {
+        Some(observer) => ports.with_node_execution_observer(observer),
         None => ports,
     };
     ports
 }
 
 #[cfg(novarocks_dev_controls)]
-fn emit_participation(
+fn emit_node_execution(
     observer: &dyn novarocks_execution::runtime::exchange::TestEventObserver,
     name: &str,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
 ) {
-    emit_participation_with(observer, name, participation, "");
+    emit_node_execution_with(observer, name, node_execution, "");
 }
 
 #[cfg(novarocks_dev_controls)]
-fn emit_participation_with(
+fn emit_node_execution_with(
     observer: &dyn novarocks_execution::runtime::exchange::TestEventObserver,
     name: &str,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     extra: &str,
 ) {
-    let execution = participation.query_execution_id();
+    let execution = node_execution.query_execution_id();
     let separator = if extra.is_empty() { "" } else { " " };
     observer.observe(&format!(
         "{name} execution_id={}:{}:{} coordinator={} backend={}{separator}{extra}",
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
-        participation.coordinator_process_id(),
-        participation.worker_process_id(),
+        node_execution.coordinator_process_id(),
+        node_execution.worker_process_id(),
     ));
 }
 
@@ -204,14 +204,14 @@ fn emit(
         | TaskProtocolEvent::TaskTerminalRetained { identity, .. } => {
             (identity.query_execution_id(), identity.worker_process_id())
         }
-        TaskProtocolEvent::ParticipationEstablishApplied { participation }
-        | TaskProtocolEvent::ParticipationEstablishIdempotent { participation }
-        | TaskProtocolEvent::ParticipationEstablishConflict { participation }
-        | TaskProtocolEvent::RuntimeFiltersSealed { participation, .. }
-        | TaskProtocolEvent::ParticipationReleaseApplied { participation, .. }
-        | TaskProtocolEvent::ParticipationAbortApplied { participation } => (
-            participation.query_execution_id(),
-            participation.worker_process_id(),
+        TaskProtocolEvent::NodeExecutionCreationHeaderApplied { node_execution }
+        | TaskProtocolEvent::NodeExecutionCreationHeaderIdempotent { node_execution }
+        | TaskProtocolEvent::NodeExecutionCreationHeaderConflict { node_execution }
+        | TaskProtocolEvent::RuntimeFiltersSealed { node_execution, .. }
+        | TaskProtocolEvent::NodeExecutionReleaseApplied { node_execution, .. }
+        | TaskProtocolEvent::NodeExecutionAbortApplied { node_execution } => (
+            node_execution.query_execution_id(),
+            node_execution.worker_process_id(),
         ),
     };
     if !controls.owns_backend(process) {
@@ -221,25 +221,25 @@ fn emit(
         return;
     };
     match event {
-        TaskProtocolEvent::ParticipationEstablishApplied { participation } => {
-            emit_participation(
+        TaskProtocolEvent::NodeExecutionCreationHeaderApplied { node_execution } => {
+            emit_node_execution(
                 observer.as_ref(),
-                novarocks_observation_markers::PARTICIPATION_HEADER_APPLIED,
-                participation,
+                novarocks_observation_markers::NODE_EXECUTION_HEADER_APPLIED,
+                node_execution,
             );
         }
-        TaskProtocolEvent::ParticipationEstablishIdempotent { participation } => {
-            emit_participation(
+        TaskProtocolEvent::NodeExecutionCreationHeaderIdempotent { node_execution } => {
+            emit_node_execution(
                 observer.as_ref(),
-                novarocks_observation_markers::PARTICIPATION_HEADER_IDEMPOTENT,
-                participation,
+                novarocks_observation_markers::NODE_EXECUTION_HEADER_IDEMPOTENT,
+                node_execution,
             );
         }
-        TaskProtocolEvent::ParticipationEstablishConflict { participation } => {
-            emit_participation(
+        TaskProtocolEvent::NodeExecutionCreationHeaderConflict { node_execution } => {
+            emit_node_execution(
                 observer.as_ref(),
-                novarocks_observation_markers::PARTICIPATION_HEADER_CONFLICT,
-                participation,
+                novarocks_observation_markers::NODE_EXECUTION_HEADER_CONFLICT,
+                node_execution,
             );
         }
         TaskProtocolEvent::TaskCreateApplied { identity } => emit_task(
@@ -252,13 +252,13 @@ fn emit(
             novarocks_observation_markers::TASK_CREATE_IDEMPOTENT,
             identity,
         ),
-        TaskProtocolEvent::ParticipationReleaseApplied { participation } => emit_participation(
+        TaskProtocolEvent::NodeExecutionReleaseApplied { node_execution } => emit_node_execution(
             observer.as_ref(),
-            novarocks_observation_markers::PARTICIPATION_RELEASE_APPLIED,
-            participation,
+            novarocks_observation_markers::NODE_EXECUTION_RELEASE_APPLIED,
+            node_execution,
         ),
         TaskProtocolEvent::RuntimeFiltersSealed {
-            participation,
+            node_execution,
             runtime_filter,
         } => {
             let runtime_filter = match runtime_filter {
@@ -266,10 +266,10 @@ fn emit(
                 RuntimeFilterSealObservation::Available => "available",
                 RuntimeFilterSealObservation::Unavailable => "unavailable",
             };
-            emit_participation_with(
+            emit_node_execution_with(
                 observer.as_ref(),
-                novarocks_observation_markers::PARTICIPATION_RUNTIME_FILTERS_SEALED,
-                participation,
+                novarocks_observation_markers::NODE_EXECUTION_RUNTIME_FILTERS_SEALED,
+                node_execution,
                 &format!("runtime_filter={runtime_filter}"),
             );
         }
@@ -286,16 +286,16 @@ fn emit(
                 identity.worker_process_id(),
             ));
         }
-        TaskProtocolEvent::ParticipationAbortApplied { participation } => {
-            let execution = participation.query_execution_id();
+        TaskProtocolEvent::NodeExecutionAbortApplied { node_execution } => {
+            let execution = node_execution.query_execution_id();
             observer.observe(&format!(
                 "{} execution_id={}:{}:{} coordinator={} backend={}",
-                novarocks_observation_markers::PARTICIPATION_ABORT_APPLIED,
+                novarocks_observation_markers::NODE_EXECUTION_ABORT_APPLIED,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
-                participation.coordinator_process_id(),
-                participation.worker_process_id(),
+                node_execution.coordinator_process_id(),
+                node_execution.worker_process_id(),
             ));
         }
     }

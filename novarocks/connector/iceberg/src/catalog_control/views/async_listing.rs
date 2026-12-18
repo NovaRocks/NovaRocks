@@ -18,10 +18,10 @@
 //! Original raw pages and closed CPU turns of one bounded view listing.
 use super::*;
 use crate::catalog_control::statistics::scoped_cpu::{
-    IcebergMetadataCpuOriginal, run_provider_metadata,
+    IcebergMetadataCpuOriginal, run_connector_metadata,
 };
 use novarocks_connector_api::connector::{
-    ConnectorListingCollector, ConnectorRequestContext, ProviderMetadataCpuPort,
+    ConnectorListingCollector, ConnectorMetadataCpuPort, ConnectorRequestContext,
     is_private_mv_table_name,
 };
 use novarocks_connector_types::ConnectorNamespaceOccupancy;
@@ -49,7 +49,7 @@ pub(crate) enum Listing {
 }
 
 pub(crate) struct Work {
-    provider: IcebergMetadata,
+    connector: IcebergMetadata,
     listing: Listing,
     tables: bool,
     request: ConnectorListViewsRequest,
@@ -62,12 +62,12 @@ pub(crate) struct Work {
 }
 impl Work {
     pub(crate) fn new(
-        provider: IcebergMetadata,
+        connector: IcebergMetadata,
         request: ConnectorListViewsRequest,
         listing: Listing,
     ) -> Self {
         Self {
-            provider,
+            connector,
             listing,
             tables: matches!(listing, Listing::NamespaceOccupancy),
             request,
@@ -111,8 +111,8 @@ impl Work {
     }
     fn phase(&mut self) -> Result<(), ConnectorError> {
         ensure_request(
-            &self.provider,
-            &self.request.namespace.instance_id,
+            &self.connector,
+            &self.request.namespace.catalog_name,
             &self.request.context,
         )?;
         if let Some(namespace) = &self.namespace {
@@ -157,7 +157,7 @@ impl Work {
                             self.collector.take().unwrap().finish()?,
                         );
                         self.result = Some(
-                            listed_view_identities(&self.provider, &self.request, Ok(names))
+                            listed_view_identities(&self.connector, &self.request, Ok(names))
                                 .map(Listed::Views),
                         );
                         return Ok(());
@@ -218,7 +218,7 @@ impl Work {
 pub(crate) async fn run(
     endpoints: &crate::rest_protocol::endpoints::RestEndpoints,
     source: Arc<IcebergMetadataCpuOriginal>,
-    cpu: Arc<dyn ProviderMetadataCpuPort>,
+    cpu: Arc<dyn ConnectorMetadataCpuPort>,
 ) -> Result<Listed, ConnectorError> {
     let context = source.view_listing_context();
     let http = crate::rest_protocol::http::RequestContext::from_connector(&context);
@@ -227,7 +227,7 @@ pub(crate) async fn run(
         if let Some(original) = source.view_listing_error() {
             return Err(original);
         }
-        let finished = run_provider_metadata(&cpu, &source).await;
+        let finished = run_connector_metadata(&cpu, &source).await;
         if let Some(original) = source.view_listing_error() {
             return Err(original);
         }

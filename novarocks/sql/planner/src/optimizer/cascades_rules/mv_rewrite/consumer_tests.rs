@@ -223,7 +223,7 @@ fn actual_cv_rollup_keeps_selected_values_complete_type_and_last_exact_output() 
         integer(
             vec![42],
             0,
-            HashMap::from([("provider.fact".into(), "different".into())]),
+            HashMap::from([("connector.fact".into(), "different".into())]),
         ),
     );
     assert!(

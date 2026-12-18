@@ -1172,7 +1172,7 @@ mod tests {
 
     /// Simplest `ScanSource` to construct in unit tests. The descriptor logic
     /// never inspects `ScanSource`, so the cheap `StarRocks` variant (two i64s)
-    /// is sufficient and avoids building a heavy provider table-info object.
+    /// is sufficient and avoids building a heavy connector table-info object.
     fn test_scan_source() -> ScanSource {
         crate::compiler::mv_rewrite::test_scan_source(
             crate::planner::table::SqlScanKind::ConnectorRead,

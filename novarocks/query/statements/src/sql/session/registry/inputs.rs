@@ -17,7 +17,7 @@
 
 //! Inputs and their derived overrides share one session owner.
 use super::*;
-use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_types::LocalConnectorBindingKey;
 
 #[derive(Clone, Debug, Default)]
 pub struct SessionPropertyInputs {
@@ -127,13 +127,13 @@ impl SessionPropertyInputs {
         }
     }
     /// Borrow an admitted override using the key of an already selected
-    /// Provider binding. A same-name replacement cannot inherit the value.
+    /// Connector binding. A same-name replacement cannot inherit the value.
     pub fn read_catalog_override_for_binding(
         &self,
-        binding: &ConnectorProviderBindingKey,
+        binding: &LocalConnectorBindingKey,
         property: &str,
     ) -> Option<&SessionPropertyValue> {
-        let value = self.catalogs.get(binding.instance_id())?.get(property)?;
+        let value = self.catalogs.get(binding.catalog_name())?.get(property)?;
         match &value.scope {
             SessionPropertyScope::Catalog {
                 identity: Some(identity),
@@ -154,10 +154,10 @@ impl SessionPropertyInputs {
 
     pub fn connector_catalog_overrides_for_binding(
         &self,
-        binding: &ConnectorProviderBindingKey,
+        binding: &LocalConnectorBindingKey,
         runtime: novarocks_connector_types::ConnectorControlRuntimeId,
     ) -> novarocks_connector_api::connector::read_stack::ConnectorCatalogSession {
-        self.project_connector_overrides(binding.instance_id(), |identity| {
+        self.project_connector_overrides(binding.catalog_name(), |identity| {
             &identity.binding_key == binding && identity.control_runtime_id == runtime
         })
     }

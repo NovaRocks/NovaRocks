@@ -36,14 +36,14 @@ use novarocks_connector_api::connector::read_stack::ConnectorReadPublicSchema;
 use novarocks_connector_types::{
     ConnectorCodecError, ConnectorCodecErrorKind, ConnectorError, ConnectorFieldPath,
 };
-use novarocks_connector_types::{ConnectorReadPublicFacts, PureProviderCompileError};
+use novarocks_connector_types::{ConnectorReadPublicFacts, PureConnectorCompileError};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, ValueLogicalType,
 };
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 use std::{collections::BTreeMap, sync::Arc};
 
-type Failure = PureProviderCompileError<ConnectorCodecError>;
+type Failure = PureConnectorCompileError<ConnectorCodecError>;
 mod typed_compare;
 mod typed_source;
 
@@ -140,8 +140,8 @@ pub(super) fn validate_program_columns(
                         work,
                     )
                     .map_err(|cause| match cause {
-                        PureProviderCompileError::Control(cause) => Failure::Control(cause),
-                        PureProviderCompileError::Provider(cause) => source_error(cause),
+                        PureConnectorCompileError::Control(cause) => Failure::Control(cause),
+                        PureConnectorCompileError::Connector(cause) => source_error(cause),
                     })?;
                     if !crate::temporal::contains_temporal(&declaration.field_type) {
                         typed_compare::shape(field.data_type(), shape.data_type(), work)?;
@@ -199,14 +199,14 @@ pub(super) fn validate_program_columns(
 /// defaults and nested domains included. A metadata relation's fields come from
 /// its frozen system schema instead; see `system_public_read_schema`.
 ///
-/// The relation carries its exact provider-authored field-ID declarations;
+/// The relation carries its exact connector-authored field-ID declarations;
 /// generic Arrow annotations cannot establish a missing value domain.
 pub(crate) fn public_read_schema(
     relation: &IcebergRuntimeRelation,
     columns: &[&IcebergColumnHandle],
 
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-) -> Result<ConnectorReadPublicSchema, PureProviderCompileError<ConnectorError>> {
+) -> Result<ConnectorReadPublicSchema, PureConnectorCompileError<ConnectorError>> {
     typed_source::publish(relation, columns, creation)
 }
 
@@ -223,7 +223,7 @@ pub(crate) fn system_public_read_schema(
     schema: &Schema,
     specs: &[&crate::iceberg::spec::PartitionSpec],
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-) -> Result<ConnectorReadPublicSchema, PureProviderCompileError<ConnectorError>> {
+) -> Result<ConnectorReadPublicSchema, PureConnectorCompileError<ConnectorError>> {
     crate::typed_read::system_page_source::publish_read_schema(
         kind, columns, schema, specs, creation,
     )
@@ -375,8 +375,8 @@ fn check_system_column(
         kind, column, field, logical, work,
     )
     .map_err(|failure| match failure {
-        PureProviderCompileError::Control(cause) => Failure::Control(cause),
-        PureProviderCompileError::Provider(error) => source_error(error),
+        PureConnectorCompileError::Control(cause) => Failure::Control(cause),
+        PureConnectorCompileError::Connector(error) => source_error(error),
     })?;
     let expected = opaque_source(work, || IcebergColumnHandle::base_column(&mirrored))?;
     compare_handle(column, &expected, work)?;
@@ -766,20 +766,20 @@ fn opaque_source<T>(
     Ok(value)
 }
 fn source_error(error: ConnectorError) -> Failure {
-    Failure::Provider(ConnectorCodecError::from_domain(
+    Failure::Connector(ConnectorCodecError::from_domain(
         ConnectorFieldPath::root("read_columns"),
         error,
     ))
 }
 fn invalid(message: impl AsRef<str>) -> Failure {
-    Failure::Provider(ConnectorCodecError::new(
+    Failure::Connector(ConnectorCodecError::new(
         ConnectorFieldPath::root("read_columns"),
         ConnectorCodecErrorKind::InconsistentFields,
         message,
     ))
 }
 fn unsupported(message: &'static str) -> Failure {
-    Failure::Provider(ConnectorCodecError::new(
+    Failure::Connector(ConnectorCodecError::new(
         ConnectorFieldPath::root("read_columns"),
         ConnectorCodecErrorKind::Unsupported,
         message,
@@ -817,7 +817,7 @@ mod tests {
     }
     impl PureCompileControl for Control {
         fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            assert_eq!(phase, CompilePhase::ProviderValidation);
+            assert_eq!(phase, CompilePhase::ConnectorValidation);
             assert!(units <= 256);
             let mut trace = self.trace.lock().unwrap();
             let index = trace.len();
@@ -1002,7 +1002,7 @@ mod tests {
         public: &ConnectorReadPublicFacts,
         control: &Control,
     ) -> Result<(), Failure> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         validate_program_columns(relation, columns, public, &mut work)
     }
     fn rejected(
@@ -1012,7 +1012,7 @@ mod tests {
     ) {
         assert!(matches!(
             run(relation, columns, public, &Control::default()),
-            Err(Failure::Provider(_))
+            Err(Failure::Connector(_))
         ));
     }
     #[test]
@@ -1044,7 +1044,7 @@ mod tests {
         ] {
             let control = Control::default();
             let mut work =
-                CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+                CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
             assert_eq!(
                 typed_compare::declared_shape(&declaration, &actual, None, &mut work).is_ok(),
                 accepted
@@ -1093,7 +1093,7 @@ mod tests {
         let mut field = fields.fields()[1].as_ref().clone();
         let mut metadata = field.metadata().clone();
         metadata.insert(
-            "provider.opaque".to_string(),
+            "connector.opaque".to_string(),
             "not reconstructed".to_string(),
         );
         field = field.with_metadata(metadata);
@@ -1138,7 +1138,7 @@ mod tests {
                 .unwrap()
                 .field_fact(&[0])
                 .unwrap()
-                .attributes()["provider.opaque"],
+                .attributes()["connector.opaque"],
             "not reconstructed"
         );
     }
@@ -1594,8 +1594,8 @@ mod tests {
         use novarocks_failure_types::{
             FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause, domain,
         };
-        let Failure::Provider(error) = error else {
-            panic!("expected the original provider Unsupported refusal");
+        let Failure::Connector(error) = error else {
+            panic!("expected the original connector Unsupported refusal");
         };
         assert_eq!(error.path(), &ConnectorFieldPath::root("read_columns"));
         let source = std::error::Error::source(&error)
@@ -1656,7 +1656,7 @@ mod tests {
             output.push(Arc::clone(&fields.fields()[0]));
             let mut first = output[0].as_ref().clone();
             let mut metadata = first.metadata().clone();
-            metadata.insert("provider.dynamic".to_string(), "frozen".to_string());
+            metadata.insert("connector.dynamic".to_string(), "frozen".to_string());
             first = first.with_metadata(metadata);
             output[0] = Arc::new(first);
             let public = system_public(kind, output);
@@ -1852,8 +1852,8 @@ mod tests {
         use novarocks_failure_types::{
             FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause, domain,
         };
-        let Failure::Provider(error) = error else {
-            panic!("expected the original provider Unsupported refusal");
+        let Failure::Connector(error) = error else {
+            panic!("expected the original connector Unsupported refusal");
         };
         assert_eq!(error.path(), &ConnectorFieldPath::root("read_columns"));
         let source = std::error::Error::source(&error)
@@ -2039,7 +2039,7 @@ mod tests {
                 .collect(),
         );
         let baseline = Control::default();
-        let Err(Failure::Provider(original)) = run(&relation, &[], &public, &baseline) else {
+        let Err(Failure::Connector(original)) = run(&relation, &[], &public, &baseline) else {
             panic!("ordinary field correspondence must reject");
         };
         assert_eq!(original.failure_fact().class(), FailureClass::Invariant);
@@ -2065,7 +2065,7 @@ mod tests {
                 trace: Mutex::default(),
                 stop: Some((trace.len(), cause)),
             };
-            let Err(Failure::Provider(actual)) = run(&relation, &[], &public, &control) else {
+            let Err(Failure::Connector(actual)) = run(&relation, &[], &public, &control) else {
                 panic!("late callback must not replace the original field error");
             };
             assert_eq!(actual, original);
@@ -2086,16 +2086,17 @@ mod tests {
         let raw = ledger.charge_raw(2).unwrap_err();
         let fact = raw.failure_fact();
         let original = ConnectorError::from_domain(ConnectorErrorKind::Internal, raw.clone())
-            .with_cleanup_context("original provider cleanup context");
+            .with_cleanup_context("original connector cleanup context");
         for cause in causes() {
             let control = Control {
                 trace: Mutex::default(),
                 stop: Some((2, cause)),
             };
             let mut work =
-                CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+                CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
             let result = opaque_source(&mut work, || Err::<(), _>(original.clone()));
-            let Err(Failure::Provider(codec)) = work.finish_result(result, Failure::Control) else {
+            let Err(Failure::Connector(codec)) = work.finish_result(result, Failure::Control)
+            else {
                 panic!("original source error must remain first");
             };
             assert!(matches!(codec.kind(), ConnectorCodecErrorKind::Domain(_)));
@@ -2129,7 +2130,7 @@ mod tests {
                     stop: Some((at, cause.clone())),
                 };
                 let mut work =
-                    CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation)
+                    CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation)
                         .unwrap();
                 let called = Cell::new(false);
                 let result = opaque_source(&mut work, || {

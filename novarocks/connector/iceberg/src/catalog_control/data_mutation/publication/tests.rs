@@ -19,7 +19,7 @@ mod registration;
 
 use super::*;
 use crate::catalog_control::data_mutation::tests::{
-    exact_provider_with_empty_table, table_context, write_external_parquet,
+    exact_connector_with_empty_table, table_context, write_external_parquet,
 };
 use crate::commit::model::ArtifactKind;
 use novarocks_connector_api::connector::ConnectorMetadata;
@@ -92,16 +92,16 @@ impl Publisher for ControlledPublisher {
 }
 
 fn exercise_truncate(behavior: Behavior) {
-    let (_executor, _warehouse, provider) = exact_provider_with_empty_table();
+    let (_executor, _warehouse, connector) = exact_connector_with_empty_table();
     let source = tempfile::tempdir().unwrap();
     let parquet = write_external_parquet(source.path(), vec![1, 2, 3]);
     let before = std::fs::read(&parquet).unwrap();
-    let adapter = IcebergDataMutationAdapter::try_new(provider.clone()).unwrap();
-    let metadata = provider
+    let adapter = IcebergDataMutationAdapter::try_new(connector.clone()).unwrap();
+    let metadata = connector
         .load_table(
             novarocks_connector_api::connector::ConnectorTableRequest {
                 table: novarocks_connector_types::ConnectorTableIdentity {
-                    instance_id: provider.descriptor().instance_id.clone(),
+                    catalog_name: connector.descriptor().catalog_name.clone(),
                     namespace: "db".into(),
                     table: "t".into(),
                 },
@@ -142,7 +142,7 @@ fn exercise_truncate(behavior: Behavior) {
         plan.clone(),
         payload.into(),
     );
-    let runtime = provider.runtime();
+    let runtime = connector.runtime();
     let table = runtime
         .load_table_for_request("db", "t", &table_context())
         .unwrap()
@@ -203,7 +203,7 @@ fn exercise_truncate(behavior: Behavior) {
         )
         .await
     });
-    let backend = RegisteredIcebergDataMutationBackend::new(provider.clone());
+    let backend = RegisteredIcebergDataMutationBackend::new(connector.clone());
     let outcome = backend
         .project_bridge(&operation, &journal, result)
         .unwrap();
@@ -225,7 +225,7 @@ fn exercise_truncate(behavior: Behavior) {
                 panic!("issued mutation lost its unknown verdict")
             };
             let payload: IcebergDataMutationEvidenceV4 =
-                decode_canonical_json(evidence.provider_payload(), "actual recovery").unwrap();
+                decode_canonical_json(evidence.connector_payload(), "actual recovery").unwrap();
             assert!(matches!(
                 &payload.publication,
                 RecoveryPublication::WithPublicationFacts { .. }
@@ -311,7 +311,7 @@ fn exercise_truncate(behavior: Behavior) {
             );
             let evidence = checked.lock().unwrap().clone().unwrap();
             assert!(
-                evidence.provider_payload().len()
+                evidence.connector_payload().len()
                     <= novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
             );
             assert!(operation.artifacts().unwrap().is_empty());

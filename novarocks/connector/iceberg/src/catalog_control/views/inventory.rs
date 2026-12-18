@@ -46,12 +46,12 @@ fn valid_namespace_child(child: &NamespaceIdent, parent: Option<&NamespaceIdent>
 }
 
 pub(super) async fn list_tables(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: ConnectorMvInventoryTablePageRequest,
 ) -> Result<ConnectorMvInventoryTablePage, ConnectorError> {
     let listing = request.listing;
-    ensure_request(provider, &listing.namespace.instance_id, &listing.context)?;
-    let catalog = provider.runtime().novarocks_catalog();
+    ensure_request(connector, &listing.namespace.catalog_name, &listing.context)?;
+    let catalog = connector.runtime().novarocks_catalog();
     let rest = catalog.rest_view_endpoints().ok_or_else(|| {
         ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -96,7 +96,7 @@ pub(super) async fn list_tables(
     for table in page.identifiers {
         listing.context.check_active()?;
         tables.push(ConnectorTableIdentity {
-            instance_id: listing.namespace.instance_id.clone(),
+            catalog_name: listing.namespace.catalog_name.clone(),
             namespace: listing.namespace.namespace.clone(),
             table: table.name.into(),
         });
@@ -108,10 +108,10 @@ pub(super) async fn list_tables(
 }
 
 pub(super) async fn observe_table_id(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: novarocks_connector_api::connector::ConnectorTableRequest,
 ) -> Result<novarocks_connector_types::ConnectorTableObjectId, ConnectorError> {
-    ensure_request(provider, &request.table.instance_id, &request.context)?;
+    ensure_request(connector, &request.table.catalog_name, &request.context)?;
     if request.resolution
         != novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable
     {
@@ -120,7 +120,7 @@ pub(super) async fn observe_table_id(
             "MV inventory identity requires an exact base table",
         ));
     }
-    let observed = provider
+    let observed = connector
         .runtime()
         .observe_discovery_table(
             &request.table.namespace,
@@ -143,19 +143,19 @@ fn could_name_same_table(reference: &str, exact: &str) -> bool {
 // Orchestrate exact original catalog calls. Retain no FE dot-joined identity.
 // The caller owns the original operation context and qualified service binding.
 pub(super) async fn find_current_ref(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: ConnectorMvStorageReferenceRequest,
 ) -> Result<ConnectorMvStorageReferenceSearch, ConnectorError> {
     let target = request.storage;
     let original = &request.context;
-    ensure_request(provider, &target.instance_id, original)?;
+    ensure_request(connector, &target.catalog_name, original)?;
     if target.namespace.is_empty() || target.table.is_empty() || target.namespace.contains('\u{1f}')
     {
         return Err(corrupt(
             "Iceberg MV reference search received an invalid table name",
         ));
     }
-    let catalog = provider.runtime().novarocks_catalog();
+    let catalog = connector.runtime().novarocks_catalog();
     let rest = catalog.rest_view_endpoints().ok_or_else(|| {
         ConnectorError::new(
             ConnectorErrorKind::Unsupported,

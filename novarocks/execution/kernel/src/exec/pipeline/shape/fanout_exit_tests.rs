@@ -18,7 +18,7 @@
 //! Driver-owned Fanout exit oracles; include from driver.rs with
 //! #[path = "shape/fanout_exit_tests.rs"] mod fanout_exit_tests.
 //! Unknown Driver Drop assertions require real production owner custody.
-use super::{DriverState, PipelineDriver};
+use super::{Driver, DriverState};
 use crate::exec::pipeline::{
     driver_step::DriverStep,
     input::PreparedInput,
@@ -282,7 +282,7 @@ impl Drop for Release {
     }
 }
 struct Fixture {
-    driver: PipelineDriver,
+    driver: Driver,
     port: Arc<Port>,
     gate: Release,
     begins: Arc<Vec<AtomicUsize>>,
@@ -381,7 +381,7 @@ fn fixture(
         vec![Box::new(Source::new(first)), Box::new(Source::new(second))];
     let mut fanout = Fanout::new("actual exit Fanout".into(), branches, ExitRouter, None);
     crate::exec::pipeline::shape::fanout::test_support::prepare_on(&mut fanout, &state);
-    let driver = PipelineDriver::new(1, vec![Box::new(fanout)], None, vec![], state, None);
+    let driver = Driver::new(1, vec![Box::new(fanout)], None, vec![], state, None);
     Fixture {
         driver,
         port,

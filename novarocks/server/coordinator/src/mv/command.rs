@@ -258,7 +258,7 @@ impl MvCommandExecutor {
         novarocks_query::session_error::QueryServiceError,
     > {
         use novarocks_connector_api::connector::ConnectorControlResolver;
-        use novarocks_connector_types::ConnectorInstanceId;
+        use novarocks_connector_types::CatalogName;
         use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
         let (_, target) = trino::resolve_trino_target(
             name,
@@ -280,12 +280,12 @@ impl MvCommandExecutor {
                 "MV execution services are unavailable",
             )
         })?;
-        let instance = ConnectorInstanceId::parse(&target.catalog).map_err(|error| {
+        let selected_catalog_name = CatalogName::parse(&target.catalog).map_err(|error| {
             QueryServiceError::new(QueryServiceErrorKind::InvalidValue, error.to_string())
         })?;
         services
             .connector_control
-            .acquire_current(&instance)
+            .acquire_current(&selected_catalog_name)
             .map_err(|error| {
                 QueryServiceError::from_failure_cause(
                     novarocks_failure_types::SharedFailureCause::new(error),
@@ -447,7 +447,7 @@ pub(crate) fn mv_application_command_error(
         _ => None,
     };
     let command = if let Some(cause) = error.original_failure() {
-        // A Provider source is not a compiler failure. Retain a compile
+        // A Connector source is not a compiler failure. Retain a compile
         // sidecar only when the actual compiler already supplied one.
         novarocks_query::api::CommandError::from_failure_cause(cause.clone())
             .with_compile_control(error.compile_control_error())
@@ -672,7 +672,7 @@ mod refresh_refusal_projection_tests {
 
     #[test]
     fn definition_errors_retain_original_identity_through_refresh_and_product_bridges() {
-        use novarocks_mv::ports::{MvProviderFailure, MvProviderFailureKind};
+        use novarocks_mv::ports::{MvConnectorFailure, MvConnectorFailureKind};
         for original in [
             AnalyzeError::missing_column_name("missing position 1", None),
             AnalyzeError::duplicate_column_name("duplicate a", None),
@@ -689,7 +689,7 @@ mod refresh_refusal_projection_tests {
                 .0;
             assert_eq!(prepared.analyze_error(), Some(&original));
             let product =
-                MvProviderFailure::new(MvProviderFailureKind::InvalidRequest, prepared.message())
+                MvConnectorFailure::new(MvConnectorFailureKind::InvalidRequest, prepared.message())
                     .with_analyze_error(prepared.analyze_error().cloned())
                     .into_product_error();
             let application =
@@ -812,9 +812,9 @@ mod original_publication_effect_tests {
     use novarocks_query::api::StatementExternalEffectDisposition;
 
     #[test]
-    fn original_publication_fact_survives_the_independent_provider_failure() {
+    fn original_publication_fact_survives_the_independent_connector_failure() {
         let source = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
-            "original provider operation failed",
+            "original connector operation failed",
         ));
         let original_fact = source.failure_fact();
         for (kind, effect) in [

@@ -81,7 +81,7 @@ fn catalogue() -> Arc<dyn SqlFunctionCatalog> {
 }
 
 // Each branch is authored by the real router, auxiliary planner and Writer
-// lowerer. Requirements are distinct provider artifacts, not forged calls.
+// lowerer. Requirements are distinct connector artifacts, not forged calls.
 pub(in crate::planner::distributed::build) fn authored(
     counts: &[usize],
     nullable: &[bool],

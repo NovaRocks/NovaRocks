@@ -48,7 +48,7 @@ impl Open {
                     .body(())?;
                 let (response, mut tx) = ready.send_request(request, false)?;
                 let bytes = proto::SubscribeTaskStatusRequest {
-                    participation: Some(session.participation_under(session.coordinator, 1)),
+                    node_execution: Some(session.node_execution_under(session.coordinator, 1)),
                     generation,
                     resume_revision: 0,
                 }
@@ -93,11 +93,11 @@ fn release(session: &RawBackendSession, abandoned: bool) -> Result<()> {
     let ack = release_session(session)?;
     let (expected, cause) = if abandoned {
         (
-            proto::ReleaseParticipationOutcome::AlreadyTerminal,
-            Some(proto::ParticipationAbortCause::Abandoned as i32),
+            proto::ReleaseNodeExecutionOutcome::AlreadyTerminal,
+            Some(proto::NodeExecutionAbortCause::Abandoned as i32),
         )
     } else {
-        (proto::ReleaseParticipationOutcome::Released, None)
+        (proto::ReleaseNodeExecutionOutcome::Released, None)
     };
     ensure!(
         ack.outcome == expected as i32 && ack.termination_cause == cause,

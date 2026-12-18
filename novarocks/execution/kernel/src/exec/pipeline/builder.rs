@@ -72,12 +72,12 @@ use crate::runtime_filter as execution;
 
 use super::operator_factory::OperatorFactory;
 use crate::exec::node::assert::AssertNumRowsMode;
-use crate::exec::operators::local_exchanger::{LocalExchangePartitionSpec, LocalExchanger};
-use crate::exec::operators::scan::StreamScanSourceFactory;
+use crate::exec::operators::local_exchange::{LocalExchange, LocalExchangePartitionSpec};
+use crate::exec::operators::scan::StreamScanSourceOperatorFactory;
 use crate::exec::operators::{
-    AssertNumRowsProcessorFactory, ExchangeSourceFactory, LimitProcessorFactory,
-    LocalExchangeSinkFactory, LocalExchangeSourceFactory, UnionAllSharedState, UnionAllSinkFactory,
-    UnionAllSourceFactory,
+    AssertNumRowsOperatorFactory, ExchangeOperatorFactory, LimitOperatorFactory,
+    LocalExchangeSinkOperatorFactory, LocalExchangeSourceOperatorFactory, UnionAllSharedState,
+    UnionAllSinkOperatorFactory, UnionAllSourceOperatorFactory,
 };
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::exec::pipeline::dependency::DependencyManager;
@@ -202,7 +202,7 @@ fn gather_to_one(
     }
 
     let partition_count = 1usize;
-    let exchanger = LocalExchanger::new_with_limits(
+    let local_exchange = LocalExchange::new_with_limits(
         partition_count,
         dop as usize,
         LocalExchangePartitionSpec::Single,
@@ -212,16 +212,16 @@ fn gather_to_one(
     build
         .pipeline
         .factories
-        .push(Box::new(LocalExchangeSinkFactory::new(
+        .push(Box::new(LocalExchangeSinkOperatorFactory::new(
             owner_node_id,
-            Arc::clone(&exchanger),
+            Arc::clone(&local_exchange),
         )));
     build.pipeline.needs_sink = false;
 
-    let source_factory = Box::new(LocalExchangeSourceFactory::new(
+    let source_factory = Box::new(LocalExchangeSourceOperatorFactory::new(
         owner_node_id,
         partition_count,
-        exchanger,
+        local_exchange,
     ));
     let downstream = new_source_pipeline_with_dop(ctx, source_factory, 1);
 
@@ -251,18 +251,22 @@ fn hand_off_to_dop(
 ) -> PipelineBuildResult {
     let consumer_count = target_dop.max(1) as usize;
     let producer_count = build.pipeline.dop.max(1) as usize;
-    let exchanger =
-        LocalExchanger::new_handoff(producer_count, consumer_count, ctx.operator_buffer_chunks);
+    let local_exchange =
+        LocalExchange::new_handoff(producer_count, consumer_count, ctx.operator_buffer_chunks);
     build
         .pipeline
         .factories
-        .push(Box::new(LocalExchangeSinkFactory::new(
+        .push(Box::new(LocalExchangeSinkOperatorFactory::new(
             owner_node_id,
-            Arc::clone(&exchanger),
+            Arc::clone(&local_exchange),
         )));
     build.pipeline.needs_sink = false;
 
-    let source_factory = Box::new(LocalExchangeSourceFactory::new(owner_node_id, 1, exchanger));
+    let source_factory = Box::new(LocalExchangeSourceOperatorFactory::new(
+        owner_node_id,
+        1,
+        local_exchange,
+    ));
     let downstream = new_source_pipeline_with_dop(ctx, source_factory, consumer_count as i32);
 
     let mut extra_pipelines = build.extra_pipelines;
@@ -345,7 +349,7 @@ fn shuffle_compiled_typed_keys(
         Some(applies) => LocalExchangePartitionSpec::ConditionalKey { applies, keys },
         None => LocalExchangePartitionSpec::HierarchicalInputSlotIds(keys),
     };
-    let exchanger = LocalExchanger::new_with_limits(
+    let local_exchange = LocalExchange::new_with_limits(
         partition_count,
         producer_count,
         spec,
@@ -355,15 +359,15 @@ fn shuffle_compiled_typed_keys(
     build
         .pipeline
         .factories
-        .push(Box::new(LocalExchangeSinkFactory::new(
+        .push(Box::new(LocalExchangeSinkOperatorFactory::new(
             owner_node_id,
-            Arc::clone(&exchanger),
+            Arc::clone(&local_exchange),
         )));
     build.pipeline.needs_sink = false;
-    let source = Box::new(LocalExchangeSourceFactory::new(
+    let source = Box::new(LocalExchangeSourceOperatorFactory::new(
         owner_node_id,
         partition_count,
-        exchanger,
+        local_exchange,
     ));
     let pipeline = new_source_pipeline_with_dop(ctx, source, partition_count as i32);
     let mut extra_pipelines = build.extra_pipelines;
@@ -397,7 +401,7 @@ fn shuffle_local_partition(
     }
 
     let producer_count = build.pipeline.dop.max(1) as usize;
-    let exchanger = LocalExchanger::new_with_limits(
+    let local_exchange = LocalExchange::new_with_limits(
         partition_count,
         producer_count,
         partition,
@@ -407,16 +411,16 @@ fn shuffle_local_partition(
     build
         .pipeline
         .factories
-        .push(Box::new(LocalExchangeSinkFactory::new(
+        .push(Box::new(LocalExchangeSinkOperatorFactory::new(
             owner_node_id,
-            Arc::clone(&exchanger),
+            Arc::clone(&local_exchange),
         )));
     build.pipeline.needs_sink = false;
 
-    let source_factory = Box::new(LocalExchangeSourceFactory::new(
+    let source_factory = Box::new(LocalExchangeSourceOperatorFactory::new(
         owner_node_id,
         partition_count,
-        exchanger,
+        local_exchange,
     ));
     let downstream = new_source_pipeline_with_dop(ctx, source_factory, partition_count as i32);
 

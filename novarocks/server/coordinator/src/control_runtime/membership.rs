@@ -28,7 +28,7 @@ use novarocks_control_runtime::{
     coalescing_input::{CoalescingInput, Merge},
 };
 use novarocks_control_runtime_core::identity::{InputId, ScopeId};
-use novarocks_execution_types::{ParticipationRef, RuntimeEndpoint};
+use novarocks_execution_types::{NodeExecutionRef, RuntimeEndpoint};
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationBinding, WorkerProcessObservationPort,
     WorkerTopologyError,
@@ -60,7 +60,7 @@ pub(crate) fn membership_input(update: &MembershipUpdate) -> CoordinatorInput {
 }
 #[derive(Clone)]
 pub(crate) struct FrozenMember {
-    pub(crate) participation: ParticipationRef,
+    pub(crate) node_execution: NodeExecutionRef,
     pub(crate) endpoint: RuntimeEndpoint,
     pub(crate) observation: Option<Arc<dyn WorkerProcessObservationBinding>>,
 }
@@ -73,14 +73,14 @@ impl FrozenMember {
         match &self.observation {
             Some(binding) => binding.observe(),
             None => port.observe_process_at_endpoint(
-                self.participation.worker_process_id(),
+                self.node_execution.worker_process_id(),
                 &self.endpoint,
             ),
         }
     }
 }
 
-pub(crate) type ObservationErrors = Vec<(ParticipationRef, WorkerTopologyError)>;
+pub(crate) type ObservationErrors = Vec<(NodeExecutionRef, WorkerTopologyError)>;
 
 /// The logical receiver retains the rich original errors. The observer
 /// replaces them off the poller; the host only owns bounded membership facts.
@@ -405,11 +405,11 @@ impl MembershipRegistry {
                     }
                     Ok(WorkerProcessObservation::Unobservable) => MembershipObservation::Unobserved,
                     Err(error) => {
-                        errors.push((frozen.participation, error));
+                        errors.push((frozen.node_execution, error));
                         MembershipObservation::Unobserved
                     }
                 };
-                processes.insert(frozen.participation, observation);
+                processes.insert(frozen.node_execution, observation);
             }
             let open = self
                 .delivery_open
@@ -594,7 +594,7 @@ mod tests {
         _errors: Option<MembershipErrors>,
         seen: Arc<Mutex<Vec<MembershipView>>>,
         port: ObservationPort,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     }
     fn fixture() -> Fixture {
         let generation = Generation::new(1).unwrap();
@@ -625,7 +625,7 @@ mod tests {
             .unwrap_or_else(|_| panic!("one original ordinary standing input"));
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let endpoint = RuntimeEndpoint::new("127.0.0.1", 19091).unwrap();
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(1, 1), AttemptId::new(1).unwrap()).unwrap(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             backend,
@@ -633,7 +633,7 @@ mod tests {
         let MembershipRegistration { target, errors } = MembershipTarget::register(
             registration,
             Arc::from([FrozenMember {
-                participation,
+                node_execution,
                 endpoint: endpoint.clone(),
                 observation: None,
             }]),
@@ -654,7 +654,7 @@ mod tests {
                 endpoint,
                 value: Mutex::new(WorkerProcessObservation::Current),
             },
-            participation,
+            node_execution,
         }
     }
     fn consume(f: &Fixture) {
@@ -699,11 +699,11 @@ mod tests {
             [1, 3]
         );
         assert_eq!(
-            seen[0].processes[&f.participation],
+            seen[0].processes[&f.node_execution],
             MembershipObservation::ExactOriginal
         );
         assert_eq!(
-            seen[1].processes[&f.participation],
+            seen[1].processes[&f.node_execution],
             MembershipObservation::ExactReplacement(replacement)
         );
         drop(seen);
@@ -937,7 +937,7 @@ mod tests {
             };
             assert_eq!(
                 errors.upgrade().unwrap().lock().unwrap().as_slice(),
-                [(case.fixture.participation, expected)]
+                [(case.fixture.node_execution, expected)]
             );
             let mut budget = case.source.as_ref().unwrap().visit_units();
             assert_eq!(budget, case.fixture.target.members.len() + 1);

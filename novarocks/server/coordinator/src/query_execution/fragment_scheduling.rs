@@ -18,7 +18,7 @@
 //! What deciding how many backends run each fragment actually needs.
 //!
 //! Scheduling reads a narrow set of facts: which fragments exist and in what
-//! order, which of them read a provider and how that read receives its work,
+//! order, which of them read a connector and how that read receives its work,
 //! and how rows move between fragments. It reads none of the plan's semantics,
 //! so it is given none - which is what lets one scheduler serve a plan in any
 //! shape, and what keeps a change in plan representation from reaching it.
@@ -46,7 +46,7 @@ pub enum SchedulingStreamKind {
     Other,
 }
 
-/// One provider read, as scheduling sees it.
+/// One connector read, as scheduling sees it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SchedulingScanFacts {
     pub node_id: i32,
@@ -176,7 +176,7 @@ impl FragmentSchedulingFacts {
 
 /// How much work one read starts with.
 ///
-/// A provider freezes its placement hint before enumerating runtime splits.
+/// A connector freezes its placement hint before enumerating runtime splits.
 /// Otherwise work is the pieces already known, which may legitimately be none -- a scan
 /// that starts with nothing still has to be admitted so it can be told there
 /// is nothing.

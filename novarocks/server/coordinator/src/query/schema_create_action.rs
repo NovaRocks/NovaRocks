@@ -36,7 +36,7 @@ use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest,
 };
 use novarocks_connector_types::CreatePolicy;
-use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorProviderBindingKey};
+use novarocks_connector_types::{ConnectorMutationOperationId, LocalConnectorBindingKey};
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{
@@ -117,8 +117,8 @@ impl SchemaPropertyInput {
             operation_id: ConnectorMutationOperationId::from_bytes(
                 uuid::Uuid::now_v7().into_bytes(),
             ),
-            target: ConnectorProviderBindingKey {
-                instance_id: binding.namespace().instance_id.clone(),
+            target: LocalConnectorBindingKey {
+                catalog_name: binding.namespace().catalog_name.clone(),
                 incarnation: binding.planning().binding().incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::CreateNamespace {
@@ -182,7 +182,7 @@ pub(super) fn prepare(
         .map_err(product_command_service_error)?;
     let label = format!(
         "{}.{}",
-        binding.namespace().instance_id.as_str(),
+        binding.namespace().catalog_name.as_str(),
         binding.namespace().namespace
     );
     let span = statement.span;
@@ -329,7 +329,7 @@ impl GovernedStatementAction for Action {
             self.in_foreign = false;
             let prepared = prepared.expect("actual schema CPU exit")?;
             // Even properties on IF NOT EXISTS must evaluate before the
-            // original Provider's namespace existence decision.
+            // original Connector's namespace existence decision.
             if let Some(reason) = self.cancellation.reason() {
                 return Poll::Ready(Err(cancellation_error(reason)));
             }

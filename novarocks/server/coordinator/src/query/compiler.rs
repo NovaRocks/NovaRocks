@@ -180,7 +180,7 @@ impl CoordinatorQueryCompiler {
         crate::query_execution::internal_result_cpu::InternalResultCpu,
         novarocks_workload_control::WorkError,
     > {
-        self.connector_blocking_io.provider_creator_cpu()
+        self.connector_blocking_io.connector_creator_cpu()
     }
 
     pub(crate) fn new(
@@ -334,7 +334,7 @@ impl CoordinatorQueryCompiler {
     pub(super) fn describe_catalog_qualifications(
         &self,
         bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
-        candidates: &[novarocks_connector_types::ConnectorInstanceId],
+        candidates: &[novarocks_connector_types::CatalogName],
     ) -> Result<
         novarocks_sql::compiler::CatalogQualifications,
         novarocks_sql::compiler::SqlCompileError,
@@ -354,7 +354,7 @@ impl CoordinatorQueryCompiler {
             self.apply_operations_bytes,
             Arc::new(query_catalog_service_snapshot(&self.query)),
             self.query.catalog_application().cloned(),
-            Arc::clone(self.query.typed_connector_control()),
+            Arc::clone(self.query.connector_control_host()),
             Arc::clone(self.query.unified_statistics()),
             self.mv_rewrite.index.clone(),
             Arc::clone(&self.mv_storage_observation),
@@ -495,7 +495,7 @@ mod compile_control_tests {
         use novarocks_failure_types::FailureProjection;
         use novarocks_query::execution_error::ExecutionFailureSite;
         let domain = novarocks_functions::ConstantError::arrow_validation(
-            arrow::error::ArrowError::MemoryError("provider-local allocation detail".into()),
+            arrow::error::ArrowError::MemoryError("connector-local allocation detail".into()),
         );
         let expected = domain.failure_fact();
         let sql_error = SqlCompileError::from(domain);
@@ -545,7 +545,7 @@ mod compile_control_tests {
             novarocks_user_error::ErrorPhase::Execution
         );
         assert_eq!(service.user_error().unwrap().location(), None);
-        assert!(!service.message().contains("provider-local"));
+        assert!(!service.message().contains("connector-local"));
     }
 
     #[test]

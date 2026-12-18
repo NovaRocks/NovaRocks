@@ -15,17 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Observe the real MV guard's provider boundary before any document lookup.
+//! Observe the real MV guard's connector boundary before any document lookup.
 //! A query's sink alone cannot consume a vended table response: its collection
 //! port must also carry this exact retained catalog's execution properties.
 use super::{IcebergMvUserMutation, reject_if_iceberg_mv_table_with_planning_pin_and_context};
-use crate::catalog_application::resolver::TargetBackend;
+use crate::catalog_application::resolver::ResolvedTableTarget;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
-    CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
-    ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity,
-    ConnectorTableObjectSelector, ConnectorTablePlanningFacts, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, CatalogProperties, ConnectorError, ConnectorErrorKind,
+    ConnectorName, ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity,
+    ConnectorTableObjectSelector, ConnectorTablePlanningFacts, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey,
 };
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -35,14 +35,14 @@ fn missing_table() -> ConnectorError {
 }
 
 struct RecordingMetadata {
-    instance: ConnectorInstanceId,
+    selected_catalog_name: CatalogName,
     captured: Mutex<Option<ConnectorTableObjectCaptureRequest>>,
     result: Result<ConnectorTableObjectBinding, ConnectorError>,
 }
 
 impl ConnectorMetadata for RecordingMetadata {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance
+    fn catalog_name(&self) -> &CatalogName {
+        &self.selected_catalog_name
     }
 
     fn namespace_exists(&self, _: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
@@ -66,7 +66,7 @@ impl ConnectorMetadata for RecordingMetadata {
         _: &mut read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         Err(missing_table().into())
     }
@@ -100,7 +100,7 @@ impl ConnectorMetadata for RecordingMetadata {
     fn capture_table_object_with_snapshot_cpu(
         &self,
         request: ConnectorTableObjectCaptureRequest,
-        _: Arc<dyn ProviderMetadataCpuPort>,
+        _: Arc<dyn ConnectorMetadataCpuPort>,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<
@@ -136,10 +136,11 @@ fn refusal_fixture(
     with_properties: bool,
     refusal: ConnectorError,
 ) -> (ConnectorControlPlanningPin, Arc<RecordingMetadata>) {
-    let instance = ConnectorInstanceId::parse("guard_catalog").unwrap();
-    let original = novarocks_catalog::test_support::test_control_binding_for(instance.clone(), 8);
+    let selected_catalog_name = CatalogName::parse("guard_catalog").unwrap();
+    let original =
+        novarocks_catalog::test_support::test_control_binding_for(selected_catalog_name.clone(), 8);
     let metadata = Arc::new(RecordingMetadata {
-        instance: instance.clone(),
+        selected_catalog_name: selected_catalog_name.clone(),
         captured: Mutex::new(None),
         result: Err(refusal),
     });
@@ -155,7 +156,9 @@ fn refusal_fixture(
     .unwrap();
     if with_properties {
         binding = binding
-            .with_catalog_properties(super::super::test_admission::catalog_properties(&instance))
+            .with_catalog_properties(super::super::test_admission::catalog_properties(
+                &selected_catalog_name,
+            ))
             .unwrap();
     }
     (
@@ -180,8 +183,8 @@ fn invoke(
     context: ConnectorRequestContext,
     catalog: &str,
 ) -> String {
-    let target = TargetBackend {
-        provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+    let target = ResolvedTableTarget {
+        connector_name: ConnectorName::parse("iceberg").unwrap(),
         catalog: catalog.into(),
         namespace: "db".into(),
         table: "table".into(),
@@ -198,17 +201,17 @@ fn invoke(
 
 #[test]
 fn attempt_guard_collects_with_retained_catalog_and_original_sink() {
-    let (lease, provider) = fixture(true);
+    let (lease, connector) = fixture(true);
     let stop = ConnectorStopOwner::new();
     let sink: Arc<dyn ConnectorVendedCredentialLeaseSink> = Arc::new(UnusedSink);
     let original = context(&stop).with_vended_credential_lease_sink(sink.clone());
     assert!(original.vended_credential_lease_collection().is_none());
     let error = invoke(&lease, original.clone(), "guard_catalog");
     assert!(error.contains("guard test table is absent"));
-    let recorded = provider.captured.lock().unwrap();
+    let recorded = connector.captured.lock().unwrap();
     let request = recorded.as_ref().unwrap();
     let collection = request.context.vended_credential_lease_collection().expect(
-        "MV guard must bind the attempt sink to its exact retained catalog before provider I/O",
+        "MV guard must bind the attempt sink to its exact retained catalog before connector I/O",
     );
     assert_eq!(
         collection.catalog_properties(),
@@ -220,8 +223,8 @@ fn attempt_guard_collects_with_retained_catalog_and_original_sink() {
     ));
     assert_eq!(request.context.deadline(), original.deadline());
     assert_eq!(
-        request.table.instance_id,
-        lease.binding().descriptor().instance_id
+        request.table.catalog_name,
+        lease.binding().descriptor().catalog_name
     );
     assert!(matches!(
         request.selector,
@@ -238,13 +241,13 @@ fn attempt_guard_collects_with_retained_catalog_and_original_sink() {
 
 #[test]
 fn control_guard_does_not_require_execution_properties_or_mint_an_attempt() {
-    let (lease, provider) = fixture(false);
+    let (lease, connector) = fixture(false);
     assert!(lease.binding().catalog_properties().is_err());
     let original = context(&ConnectorStopOwner::new());
     assert!(
         invoke(&lease, original.clone(), "guard_catalog").contains("guard test table is absent")
     );
-    let recorded = provider.captured.lock().unwrap();
+    let recorded = connector.captured.lock().unwrap();
     let request = recorded.as_ref().unwrap();
     assert!(request.context.vended_credential_lease_sink().is_none());
     assert!(
@@ -257,25 +260,25 @@ fn control_guard_does_not_require_execution_properties_or_mint_an_attempt() {
 }
 
 #[test]
-fn mismatched_catalog_is_rejected_before_provider_capture() {
-    let (lease, provider) = fixture(true);
+fn mismatched_catalog_is_rejected_before_connector_capture() {
+    let (lease, connector) = fixture(true);
     let original =
         context(&ConnectorStopOwner::new()).with_vended_credential_lease_sink(Arc::new(UnusedSink));
     assert!(
         invoke(&lease, original, "another_catalog").contains("does not match the target connector")
     );
-    assert!(provider.captured.lock().unwrap().is_none());
+    assert!(connector.captured.lock().unwrap().is_none());
 }
 
-// The provider refuses before creating a metadata CPU input. This port must
+// The connector refuses before creating a metadata CPU input. This port must
 // never be used as a fabricated positive admission or an actual-exit proof.
 struct UnusedMetadataCpu;
-impl ProviderMetadataCpuPort for UnusedMetadataCpu {
+impl ConnectorMetadataCpuPort for UnusedMetadataCpu {
     fn submit_metadata_in(
         &self,
-        _: &mut Option<ProviderMetadataCpuInput>,
+        _: &mut Option<ConnectorMetadataCpuInput>,
     ) -> Result<(), ConnectorError> {
-        panic!("provider already refused before CPU input")
+        panic!("connector already refused before CPU input")
     }
     fn poll_finished(
         &self,
@@ -341,7 +344,7 @@ impl novarocks_table_maintenance::product::TableMaintenanceEffectPort for GuardR
 }
 
 #[tokio::test]
-async fn asynchronous_guard_provider_cause_survives_cleanup_product_and_service() {
+async fn asynchronous_guard_connector_cause_survives_cleanup_product_and_service() {
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
     use novarocks_table_maintenance::{
         MaintenanceActionRequest, MaintenanceTarget, product::TableMaintenanceProduct,
@@ -355,7 +358,7 @@ async fn asynchronous_guard_provider_cause_survives_cleanup_product_and_service(
             let original = ConnectorError::from_domain_static(
                 ConnectorErrorKind::Interrupted,
                 control.clone(),
-                "actual guard provider refusal",
+                "actual guard connector refusal",
             );
             let cause = std::error::Error::source(&original)
                 .unwrap()
@@ -363,9 +366,9 @@ async fn asynchronous_guard_provider_cause_survives_cleanup_product_and_service(
                 .unwrap()
                 .clone();
             let expected = original.failure_fact();
-            let (lease, provider) = refusal_fixture(true, original);
-            let target = TargetBackend {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+            let (lease, connector) = refusal_fixture(true, original);
+            let target = ResolvedTableTarget {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
                 catalog: "guard_catalog".into(),
                 namespace: "db".into(),
                 table: "table".into(),
@@ -394,8 +397,8 @@ async fn asynchronous_guard_provider_cause_survives_cleanup_product_and_service(
                 .unwrap_err()
             };
             assert!(
-                provider.captured.lock().unwrap().is_some(),
-                "actual selected provider capture was called"
+                connector.captured.lock().unwrap().is_some(),
+                "actual selected connector capture was called"
             );
             assert_eq!(error.failure_cause(), Some(&cause));
             assert_eq!(error.execution_failure().unwrap().fact(), expected);
@@ -437,8 +440,8 @@ async fn ordinary_mv_policy_denial_has_no_invented_source_or_failure_fact() {
     };
     let message = "table guard_catalog.db.table is a materialized view; use ALTER MATERIALIZED VIEW or DROP MATERIALIZED VIEW";
     let error = super::materialized_view_denial(
-        &TargetBackend {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+        &ResolvedTableTarget {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
             catalog: "guard_catalog".into(),
             namespace: "db".into(),
             table: "table".into(),
@@ -468,19 +471,19 @@ async fn ordinary_mv_policy_denial_has_no_invented_source_or_failure_fact() {
     assert!(service.execution_failure().is_none());
 }
 
-// A fixed actual Provider view, with no execution/CPU or mutation capability.
+// A fixed actual Connector view, with no execution/CPU or mutation capability.
 // Re-reading or resolving here is not required to deny a user mutation.
 pub(super) struct GuardDocuments {
-    descriptor: ConnectorInstanceDescriptor,
-    epoch: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    epoch: LocalConnectorBindingEpoch,
     reply: Result<KeyedDocumentView, KeyedDocumentReadError>,
     observed: std::sync::atomic::AtomicUsize,
 }
 impl ConnectorDocumentStorageObservation for GuardDocuments {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.epoch
     }
     fn observe_keyed_documents(
@@ -533,8 +536,8 @@ impl ConnectorDocumentStorageObservation for GuardDocuments {
 
 pub(super) fn observed_guard_fixture() -> (ConnectorControlBinding, KeyedDocumentView) {
     use novarocks_mv::persistence::test_support::{KeyedProjectionFixture, observed_current_keyed};
-    let instance = ConnectorInstanceId::parse("guard_catalog").unwrap();
-    let properties = super::super::test_admission::catalog_properties(&instance);
+    let selected_catalog_name = CatalogName::parse("guard_catalog").unwrap();
+    let properties = super::super::test_admission::catalog_properties(&selected_catalog_name);
     let projection = KeyedProjectionFixture::new(
         novarocks_mv::product::MvTarget::from_parts(Some("guard_catalog"), "db", "table"),
         Some(2),
@@ -542,9 +545,10 @@ pub(super) fn observed_guard_fixture() -> (ConnectorControlBinding, KeyedDocumen
     .build()
     .unwrap();
     let mut view = observed_current_keyed(&projection, properties.handle().clone()).view;
-    let original = novarocks_catalog::test_support::test_control_binding_for(instance.clone(), 8);
-    view.owner = ConnectorProviderBindingKey {
-        instance_id: instance.clone(),
+    let original =
+        novarocks_catalog::test_support::test_control_binding_for(selected_catalog_name.clone(), 8);
+    view.owner = LocalConnectorBindingKey {
+        catalog_name: selected_catalog_name.clone(),
         incarnation: original.incarnation(),
     };
     let metadata = crate::connector::schema_creation::declared_test_metadata(
@@ -555,7 +559,7 @@ pub(super) fn observed_guard_fixture() -> (ConnectorControlBinding, KeyedDocumen
             version: None,
             statistics_data_version: None,
             table: ConnectorTableHandle::try_new(
-                instance.clone(),
+                selected_catalog_name.clone(),
                 bytes::Bytes::from_static(b"guard-table"),
             )
             .unwrap(),
@@ -564,7 +568,7 @@ pub(super) fn observed_guard_fixture() -> (ConnectorControlBinding, KeyedDocumen
         Vec::new(),
     );
     let metadata = Arc::new(RecordingMetadata {
-        instance,
+        selected_catalog_name,
         captured: Mutex::new(None),
         result: Ok(ConnectorTableObjectBinding {
             metadata,
@@ -615,8 +619,8 @@ async fn guard_with_observed_documents(
     lease: &ConnectorControlPlanningPin,
     mutation: IcebergMvUserMutation,
 ) -> Result<(), String> {
-    let target = TargetBackend {
-        provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+    let target = ResolvedTableTarget {
+        connector_name: ConnectorName::parse("iceberg").unwrap(),
         catalog: "guard_catalog".into(),
         namespace: "db".into(),
         table: "table".into(),
@@ -645,7 +649,7 @@ async fn guard_with_observed_documents(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn marked_table_guard_denies_without_repository_or_second_provider_observation() {
+async fn marked_table_guard_denies_without_repository_or_second_connector_observation() {
     for asynchronous in [false, true] {
         for publication in ["valid", "missing", "malformed"] {
             let (binding, mut view) = observed_guard_fixture();

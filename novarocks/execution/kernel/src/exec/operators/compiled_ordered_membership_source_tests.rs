@@ -234,7 +234,7 @@ fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_
         claims: AtomicUsize::new(0),
         construction: consumer._creation.clone(),
     });
-    let factory = StreamScanSourceFactory::new_compiled_ordered(
+    let factory = StreamScanSourceOperatorFactory::new_compiled_ordered(
         7,
         Arc::new(BoundOp(source.clone())),
         Some(members.clone()),

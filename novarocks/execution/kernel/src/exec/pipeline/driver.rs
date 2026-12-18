@@ -14,14 +14,14 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Pipeline driver execution loop.
+//! Driver execution loop.
 //!
 //! Responsibilities:
 //! - Runs source/processor/sink operators with cooperative scheduling semantics.
 //! - Tracks driver state transitions, blocking reasons, and execution quotas.
 //!
 //! Key exported interfaces:
-//! - Types: `DriverState`, `DriverScheduleState`, `PipelineDriver`.
+//! - Types: `DriverState`, `DriverScheduleState`, `Driver`.
 //!
 //! Current limitations:
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
@@ -76,7 +76,7 @@ use std::num::NonZeroU64;
 use tracing::{debug, error};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-/// Runtime state for a single pipeline driver.
+/// Runtime state for a single driver.
 ///
 /// **State machine (high level)**
 /// ```text
@@ -324,7 +324,7 @@ impl DriverCleanupMemory {
 }
 
 /// Cooperative execution driver that runs source/processor/sink operators for one pipeline instance.
-pub struct PipelineDriver {
+pub struct Driver {
     driver_id: i32,
     operators: Vec<OperatorInstance>,
     turn_work: DriverTurn,
@@ -440,14 +440,14 @@ struct DriverMemoryDrain {
 /// Keeping these bindings together prevents driver construction from growing a
 /// positional argument for every service that must be installed before an
 /// asynchronous operator can start.
-pub(crate) struct PipelineDriverBindings {
+pub(crate) struct DriverBindings {
     work_pages: WorkPages,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
     event_sink: Arc<dyn TaskEventSink>,
     task_input_pipeline: bool,
 }
 
-impl PipelineDriverBindings {
+impl DriverBindings {
     pub(crate) fn new(event_sink: Arc<dyn TaskEventSink>) -> Self {
         Self {
             event_sink,
@@ -521,7 +521,7 @@ fn turn_end(state: &DriverState) -> Option<DriverTurnEnd> {
     }
 }
 
-impl PipelineDriver {
+impl Driver {
     #[allow(
         dead_code,
         reason = "Formal invocation scope installation is a separate accepted slice."
@@ -557,7 +557,7 @@ impl PipelineDriver {
             operator_profiles,
             runtime_state,
             task_key,
-            PipelineDriverBindings::new(event_sink).with_query_memory(query_memory),
+            DriverBindings::new(event_sink).with_query_memory(query_memory),
         )
     }
 
@@ -568,9 +568,9 @@ impl PipelineDriver {
         operator_profiles: Vec<OperatorProfiles>,
         runtime_state: Arc<RuntimeState>,
         task_key: Option<(i64, i64)>,
-        bindings: PipelineDriverBindings,
+        bindings: DriverBindings,
     ) -> Self {
-        let PipelineDriverBindings {
+        let DriverBindings {
             work_pages,
             query_memory,
             event_sink,
@@ -746,7 +746,7 @@ impl PipelineDriver {
             .map(|op| op.name().to_string())
             .collect();
         tracing::info!(
-            "PipelineDriver structure: driver_id={} task_key={:?} operators={:?}",
+            "Driver structure: driver_id={} task_key={:?} operators={:?}",
             self.driver_id,
             self.task_key,
             op_names
@@ -3006,7 +3006,7 @@ impl PipelineDriver {
     }
 }
 
-impl PipelineDriver {
+impl Driver {
     fn drop_in_scope(&mut self) {
         self.memory_drain = None;
         self.frontier_watch = None;
@@ -3052,7 +3052,7 @@ impl PipelineDriver {
     }
 }
 
-impl Drop for PipelineDriver {
+impl Drop for Driver {
     fn drop(&mut self) {
         if let Some(memory) = self.cleanup_memory.clone() {
             if let Err(cause) = memory.run(|| self.drop_in_scope()) {
@@ -3150,7 +3150,7 @@ mod terminal_signal_tests {
     }
     #[test]
     fn original_memory_deadline_and_a_racing_control_are_distinct() {
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![Box::new(CoveredWaitSink {
                 event: Arc::new(Observable::new()),
@@ -3187,7 +3187,7 @@ mod terminal_signal_tests {
     #[test]
     fn one_bounded_subscription_covers_a_shared_data_and_control_source() {
         let event = Arc::new(Observable::try_bounded(1).unwrap());
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![
                 Box::new(ControlledReadinessOperator {
@@ -3287,7 +3287,7 @@ mod terminal_signal_tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let requested = Arc::new(AtomicBool::new(false));
         let event = Arc::new(Observable::new());
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![
                 Box::new(ReportedWaitSource {
@@ -3362,8 +3362,8 @@ mod terminal_signal_tests {
         use crate::exec::pipeline::operator_factory::OperatorFactory;
         let event = Arc::new(Observable::new());
         let polls = Arc::new(AtomicUsize::new(0));
-        let sink = crate::exec::operators::NoopSinkFactory::new();
-        let mut driver = PipelineDriver::new(
+        let sink = crate::exec::operators::NoopSinkOperatorFactory::new();
+        let mut driver = Driver::new(
             1,
             vec![
                 Box::new(ReportedWaitSource {
@@ -3742,8 +3742,8 @@ mod terminal_signal_tests {
         pending: Arc<AtomicBool>,
         cancel_count: Arc<AtomicUsize>,
         failure_count: Arc<AtomicUsize>,
-    ) -> PipelineDriver {
-        PipelineDriver::new(
+    ) -> Driver {
+        Driver::new(
             1,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 SignalCountingOperator {
@@ -3764,7 +3764,7 @@ mod terminal_signal_tests {
         let upstream_observable = Arc::new(Observable::new());
         let downstream_observable = Arc::new(Observable::new());
         let terminal_observable = Arc::new(Observable::new());
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![
                 Box::new(ControlledReadinessOperator {
@@ -3856,7 +3856,7 @@ mod terminal_signal_tests {
             vec![array],
             1,
         );
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             3,
             vec![
                 Box::new(ControlledReadinessOperator {
@@ -3920,7 +3920,7 @@ mod terminal_signal_tests {
         let terminal_observable = Arc::new(Observable::new());
         let terminal_ready = Arc::new(AtomicBool::new(false));
         let terminal_pushed = Arc::new(AtomicUsize::new(0));
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             3,
             vec![
                 Box::new(ControlledReadinessOperator {
@@ -3969,7 +3969,7 @@ mod terminal_signal_tests {
     #[test]
     fn short_pipeline_has_no_internal_operator_range() {
         let observable = Arc::new(Observable::new());
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             4,
             vec![Box::new(ControlledReadinessOperator {
                 name: "ONLY_OPERATOR",
@@ -3993,7 +3993,7 @@ mod terminal_signal_tests {
     fn worker_retries_when_readiness_generation_changes_during_the_check() {
         let event = Arc::new(Observable::new());
         let polls = Arc::new(AtomicUsize::new(0));
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             5,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 GenerationChangingSource {
@@ -4026,7 +4026,7 @@ mod terminal_signal_tests {
         let source_observable = Arc::new(Observable::new());
         let internal_observable = Arc::new(Observable::new());
         let terminal_observable = Arc::new(Observable::new());
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             6,
             vec![
                 Box::new(ControlledReadinessOperator {
@@ -4073,7 +4073,7 @@ mod terminal_signal_tests {
         let terminal_observable = Arc::new(Observable::new());
         let join_phase = Arc::new(AtomicUsize::new(0));
         let join_pulls = Arc::new(AtomicUsize::new(0));
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             7,
             vec![
                 Box::new(ControlledReadinessOperator {
@@ -4127,7 +4127,7 @@ mod terminal_signal_tests {
             crate::exec::pipeline::dependency::DependencyManager::new().get_or_create("join");
         let source_observable = Arc::new(Observable::new());
         let terminal_observable = Arc::new(Observable::new());
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             8,
             vec![
                 Box::new(ControlledReadinessOperator {
@@ -4171,7 +4171,7 @@ mod terminal_signal_tests {
     #[test]
     fn scheduler_readiness_discovery_never_polls_an_active_source() {
         let event = Arc::new(Observable::new());
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             2,
             vec![Box::new(DriverPolledSource {
                 observable: event.clone(),
@@ -4231,7 +4231,7 @@ mod terminal_signal_tests {
         let count = Arc::new(AtomicUsize::new(0));
         let polls = Arc::new(AtomicUsize::new(0));
         let new_driver = || {
-            PipelineDriver::new(
+            Driver::new(
                 1,
                 vec![Box::new(crate::exec::pipeline::shape::Source::new(
                     ActivationProbe {
@@ -4367,7 +4367,7 @@ mod terminal_signal_tests {
         ] {
             let original: ExecutionFailure =
                 novarocks_functions::KernelFailure::ResourceExhausted.into();
-            let mut driver = PipelineDriver::new(
+            let mut driver = Driver::new(
                 41,
                 vec![
                     Box::new(crate::exec::pipeline::shape::Transform::hydrating(
@@ -4476,7 +4476,7 @@ mod terminal_signal_tests {
 
     struct RunPeerDuringFailure {
         cancelled: Arc<AtomicBool>,
-        peer: Arc<Mutex<PipelineDriver>>,
+        peer: Arc<Mutex<Driver>>,
         completion: Arc<super::super::global_driver_executor::DriverGroupCompletion>,
         observations: Arc<Mutex<Vec<PeerCleanupObservation>>>,
     }
@@ -4537,7 +4537,7 @@ mod terminal_signal_tests {
         let cancelled = Arc::new(AtomicBool::new(false));
         let completion = DriverGroupCompletion::new(2, runtime.error_state());
         let observations = Arc::new(Mutex::new(Vec::new()));
-        let peer = Arc::new(Mutex::new(PipelineDriver::new(
+        let peer = Arc::new(Mutex::new(Driver::new(
             2,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 RootCancelledDuringFailure(Arc::clone(&cancelled)),
@@ -4547,7 +4547,7 @@ mod terminal_signal_tests {
             Arc::clone(&runtime),
             None,
         )));
-        let mut origin = PipelineDriver::new(
+        let mut origin = Driver::new(
             1,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 RunPeerDuringFailure {
@@ -4608,7 +4608,7 @@ mod terminal_signal_tests {
         let cancelled = Arc::new(AtomicBool::new(false));
         let completion = DriverGroupCompletion::new(2, runtime.error_state());
         let observations = Arc::new(Mutex::new(Vec::new()));
-        let peer = Arc::new(Mutex::new(PipelineDriver::new(
+        let peer = Arc::new(Mutex::new(Driver::new(
             2,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 RootCancelledDuringFailure(Arc::clone(&cancelled)),
@@ -4618,7 +4618,7 @@ mod terminal_signal_tests {
             Arc::clone(&runtime),
             None,
         )));
-        let mut origin = PipelineDriver::new(
+        let mut origin = Driver::new(
             1,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 RunPeerDuringFailure {
@@ -4693,7 +4693,7 @@ mod terminal_signal_tests {
     mod typed_construction_driver_tests {
         use super::*;
         use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-        use crate::exec::pipeline::driver::PipelineDriverBindings;
+        use crate::exec::pipeline::driver::DriverBindings;
         use crate::exec::pipeline::operator::input_construction::{
             InputConstructionFactory, InputConstructionProfile,
             try_runtime_input_construction_factory,
@@ -5023,7 +5023,7 @@ mod terminal_signal_tests {
         fn driver(
             sink: RetainingSink,
             factory: Option<Arc<dyn InputConstructionFactory>>,
-        ) -> PipelineDriver {
+        ) -> Driver {
             let state = Arc::new(RuntimeState::default());
             let source: Box<dyn Operator> =
                 Box::new(crate::exec::pipeline::shape::Source::new(EmptySource));
@@ -5031,7 +5031,7 @@ mod terminal_signal_tests {
             if let Some(factory) = factory {
                 sink.set_construction_factory(factory);
             }
-            PipelineDriver::from_prepared(
+            Driver::from_prepared(
                 49,
                 vec![
                     OperatorInstance::new(0, source, state.error_state()),
@@ -5041,7 +5041,7 @@ mod terminal_signal_tests {
                 vec![],
                 state,
                 None,
-                PipelineDriverBindings::new(Arc::new(crate::runtime::task::io::NoopTaskEventSink)),
+                DriverBindings::new(Arc::new(crate::runtime::task::io::NoopTaskEventSink)),
             )
         }
         #[test]
@@ -5498,7 +5498,7 @@ mod root_quantum_retirement_tests {
         }
     }
     struct Fixture {
-        driver: PipelineDriver,
+        driver: Driver,
         counts: Arc<Counters>,
         storage_drops: Arc<AtomicUsize>,
         storage: Arc<Mutex<Vec<Weak<Storage>>>>,
@@ -5555,7 +5555,7 @@ mod root_quantum_retirement_tests {
         let generations = Arc::new(Mutex::new(Vec::new()));
         let workspace_opaque = Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
         let credit_opaque = Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             101,
             vec![
                 Box::new(RootSource {

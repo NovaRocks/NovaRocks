@@ -178,7 +178,7 @@ fn nested() -> ArrayRef {
         vec![
             Arc::new(
                 Field::new("text\n", DataType::Utf8, true).with_metadata(HashMap::from([(
-                    "provider\0".into(),
+                    "connector\0".into(),
                     "actual-child".into(),
                 )])),
             ),

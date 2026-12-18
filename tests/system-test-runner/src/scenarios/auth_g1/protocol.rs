@@ -270,7 +270,7 @@ pub(super) fn exercise(
     Ok(())
 }
 
-pub(super) fn provider(
+pub(super) fn connector(
     cx: &mut ScenarioContext,
     actor: &TrinoClient,
     dir: &Path,
@@ -288,14 +288,14 @@ pub(super) fn provider(
     };
     replace("analysts")?;
     // Lose only the acknowledgement of the original, already installed
-    // Participation. The statement must finish once, without another POST.
-    let dropped = novarocks_observation_markers::PARTICIPATION_HEADER_ACK_DROPPED;
+    // NodeExecution. The statement must finish once, without another POST.
+    let dropped = novarocks_observation_markers::NODE_EXECUTION_HEADER_ACK_DROPPED;
     let initial = cx.handle().be_log_count(REPLAY_WORKER, dropped)?;
     let baseline = crate::scenarios::connector::resource_baseline(cx)?;
     let insert = actor.submit(&selected.sql)?;
     let cursor = insert
         .next_uri()?
-        .context("missing provider statement cursor")?;
+        .context("missing connector statement cursor")?;
     let query = actor.bind_query_details(&insert)?;
     let observation = match selected.arm_client_query(cx, query.id(), &selected.sql) {
         Ok(observation) => observation,
@@ -334,7 +334,7 @@ pub(super) fn provider(
     crate::scenarios::connector::await_resource_convergence(
         cx,
         &baseline,
-        "original provider statement after creation header replay",
+        "original connector statement after creation header replay",
     )?;
     cx.action(format!("{} completed after one applied creation header acknowledgement was dropped on BE[{REPLAY_WORKER}]", query.id()));
     let mut rows = vec![];

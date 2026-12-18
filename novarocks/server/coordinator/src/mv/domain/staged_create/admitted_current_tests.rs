@@ -20,10 +20,10 @@
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
-    CatalogProperties, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey,
-    ConnectorProviderId, ConnectorTableHandle, ConnectorTableIdentity, ConnectorTableObjectId,
-    ConnectorTableObjectSelector, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, CatalogProperties, ConnectorControlRuntimeId,
+    ConnectorError, ConnectorErrorKind, ConnectorName, ConnectorTableHandle,
+    ConnectorTableIdentity, ConnectorTableObjectId, ConnectorTableObjectSelector,
+    LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 use novarocks_mv::persistence::keyed_documents::keyed_view_fixture;
 use novarocks_mv::persistence::test_support::{KeyedProjectionFixture, observed_current_keyed};
@@ -40,7 +40,7 @@ fn unused() -> ConnectorError {
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_connector_types::{
     ConnectorObjectKind, ConnectorViewIdentity, ConnectorViewMetadataValue,
-    PureProviderCompileError,
+    PureConnectorCompileError,
 };
 impl ConnectorViewMetadata for TargetCaps {
     fn current_view(
@@ -68,10 +68,10 @@ impl ConnectorViewMetadata for TargetCaps {
         panic!("no classified view listing")
     }
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.epoch
     }
     fn view_exists(&self, _: ConnectorViewRequest) -> Result<bool, ConnectorError> {
@@ -87,15 +87,15 @@ impl ConnectorViewMetadata for TargetCaps {
         &self,
         _: ConnectorViewRequest,
         _: &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<ConnectorViewMetadataValue, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorViewMetadataValue, PureConnectorCompileError<ConnectorError>> {
         panic!("no view load")
     }
 }
 
 struct TargetCaps {
     public: novarocks_connector_types::ConnectorCurrentView,
-    descriptor: ConnectorInstanceDescriptor,
-    epoch: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    epoch: LocalConnectorBindingEpoch,
     current: Mutex<KeyedDocumentView>,
     captured_object: Mutex<ConnectorTableObjectId>,
     events: Mutex<Vec<&'static str>>,
@@ -136,17 +136,17 @@ impl Drop for CaptureTailRescue {
 }
 
 struct PureCurrentCpuSource {
-    descriptor: ConnectorInstanceDescriptor,
-    epoch: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    epoch: LocalConnectorBindingEpoch,
     binding: Mutex<Option<ConnectorTableObjectBinding>>,
     result: Mutex<Option<ConnectorTableObjectBinding>>,
     tail: Option<Arc<CaptureCpuTail>>,
 }
-impl ProviderMetadataCpuSource for PureCurrentCpuSource {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+impl ConnectorMetadataCpuSource for PureCurrentCpuSource {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.epoch
     }
     fn run_metadata(&self) {
@@ -172,12 +172,12 @@ impl Drop for PureCurrentCpuSource {
 }
 
 impl ConnectorMetadata for TargetCaps {
-    fn provider_metadata_cpu_author(
+    fn connector_metadata_cpu_author(
         &self,
-    ) -> Option<(ConnectorProviderBindingKey, std::any::TypeId)> {
+    ) -> Option<(LocalConnectorBindingKey, std::any::TypeId)> {
         Some((
-            ConnectorProviderBindingKey {
-                instance_id: self.descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: self.descriptor.catalog_name.clone(),
                 incarnation: self.epoch,
             },
             std::any::TypeId::of::<PureCurrentCpuSource>(),
@@ -186,7 +186,7 @@ impl ConnectorMetadata for TargetCaps {
     fn capture_table_object_with_snapshot_cpu_in<'a>(
         &'a self,
         request: ConnectorTableObjectCaptureRequest,
-        cpu: &'a Arc<dyn ProviderMetadataCpuPort>,
+        cpu: &'a Arc<dyn ConnectorMetadataCpuPort>,
         owner: &'a mut Option<ConnectorProcessLocalPayload>,
     ) -> std::pin::Pin<
         Box<
@@ -208,8 +208,8 @@ impl ConnectorMetadata for TargetCaps {
             tail: self.cpu_tail.lock().unwrap().clone(),
         });
         *owner = Some(ConnectorProcessLocalPayload::new(
-            ConnectorProviderBindingKey {
-                instance_id: self.descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: self.descriptor.catalog_name.clone(),
                 incarnation: self.epoch,
             },
             source.clone(),
@@ -226,7 +226,7 @@ impl ConnectorMetadata for TargetCaps {
             // This explicit fixture is a pure fact producer. It is not an
             // Iceberg schema/loader placement or network qualification.
             *source.binding.lock().unwrap() = Some(self.capture_table_object_binding(request)?);
-            let mut input = Some(ProviderMetadataCpuInput(source.clone()));
+            let mut input = Some(ConnectorMetadataCpuInput(source.clone()));
             cpu.submit_metadata_in(&mut input)?;
             let finished = std::future::poll_fn(|cx| cpu.poll_finished(cx)).await;
             let closed = std::future::poll_fn(|cx| cpu.poll_closed(cx)).await;
@@ -264,8 +264,8 @@ impl ConnectorMetadata for TargetCaps {
         })
     }
 
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.descriptor.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.descriptor.catalog_name
     }
 
     fn namespace_exists(&self, _: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
@@ -289,7 +289,7 @@ impl ConnectorMetadata for TargetCaps {
         _: &mut read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         Err(unused().into())
     }
@@ -315,12 +315,12 @@ impl ConnectorMetadata for TargetCaps {
             version: None,
             statistics_data_version: None,
             table: ConnectorTableHandle::try_new(
-                self.descriptor.instance_id.clone(),
+                self.descriptor.catalog_name.clone(),
                 Bytes::from_static(b"captured-current-target"),
             )?,
         };
         // This source consumes identity only; the fixture explicitly declares
-        // a zero-column provider table through the real schema creation path.
+        // a zero-column connector table through the real schema creation path.
         let metadata =
             crate::connector::schema_creation::with_schema_creation(&request.context, |creation| {
                 crate::connector::schema_creation::declared_test_metadata_with_creation(
@@ -339,11 +339,11 @@ impl ConnectorMetadata for TargetCaps {
 }
 
 impl ConnectorDocumentStorageObservation for TargetCaps {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.epoch
     }
 
@@ -431,28 +431,37 @@ impl Resolver {
 impl ConnectorControlResolver for Resolver {
     fn observe_current_binding(
         &self,
-        instance: &ConnectorInstanceId,
-    ) -> Result<ConnectorProviderBindingKey, ConnectorError> {
-        assert_eq!(instance, &self.binding.descriptor().instance_id);
-        Ok(ConnectorProviderBindingKey {
-            instance_id: self.binding.descriptor().instance_id.clone(),
+        selected_catalog_name: &CatalogName,
+    ) -> Result<LocalConnectorBindingKey, ConnectorError> {
+        assert_eq!(
+            selected_catalog_name,
+            &self.binding.descriptor().catalog_name
+        );
+        Ok(LocalConnectorBindingKey {
+            catalog_name: self.binding.descriptor().catalog_name.clone(),
             incarnation: self.binding.incarnation(),
         })
     }
 
     fn observe_current_control_runtime(
         &self,
-        instance: &ConnectorInstanceId,
+        selected_catalog_name: &CatalogName,
     ) -> Result<ConnectorControlRuntimeId, ConnectorError> {
-        assert_eq!(instance, &self.binding.descriptor().instance_id);
+        assert_eq!(
+            selected_catalog_name,
+            &self.binding.descriptor().catalog_name
+        );
         Ok(self.binding.control_runtime_id())
     }
 
     fn acquire_current(
         &self,
-        instance: &ConnectorInstanceId,
+        selected_catalog_name: &CatalogName,
     ) -> Result<ConnectorControlPlanningPin, ConnectorError> {
-        assert_eq!(instance, &self.binding.descriptor().instance_id);
+        assert_eq!(
+            selected_catalog_name,
+            &self.binding.descriptor().catalog_name
+        );
         Ok(self.planning_pin())
     }
 }
@@ -477,9 +486,9 @@ impl Fixture {
             facts.binding(),
             facts.interpretation(),
         );
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: observed.view.table.instance_id.clone(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: observed.view.table.catalog_name.clone(),
         };
         let epoch = observed.view.owner.incarnation;
         let caps = Arc::new(TargetCaps {
@@ -495,7 +504,7 @@ impl Fixture {
             cpu_tail: Mutex::new(None),
         });
         let template = novarocks_catalog::test_support::test_control_binding_for(
-            descriptor.instance_id.clone(),
+            descriptor.catalog_name.clone(),
             3,
         );
         let documents = ConnectorDocumentStorageBinding::try_new(
@@ -518,7 +527,7 @@ impl Fixture {
         .with_catalog_properties(
             CatalogProperties::new(
                 catalog.clone(),
-                ConnectorProviderId::parse("iceberg").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
                 1,
                 vec![],
                 vec![],
@@ -623,9 +632,9 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
     )
     .await
     .unwrap();
-    // Same catalog instance, actually selected replacement generation. Reusing
+    // Same catalog, actually selected replacement generation. Reusing
     // the first generation's port would refuse this real private input.
-    let epoch = ProviderBindingEpoch::from_bytes([93; 16]);
+    let epoch = LocalConnectorBindingEpoch::from_bytes([93; 16]);
     assert_ne!(epoch, first.binding().incarnation());
     let caps = Arc::new(TargetCaps {
         public: fixture.public.clone(),
@@ -640,7 +649,7 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
         cpu_tail: Mutex::new(None),
     });
     let template = novarocks_catalog::test_support::test_control_binding_for(
-        caps.descriptor.instance_id.clone(),
+        caps.descriptor.catalog_name.clone(),
         3,
     );
     let binding = ConnectorControlBinding::try_new(
@@ -726,9 +735,9 @@ impl CurrentCaptureFixture {
             .build()
             .unwrap();
         let observed = observed_current_keyed(&facts, catalog);
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: observed.view.table.instance_id.clone(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: observed.view.table.catalog_name.clone(),
         };
         let epoch = observed.view.owner.incarnation;
         let caps = Arc::new(TargetCaps {
@@ -749,7 +758,7 @@ impl CurrentCaptureFixture {
             cpu_tail: Mutex::new(None),
         });
         let template = novarocks_catalog::test_support::test_control_binding_for(
-            descriptor.instance_id.clone(),
+            descriptor.catalog_name.clone(),
             3,
         );
         let binding = ConnectorControlBinding::try_new(

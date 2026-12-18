@@ -40,7 +40,7 @@ use crate::{
         operators::{
             compiled_expression::RuntimeKernelControl,
             hashjoin::rpc_runtime_filter::WorkerRuntimeFilterProducerFactory,
-            local_exchanger::LocalExchanger,
+            local_exchange::LocalExchange,
             logical_change_summary::{SummaryUnitObligation, TaskSummaryState},
         },
         pipeline::{
@@ -73,7 +73,7 @@ pub(crate) struct ContentApplyStages {
     program: Arc<LocalProgram>,
     node: ProgramNodeId,
     participants: StageParticipants,
-    handoff: Arc<LocalExchanger>,
+    handoff: Arc<LocalExchange>,
     summary: TaskSummaryState,
 
     output_rows: NonZeroUsize,
@@ -95,7 +95,7 @@ impl ContentApplyStages {
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
         participants: StageParticipants,
-        handoff: Arc<LocalExchanger>,
+        handoff: Arc<LocalExchange>,
         summary: TaskSummaryState,
 
         output_rows: NonZeroU32,
@@ -225,18 +225,18 @@ impl ContentApplyPhase {
     }
 }
 
-pub(crate) struct ContentApplyFactory {
+pub(crate) struct ContentOperatorFactory {
     stages: Arc<ContentApplyStages>,
     phase: ContentApplyPhase,
 }
 
-impl ContentApplyFactory {
+impl ContentOperatorFactory {
     pub(crate) fn new(stages: Arc<ContentApplyStages>, phase: ContentApplyPhase) -> Self {
         Self { stages, phase }
     }
 }
 
-impl OperatorFactory for ContentApplyFactory {
+impl OperatorFactory for ContentOperatorFactory {
     fn name(&self) -> &str {
         self.phase.name()
     }

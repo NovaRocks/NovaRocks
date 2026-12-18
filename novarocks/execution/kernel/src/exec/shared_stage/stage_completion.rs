@@ -22,7 +22,7 @@
 use super::{ContractFailure, funded_shared, funded_vec};
 use crate::{
     exec::{
-        operators::local_exchanger::LocalExchanger,
+        operators::local_exchange::LocalExchange,
         pipeline::{driver_step::PublicationMemory, operator::InputConstructionOwner},
     },
     runtime::{
@@ -90,7 +90,7 @@ struct CompletionState<A> {
 /// Demand is owned by the original probe slots or the original Handoff.
 enum OutputDemand {
     ProbeSlots,
-    Handoff(Arc<LocalExchanger>),
+    Handoff(Arc<LocalExchange>),
 }
 pub(crate) struct StageCompletion<A> {
     participants: StageParticipants,
@@ -107,7 +107,7 @@ impl<A> StageCompletion<A> {
     pub(crate) fn new(
         participants: StageParticipants,
         output_producers: Option<usize>,
-        handoff: Option<Arc<LocalExchanger>>,
+        handoff: Option<Arc<LocalExchange>>,
         changed: Arc<Observable>,
         owner: &dyn InputConstructionOwner,
         control: &dyn KernelEvaluationControl,

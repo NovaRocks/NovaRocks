@@ -480,7 +480,7 @@ pub enum ValueKind {
 
 impl ValueKind {
     /// The leaf layout for a producer authoring an ordinary execution value.
-    /// A Provider chooses when the original storage declaration grants this
+    /// A Connector chooses when the original storage declaration grants this
     /// logical domain. Explicit storage and nominal layouts keep their types.
     pub fn ordinary_byte_execution_layout(&self) -> Option<DataType> {
         match self {

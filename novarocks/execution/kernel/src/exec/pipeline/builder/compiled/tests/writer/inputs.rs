@@ -15,15 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Observe the actual provider input after nested validity and required-field checks.
+//! Observe the actual connector input after nested validity and required-field checks.
 
 use super::*;
 
-/// A nullable value feeding a NOT NULL provider field is the writer's row
-/// obligation: a NULL row refuses the page before the provider writer
+/// A nullable value feeding a NOT NULL connector field is the writer's row
+/// obligation: a NULL row refuses the page before the connector writer
 /// accepts anything.
 #[test]
-fn a_null_into_a_not_null_provider_field_is_refused_before_any_page_is_written() {
+fn a_null_into_a_not_null_connector_field_is_refused_before_any_page_is_written() {
     let insert = insert(&[(Some(1), "a"), (None, "b")], 1);
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let error = run_insert(&insert, 1, &recorded).expect_err("the NULL row is refused");
@@ -36,11 +36,11 @@ fn a_null_into_a_not_null_provider_field_is_refused_before_any_page_is_written()
     );
     assert!(
         recorded.lock().unwrap().batches.is_empty(),
-        "no page reaches the provider writer"
+        "no page reaches the connector writer"
     );
 }
 
-// The source owns a legal nullable nested value; the independent Provider
+// The source owns a legal nullable nested value; the independent Connector
 // requirement is enforced by the real writer before a page is appended.
 fn nested_insert(child: Option<i64>, source_child_nullable: bool, parent_valid: bool) -> Insert {
     use arrow::array::StructArray;
@@ -182,7 +182,7 @@ fn nested_fixed_insert(child: Option<[u8; 4]>, parent_valid: bool) -> Insert {
 }
 
 #[test]
-fn licensed_fixed_bytes_reach_the_compiled_provider_input_without_a_width_cast() {
+fn licensed_fixed_bytes_reach_the_compiled_connector_input_without_a_width_cast() {
     let insert = nested_fixed_insert(Some([0, 255, 128, 1]), true);
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     run_insert(&insert, 1, &recorded).expect("licensed physical bytes reach canonical W");
@@ -207,7 +207,7 @@ fn licensed_fixed_bytes_reach_the_compiled_provider_input_without_a_width_cast()
 }
 
 #[test]
-fn licensed_fixed_required_null_is_data_before_any_compiled_provider_page() {
+fn licensed_fixed_required_null_is_data_before_any_compiled_connector_page() {
     use novarocks_failure_types::{FailureClass, FailureProjection};
     let insert = nested_fixed_insert(None, true);
     let recorded = Arc::new(Mutex::new(Recorded::default()));
@@ -219,7 +219,7 @@ fn licensed_fixed_required_null_is_data_before_any_compiled_provider_page() {
 }
 
 #[test]
-fn licensed_fixed_null_parent_builds_legal_compiled_provider_input() {
+fn licensed_fixed_null_parent_builds_legal_compiled_connector_input() {
     let insert = nested_fixed_insert(None, false);
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     run_insert(&insert, 1, &recorded).expect("NULL parent masks required child");
@@ -246,7 +246,7 @@ fn a_nested_required_null_is_refused_as_data_before_any_page_is_written() {
     assert!(error.detail().contains("row=Some(0)"), "{error}");
     assert!(
         recorded.lock().unwrap().batches.is_empty(),
-        "no page reaches the Provider writer"
+        "no page reaches the Connector writer"
     );
 }
 

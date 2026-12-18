@@ -22,7 +22,7 @@
 use crate::{AttemptActivationIdentity, MonotonicInstant, SelectedTaskTermination};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::root_result::RootResultEnd;
-use novarocks_execution_types::{OperationOutcome, ParticipationRef, TaskIdentity, TaskStatus};
+use novarocks_execution_types::{NodeExecutionRef, OperationOutcome, TaskIdentity, TaskStatus};
 use std::num::NonZeroU64;
 
 /// Process-local request identity in the original activation.
@@ -105,7 +105,7 @@ pub enum AttemptConvergenceMode {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AttemptParticipationConvergence {
+pub enum AttemptNodeExecutionConvergence {
     NeverEstablished,
     ClosureAcknowledged,
     WorkerProcessReplaced,
@@ -114,10 +114,10 @@ pub enum AttemptParticipationConvergence {
 /// Unknown means only that finite remote tracking ended, never actual Worker exit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AttemptConvergenceClosure {
-    Evidence(Vec<(ParticipationRef, AttemptParticipationConvergence)>),
+    Evidence(Vec<(NodeExecutionRef, AttemptNodeExecutionConvergence)>),
     RemoteTrackingEnded {
         // The same immutable frozen set, not a new per-progress graph copy.
-        exact_participations: std::sync::Arc<[ParticipationRef]>,
+        exact_node_executions: std::sync::Arc<[NodeExecutionRef]>,
     },
 }
 

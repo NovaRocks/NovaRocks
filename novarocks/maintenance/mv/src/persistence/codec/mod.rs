@@ -40,7 +40,7 @@ mod tests;
 pub use model::*;
 
 use bytes::Bytes;
-use novarocks_connector_types::ProviderSourceType;
+use novarocks_connector_types::ConnectorSourceType;
 use prost::Message;
 
 use crate::persistence::generated as proto;
@@ -324,8 +324,8 @@ fn definition_from_proto(
 fn decode_source_type(
     value: Option<Vec<u8>>,
     field: &'static str,
-) -> Result<ProviderSourceType, PersistenceCodecError> {
-    ProviderSourceType::from_canonical_bytes(&required(value, field)?)
+) -> Result<ConnectorSourceType, PersistenceCodecError> {
+    ConnectorSourceType::from_canonical_bytes(&required(value, field)?)
         .map_err(|cause| PersistenceCodecError::MalformedWire(cause.to_string()))
 }
 

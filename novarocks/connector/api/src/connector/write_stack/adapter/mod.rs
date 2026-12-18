@@ -15,15 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The provider-private seam between concrete write domain types and the
+//! The connector-private seam between concrete write domain types and the
 //! neutral values the rest of the process moves.
 //!
-//! A provider implements [`ProviderWriteRuntime`] with its own concrete commit
+//! A connector implements [`TypedConnectorWriteRuntime`] with its own concrete commit
 //! handle, writer handle, and commit fragment. Its codec and control code keep
 //! a [`WriteRuntimeAdapter`] privately and use it to wrap and recover those
 //! values. No installed role service exposes an adapter, an erased payload, or
 //! a generic downcast operation, so a role host structurally cannot read or
-//! forge provider write state.
+//! forge connector write state.
 
 use novarocks_connector_types::ConnectorWriteBinding;
 use std::fmt::Debug;
@@ -33,57 +33,57 @@ use crate::connector::write_stack::runtime::{
     ConnectorCommitFragment, ConnectorWriteCommitSession, ConnectorWriterHandle, OpaqueWritePayload,
 };
 use crate::connector::{
-    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
+    CatalogConnectorBinding, CatalogHandle, ConnectorError, ConnectorErrorKind,
     ConnectorPayloadRetentionGuard,
 };
 
-/// One provider's concrete write domain, bound to one exact catalog generation.
-pub trait ProviderWriteRuntime: Send + Sync + 'static {
-    /// The provider's coordinator-only write transaction or session.
+/// One connector's concrete write domain, bound to one exact catalog generation.
+pub trait TypedConnectorWriteRuntime: Send + Sync + 'static {
+    /// The connector's coordinator-only write transaction or session.
     type CommitSession: Debug + Send + Sync + 'static;
-    /// The provider's immutable logical write recipe. It is `Clone` because one
+    /// The connector's immutable logical write recipe. It is `Clone` because one
     /// logical target is copied to every physical writer placement.
     type WriterHandle: Clone + Debug + Send + Sync + 'static;
-    /// One provider artifact description produced by one finished writer.
+    /// One connector artifact description produced by one finished writer.
     type CommitFragment: Debug + Send + Sync + 'static;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
     fn catalog_handle(&self) -> &CatalogHandle;
 }
 
 pub struct WriteRuntimeAdapter<P> {
-    provider: Arc<P>,
+    connector: Arc<P>,
     binding: ConnectorWriteBinding,
 }
 
 impl<P> Clone for WriteRuntimeAdapter<P> {
     fn clone(&self) -> Self {
         Self {
-            provider: self.provider.clone(),
+            connector: self.connector.clone(),
             binding: self.binding.clone(),
         }
     }
 }
 
-impl<P: ProviderWriteRuntime> WriteRuntimeAdapter<P> {
-    pub fn new(provider: Arc<P>) -> Self {
+impl<P: TypedConnectorWriteRuntime> WriteRuntimeAdapter<P> {
+    pub fn new(connector: Arc<P>) -> Self {
         assert_eq!(
-            provider.descriptor().instance_id,
-            *provider.catalog_handle().catalog_name(),
-            "provider write runtime descriptor and catalog handle must name the same catalog"
+            connector.descriptor().catalog_name,
+            *connector.catalog_handle().catalog_name(),
+            "connector write runtime descriptor and catalog handle must name the same catalog"
         );
         let binding = ConnectorWriteBinding::new(
-            provider.descriptor().clone(),
-            provider.catalog_handle().clone(),
+            connector.descriptor().clone(),
+            connector.catalog_handle().clone(),
         );
-        Self { provider, binding }
+        Self { connector, binding }
     }
 
     pub const fn binding(&self) -> &ConnectorWriteBinding {
         &self.binding
     }
 
-    /// Wrap a provider commit session. The result never leaves the coordinator.
+    /// Wrap a connector commit session. The result never leaves the coordinator.
     pub fn wrap_commit_session(&self, commit: P::CommitSession) -> ConnectorWriteCommitSession {
         ConnectorWriteCommitSession::from_parts(
             self.binding.clone(),
@@ -91,20 +91,20 @@ impl<P: ProviderWriteRuntime> WriteRuntimeAdapter<P> {
         )
     }
 
-    /// Wrap a provider writer recipe at a provider-owned codec or control
+    /// Wrap a connector writer recipe at a connector-owned codec or control
     /// boundary.
     pub fn wrap_writer_handle(&self, handle: P::WriterHandle) -> ConnectorWriterHandle {
         ConnectorWriterHandle::from_parts(self.binding.clone(), OpaqueWritePayload::new(handle))
     }
 
-    /// Wrap one provider artifact description at a provider-owned codec or
+    /// Wrap one connector artifact description at a connector-owned codec or
     /// writer boundary.
     pub fn wrap_commit_fragment(&self, fragment: P::CommitFragment) -> ConnectorCommitFragment {
         ConnectorCommitFragment::from_parts(self.binding.clone(), OpaqueWritePayload::new(fragment))
     }
 
     /// Retain an already-admitted original holder in the same Arc as the
-    /// Provider artifact. This neither authorizes allocation nor estimates the
+    /// Connector artifact. This neither authorizes allocation nor estimates the
     /// graph; the original creator must check its complete coexistence budget.
     pub fn wrap_retained_commit_fragment(
         &self,
@@ -117,7 +117,7 @@ impl<P: ProviderWriteRuntime> WriteRuntimeAdapter<P> {
         )
     }
 
-    /// Attach the exact amount already reserved by the provider's decode
+    /// Attach the exact amount already reserved by the connector's decode
     /// author. The amount describes this receipt and grants no budget.
     pub fn wrap_measured_commit_fragment(
         &self,
@@ -131,7 +131,7 @@ impl<P: ProviderWriteRuntime> WriteRuntimeAdapter<P> {
         )
     }
 
-    /// Recover a provider commit session only through this adapter's exact
+    /// Recover a connector commit session only through this adapter's exact
     /// binding.
     pub fn commit_session<'a>(
         &self,
@@ -143,7 +143,7 @@ impl<P: ProviderWriteRuntime> WriteRuntimeAdapter<P> {
         handle.payload().downcast_ref().ok_or_else(type_error)
     }
 
-    /// Recover a provider writer recipe only through this adapter's exact
+    /// Recover a connector writer recipe only through this adapter's exact
     /// binding.
     pub fn writer_handle<'a>(
         &self,
@@ -155,7 +155,7 @@ impl<P: ProviderWriteRuntime> WriteRuntimeAdapter<P> {
         handle.payload().downcast_ref().ok_or_else(type_error)
     }
 
-    /// Recover a provider artifact description only through this adapter's
+    /// Recover a connector artifact description only through this adapter's
     /// exact binding.
     pub fn commit_fragment<'a>(
         &self,
@@ -184,7 +184,7 @@ impl<P: ProviderWriteRuntime> WriteRuntimeAdapter<P> {
         fragment.payload().measured().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "connector write value has no measured decode receipt for this provider",
+                "connector write value has no measured decode receipt for this connector",
             )
         })
     }
@@ -213,21 +213,21 @@ impl<P: ProviderWriteRuntime> WriteRuntimeAdapter<P> {
 fn binding_error() -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::InvalidRequest,
-        "connector write value does not belong to this exact provider generation",
+        "connector write value does not belong to this exact connector generation",
     )
 }
 
 fn type_error() -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::CorruptData,
-        "connector write value payload does not match its provider domain type",
+        "connector write value payload does not match its connector domain type",
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connector::{CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
+    use crate::connector::{CatalogName, CatalogVersion, ConnectorName};
 
     #[derive(Clone, Debug, Eq, PartialEq)]
     struct FakeCommit(u8);
@@ -241,33 +241,33 @@ mod tests {
     #[derive(Clone, Debug, Eq, PartialEq)]
     struct OtherWriterHandle(u8);
 
-    struct FakeProvider {
-        descriptor: ConnectorInstanceDescriptor,
+    struct FakeConnector {
+        descriptor: CatalogConnectorBinding,
         catalog_handle: CatalogHandle,
     }
 
-    impl FakeProvider {
+    impl FakeConnector {
         fn new(catalog: &str, version: u8) -> Arc<Self> {
-            let instance_id = ConnectorInstanceId::parse(catalog).expect("instance id");
+            let catalog_name = CatalogName::parse(catalog).expect("catalog name");
             Arc::new(Self {
-                descriptor: ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("fake").expect("provider id"),
-                    instance_id: instance_id.clone(),
+                descriptor: CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("fake").expect("connector name"),
+                    catalog_name: catalog_name.clone(),
                 },
                 catalog_handle: CatalogHandle::new(
-                    instance_id,
+                    catalog_name,
                     CatalogVersion::from_bytes([version; 32]),
                 ),
             })
         }
     }
 
-    impl ProviderWriteRuntime for FakeProvider {
+    impl TypedConnectorWriteRuntime for FakeConnector {
         type CommitSession = FakeCommit;
         type WriterHandle = FakeWriterHandle;
         type CommitFragment = FakeCommitFragment;
 
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
@@ -276,17 +276,17 @@ mod tests {
         }
     }
 
-    struct OtherProvider {
-        descriptor: ConnectorInstanceDescriptor,
+    struct OtherConnector {
+        descriptor: CatalogConnectorBinding,
         catalog_handle: CatalogHandle,
     }
 
-    impl ProviderWriteRuntime for OtherProvider {
+    impl TypedConnectorWriteRuntime for OtherConnector {
         type CommitSession = FakeCommit;
         type WriterHandle = OtherWriterHandle;
         type CommitFragment = FakeCommitFragment;
 
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
@@ -311,12 +311,12 @@ mod tests {
             self.0.lock().unwrap().push("retention");
         }
     }
-    struct TrackedProvider(Arc<FakeProvider>);
-    impl ProviderWriteRuntime for TrackedProvider {
+    struct TrackedConnector(Arc<FakeConnector>);
+    impl TypedConnectorWriteRuntime for TrackedConnector {
         type CommitSession = FakeCommit;
         type WriterHandle = FakeWriterHandle;
         type CommitFragment = TrackedFragment;
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.0.descriptor
         }
         fn catalog_handle(&self) -> &CatalogHandle {
@@ -328,7 +328,7 @@ mod tests {
     fn opaque_alias_retains_the_original_holder_until_its_real_payload_exits() {
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let adapter =
-            WriteRuntimeAdapter::new(Arc::new(TrackedProvider(FakeProvider::new("unit", 1))));
+            WriteRuntimeAdapter::new(Arc::new(TrackedConnector(FakeConnector::new("unit", 1))));
         let fragment = adapter.wrap_retained_commit_fragment(
             TrackedFragment {
                 value: 9,
@@ -357,9 +357,9 @@ mod tests {
     fn measured_fragment_extraction_moves_the_exact_original_holder() {
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let adapter =
-            WriteRuntimeAdapter::new(Arc::new(TrackedProvider(FakeProvider::new("unit", 1))));
+            WriteRuntimeAdapter::new(Arc::new(TrackedConnector(FakeConnector::new("unit", 1))));
         let foreign =
-            WriteRuntimeAdapter::new(Arc::new(TrackedProvider(FakeProvider::new("unit", 2))));
+            WriteRuntimeAdapter::new(Arc::new(TrackedConnector(FakeConnector::new("unit", 2))));
         let mut fragment = Some(adapter.wrap_measured_commit_fragment(
             TrackedFragment {
                 value: 9,
@@ -398,7 +398,7 @@ mod tests {
 
     #[test]
     fn wrapped_write_values_round_trip_through_their_own_adapter() {
-        let adapter = WriteRuntimeAdapter::new(FakeProvider::new("unit", 1));
+        let adapter = WriteRuntimeAdapter::new(FakeConnector::new("unit", 1));
         let commit = adapter.wrap_commit_session(FakeCommit(7));
         let handle = adapter.wrap_writer_handle(FakeWriterHandle(8));
         let fragment = adapter.wrap_commit_fragment(FakeCommitFragment(9));
@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn a_writer_handle_copy_stays_recoverable_because_copies_are_the_production_shape() {
-        let adapter = WriteRuntimeAdapter::new(FakeProvider::new("unit", 1));
+        let adapter = WriteRuntimeAdapter::new(FakeConnector::new("unit", 1));
         let handle = adapter.wrap_writer_handle(FakeWriterHandle(3));
         let copies = vec![handle.clone(), handle.clone(), handle];
         for copy in &copies {
@@ -435,8 +435,8 @@ mod tests {
 
     #[test]
     fn a_later_generation_of_the_same_catalog_cannot_recover_an_earlier_value() {
-        let current = WriteRuntimeAdapter::new(FakeProvider::new("unit", 1));
-        let replacement = WriteRuntimeAdapter::new(FakeProvider::new("unit", 2));
+        let current = WriteRuntimeAdapter::new(FakeConnector::new("unit", 1));
+        let replacement = WriteRuntimeAdapter::new(FakeConnector::new("unit", 2));
         let handle = current.wrap_writer_handle(FakeWriterHandle(4));
 
         assert_eq!(
@@ -450,8 +450,8 @@ mod tests {
 
     #[test]
     fn another_catalog_cannot_recover_a_value() {
-        let mine = WriteRuntimeAdapter::new(FakeProvider::new("unit", 1));
-        let theirs = WriteRuntimeAdapter::new(FakeProvider::new("other", 1));
+        let mine = WriteRuntimeAdapter::new(FakeConnector::new("unit", 1));
+        let theirs = WriteRuntimeAdapter::new(FakeConnector::new("other", 1));
         let commit = mine.wrap_commit_session(FakeCommit(5));
 
         assert_eq!(
@@ -465,14 +465,14 @@ mod tests {
 
     #[test]
     fn a_same_binding_adapter_with_a_different_domain_type_is_corrupt_data_not_a_silent_cast() {
-        let instance_id = ConnectorInstanceId::parse("unit").expect("instance id");
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("fake").expect("provider id"),
-            instance_id: instance_id.clone(),
+        let catalog_name = CatalogName::parse("unit").expect("catalog name");
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("fake").expect("connector name"),
+            catalog_name: catalog_name.clone(),
         };
-        let catalog_handle = CatalogHandle::new(instance_id, CatalogVersion::from_bytes([1; 32]));
-        let mine = WriteRuntimeAdapter::new(FakeProvider::new("unit", 1));
-        let impostor = WriteRuntimeAdapter::new(Arc::new(OtherProvider {
+        let catalog_handle = CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([1; 32]));
+        let mine = WriteRuntimeAdapter::new(FakeConnector::new("unit", 1));
+        let impostor = WriteRuntimeAdapter::new(Arc::new(OtherConnector {
             descriptor,
             catalog_handle,
         }));

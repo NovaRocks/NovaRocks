@@ -777,7 +777,7 @@ mod tests {
         RefreshExecutor, RefreshPolicy, StorageAuthority, StorageAuthorityId,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageCredentialScopePrefix,
+        CatalogHandle, CatalogName, CatalogVersion, StorageCredentialScopePrefix,
     };
     use opendal::{HttpTransporter, Operator};
     use std::collections::VecDeque;
@@ -969,7 +969,7 @@ mod tests {
         Arc::new(StorageAuthority::new(
             StorageAuthorityId::new(
                 CatalogHandle::new(
-                    ConnectorInstanceId::parse("lake").unwrap(),
+                    CatalogName::parse("lake").unwrap(),
                     CatalogVersion::from_bytes([0x11; 32]),
                 ),
                 StorageCredentialScopePrefix::try_from_normalized(scope).unwrap(),

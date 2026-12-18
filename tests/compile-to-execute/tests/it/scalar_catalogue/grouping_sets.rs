@@ -81,7 +81,7 @@ fn source_probe() {
             }
         }
         // This uses the existing full package owner with same-source semantics,
-        // uses/calls and frozen provider facts; no constructed physical fragment.
+        // uses/calls and frozen connector facts; no constructed physical fragment.
         let packages = source_packages(&source);
         assert_eq!(packages.len(), source.plan().fragments().len());
         for (id, package) in packages {

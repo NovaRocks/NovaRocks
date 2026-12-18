@@ -85,7 +85,7 @@ fn fixture(
     Arc<dyn SqlFunctionCatalog>,
 ) {
     let functions = catalogue();
-    // The provider-authored statistics declaration retains its original root.
+    // The connector-authored statistics declaration retains its original root.
     let schema = Schema::new(vec![Field::new("order_id", DataType::Int64, false)]);
     let requirement = StatisticsRequiredAggregation::try_new(
         StatisticsScanColumn::try_new(

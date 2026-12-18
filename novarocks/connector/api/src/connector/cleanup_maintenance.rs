@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact provider lease and governed source for explicit orphan cleanup.
+//! Exact connector lease and governed source for explicit orphan cleanup.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -24,14 +24,14 @@ use std::task::{Context, Poll};
 use novarocks_connector_types::ConnectorOrphanCleanupMetrics;
 
 use super::{
-    ConnectorCleanupOperationId, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMaintenanceRetention,
-    ConnectorMetadata, ConnectorProviderBindingKey, ConnectorRequestContext,
-    LakePublicationDisposition, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorCleanupOperationId, ConnectorControlRuntimeId,
+    ConnectorError, ConnectorErrorKind, ConnectorMaintenanceRetention, ConnectorMetadata,
+    ConnectorRequestContext, LakePublicationDisposition, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey,
 };
 
 pub trait ConnectorCleanupMaintenance: Send + Sync {
-    /// Exact concrete author of this selected provider generation; no CPU grant.
+    /// Exact concrete author of this selected connector generation; no CPU grant.
     fn metadata_cpu_source_type_id(&self) -> Result<std::any::TypeId, ConnectorError> {
         Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -44,12 +44,12 @@ pub trait ConnectorCleanupMaintenance: Send + Sync {
         &self,
         _start: &mut Option<ConnectorCleanupAsyncStart>,
         _metadata: Arc<dyn ConnectorMetadata>,
-        _cpu: Arc<dyn super::ProviderMetadataCpuPort>,
+        _cpu: Arc<dyn super::ConnectorMetadataCpuPort>,
         _target: &mut Option<ConnectorCleanupAsyncExecution>,
     ) -> Result<(), ConnectorError> {
         Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
-            "provider has no governed cleanup async source",
+            "connector has no governed cleanup async source",
         ))
     }
     /// Initial routes selected by THIS original cleanup factory. This is
@@ -63,13 +63,13 @@ pub trait ConnectorCleanupMaintenance: Send + Sync {
         ))
     }
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn binding_key(&self) -> &ConnectorProviderBindingKey;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn binding_key(&self) -> &LocalConnectorBindingKey;
 }
 
 pub(crate) fn validate_cleanup_maintenance_owner(
-    descriptor: &ConnectorInstanceDescriptor,
-    key: &ConnectorProviderBindingKey,
+    descriptor: &CatalogConnectorBinding,
+    key: &LocalConnectorBindingKey,
     cleanup: &dyn ConnectorCleanupMaintenance,
 ) -> Result<(), ConnectorError> {
     if cleanup.descriptor() != descriptor || cleanup.binding_key() != key {
@@ -84,7 +84,7 @@ pub(crate) fn validate_cleanup_maintenance_owner(
 pub trait ConnectorCleanupMaintenanceResolver: Send + Sync {
     fn acquire_current_cleanup_maintenance(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorCleanupMaintenanceSession, ConnectorError>;
     fn acquire_exact_cleanup_maintenance(
         &self,
@@ -94,9 +94,9 @@ pub trait ConnectorCleanupMaintenanceResolver: Send + Sync {
 
 #[derive(Clone)]
 pub struct ConnectorCleanupMaintenanceSession {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     control_runtime_id: ConnectorControlRuntimeId,
-    provider_binding_key: ConnectorProviderBindingKey,
+    local_connector_binding_key: LocalConnectorBindingKey,
     metadata: Arc<dyn ConnectorMetadata>,
     cleanup: Arc<dyn ConnectorCleanupMaintenance>,
     _release: Arc<CleanupRelease>,
@@ -110,14 +110,14 @@ impl ConnectorCleanupMaintenanceSession {
         let selected = self.cleanup.metadata_cpu_source_type_id()?;
         let (key, actual) = self
             .metadata
-            .provider_metadata_cpu_author()
+            .connector_metadata_cpu_author()
             .ok_or_else(|| {
                 ConnectorError::new(
                     ConnectorErrorKind::Unsupported,
                     "selected cleanup metadata CPU author is unsupported",
                 )
             })?;
-        if key != self.provider_binding_key || actual != selected {
+        if key != self.local_connector_binding_key || actual != selected {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "cleanup metadata CPU author belongs to another exact generation",
@@ -125,24 +125,24 @@ impl ConnectorCleanupMaintenanceSession {
         }
         Ok(selected)
     }
-    pub const fn incarnation(&self) -> ProviderBindingEpoch {
-        self.provider_binding_key.incarnation
+    pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
+        self.local_connector_binding_key.incarnation
     }
     pub fn new(
-        descriptor: ConnectorInstanceDescriptor,
+        descriptor: CatalogConnectorBinding,
         control_runtime_id: ConnectorControlRuntimeId,
-        provider_incarnation: ProviderBindingEpoch,
+        connector_incarnation: LocalConnectorBindingEpoch,
         metadata: Arc<dyn ConnectorMetadata>,
         cleanup: Arc<dyn ConnectorCleanupMaintenance>,
         release: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Self, ConnectorError> {
-        let provider_binding_key = ConnectorProviderBindingKey {
-            instance_id: descriptor.instance_id.clone(),
-            incarnation: provider_incarnation,
+        let local_connector_binding_key = LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name.clone(),
+            incarnation: connector_incarnation,
         };
-        if metadata.instance_id() != &descriptor.instance_id
+        if metadata.catalog_name() != &descriptor.catalog_name
             || cleanup.descriptor() != &descriptor
-            || cleanup.binding_key() != &provider_binding_key
+            || cleanup.binding_key() != &local_connector_binding_key
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -152,7 +152,7 @@ impl ConnectorCleanupMaintenanceSession {
         Ok(Self {
             descriptor,
             control_runtime_id,
-            provider_binding_key,
+            local_connector_binding_key,
             metadata,
             cleanup,
             _release: Arc::new(CleanupRelease {
@@ -164,7 +164,7 @@ impl ConnectorCleanupMaintenanceSession {
         &self,
     ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         if self.cleanup.descriptor() != &self.descriptor
-            || self.cleanup.binding_key() != &self.provider_binding_key
+            || self.cleanup.binding_key() != &self.local_connector_binding_key
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -176,7 +176,7 @@ impl ConnectorCleanupMaintenanceSession {
     pub fn begin_async_in(
         &self,
         start: &mut Option<ConnectorCleanupAsyncStart>,
-        cpu: Arc<dyn super::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn super::ConnectorMetadataCpuPort>,
         target: &mut Option<ConnectorCleanupAsyncExecution>,
     ) -> Result<(), ConnectorError> {
         let input = start.as_ref().ok_or_else(|| {
@@ -185,7 +185,7 @@ impl ConnectorCleanupMaintenanceSession {
                 "cleanup original start is absent",
             )
         })?;
-        if target.is_some() || input.table.instance_id != self.descriptor.instance_id {
+        if target.is_some() || input.table.catalog_name != self.descriptor.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "cleanup original receiving or exact owner differs",
@@ -197,13 +197,13 @@ impl ConnectorCleanupMaintenanceSession {
         let execution = target.as_mut().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::Internal,
-                "cleanup provider did not install its original source",
+                "cleanup connector did not install its original source",
             )
         })?;
-        execution.expected = Some((self.provider_binding_key.clone(), operation));
+        execution.expected = Some((self.local_connector_binding_key.clone(), operation));
         Ok(())
     }
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
     pub fn metadata(&self) -> &Arc<dyn ConnectorMetadata> {
@@ -249,12 +249,12 @@ pub struct ConnectorCleanupAsyncStart {
 }
 
 pub struct ConnectorCleanupAsyncOutput {
-    pub owner: ConnectorProviderBindingKey,
+    pub owner: LocalConnectorBindingKey,
     pub operation_id: ConnectorCleanupOperationId,
     pub metrics: Option<ConnectorOrphanCleanupMetrics>,
 }
 
-/// The provider source owns the physical future, terminal facts and actual exit.
+/// The connector source owns the physical future, terminal facts and actual exit.
 pub trait ConnectorCleanupAsyncSource: Send + Sync {
     fn poll_output(
         &self,
@@ -278,7 +278,7 @@ impl ConnectorCleanupAsyncObservation {
 
 pub struct ConnectorCleanupAsyncExecution {
     original: Arc<dyn ConnectorCleanupAsyncSource>,
-    expected: Option<(ConnectorProviderBindingKey, ConnectorCleanupOperationId)>,
+    expected: Option<(LocalConnectorBindingKey, ConnectorCleanupOperationId)>,
 }
 
 impl ConnectorCleanupAsyncExecution {

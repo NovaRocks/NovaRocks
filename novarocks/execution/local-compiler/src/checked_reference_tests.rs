@@ -90,7 +90,7 @@ fn pool(array: ArrayRef) -> ConstantPool {
     let ty = FunctionValueType::new(array.data_type().clone(), false);
     let field = Arc::new(
         Field::new("authored-source", array.data_type().clone(), false).with_metadata(
-            HashMap::from([("provider.unknown".into(), "keep-root-facts".into())]),
+            HashMap::from([("connector.unknown".into(), "keep-root-facts".into())]),
         ),
     );
     ConstantPool::try_new(

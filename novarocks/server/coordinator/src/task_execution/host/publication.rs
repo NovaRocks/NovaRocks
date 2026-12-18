@@ -29,14 +29,14 @@ use crate::{
             RuntimeFilterTerminalRollupSnapshot, RuntimeFilterTerminalRollupUnavailable,
         },
         runtime_filter_terminal_rollup::{
-            RuntimeFilterParticipantTerminalTelemetry, project_participation_contribution,
-            rollup_projected_participation_contributions,
+            RuntimeFilterParticipantTerminalTelemetry, project_node_execution_contribution,
+            rollup_projected_node_execution_contributions,
         },
     },
     task_execution::{
         error::TaskExecutionError,
         profile_diagnostics::{
-            ParticipationRuntimeFilterContributions, ProfileSplitDiagnostic, TaskFinalInfoCollector,
+            NodeExecutionRuntimeFilterContributions, ProfileSplitDiagnostic, TaskFinalInfoCollector,
         },
         protocol_facts::AttemptProtocolFactsPublisher,
     },
@@ -57,7 +57,7 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 use novarocks_coordination_types::{AttemptActionId, AttemptActivationIdentity};
 use novarocks_execution_types::{
-    ParticipationRef, SafeDetail, TaskIdentity, failure::FailureProjection,
+    NodeExecutionRef, SafeDetail, TaskIdentity, failure::FailureProjection,
 };
 use novarocks_query::{
     api::{ComputationReadyToken, QueryExecutionError},
@@ -71,7 +71,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 pub(crate) struct OriginalDiagnosticBinding<'a> {
     pub(crate) activation: AttemptActivationIdentity,
     pub(crate) root: TaskIdentity,
-    pub(crate) participations: &'a [ParticipationRef],
+    pub(crate) node_executions: &'a [NodeExecutionRef],
     pub(crate) fragments: &'a [(TaskIdentity, crate::query_execution::artifact::FragmentId)],
 }
 
@@ -82,7 +82,7 @@ pub(crate) struct OriginalDiagnosticBinding<'a> {
 pub(crate) enum OriginalDiagnosticPayload {
     RuntimeFilter {
         activation: AttemptActivationIdentity,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         telemetry: QueryTerminalProfileContributionTelemetry,
     },
     SplitProfile {
@@ -113,20 +113,20 @@ pub(crate) trait OriginalDiagnosticRecords: Send + Sync {
 
 type SplitProfileLookup = (PayloadRef, Arc<OnceLock<SplitSourceProfile>>);
 
-struct ParticipationDiagnostic {
+struct NodeExecutionDiagnostic {
     reference: PayloadRef,
     telemetry: QueryTerminalProfileContributionTelemetry,
 }
 
 /// Move the original reply aliases to the credentialed disposal executor.
-pub(crate) struct RetainedParticipationDiagnostics(Box<[Option<ParticipationDiagnostic>]>);
+pub(crate) struct RetainedNodeExecutionDiagnostics(Box<[Option<NodeExecutionDiagnostic>]>);
 
-struct ParticipationDiagnosticRows {
-    profile: Option<RetainedParticipationDiagnostics>,
-    lifecycle: Option<Box<[Option<LifecycleParticipationDiagnostic>]>>,
+struct NodeExecutionDiagnosticRows {
+    profile: Option<RetainedNodeExecutionDiagnostics>,
+    lifecycle: Option<Box<[Option<LifecycleNodeExecutionDiagnostic>]>>,
 }
 
-struct LifecycleParticipationDiagnostic {
+struct LifecycleNodeExecutionDiagnostic {
     reference: PayloadRef,
     telemetry: RuntimeFilterParticipantTerminalTelemetry,
 }
@@ -137,11 +137,11 @@ struct LifecycleParticipationDiagnostic {
 pub(crate) struct AttemptDiagnosticSources {
     activation: AttemptActivationIdentity,
     root: TaskIdentity,
-    participations: Box<[ParticipationRef]>,
+    node_executions: Box<[NodeExecutionRef]>,
     fragments: Box<[(TaskIdentity, crate::query_execution::artifact::FragmentId)]>,
     split: Option<SplitProfileLookup>,
     observe_lifecycle: bool,
-    contributions: Mutex<ParticipationDiagnosticRows>,
+    contributions: Mutex<NodeExecutionDiagnosticRows>,
 }
 
 impl AttemptDiagnosticSources {
@@ -155,29 +155,29 @@ impl AttemptDiagnosticSources {
             expected_split,
             split.as_ref().map(|(reference, _)| *reference)
         );
-        let participations: Box<_> = plan.headers.keys().copied().collect();
+        let node_executions: Box<_> = plan.headers.keys().copied().collect();
         assert!(
-            participations
+            node_executions
                 .windows(2)
                 .all(|pair| pair[0].worker_process_id() < pair[1].worker_process_id()),
-            "the original attempt has one participation per backend"
+            "the original attempt has one node execution per backend"
         );
         let profile = start.activation.policy.retain_diagnostics.then(|| {
-            RetainedParticipationDiagnostics(
+            RetainedNodeExecutionDiagnostics(
                 std::iter::repeat_with(|| None)
-                    .take(participations.len())
+                    .take(node_executions.len())
                     .collect(),
             )
         });
         let lifecycle = observe_lifecycle.then(|| {
             std::iter::repeat_with(|| None)
-                .take(participations.len())
+                .take(node_executions.len())
                 .collect()
         });
         Arc::new(Self {
             activation: start.activation.identity,
             root: plan.graph.root,
-            participations,
+            node_executions,
             fragments: plan
                 .graph
                 .tasks
@@ -186,29 +186,29 @@ impl AttemptDiagnosticSources {
                 .collect(),
             split,
             observe_lifecycle,
-            contributions: Mutex::new(ParticipationDiagnosticRows { profile, lifecycle }),
+            contributions: Mutex::new(NodeExecutionDiagnosticRows { profile, lifecycle }),
         })
     }
 
-    /// Bind the single short read to its original participation.
+    /// Bind the single short read to its original node execution.
     /// The ref is minted in the same host namespace before the producer starts.
-    pub(crate) fn participation_report(
+    pub(crate) fn node_execution_report(
         self: &Arc<Self>,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         reference: PayloadRef,
-    ) -> Option<ParticipationInfoReport> {
-        let index = self.participations.binary_search(&participation).ok()?;
-        Some(ParticipationInfoReport {
+    ) -> Option<NodeExecutionInfoReport> {
+        let index = self.node_executions.binary_search(&node_execution).ok()?;
+        Some(NodeExecutionInfoReport {
             source: Arc::clone(self),
             index,
             reference,
         })
     }
 
-    pub(crate) fn take_participation_records(&self) -> Option<RetainedParticipationDiagnostics> {
+    pub(crate) fn take_node_execution_records(&self) -> Option<RetainedNodeExecutionDiagnostics> {
         self.contributions
             .lock()
-            .expect("original participation diagnostics")
+            .expect("original node execution diagnostics")
             .profile
             .take()
     }
@@ -222,7 +222,7 @@ impl AttemptDiagnosticSources {
         let mut rows = self
             .contributions
             .lock()
-            .expect("original participation diagnostics")
+            .expect("original node execution diagnostics")
             .lifecycle
             .take()?;
         let incomplete = || {
@@ -237,7 +237,7 @@ impl AttemptDiagnosticSources {
         let mut previous = None;
         for &(backend, reference) in &selection.contributions {
             let Ok(index) = self
-                .participations
+                .node_executions
                 .binary_search_by_key(&backend, |part| part.worker_process_id())
             else {
                 return incomplete();
@@ -255,7 +255,7 @@ impl AttemptDiagnosticSources {
             selected.push(row.telemetry);
         }
         Some(RuntimeFilterTerminalRollupSnapshot::Available(
-            rollup_projected_participation_contributions(selected),
+            rollup_projected_node_execution_contributions(selected),
         ))
     }
 }
@@ -265,7 +265,7 @@ impl OriginalDiagnosticRecords for AttemptDiagnosticSources {
         OriginalDiagnosticBinding {
             activation: self.activation,
             root: self.root,
-            participations: &self.participations,
+            node_executions: &self.node_executions,
             fragments: &self.fragments,
         }
     }
@@ -274,18 +274,18 @@ impl OriginalDiagnosticRecords for AttemptDiagnosticSources {
         match address {
             DiagnosticPayloadAddress::RuntimeFilter { backend, reference } => {
                 let index = self
-                    .participations
+                    .node_executions
                     .binary_search_by_key(&backend, |part| part.worker_process_id())
                     .ok()?;
                 let contributions = self
                     .contributions
                     .lock()
-                    .expect("original participation diagnostics");
+                    .expect("original node execution diagnostics");
                 let original = contributions.profile.as_ref()?.0[index].as_ref()?;
                 (original.reference == reference).then(|| {
                     OriginalDiagnosticPayload::RuntimeFilter {
                         activation: self.activation,
-                        participation: self.participations[index],
+                        node_execution: self.node_executions[index],
                         telemetry: original.telemetry.clone(),
                     }
                 })
@@ -305,27 +305,27 @@ impl OriginalDiagnosticRecords for AttemptDiagnosticSources {
     }
 
     fn publication_complete(&self) {
-        drop(self.take_participation_records());
+        drop(self.take_node_execution_records());
     }
 }
 
 /// A single accepted response is available independently to both observers.
-pub(crate) struct ParticipationInfoReport {
+pub(crate) struct NodeExecutionInfoReport {
     source: Arc<AttemptDiagnosticSources>,
     index: usize,
     reference: PayloadRef,
 }
 
-impl ParticipationInfoReport {
+impl NodeExecutionInfoReport {
     pub(crate) fn record(&self, telemetry: &QueryTerminalProfileContributionTelemetry) -> bool {
-        let participation = self.source.participations[self.index];
+        let node_execution = self.source.node_executions[self.index];
         let lifecycle = self
             .source
             .observe_lifecycle
-            .then(|| LifecycleParticipationDiagnostic {
+            .then(|| LifecycleNodeExecutionDiagnostic {
                 reference: self.reference,
-                telemetry: project_participation_contribution(
-                    participation.worker_process_id(),
+                telemetry: project_node_execution_contribution(
+                    node_execution.worker_process_id(),
                     telemetry,
                 ),
             });
@@ -333,7 +333,7 @@ impl ParticipationInfoReport {
             .source
             .contributions
             .lock()
-            .expect("original participation diagnostics");
+            .expect("original node execution diagnostics");
         if contributions
             .profile
             .as_ref()
@@ -348,7 +348,7 @@ impl ParticipationInfoReport {
         // Once the one-shot publication or failed source is closed, a late
         // operation can settle without taking a new canonical reply alias.
         if let Some(profile) = &mut contributions.profile {
-            profile.0[self.index] = Some(ParticipationDiagnostic {
+            profile.0[self.index] = Some(NodeExecutionDiagnostic {
                 reference: self.reference,
                 telemetry: telemetry.clone(),
             });
@@ -366,9 +366,9 @@ impl ParticipationInfoReport {
 pub(crate) struct DiagnosticSourceSnapshot {
     ready: novarocks_coordination_types::AttemptComputationCut,
     selection: DiagnosticSources,
-    runtime_filters: ParticipationRuntimeFilterContributions,
+    runtime_filters: NodeExecutionRuntimeFilterContributions,
     split: ProfileSplitDiagnostic,
-    participations: Box<[ParticipationRef]>,
+    node_executions: Box<[NodeExecutionRef]>,
     fragments: Box<[(TaskIdentity, crate::query_execution::artifact::FragmentId)]>,
 }
 impl DiagnosticSourceSnapshot {
@@ -391,12 +391,12 @@ impl DiagnosticSourceSnapshot {
             return Err(invalid());
         }
         let positions = binding
-            .participations
+            .node_executions
             .iter()
             .enumerate()
             .map(|(position, part)| (*part, position))
             .collect::<std::collections::BTreeMap<_, _>>();
-        if positions.len() != binding.participations.len() {
+        if positions.len() != binding.node_executions.len() {
             return Err(invalid());
         }
         let mut seen = std::collections::BTreeSet::new();
@@ -408,7 +408,7 @@ impl DiagnosticSourceSnapshot {
             }
             let Some(OriginalDiagnosticPayload::RuntimeFilter {
                 activation,
-                participation,
+                node_execution,
                 telemetry,
             }) = records.payload(DiagnosticPayloadAddress::RuntimeFilter {
                 backend,
@@ -418,12 +418,12 @@ impl DiagnosticSourceSnapshot {
                 return Err(invalid());
             };
             if activation != binding.activation
-                || participation.worker_process_id() != backend
-                || !positions.contains_key(&participation)
+                || node_execution.worker_process_id() != backend
+                || !positions.contains_key(&node_execution)
             {
                 return Err(invalid());
             }
-            let position = positions[&participation];
+            let position = positions[&node_execution];
             if previous_part.is_some_and(|previous| previous >= position) {
                 return Err(invalid());
             }
@@ -460,13 +460,13 @@ impl DiagnosticSourceSnapshot {
         Ok(Self {
             ready: cut.ready,
             selection: cut.sources.clone(),
-            runtime_filters: ParticipationRuntimeFilterContributions::from_selected_diagnostics(
+            runtime_filters: NodeExecutionRuntimeFilterContributions::from_selected_diagnostics(
                 contributions,
                 cut.sources.runtime_filters.complete,
-                binding.participations.len(),
+                binding.node_executions.len(),
             ),
             split,
-            participations: binding.participations.into(),
+            node_executions: binding.node_executions.into(),
             fragments: binding.fragments.into(),
         })
     }
@@ -474,18 +474,18 @@ impl DiagnosticSourceSnapshot {
     pub(crate) fn into_selected(
         self,
         cut: &DiagnosticPublication,
-        participations: &[ParticipationRef],
+        node_executions: &[NodeExecutionRef],
         fragments: &[(TaskIdentity, crate::query_execution::artifact::FragmentId)],
     ) -> Result<
         (
-            ParticipationRuntimeFilterContributions,
+            NodeExecutionRuntimeFilterContributions,
             ProfileSplitDiagnostic,
         ),
         TaskExecutionError,
     > {
         if self.ready != cut.ready
             || self.selection != cut.sources
-            || self.participations.as_ref() != participations
+            || self.node_executions.as_ref() != node_executions
             || self.fragments.as_ref() != fragments
         {
             return Err(TaskExecutionError::Schedule(

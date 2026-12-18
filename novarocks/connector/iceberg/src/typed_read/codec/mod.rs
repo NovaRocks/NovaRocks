@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use novarocks_connector_api::connector::read_stack::adapter::{
-    ProviderReadRuntime, ReadRuntimeAdapter,
+    ReadRuntimeAdapter, TypedConnectorReadRuntime,
 };
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadColumnHandle, ConnectorReadRelation, ConnectorReadSplit, ConnectorReadSplitFacts,
@@ -36,7 +36,7 @@ use novarocks_connector_types::{
     ConnectorReadRelationPayload, ConnectorReadSplitCategory, ConnectorReadSplitPayload,
 };
 
-use crate::provider_types::{IcebergReadTypes, IcebergReadView};
+use crate::connector_types::{IcebergReadTypes, IcebergReadView};
 use crate::typed_read::runtime::IcebergReadExecution;
 
 use super::{HiveTransactionHandle, IcebergColumnHandle, IcebergReadSplit, IcebergRuntimeRelation};
@@ -51,7 +51,7 @@ pub use program_recipe::IcebergReadRecipeCompiler;
 #[derive(Clone)]
 pub struct IcebergConnectorReadWireAdapter<P>
 where
-    P: ProviderReadRuntime<
+    P: TypedConnectorReadRuntime<
             Table = IcebergRuntimeRelation,
             Execution = IcebergReadExecution,
             Column = IcebergColumnHandle,
@@ -65,7 +65,7 @@ where
 
 impl<P> IcebergConnectorReadWireAdapter<P>
 where
-    P: ProviderReadRuntime<
+    P: TypedConnectorReadRuntime<
             Table = IcebergRuntimeRelation,
             Execution = IcebergReadExecution,
             Column = IcebergColumnHandle,
@@ -75,7 +75,7 @@ where
 {
     pub fn new(adapter: ReadRuntimeAdapter<P>) -> Self {
         Self {
-            owner: Arc::from(adapter.binding().descriptor().instance_id.as_str()),
+            owner: Arc::from(adapter.binding().descriptor().catalog_name.as_str()),
             adapter,
         }
     }
@@ -99,10 +99,10 @@ where
                 ConnectorCodecErrorKind::Domain(_) | ConnectorCodecErrorKind::Capacity
             )
         {
-            return error.with_path(ConnectorFieldPath::root("provider_payload"));
+            return error.with_path(ConnectorFieldPath::root("connector_payload"));
         }
         ConnectorCodecError::new(
-            ConnectorFieldPath::root("provider_payload"),
+            ConnectorFieldPath::root("connector_payload"),
             error.kind().clone(),
             format!("{}: {}", error.path(), error.detail()),
         )
@@ -111,7 +111,7 @@ where
     fn header(&self, category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
         let binding = self.adapter.binding();
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.descriptor().connector_name.clone(),
             binding.catalog_handle().clone(),
             category,
         )
@@ -135,7 +135,7 @@ where
         let header = self.header(category);
         payload
             .header()
-            .validate_expected(header.provider_id(), header.catalog(), header.category())
+            .validate_expected(header.connector_name(), header.catalog(), header.category())
             .map_err(|error| self.private_rejection(error))?;
         let limits = crate::wire::read::decode_limits(payload.payload().len())?;
         let mut ledger = ConnectorDecodeLedger::new(limits);
@@ -147,7 +147,7 @@ where
 
 impl<P> ConnectorReadWireDecoder for IcebergConnectorReadWireAdapter<P>
 where
-    P: ProviderReadRuntime<
+    P: TypedConnectorReadRuntime<
             Table = IcebergRuntimeRelation,
             Execution = IcebergReadExecution,
             Column = IcebergColumnHandle,
@@ -233,7 +233,7 @@ where
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadSplit, ConnectorCodecError> {
         let decoded = self.decode_private(
-            split.provider_payload(),
+            split.connector_payload(),
             ConnectorCodecCategory::ReadSplit,
             control,
             |payload, context| {
@@ -252,7 +252,7 @@ where
 
 impl<P> ConnectorReadWireEncoder for IcebergConnectorReadWireAdapter<P>
 where
-    P: ProviderReadRuntime<
+    P: TypedConnectorReadRuntime<
             Table = IcebergRuntimeRelation,
             Execution = IcebergReadExecution,
             Column = IcebergColumnHandle,

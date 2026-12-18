@@ -32,7 +32,7 @@ fn settled() -> Value {
 
 fn task(id: u64, backend: &str, operators: Value, observation: Value) -> Value {
     json!({"nova":{
-        "taskId":id, "backendProcessId":backend, "acceptance":"accepted",
+        "taskId":id, "workerProcessId":backend, "acceptance":"accepted",
         "operatorSummaries":operators, "observation":observation
     }})
 }

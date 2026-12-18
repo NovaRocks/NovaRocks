@@ -161,9 +161,9 @@ fn change_router_logical_nine_physical_five_and_seven_across_driver_and_batch_bo
         }
         assert_eq!(data.lock().unwrap().len(), 5);
         assert_eq!(deletes.lock().unwrap().len(), 7);
-        // The real summary source, independent of all provider counters.
+        // The real summary source, independent of all connector counters.
         let state = RuntimeState::default();
-        let mut source = super::super::logical_change_summary::SummarySourceFactory::new(
+        let mut source = super::super::logical_change_summary::SummarySourceOperatorFactory::new(
             summary,
             super::super::logical_change_summary::tests::summary_layout(),
         )
@@ -292,7 +292,7 @@ fn insert_only_routes_refuse_a_delete_effect() {
     assert_eq!(binding.kind(), FragmentBindingErrorKind::InvalidAssignment);
     assert_eq!(
         binding.detail(),
-        "change router effect has no accepting provider route"
+        "change router effect has no accepting connector route"
     );
     assert_eq!(*recorded.lock().unwrap(), [Effect::Insert as i8]);
 }

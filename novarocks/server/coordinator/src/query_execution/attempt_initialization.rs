@@ -351,7 +351,7 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
                 unreachable!()
             };
             // Production acceptance is a pure transfer into the original
-            // pre-reserved source Vec. It invokes no provider callback.
+            // pre-reserved source Vec. It invokes no connector callback.
             self.state.accept_opened(opened.opened)?;
             self.opening = None;
             self.expected = None;
@@ -362,7 +362,7 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
     /// stays in its exact outcome and prevents a false successful convergence.
     async fn close(&mut self) -> Result<(), StatementBackendHealthFailure> {
         self.closing = true;
-        // Close already accepted sources before waiting for a late provider.
+        // Close already accepted sources before waiting for a late connector.
         self.close_accepted().await?;
         if let Some(opening) = &mut self.opening
             && self.outcome.is_none()
@@ -425,7 +425,7 @@ pub(super) fn check_source_close(
         // Primary typed error was installed in the original job before any
         // later source Drop/callback. A secondary JoinError stays in outcome.
         return Err(StatementBackendHealthFailure::actual_exit_unproven(
-            "attempt source-close returned an original provider failure",
+            "attempt source-close returned an original connector failure",
             error,
         ));
     }
@@ -621,7 +621,7 @@ impl DeferredRoundSplitSource {
             .map(ConnectorBlockingIoResponsibility::join_pin)
     }
 
-    pub(crate) fn has_begun_provider_open(&self) -> bool {
+    pub(crate) fn has_begun_connector_open(&self) -> bool {
         self.original.open_started
     }
 
@@ -660,7 +660,7 @@ impl DeferredRoundSplitSource {
     }
 
     /// Poll only the original gate. A pending scan retains its frozen access
-    /// without occupying the one Provider opening lane.
+    /// without occupying the one Connector opening lane.
     pub(crate) fn poll_gate(
         &mut self,
         cx: &mut std::task::Context<'_>,
@@ -701,7 +701,7 @@ impl DeferredRoundSplitSource {
         feedback: &Arc<RuntimeFilterFeedbackState>,
     ) -> std::task::Poll<DeferredSourceProgress> {
         assert!(self.present_authorized);
-        if !self.has_begun_provider_open()
+        if !self.has_begun_connector_open()
             && let Err(error) = self.check_original_control()
         {
             return std::task::Poll::Ready(DeferredSourceProgress::Failed(error));
@@ -709,13 +709,13 @@ impl DeferredRoundSplitSource {
         self.poll_original_open(cx, feedback)
     }
 
-    /// The close caller tests has_begun_provider_open before entering this method.
+    /// The close caller tests has_begun_connector_open before entering this method.
     pub(crate) fn poll_started_close(
         &mut self,
         cx: &mut std::task::Context<'_>,
         feedback: &Arc<RuntimeFilterFeedbackState>,
     ) -> std::task::Poll<DeferredSourceProgress> {
-        assert!(self.has_begun_provider_open());
+        assert!(self.has_begun_connector_open());
         self.poll_original_open(cx, feedback)
     }
 }
@@ -742,11 +742,10 @@ struct ProductionSourceOpening {
     preparation_wake: Arc<SourcePreparationWake>,
     raw_health: Option<StatementBackendHealthFailure>,
     open_owner: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
-    open_future:
-        Option<novarocks_connector_api::connector::read_stack::ConnectorReadSplitOpenFuture>,
+    open_future: Option<novarocks_connector_api::connector::read_stack::ConnectorSplitOpenFuture>,
     open_result: Option<
         Result<
-            Box<dyn novarocks_connector_api::connector::read_stack::ConnectorReadSplitSource>,
+            Box<dyn novarocks_connector_api::connector::read_stack::ConnectorSplitSource>,
             ConnectorError,
         >,
     >,
@@ -767,7 +766,7 @@ fn poll_original_preparation<T>(
     }
     assert!(
         !*poisoned,
-        "an unwound original Provider future is never repolled"
+        "an unwound original Connector future is never repolled"
     );
     struct Polling<'a> {
         poisoned: &'a mut bool,
@@ -786,7 +785,7 @@ fn poll_original_preparation<T>(
     };
     match future
         .as_mut()
-        .expect("same original Provider preparation F")
+        .expect("same original Connector preparation F")
         .as_mut()
         .poll(cx)
     {
@@ -834,7 +833,7 @@ impl ProductionSourceOpening {
         })?;
         let admission_error = |error| {
             // Keep the original Work fact and cause; this carrier does not
-            // reclassify a resource/control refusal as a Provider decision.
+            // reclassify a resource/control refusal as a Connector decision.
             ConnectorError::from_domain(
                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 error,
@@ -850,7 +849,7 @@ impl ProductionSourceOpening {
                 })?;
         let cpu = recipe
             .blocking_io
-            .provider_creator_cpu()
+            .connector_creator_cpu()
             .map_err(admission_error)?;
         let cpu = cpu
             .planning_metadata_cpu_port(
@@ -1004,7 +1003,7 @@ impl ProductionSourceOpening {
                 cx,
             ));
         }
-        // Raw business result is stable before F Drop; its original Provider
+        // Raw business result is stable before F Drop; its original Connector
         // body and packet remain installed through actual worker/forwarder exit.
         std::task::ready!(self.poll_metadata_closed(cx));
         if self.raw_health.is_some() {
@@ -1014,9 +1013,9 @@ impl ProductionSourceOpening {
             Ok(raw) => raw,
             Err(error) => {
                 let node = self.recipe.as_ref().unwrap().recipe.source.plan_node_id();
-                let error = error.map_message(|message| format!(
-                    "typed connector scan node_id={node} cannot open its split source: {message}"
-                ));
+                let error = error.map_message(|message| {
+                    format!("connector scan node_id={node} cannot open its split source: {message}")
+                });
                 *outcome = Some(Ok(Err(failed_connector(error))));
                 return Poll::Ready(());
             }
@@ -1047,7 +1046,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
     ) -> Result<Option<AttemptSourceRecipe<Self::Recipe>>, DistributedQueryError> {
         if self.session.is_none() {
             self.session = Some(
-                crate::query_execution::compiler::typed_connector_session(&self.connector_context)
+                crate::query_execution::compiler::connector_session(&self.connector_context)
                     .map_err(failed)?,
             );
         }
@@ -1101,7 +1100,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                     .map(|(_, grant)| grant),
                 session: self.session.as_ref().unwrap().clone(),
                 // Every source belongs to this same admitted attempt. Preserve
-                // its request scope so provider-private capability caches can
+                // its request scope so connector-private capability caches can
                 // coalesce repeated frozen-table access without crossing an
                 // attempt boundary.
                 connector_context: self.connector_context.clone(),
@@ -1227,7 +1226,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
         for scan in self.sources.scans() {
             if targets.get(&scan).is_none_or(|targets| targets.is_empty()) {
                 return Err(failed(format!(
-                    "typed connector scan at {scan} has no admitted task in this schedule"
+                    "connector scan at {scan} has no admitted task in this schedule"
                 )));
             }
         }
@@ -1341,7 +1340,7 @@ impl AttemptInitializing {
     ) -> Result<(), &'static str> {
         let state = &mut self.progress.state;
         let artifacts = state.artifacts.as_ref().expect("original frozen scan plan");
-        let mut scans = artifacts.typed_scans().filter(|&(fragment, node)| {
+        let mut scans = artifacts.connector_scans().filter(|&(fragment, node)| {
             artifacts
                 .share_connector_attempt_access(fragment, node)
                 .is_some_and(|entry| {
@@ -1381,7 +1380,7 @@ impl AttemptInitializing {
             .artifacts
             .as_ref()
             .expect("original frozen content target plan");
-        let mut targets = artifacts.typed_scans().filter(|&(fragment, node)| {
+        let mut targets = artifacts.connector_scans().filter(|&(fragment, node)| {
             artifacts
                 .share_connector_attempt_access(fragment, node)
                 .is_some_and(|entry| entry.content_target)
@@ -1430,7 +1429,7 @@ impl AttemptInitializing {
                 "attempt initializer received a schedule for another execution",
             ));
         }
-        let scan_keys = artifacts.typed_scans().collect::<Vec<_>>();
+        let scan_keys = artifacts.connector_scans().collect::<Vec<_>>();
         let blocking_io = runtime.connector_blocking_io().clone();
         let cancellation = lifecycle.cancellation.clone();
         Ok(Self {
@@ -1658,9 +1657,9 @@ mod tests {
         VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry,
     };
     use novarocks_connector_types::{
-        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-        CatalogProperties, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, CredentialConsumerRole, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        CatalogConnectorBinding, CatalogCredentialBinding, CatalogCredentialMode,
+        CatalogCredentialPurpose, CatalogHandle, CatalogName, CatalogProperties, CatalogVersion,
+        ConnectorName, CredentialConsumerRole, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, StorageCredentialScopePrefix,
     };
     use novarocks_execution_types::{AttemptId, QueryId};
@@ -1769,14 +1768,17 @@ mod tests {
     }
 
     fn binding(version: u8) -> ConnectorReadBinding {
-        let instance = ConnectorInstanceId::try_from_canonical("attempt-initializer")
-            .expect("canonical instance");
+        let selected_catalog_name =
+            CatalogName::try_from_canonical("attempt-initializer").expect("canonical catalog name");
         ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("initializer-test").expect("provider id"),
-                instance_id: instance.clone(),
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("initializer-test").expect("connector name"),
+                catalog_name: selected_catalog_name.clone(),
             },
-            CatalogHandle::new(instance, CatalogVersion::from_bytes([version; 32])),
+            CatalogHandle::new(
+                selected_catalog_name,
+                CatalogVersion::from_bytes([version; 32]),
+            ),
         )
     }
 
@@ -2048,10 +2050,10 @@ mod tests {
     fn vended_catalog_properties() -> CatalogProperties {
         CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("catalog.vended").expect("catalog name"),
+                CatalogName::try_from_canonical("catalog.vended").expect("catalog name"),
                 CatalogVersion::from_bytes([0x24; 32]),
             ),
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             vec![],
             vec![
@@ -2342,7 +2344,7 @@ mod tests {
         );
         assert!(
             observe_source_two_closed.try_recv().is_err(),
-            "blocked second source cannot close before its provider returns"
+            "blocked second source cannot close before its connector returns"
         );
         release_source_two
             .send(())
@@ -2356,7 +2358,7 @@ mod tests {
             .expect("late second source closes independently");
         observe_scope_dropped
             .recv_timeout(Duration::from_secs(2))
-            .expect("the shared attempt scope releases after the late provider return");
+            .expect("the shared attempt scope releases after the late connector return");
         executors.shutdown().await;
         cancellation.complete();
     }

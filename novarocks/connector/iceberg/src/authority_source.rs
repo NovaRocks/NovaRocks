@@ -44,7 +44,7 @@ use novarocks_fs::{AcquisitionFailure, AuthorityMaterial, AuthorityMaterialSourc
 struct AlwaysSend;
 
 impl VendedS3CredentialRefreshSendGuard for AlwaysSend {
-    fn provider_send(&self) -> VendedS3CredentialRefreshSend {
+    fn connector_send(&self) -> VendedS3CredentialRefreshSend {
         VendedS3CredentialRefreshSend::Permitted
     }
 }
@@ -105,7 +105,7 @@ impl IcebergAuthorityMaterialSource {
 /// * `PermissionDenied` is a confirmed answer from the authorizing side. It
 ///   closes the capability; retrying it as jitter is precisely what D4's third
 ///   state forbids.
-/// * `Unavailable` that the provider marked retryable-before-progress is the
+/// * `Unavailable` that the connector marked retryable-before-progress is the
 ///   catalog not answering. That is D12's case: an operator told "denied" here
 ///   would go read policy documents while the actual fact is that this node
 ///   cannot reach the catalog at all.
@@ -113,7 +113,7 @@ impl IcebergAuthorityMaterialSource {
 ///   jitter: the request may be repeated under backoff.
 /// * `Unsupported` means this capability cannot produce material at all, which
 ///   is the seeded-without-renewal shape rather than a failure to report.
-/// * Everything else is a contract violation by the provider and is reported as
+/// * Everything else is a contract violation by the connector and is reported as
 ///   denial rather than retried, because repeating a malformed exchange cannot
 ///   make it well formed.
 fn classify(error: &ConnectorError) -> AcquisitionFailure {
@@ -131,7 +131,7 @@ fn classify(error: &ConnectorError) -> AcquisitionFailure {
     }
 }
 
-/// Convert the provider's wall-clock expiry into a monotonic deadline.
+/// Convert the connector's wall-clock expiry into a monotonic deadline.
 ///
 /// Wall clock is what the server states and monotonic is what usability is
 /// judged against, so the conversion happens once, here, rather than being

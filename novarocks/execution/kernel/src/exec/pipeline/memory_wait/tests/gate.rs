@@ -18,11 +18,11 @@
 use super::fixtures::TURN;
 use crate::exec::chunk::{Chunk, ChunkSchema};
 use crate::exec::operators::{
-    LocalExchangeSourceFactory, UnionAllSharedState, UnionAllSourceFactory,
-    local_exchanger::{LocalExchangePartitionSpec, LocalExchanger},
+    LocalExchangeSourceOperatorFactory, UnionAllSharedState, UnionAllSourceOperatorFactory,
+    local_exchange::{LocalExchange, LocalExchangePartitionSpec},
 };
 use crate::exec::pipeline::{
-    driver::{DriverState, PipelineDriver},
+    driver::{Driver, DriverState},
     driver_step::DriverStep,
     input::RawInput,
     operator::{BlockedReason, Operator, OperatorLifecycle},
@@ -150,9 +150,9 @@ struct ExchangeFixture {
     pool: Arc<novarocks_memory::MemoryPool>,
     capacity: u64,
     _notification: PoolNotificationPump,
-    exchange: Arc<LocalExchanger>,
+    exchange: Arc<LocalExchange>,
     rows: Arc<AtomicUsize>,
-    driver: PipelineDriver,
+    driver: Driver,
 }
 
 fn attributed_exchange_driver(
@@ -194,16 +194,16 @@ fn attributed_driver(
     )
     .with_query_memory(Some(memory));
     let exchange =
-        LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
+        LocalExchange::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
     exchange.accept(chunk(1)).unwrap();
     let rows = Arc::new(AtomicUsize::new(0));
     let operators: Vec<Box<dyn Operator>> = vec![
         match union {
             Some(shared) => {
                 shared.bind_runtime(&state).unwrap();
-                UnionAllSourceFactory::new(shared, 1).create(1, 0)
+                UnionAllSourceOperatorFactory::new(shared, 1).create(1, 0)
             }
-            None => LocalExchangeSourceFactory::new(1, 1, exchange.clone()).create(1, 0),
+            None => LocalExchangeSourceOperatorFactory::new(1, 1, exchange.clone()).create(1, 0),
         },
         Box::new(RetainingSink {
             block: None,
@@ -213,7 +213,7 @@ fn attributed_driver(
     ];
     let pool = manager.pool_handle().unwrap();
     pool.publish_capacity_bytes(1 << 20);
-    let driver = PipelineDriver::new(0, operators, None, Vec::new(), Arc::new(state), None);
+    let driver = Driver::new(0, operators, None, Vec::new(), Arc::new(state), None);
     ExchangeFixture {
         runtime,
         owner,

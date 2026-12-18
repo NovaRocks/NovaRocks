@@ -37,9 +37,9 @@ mod unit_creation;
 mod unit_headers;
 pub use encode_error::PhysicalEncodeError;
 
+mod connector_sources;
 mod frozen_limits;
 mod nodes;
-mod provider_sources;
 mod system_relation;
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod test_support;
@@ -48,6 +48,7 @@ mod type_views;
 pub use system_relation::SystemRelationError;
 
 pub use binding_sources::BindingSourceLimits;
+pub use connector_sources::{ConnectorSourceError, ConnectorSourceLimits};
 pub use decode::{
     ConstantRecordObserver, PackageDecodeError, PackageDecodeLimits, decode_fragment_package,
     decode_fragment_package_with_creator, decode_fragment_package_with_factory,
@@ -59,7 +60,6 @@ pub use definition_sources::{
 pub use encode::{
     PackageEncodeError, encode_fragment_package, encode_fragment_package_with_creator,
 };
-pub use provider_sources::{ProviderSourceError, ProviderSourceLimits};
 #[cfg(any(test, novarocks_dev_controls))]
 pub use test_support::{CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE};
 pub use type_views::{TypeViewError, TypeViewLimits};

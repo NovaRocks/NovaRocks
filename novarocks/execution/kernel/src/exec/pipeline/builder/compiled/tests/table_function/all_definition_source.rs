@@ -109,7 +109,7 @@ fn source_fixture() -> SourceFixture {
         Arc::new(
             Field::new("original_payload", DataType::Utf8, true).with_metadata(
                 std::collections::HashMap::<String, String>::from([(
-                    "provider.field_id".into(),
+                    "connector.field_id".into(),
                     "41".into(),
                 )]),
             ),
@@ -558,7 +558,7 @@ fn all_definition_source_preserves_actual_project_bindings_requests_and_typed_nu
         constant
             .field()
             .metadata()
-            .get("provider.field_id")
+            .get("connector.field_id")
             .unwrap(),
         "41"
     );
@@ -727,10 +727,10 @@ fn all_definition_source_uses_real_unnest_relational_binding_author() {
 
 #[test]
 #[allow(deprecated)]
-fn all_definition_source_borrowed_type_encoder_keeps_nested_provider_and_nominal_identity() {
-    // Provider attributes and dictionary descriptors use SourceFieldTable.
+fn all_definition_source_borrowed_type_encoder_keeps_nested_connector_and_nominal_identity() {
+    // Connector attributes and dictionary descriptors use SourceFieldTable.
     // Their exact original (-37, ordered=true) source round-trip is covered by
-    // physical_type_v2::source_fields_tests::original_nested_provider_source_attributes_and_dictionary_identity.
+    // physical_type_v2::source_fields_tests::original_nested_connector_source_attributes_and_dictionary_identity.
     let dictionary = Arc::new(Field::new("dictionary", DataType::Utf8, false));
     let nested = Arc::new(Field::new(
         "nested",

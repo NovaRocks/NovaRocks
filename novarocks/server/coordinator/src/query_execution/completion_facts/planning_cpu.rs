@@ -18,8 +18,8 @@
 //! Concrete pure planning turns retained by the original statement Source.
 use crate::query::compiler::{CoordinatorQueryCompilerError, CoordinatorQueryPurpose};
 use crate::query_execution::{
-    package_freeze::CompiledPackageCarrier, physical_encoding::PreparedStaticPlan,
-    provider_read_facts::FrozenProviderRead,
+    connector_read_facts::FrozenConnectorReadAccess, package_freeze::CompiledPackageCarrier,
+    physical_encoding::PreparedStaticPlan,
 };
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoError, ConnectorOperationJob, ConnectorSourceCloseResult,
@@ -162,7 +162,7 @@ struct CatalogQualificationSource {
 impl CatalogQualificationSource {
     fn observe(
         &self,
-        candidates: &[novarocks_connector_types::ConnectorInstanceId],
+        candidates: &[novarocks_connector_types::CatalogName],
     ) -> Result<novarocks_sql::compiler::CatalogQualifications, SqlCompileError> {
         self.bindings
             .observe_catalog_qualifications(candidates, Some(self.application.as_ref()))
@@ -446,10 +446,10 @@ struct PlanningCpuBody {
     input: Option<PlanningCpuInput>,
     output: Option<PlanningCpuOutput>,
     candidate: Option<CompletedPhysicalPlanCandidate>,
-    access: Option<FinalPlanRuntimeAccess<FrozenProviderRead>>,
+    access: Option<FinalPlanRuntimeAccess<FrozenConnectorReadAccess>>,
     capabilities: Option<
         std::collections::BTreeMap<
-            novarocks_physical_plan::ProviderReadOccurrenceId,
+            novarocks_physical_plan::ConnectorReadOccurrenceId,
             crate::query_execution::preparation::attempt_access::FrozenReadCapability,
         >,
     >,
@@ -937,7 +937,7 @@ impl CoordinatorPlanningCpuSource {
     }
     pub(super) fn install_completed_in(
         &self,
-        source: &mut Option<super::provider_source::CompletionResult>,
+        source: &mut Option<super::connector_source::CompletionResult>,
         input: &mut Option<CompletedReadCpuInput>,
     ) -> Result<(), &'static str> {
         let mut driver_loan = self.driver_loan();

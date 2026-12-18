@@ -710,9 +710,9 @@ impl ReaderPageSourceWithRowPositions {
 /// One immutable Parquet footer per exact file identity and access domain,
 /// shared by the splits of a scan.
 ///
-/// The cache lives on the provider, which lives for one fragment instance and
+/// The cache lives on the connector, which lives for one fragment instance and
 /// scan node. Splits of the same file therefore read the footer once, and
-/// nothing survives the provider.
+/// nothing survives the connector.
 #[derive(Debug, Default)]
 pub struct ParquetFooterCache {
     entries: Mutex<FooterCache>,

@@ -1,6 +1,6 @@
 # Paimon Connector（读取暂停）
 
-Paimon Provider 当前已暂停目录与读取能力。注册、catalog 配置与投影保留，catalog
+Paimon Connector 当前已暂停目录与读取能力。注册、catalog 配置与投影保留，catalog
 可正常 materialize；目录和读取入口返回带暂停原因与恢复条件的 `Unsupported`，
 不提供 pure program、不进入 pure catalogue，BE bind 也明确拒绝。
 
@@ -57,7 +57,7 @@ snapshot 的 NovaRocks 查询。需要跨系统保证长查询不受 GC 影响�
 
 Paimon 仍不提供写入、DDL、维护和统计采集能力。`INSERT`、Paimon 表 DDL、`ALTER TABLE ... OPTIMIZE` 和
 `ANALYZE TABLE` 会在 FE 编译或 Connector capability 边界返回错误，不会尝试降级为
-其他 provider 的实现。
+其他 connector 的实现。
 
 暂停前的读取支持矩阵还拒绝 ORC/Avro 数据文件、deletion vector、aggregation merge engine、
 postpone bucket、多个 sequence field、嵌套类型、`TIMESTAMP_LTZ`、data evolution、
@@ -66,7 +66,7 @@ system table、change-window、procedure、named reference 和 pinned-file-set �
 
 ## 保留的手工 fixture 配方
 
-Paimon 读取能力与产品测试均已暂停；保留的是 Provider 注册、catalog 配置与投影。Paimon SQL suite、既有读取组件测试以及 13 个依赖 Paimon 的 System 场景均关闭，包含六个 connector 场景、五个 mixed catalog-planning 场景和两个 scan-readiness 场景。runner 明确拒绝选择这些场景，暂停状态不表示验收通过。
+Paimon 读取能力与产品测试均已暂停；保留的是 Connector 注册、catalog 配置与投影。Paimon SQL suite、既有读取组件测试以及 13 个依赖 Paimon 的 System 场景均关闭，包含六个 connector 场景、五个 mixed catalog-planning 场景和两个 scan-readiness 场景。runner 明确拒绝选择这些场景，暂停状态不表示验收通过。
 
 仓库中的 `docker/paimon-read` 使用固定版本的 Spark/Paimon 创建外部 fixture，并用
 Spark 直接读取产生 oracle。以下保留历史配方；prepare/verify 是可手工调用的输入工具，SQL 验收命令当前被拒绝，CI 不准备 Paimon fixture。cleanup 继续可调用，用于清理匹配 run-id 的既有私有 fixture：

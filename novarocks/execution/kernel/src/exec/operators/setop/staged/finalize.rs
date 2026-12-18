@@ -59,13 +59,13 @@ use crate::{
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{num::NonZeroUsize, sync::Arc};
 
-pub(crate) struct SetOpFinalizeFactory {
+pub(crate) struct SetOpFinalizeOperatorFactory {
     name: String,
     declaration: Arc<SetOpDeclaration>,
     error: Arc<RuntimeErrorState>,
 }
 
-impl SetOpFinalizeFactory {
+impl SetOpFinalizeOperatorFactory {
     pub(crate) fn new(declaration: Arc<SetOpDeclaration>, error: Arc<RuntimeErrorState>) -> Self {
         Self {
             name: format!("COMPILED_SET_FINALIZE (node={})", declaration.node.index()),
@@ -74,7 +74,7 @@ impl SetOpFinalizeFactory {
         }
     }
 }
-impl OperatorFactory for SetOpFinalizeFactory {
+impl OperatorFactory for SetOpFinalizeOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -90,7 +90,7 @@ impl OperatorFactory for SetOpFinalizeFactory {
             driver_id,
             self.declaration.participants.finalizers.get(),
         );
-        Box::new(Source::new(FinalizeSource {
+        Box::new(Source::new(SetOpFinalizeOperator {
             name: self.name.clone(),
             prepare_failure: position.err(),
             ports: OperatorPorts::new(self.declaration.clone(), self.error.clone()),
@@ -102,7 +102,7 @@ impl OperatorFactory for SetOpFinalizeFactory {
     }
 }
 
-struct FinalizeSource {
+struct SetOpFinalizeOperator {
     name: String,
     ports: OperatorPorts,
     prepare_failure: Option<ExecutionFailure>,
@@ -112,7 +112,7 @@ struct FinalizeSource {
     key_count: Option<CounterRef>,
 }
 
-impl FinalizeSource {
+impl SetOpFinalizeOperator {
     fn retain_failure(&self, cause: ExecutionFailure) -> ExecutionFailure {
         match self.ports.prepared() {
             Ok(prep) => prep.frame.fail(cause),
@@ -151,7 +151,7 @@ impl FinalizeSource {
     }
 }
 
-impl OperatorLifecycle for FinalizeSource {
+impl OperatorLifecycle for SetOpFinalizeOperator {
     fn name(&self) -> &str {
         &self.name
     }
@@ -223,7 +223,7 @@ impl OperatorLifecycle for FinalizeSource {
     }
 }
 
-impl SourceKernel for FinalizeSource {
+impl SourceKernel for SetOpFinalizeOperator {
     fn control_observable(&self) -> Option<Arc<Observable>> {
         self.ports.observable()
     }

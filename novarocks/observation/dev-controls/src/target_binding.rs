@@ -110,26 +110,26 @@ pub fn read_exchange_probe_selector(path: &Path) -> io::Result<[u32; 3]> {
 /// Private evidence paths are derived from the original role's statement
 /// binding. Reading them grants no observation or execution authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ParticipationObservationRecord {
+pub enum NodeExecutionObservationRecord {
     Abandoned,
     TerminationCompleted,
 }
 
-impl ParticipationObservationRecord {
+impl NodeExecutionObservationRecord {
     pub const fn marker(self) -> &'static str {
         use novarocks_observation_markers::{
-            PARTICIPATION_ABANDONED, PARTICIPATION_TERMINATION_COMPLETED,
+            NODE_EXECUTION_ABANDONED, NODE_EXECUTION_TERMINATION_COMPLETED,
         };
         match self {
-            Self::Abandoned => PARTICIPATION_ABANDONED,
-            Self::TerminationCompleted => PARTICIPATION_TERMINATION_COMPLETED,
+            Self::Abandoned => NODE_EXECUTION_ABANDONED,
+            Self::TerminationCompleted => NODE_EXECUTION_TERMINATION_COMPLETED,
         }
     }
 
     fn path(self, binding: &Path) -> std::path::PathBuf {
         binding.with_extension(match self {
-            Self::Abandoned => "participation-abandoned",
-            Self::TerminationCompleted => "participation-terminated",
+            Self::Abandoned => "node-execution-abandoned",
+            Self::TerminationCompleted => "node-execution-terminated",
         })
     }
 
@@ -140,7 +140,7 @@ impl ParticipationObservationRecord {
             .and_then(|fields| fields.strip_suffix('\n'))
             .is_some_and(|fields| !fields.is_empty() && !fields.contains(['\n', '\r']));
         if !valid || !line.is_ascii() || line.len() > MAX_BINDING_BYTES {
-            return Err(invalid("invalid private Participation observation line"));
+            return Err(invalid("invalid private NodeExecution observation line"));
         }
         Ok(())
     }
@@ -148,7 +148,7 @@ impl ParticipationObservationRecord {
     pub fn read_private(self, binding: &Path) -> io::Result<String> {
         let bytes = read_private_record(&self.path(binding))?;
         let line = String::from_utf8(bytes)
-            .map_err(|_| invalid("Participation observation is not UTF-8"))?;
+            .map_err(|_| invalid("NodeExecution observation is not UTF-8"))?;
         self.validate_line(&line)?;
         Ok(line)
     }
@@ -337,7 +337,7 @@ impl StatementTaskBinding {
 }
 
 /// Exact FE statement nomination carried only in the existing local request scope.
-/// This is evidence, not authority. A provider validates its own finite grant and
+/// This is evidence, not authority. A connector validates its own finite grant and
 /// freezes the target before operations start; it never adopts a later generation.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct StatementWorkNomination {

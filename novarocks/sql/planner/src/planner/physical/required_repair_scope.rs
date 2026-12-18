@@ -26,7 +26,7 @@ use crate::{
     planner::table::{ScanSource, SqlScanKind, SqlScanSource, SqlTableVersionSelector},
 };
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_physical_plan::{HashJoinCondition, ProviderReadOccurrenceId};
+use novarocks_physical_plan::{ConnectorReadOccurrenceId, HashJoinCondition};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, JoinKeyMatch, PartitionHashAlgorithm, PureCompileControl,
 };
@@ -155,7 +155,7 @@ pub(crate) struct ValidatedRepairScope<'a> {
 
 pub(crate) struct ValidatedRepairScan<'a> {
     pub(crate) scan: &'a PhysicalPlanNode,
-    pub(crate) scan_occurrence: ProviderReadOccurrenceId,
+    pub(crate) scan_occurrence: ConnectorReadOccurrenceId,
 }
 
 fn invalid(reason: &'static str) -> SqlCompileError {
@@ -338,8 +338,8 @@ fn validate_probe_leaf<'p>(
                     ));
                 }
                 let scan_occurrence = scan
-                    .provider_read_occurrence()
-                    .ok_or_else(|| invalid("To has no finalized provider read occurrence"))?;
+                    .connector_read_occurrence()
+                    .ok_or_else(|| invalid("To has no finalized connector read occurrence"))?;
                 return Ok(ValidatedRepairScan {
                     scan: node,
                     scan_occurrence,
@@ -651,7 +651,7 @@ impl RequiredRepairScope {
                         let right = validate_probe_leaf(right_input, right, false, work)?;
                         if left.scan_occurrence == right.scan_occurrence {
                             return Err(invalid(
-                                "distinct To leaves share a provider read occurrence",
+                                "distinct To leaves share a connector read occurrence",
                             ));
                         }
                         return Ok(Box::new([left, right]));

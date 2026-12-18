@@ -119,7 +119,7 @@ fn additional_bytes_with<E>(
 /// Returns the unique Arrow buffer capacity in `owner` that remains reachable
 /// from `batch`.
 ///
-/// Provider pages use a conservative whole-array estimate while they own the
+/// Connector pages use a conservative whole-array estimate while they own the
 /// source. At the writer boundary, ownership changes to the queue's Scheme S
 /// buffer accounting. Intersect allocations rather than columns because a
 /// cast can retain only a null or child buffer while replacing its values.
@@ -177,7 +177,7 @@ impl ChunkMemoryCharge {
         match &self.owner {
             ChunkMemoryChargeOwner::SharedConnector { source, output } => {
                 // Aliasing a projection preserves both original reservations.
-                // Preserve the provider storage independently of queue occupancy.
+                // Preserve the connector storage independently of queue occupancy.
                 Ok(
                     (connector_retained_bytes != 0).then(|| TransferredChunkBytes {
                         owner: TransferredChunkBytesOwner::SharedConnector {

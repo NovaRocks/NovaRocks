@@ -24,8 +24,8 @@ use novarocks_connector_api::connector::{
     ConnectorTableResolution, MvStorageObservationPort,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorReadSelector,
-    ConnectorTableIdentity, ConnectorTableObjectSelector,
+    CatalogName, ConnectorError, ConnectorErrorKind, ConnectorReadSelector, ConnectorTableIdentity,
+    ConnectorTableObjectSelector,
 };
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_mv::freshness::{MvSourceObservation, MvSourceState};
@@ -38,19 +38,19 @@ use std::sync::Arc;
 /// classification without the query consumer inheriting scheduling legality.
 #[derive(Debug)]
 pub(crate) enum CurrentSourceObservationError {
-    Provider(ConnectorError),
+    Connector(ConnectorError),
     Definition(ConnectorError),
 }
 impl CurrentSourceObservationError {
     pub(crate) fn into_connector(self) -> ConnectorError {
         match self {
-            Self::Provider(error) | Self::Definition(error) => error,
+            Self::Connector(error) | Self::Definition(error) => error,
         }
     }
 }
 impl From<ConnectorError> for CurrentSourceObservationError {
     fn from(error: ConnectorError) -> Self {
-        Self::Provider(error)
+        Self::Connector(error)
     }
 }
 
@@ -87,10 +87,9 @@ pub(crate) async fn observe_current_sources(
             let state = source
                 .observe(
                     ConnectorTableIdentity {
-                        instance_id: ConnectorInstanceId::parse(&occurrence.catalog_at_binding)
-                            .map_err(|error| {
-                                CurrentSourceObservationError::Definition(error.into())
-                            })?,
+                        catalog_name: CatalogName::parse(&occurrence.catalog_at_binding).map_err(
+                            |error| CurrentSourceObservationError::Definition(error.into()),
+                        )?,
                         namespace: occurrence.namespace_at_binding.clone().into(),
                         table: occurrence.relation_at_binding.clone().into(),
                     },
@@ -112,7 +111,7 @@ fn capture_failure(
     failure: CaptureFailure,
 ) -> Result<MvSourceState, CurrentSourceObservationError> {
     match failure {
-        CaptureFailure::Provider(error) if error.kind() == ConnectorErrorKind::NotFound => {
+        CaptureFailure::Connector(error) if error.kind() == ConnectorErrorKind::NotFound => {
             Ok(MvSourceState::Missing {
                 cause: std::error::Error::source(&error)
                     .and_then(|source| source.downcast_ref::<SharedFailureCause>())
@@ -120,7 +119,7 @@ fn capture_failure(
                     .unwrap_or_else(|| SharedFailureCause::new(error)),
             })
         }
-        CaptureFailure::Provider(error) => Err(error.into()),
+        CaptureFailure::Connector(error) => Err(error.into()),
         CaptureFailure::Admission(error) => {
             Err(ConnectorError::from_domain(ConnectorErrorKind::Internal, error).into())
         }
@@ -201,7 +200,7 @@ mod tests {
     fn only_typed_table_capture_not_found_becomes_missing() {
         let original = ConnectorError::new(ConnectorErrorKind::NotFound, "original table missing");
         let MvSourceState::Missing { cause } =
-            capture_failure(CaptureFailure::Provider(original.clone())).unwrap()
+            capture_failure(CaptureFailure::Connector(original.clone())).unwrap()
         else {
             panic!("missing");
         };
@@ -209,7 +208,7 @@ mod tests {
         let shared = SharedFailureCause::new(original);
         let wrapped = ConnectorError::from_domain(ConnectorErrorKind::NotFound, shared.clone());
         let MvSourceState::Missing { cause } =
-            capture_failure(CaptureFailure::Provider(wrapped)).unwrap()
+            capture_failure(CaptureFailure::Connector(wrapped)).unwrap()
         else {
             panic!("missing");
         };
@@ -220,9 +219,9 @@ mod tests {
             ConnectorErrorKind::Cancelled,
             ConnectorErrorKind::CorruptData,
         ] {
-            let original = ConnectorError::new(kind, "original provider failure");
+            let original = ConnectorError::new(kind, "original connector failure");
             assert_eq!(
-                capture_failure(CaptureFailure::Provider(original.clone()))
+                capture_failure(CaptureFailure::Connector(original.clone()))
                     .unwrap_err()
                     .into_connector(),
                 original

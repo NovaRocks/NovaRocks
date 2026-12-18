@@ -18,7 +18,7 @@
 //! Connector-neutral materialized-view application mechanics.
 //!
 //! This crate owns only current-process product mechanics: candidate isolation
-//! and target/publication runtime state. Provider lake packages, SQL rewrite
+//! and target/publication runtime state. Connector lake packages, SQL rewrite
 //! proofs, query bindings, and physical execution stay at their respective
 //! boundaries.
 

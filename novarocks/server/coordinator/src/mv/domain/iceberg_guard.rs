@@ -22,12 +22,12 @@ use novarocks_connector_api::connector::{
     ConnectorTableObjectCaptureRequest, ConnectorTableResolution,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
+    CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity,
     ConnectorTableObjectId, ConnectorTableObjectSelector,
 };
 use std::sync::Arc;
 
-use crate::catalog_application::resolver::TargetBackend;
+use crate::catalog_application::resolver::ResolvedTableTarget;
 
 /// Read-only classification from the document owner's actual managed facts.
 pub(crate) fn is_materialized_view_documents(
@@ -77,23 +77,24 @@ impl IcebergMvUserMutation {
 ///
 /// The guard observes the canonical managed marker through the exact-generation
 /// document lease. Command kernels use this entry directly; they must not
-/// reconstruct an application facade or obtain a provider through the retired
+/// reconstruct an application facade or obtain a connector through the retired
 /// connector registry.
 pub fn reject_if_iceberg_mv_table_with_ports(
     connector_control: &dyn ConnectorControlResolver,
     storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     mutation: IcebergMvUserMutation,
     context: novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<(), String> {
-    if target.provider_id.as_str() != "iceberg" {
+    if target.connector_name.as_str() != "iceberg" {
         return Ok(());
     }
 
-    let instance_id = ConnectorInstanceId::parse(&target.catalog)
+    let catalog_name = CatalogName::parse(&target.catalog)
         .map_err(|error| format!("parse Iceberg catalog identity for MV guard: {error}"))?;
-    let exact_lease = ConnectorControlResolver::acquire_current(connector_control, &instance_id)
-        .map_err(|error| format!("acquire exact Iceberg generation for MV guard: {error}"))?;
+    let exact_lease =
+        ConnectorControlResolver::acquire_current(connector_control, &catalog_name)
+            .map_err(|error| format!("acquire exact Iceberg generation for MV guard: {error}"))?;
     reject_if_iceberg_mv_table_with_planning_pin_and_context(
         storage_observation,
         &exact_lease,
@@ -110,7 +111,7 @@ pub fn reject_if_iceberg_mv_table_with_ports(
 pub fn reject_if_iceberg_mv_table_with_planning_pin_and_context(
     _storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
     exact_lease: &ConnectorControlPlanningPin,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
 ) -> Result<(), String> {
@@ -149,17 +150,17 @@ impl std::fmt::Display for IcebergMvMutationGuardError {
 /// Preserve exact absence from the base-table binding for DROP TABLE.
 pub(crate) fn check_iceberg_mv_table_mutation(
     exact_lease: &ConnectorControlPlanningPin,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
 ) -> Result<(), IcebergMvMutationGuardError> {
-    if target.provider_id.as_str() != "iceberg" {
+    if target.connector_name.as_str() != "iceberg" {
         return Ok(());
     }
 
-    let instance_id = ConnectorInstanceId::parse(&target.catalog)
+    let catalog_name = CatalogName::parse(&target.catalog)
         .map_err(|error| format!("parse Iceberg catalog identity for MV guard: {error}"))?;
-    if exact_lease.binding().descriptor().instance_id != instance_id {
+    if exact_lease.binding().descriptor().catalog_name != catalog_name {
         return Err(
             "MV mutation guard planning pin does not match the target connector"
                 .to_string()
@@ -168,7 +169,7 @@ pub(crate) fn check_iceberg_mv_table_mutation(
     }
     let context = crate::connector::context_for_planning_pin(exact_lease, context)?;
     let identity = ConnectorTableIdentity {
-        instance_id,
+        catalog_name,
         namespace: Arc::from(target.namespace.as_str()),
         table: Arc::from(target.table.as_str()),
     };
@@ -209,7 +210,7 @@ pub(crate) fn check_iceberg_mv_table_mutation(
         return Err(private_state_denial(target).into());
     }
     if is_materialized_view_documents(&view) {
-        // The Provider marker decides denial. Keep its actual negative
+        // The Connector marker decides denial. Keep its actual negative
         // management observation, without refreshing an unrelated Accelerator.
         return Err(format!(
             "table {}.{}.{} is a materialized view; {}",
@@ -228,20 +229,20 @@ pub(crate) fn check_iceberg_mv_table_mutation(
 pub(crate) async fn reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
     _storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
     exact_lease: &ConnectorControlPlanningPin,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
 ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
-    if target.provider_id.as_str() != "iceberg" {
+    if target.connector_name.as_str() != "iceberg" {
         return Ok(());
     }
 
-    let instance_id = ConnectorInstanceId::parse(&target.catalog).map_err(|error| {
+    let catalog_name = CatalogName::parse(&target.catalog).map_err(|error| {
         super::application::application_error(format!(
             "parse Iceberg catalog identity for MV guard: {error}"
         ))
     })?;
-    if exact_lease.binding().descriptor().instance_id != instance_id {
+    if exact_lease.binding().descriptor().catalog_name != catalog_name {
         return Err(super::application::application_error(
             "MV mutation guard planning pin does not match the target connector",
         ));
@@ -249,7 +250,7 @@ pub(crate) async fn reject_if_iceberg_mv_table_with_planning_pin_and_context_asy
     let context = crate::connector::context_for_planning_pin_typed(exact_lease, context)
         .map_err(super::application::connector_application_error)?;
     let identity = ConnectorTableIdentity {
-        instance_id,
+        catalog_name,
         namespace: Arc::from(target.namespace.as_str()),
         table: Arc::from(target.table.as_str()),
     };
@@ -273,10 +274,10 @@ pub(crate) async fn reject_if_iceberg_mv_table_with_planning_pin_and_context_asy
 pub(crate) async fn reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async(
     _storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
     exact_lease: &ConnectorControlPlanningPin,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
-    cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+    cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
 ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
     guarded_iceberg_table_object_with_cpu(exact_lease, target, mutation, context, cpu)
         .await
@@ -286,21 +287,21 @@ pub(crate) async fn reject_if_iceberg_mv_table_with_governed_planning_pin_and_co
 /// Carry the exact object checked by the original MV guard to a later effect.
 pub(crate) async fn guarded_iceberg_table_object_with_cpu(
     exact_lease: &ConnectorControlPlanningPin,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
-    cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+    cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
 ) -> Result<Option<ConnectorTableObjectId>, novarocks_query::session_error::QueryServiceError> {
-    if target.provider_id.as_str() != "iceberg" {
+    if target.connector_name.as_str() != "iceberg" {
         return Ok(None);
     }
 
-    let instance_id = ConnectorInstanceId::parse(&target.catalog).map_err(|error| {
+    let catalog_name = CatalogName::parse(&target.catalog).map_err(|error| {
         super::application::application_error(format!(
             "parse Iceberg catalog identity for MV guard: {error}"
         ))
     })?;
-    if exact_lease.binding().descriptor().instance_id != instance_id {
+    if exact_lease.binding().descriptor().catalog_name != catalog_name {
         return Err(super::application::application_error(
             "MV mutation guard planning pin does not match the target connector",
         ));
@@ -308,7 +309,7 @@ pub(crate) async fn guarded_iceberg_table_object_with_cpu(
     let context = crate::connector::context_for_planning_pin_typed(exact_lease, context)
         .map_err(super::application::connector_application_error)?;
     let identity = ConnectorTableIdentity {
-        instance_id,
+        catalog_name,
         namespace: Arc::from(target.namespace.as_str()),
         table: Arc::from(target.table.as_str()),
     };
@@ -333,7 +334,7 @@ pub(crate) async fn guarded_iceberg_table_object_with_cpu(
 
 async fn reject_bound_iceberg_mv_table_async(
     exact_lease: &ConnectorControlPlanningPin,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
     identity: ConnectorTableIdentity,
@@ -362,12 +363,12 @@ async fn reject_bound_iceberg_mv_table_async(
 /// Apply the same user mutation guard using the already-admitted table.
 pub(crate) fn reject_from_admitted_iceberg_table(
     exact_lease: &ConnectorControlPlanningPin,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     mutation: IcebergMvUserMutation,
     metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     context: ConnectorRequestContext,
 ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
-    if target.provider_id.as_str() != "iceberg" {
+    if target.connector_name.as_str() != "iceberg" {
         return Ok(());
     }
     let context = crate::connector::context_for_planning_pin_typed(exact_lease, context)
@@ -375,7 +376,7 @@ pub(crate) fn reject_from_admitted_iceberg_table(
     let documents = exact_lease
         .derive_document_storage_lease()
         .map_err(super::application::connector_application_error)?;
-    if metadata.identity.instance_id.as_str() != target.catalog
+    if metadata.identity.catalog_name.as_str() != target.catalog
         || metadata.identity.namespace.as_ref() != target.namespace
         || metadata.identity.table.as_ref() != target.table
     {
@@ -388,7 +389,7 @@ pub(crate) fn reject_from_admitted_iceberg_table(
 }
 
 fn check_iceberg_mv_observation(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     mutation: IcebergMvUserMutation,
     observed: Result<
         novarocks_connector_api::connector::KeyedDocumentView,
@@ -429,7 +430,7 @@ fn check_iceberg_mv_observation(
     Ok(())
 }
 
-fn private_state_denial(target: &TargetBackend) -> String {
+fn private_state_denial(target: &ResolvedTableTarget) -> String {
     format!(
         "table {}.{}.{} is private materialized view state",
         target.catalog, target.namespace, target.table,
@@ -437,7 +438,7 @@ fn private_state_denial(target: &TargetBackend) -> String {
 }
 
 fn materialized_view_denial(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     mutation: IcebergMvUserMutation,
 ) -> novarocks_query::session_error::QueryServiceError {
     super::application::application_error(format!(

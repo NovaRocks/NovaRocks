@@ -258,7 +258,7 @@ fn validate_read_interpretation(
         ));
     }
     // Default values are already part of the selected schema above. Mapping
-    // validation stays with its original provider author; project only the
+    // validation stays with its original connector author; project only the
     // selected field IDs and necessary ancestry. A future field's mapping is
     // not a new interpretation of this frozen read.
     let selected_mapping = selected_name_mapping(frozen, query, control)?;

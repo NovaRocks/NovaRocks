@@ -313,7 +313,7 @@ fn collection_gate_preserves_complete_domains_and_rejects_wrong_nullable_profile
     }
     let decorated = FunctionValueType::new(DataType::List(child(true, false)), false);
     let decorated_output = changed_output(&fragment, literal, decorated.clone());
-    // Provider annotations are discarded by the declared value author; they
+    // Connector annotations are discarded by the declared value author; they
     // neither change semantics nor survive in the normalized value layout.
     gate(
         &decorated_output,

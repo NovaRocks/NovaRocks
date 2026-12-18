@@ -18,7 +18,7 @@
 //! Task-local content weights, live-position claims, and tail verification.
 
 mod stages;
-pub(crate) use stages::{ContentApplyFactory, ContentApplyPhase, ContentApplyStages};
+pub(crate) use stages::{ContentApplyPhase, ContentApplyStages, ContentOperatorFactory};
 
 use std::{
     hash::{BuildHasher, RandomState},

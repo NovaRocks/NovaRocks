@@ -40,8 +40,8 @@
 //! handle still exists. The Worker's Live commit starts the prepared execution.
 //!
 //! This host reads nothing from the fragment-based lifecycle registry. Every
-//! query-scoped fact it needs arrives through [`TaskParticipationFacts`], which
-//! the participation half of execution implements.
+//! query-scoped fact it needs arrives through [`TaskNodeExecutionFacts`], which
+//! the node execution half of execution implements.
 
 use super::prepared_owner::{
     BackendPreparationChild, BackendPreparationUnresolved, PreparedLocalTaskOffer,
@@ -83,7 +83,7 @@ use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::task_execution::creation::{PreparedTaskFacts, TaskCreationInput};
 use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
 use novarocks_execution_types::task_execution::domain::{CodecOwnedContent, DomainVersion};
-use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::task_execution::operation::TaskDomainUpdate;
 use novarocks_execution_types::task_execution::status::{
     AbortCause, CancelReason, SafeDetail, TaskFailureCategory, TaskOutputFacts,
@@ -114,22 +114,23 @@ use crate::task_submission::compiled_task_sink_assignment_with_multicast_edges;
 use novarocks_local_program::LocalProgram;
 use novarocks_worker::read_attempt::{ReceivedReadSplit, TaskReadBindingRegistry};
 use novarocks_worker::{
-    CatalogReadExecutionResolver, CatalogWriteExecutionResolver, HostRejection, RunnableTask,
-    RuntimeFilterSessionResolver, TaskExecutionHost, TaskStatusReporter, TypedScanRuntime,
+    CatalogReadExecutionResolver, CatalogWriteExecutionResolver, ConnectorScanRuntime,
+    HostRejection, RunnableTask, RuntimeFilterSessionResolver, TaskExecutionHost,
+    TaskStatusReporter,
 };
 
-/// Everything one participation contributes to preparing and running a task.
+/// Everything one node execution contributes to preparing and running a task.
 ///
 /// A task's plan names catalogs, filter channels, and object stores that
 /// belong to the *query*, not to the task. The old stack reached into the
 /// fragment lifecycle registry for each of them, which is what made a fragment
 /// depend on the lifecycle owner's admission permit. Here they are one
-/// injected port, implemented by the participation half of execution, so the
+/// injected port, implemented by the node execution half of execution, so the
 /// task side holds no query-wide authority of its own.
 pub use crate::established_query_options::EstablishedQueryOptions;
 
-pub trait TaskParticipationFacts: Send + Sync {
-    /// Validate a descriptor against the same local Participation authority.
+pub trait TaskNodeExecutionFacts: Send + Sync {
+    /// Validate a descriptor against the same local NodeExecution authority.
     /// Returns true for the managed lane that requires compiled binding proof.
     fn validate_task_catalogs(
         &self,
@@ -143,7 +144,7 @@ pub trait TaskParticipationFacts: Send + Sync {
     fn install_query_context_for_test(
         &self,
         _context: Arc<
-            novarocks_execution::runtime::participation_resources::ParticipationResources,
+            novarocks_execution::runtime::node_execution_resources::NodeExecutionResources,
         >,
     ) {
         panic!("this test host does not install fixture resources")
@@ -152,16 +153,16 @@ pub trait TaskParticipationFacts: Send + Sync {
     fn release_query_context_for_test(&self, _execution: QueryExecutionId) {
         panic!("this test host does not release fixture resources")
     }
-    /// The exact resource owner of this installed Participation.
-    fn query_context(
+    /// The exact resource owner of this installed NodeExecution.
+    fn node_execution_resources(
         &self,
         execution: QueryExecutionId,
     ) -> Result<
-        Arc<novarocks_execution::runtime::participation_resources::ParticipationResources>,
+        Arc<novarocks_execution::runtime::node_execution_resources::NodeExecutionResources>,
         HostRejection,
     >;
 
-    /// The immutable execution options installed by this participation.
+    /// The immutable execution options installed by this node execution.
     fn query_options(
         &self,
         execution: QueryExecutionId,
@@ -198,17 +199,17 @@ pub trait TaskParticipationFacts: Send + Sync {
     ///
     /// Row effects and scan-unit outcomes are folded by the participant that
     /// owns the installed consumer identity, and that participant belongs to
-    /// the participation.
+    /// the node execution.
     fn runtime_filter_event_sink(
         &self,
         execution: QueryExecutionId,
         task_key: UniqueId,
     ) -> Arc<dyn TaskEventSink>;
 
-    /// Offers this task as the participation's dynamic filter carrier.
+    /// Offers this task as the node execution's dynamic filter carrier.
     ///
-    /// The filter participant is the participation's, but a status version and
-    /// a retained payload are a task's, so one task has to carry the participation's
+    /// The filter participant is the node execution's, but a status version and
+    /// a retained payload are a task's, so one task has to carry the node execution's
     /// terminal feedback to the coordinator. A required scope selects the original
     /// installed producer task. Ordinary feedback uses the first submitted
     /// producer of a publishing channel. A query with no filter participant
@@ -246,7 +247,7 @@ pub trait TaskParticipationFacts: Send + Sync {
 
     /// The authorized object-store access this query's reads and writes use.
     ///
-    /// A participation that was never established, or was already released, has no
+    /// A node execution that was never established, or was already released, has no
     /// resolver at all. That refuses the task's preparation rather than
     /// deferring to read time, because there is no process-level credential a
     /// scan could legitimately fall back to.
@@ -259,7 +260,7 @@ pub trait TaskParticipationFacts: Send + Sync {
 /// The production [`TaskExecutionHost`].
 pub struct RpcTaskExecutionHost {
     queries: RpcQueryContextRuntime,
-    participation_facts: Arc<dyn TaskParticipationFacts>,
+    node_execution_facts: Arc<dyn TaskNodeExecutionFacts>,
     capabilities: Arc<TaskInboundCapabilities>,
     exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
     result_writer: Arc<dyn TaskResultWriter>,
@@ -352,7 +353,7 @@ struct TaskRuntime {
     split_observer: std::sync::OnceLock<Arc<dyn Fn(u32) + Send + Sync>>,
     sink_kind: FragmentSinkKind,
     /// Only retained output survives task execution. A Session here would
-    /// keep its metadata live while participation release waits for that same exit.
+    /// keep its metadata live while node execution release waits for that same exit.
     root_channel: Option<Arc<novarocks_worker::root_result_channel::RootResultChannel>>,
     #[cfg(test)]
     root_session_observation: Option<Weak<RpcRootResultSession>>,
@@ -635,7 +636,7 @@ fn dispose_receiver_capture(captured: Option<RpcReceiverRetirement>) {
     }
 }
 
-/// A failed preparation must wake any provider work before resources roll
+/// A failed preparation must wake any connector work before resources roll
 /// back; an installed task transfers stop responsibility to `remove_receiver`
 /// and the runnable's stand-down latch.
 struct PreparationStopGuard(Option<ConnectorStopOwner>);
@@ -660,7 +661,7 @@ impl Drop for PreparationStopGuard {
 
 /// Delivers one fragment's events to every owner that has a claim on them.
 ///
-/// A task's events answer to two owners at once: the participation folds
+/// A task's events answer to two owners at once: the node execution folds
 /// runtime-filter evidence under the installed consumer identity, and the task
 /// itself owns its metrics. Neither may see the other's facts, and neither may
 /// be the one that decides the other's delivery, so the fragment is handed a
@@ -745,7 +746,7 @@ impl RpcTaskExecutionHost {
     pub(crate) fn new(
         compiler: Arc<dyn CompiledPackageCompiler>,
         queries: RpcQueryContextRuntime,
-        participation_facts: Arc<dyn TaskParticipationFacts>,
+        node_execution_facts: Arc<dyn TaskNodeExecutionFacts>,
         capabilities: Arc<TaskInboundCapabilities>,
         exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
         result_writer: Arc<dyn TaskResultWriter>,
@@ -759,7 +760,7 @@ impl RpcTaskExecutionHost {
     ) -> Self {
         Self {
             queries,
-            participation_facts,
+            node_execution_facts,
             capabilities,
             exchange_transmitter,
             result_writer,
@@ -863,7 +864,7 @@ impl RpcTaskExecutionHost {
                 if let Err(original) = channel.bind_preparation_exit_waker(waker) {
                     // The original birth is already retained. Its real close
                     // precedes returning this invariant refusal to rollback.
-                    channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted);
+                    channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted);
                     drop(original);
                     return Err(internal_failure(BackendPreparationContractFailure::new(
                         BackendPreparationReason::RootExitWakeMismatch,
@@ -873,7 +874,7 @@ impl RpcTaskExecutionHost {
                 // The channel is already registered for rollback. A real
                 // metadata overage must retain this attempt's original cause.
                 if let Err(error) = channel.check_memory_limit() {
-                    channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted);
+                    channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted);
                     return Err(execution_rejection(error.into_execution()));
                 }
                 match RpcRootResultSession::try_open_prepared(
@@ -885,7 +886,7 @@ impl RpcTaskExecutionHost {
                 ) {
                     Ok(session) => {
                         if let Err(error) = channel.check_memory_limit() {
-                            channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted);
+                            channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted);
                             return Err(execution_rejection(error.into_execution()));
                         }
                         Some(session)
@@ -894,7 +895,7 @@ impl RpcTaskExecutionHost {
                         // A session refusal after channel birth still owes an
                         // actual sealed output. This is physical host cleanup,
                         // never an inference from a missing child or Weak.
-                        channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::ParticipationAborted);
+                        channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted);
                         return Err(host_failure(error));
                     }
                 }
@@ -904,9 +905,9 @@ impl RpcTaskExecutionHost {
         Ok(root_session)
     }
 
-    /// Receives, provider-validates and compiles the task's package into a
+    /// Receives, connector-validates and compiles the task's package into a
     /// LocalProgram, then prepares its dormant handle and task runtime.
-    /// The original Participation supplies query resources. The Task guard
+    /// The original NodeExecution supplies query resources. The Task guard
     /// follows local/kernel resources through rollback and actual completion.
     fn prepare_compiled_receiver(
         &self,
@@ -934,7 +935,7 @@ impl RpcTaskExecutionHost {
             ))
         })?;
 
-        let established_query_options = self.participation_facts.query_options(execution)?;
+        let established_query_options = self.node_execution_facts.query_options(execution)?;
         let attempt = SplitQueueKey::new(execution, descriptor_task_key);
         let splits = self.split_queues.open_attempt(
             attempt,
@@ -1009,7 +1010,7 @@ impl RpcTaskExecutionHost {
         tracing::debug!(resource_scope = "be-type-materialization", receipt = ?metadata_journal, "type materialization resource receipt");
         tracing::debug!(resource_scope = "project-compile-metadata", receipt = ?project_journal, "Project compilation resource receipt");
         // The typed invariant reason is static local compiler vocabulary.
-        // Keep arbitrary error/provider details out of diagnostics and the wire.
+        // Keep arbitrary error/connector details out of diagnostics and the wire.
         if let Err(CompiledPackageError::Compile(
             novarocks_local_compiler::FragmentCompileError::Invalid(reason),
         )) = &compiled
@@ -1025,7 +1026,7 @@ impl RpcTaskExecutionHost {
             novarocks_local_compiler::FragmentCompileError::Unsupported { node, feature },
         )) = &compiled
         {
-            // Both fields are static compiler vocabulary, never Provider payload.
+            // Both fields are static compiler vocabulary, never Connector payload.
             tracing::warn!(
                 task = %identity,
                 pipeline_dop = descriptor.pipeline_dop().get(),
@@ -1042,7 +1043,7 @@ impl RpcTaskExecutionHost {
         }
         let program = compiled.program();
         let managed = self
-            .participation_facts
+            .node_execution_facts
             .validate_task_catalogs(execution, descriptor.catalog_handles())?;
         let task_catalogs = if managed {
             let handles = descriptor.share_catalog_handles().ok_or_else(|| {
@@ -1055,7 +1056,7 @@ impl RpcTaskExecutionHost {
         } else {
             None
         };
-        let typed_runtime = self.typed_scan_runtime(
+        let scan_runtime = self.connector_scan_runtime(
             execution,
             established_query_options.identity(),
             descriptor_task_key,
@@ -1065,7 +1066,7 @@ impl RpcTaskExecutionHost {
         )?;
         let runtime_filters = &compiled.runtime_filters;
         // The bindings this program's runtime-filter sites bind. They decide
-        // whether the task needs the participation's filter session. The
+        // whether the task needs the node execution's filter session. The
         // session must host exactly these bindings for this instance.
         let runtime_filter_bindings =
             program_runtime_filter_bindings(program.graph().requirements(), runtime_filters)
@@ -1087,7 +1088,7 @@ impl RpcTaskExecutionHost {
         .map_err(protocol_failure)?;
         let scan_assignments =
             compiled_scan_assignments(identity, descriptor, program, &instance_input)?;
-        // Every compiled scan binds its typed source here, before anything is
+        // Every compiled scan binds its connector source here, before anything is
         // published: a refusal rolls back this attempt's lease and local state.
         let scans = bind_compiled_scans(
             program,
@@ -1095,7 +1096,7 @@ impl RpcTaskExecutionHost {
                 control: &control,
                 measurements: task_control.execution_measurements(),
                 physical_input_bytes: task_control.physical_input_bytes(),
-                runtime: &typed_runtime,
+                runtime: &scan_runtime,
                 scan_sources: preparation_scope
                     .scan_sources()
                     .with_task_memory(memory.binding())
@@ -1130,7 +1131,7 @@ impl RpcTaskExecutionHost {
                 #[cfg(novarocks_dev_controls)]
                 observation_controls: self.queries.observation_controls(),
                 worker_process_id: identity.worker_process_id(),
-                runtime: &typed_runtime,
+                runtime: &scan_runtime,
                 task_key: descriptor_task_key,
                 query_options: &instance_input.query_options,
                 identity: established_query_options.identity(),
@@ -1259,15 +1260,15 @@ impl RpcTaskExecutionHost {
             statistics,
         ));
         let event_sink: Arc<dyn TaskEventSink> = Arc::new(CompositeTaskEventSink::new(vec![
-            self.participation_facts
+            self.node_execution_facts
                 .runtime_filter_event_sink(execution, descriptor_task_key),
             Arc::clone(&execution_counter_sink) as Arc<dyn TaskEventSink>,
         ]));
         // Resolved before installation, so a task whose bindings differ from
-        // what its participation installed for it is refused with nothing to
+        // what its node execution installed for it is refused with nothing to
         // roll back but this attempt's local state.
         let runtime_filter = self
-            .participation_facts
+            .node_execution_facts
             .runtime_filter_session_for_bindings(
                 execution,
                 descriptor_task_key,
@@ -1277,15 +1278,15 @@ impl RpcTaskExecutionHost {
         let admission = self
             .queries
             .prepare_admission_with_memory(memory, runtime_filter);
-        // Scan sources open their providers only when preparation binds them,
+        // Scan sources open their connectors only when preparation binds them,
         // which needs the admitted Task memory context installed first.
-        typed_runtime
+        scan_runtime
             .install_connector_resource_binding(
                 admission.query_memory().expect("validated Task memory"),
             )
             .map_err(internal_failure)?;
         if writers.has_writers() {
-            let resources = typed_runtime
+            let resources = scan_runtime
                 .admitted_connector_resources_for_bound_task(execution)
                 .map_err(internal_failure)?;
             writers.install_resources(resources);
@@ -1660,11 +1661,11 @@ impl RpcTaskExecutionHost {
         Ok(captured)
     }
 
-    /// Assembles the runtime inputs a typed connector scan needs.
+    /// Assembles the runtime inputs a connector scan needs.
     ///
     /// The queue set is opened here rather than on first delivery so a task's
     /// scan can start, and block, before any split has arrived.
-    fn typed_scan_runtime(
+    fn connector_scan_runtime(
         &self,
         execution: QueryExecutionId,
         identity: &novarocks_connector_types::OperationIdentity,
@@ -1672,9 +1673,9 @@ impl RpcTaskExecutionHost {
         read_context: Arc<TaskReadBindingRegistry>,
         splits: Arc<SplitQueues<ReceivedReadSplit>>,
         task_catalogs: Option<Arc<[CatalogHandle]>>,
-    ) -> Result<TypedScanRuntime, HostRejection> {
+    ) -> Result<ConnectorScanRuntime, HostRejection> {
         // Role-local and credential-free: object-store access stays with the
-        // binding owner, which is the participation.
+        // binding owner, which is the node execution.
         let session = ConnectorSession::try_new(
             format!(
                 "{}:{}:{}",
@@ -1694,29 +1695,29 @@ impl RpcTaskExecutionHost {
         )
         .map_err(internal_failure)?;
 
-        let facts = Arc::clone(&self.participation_facts);
+        let facts = Arc::clone(&self.node_execution_facts);
         let runtime_filter: RuntimeFilterSessionResolver = Arc::new(move || {
             // Resolution is deferred to bind time on purpose: decode happens
             // before the task is installed, and a scan that binds a filter
             // must see the same session the fragment was prepared with.
             facts.runtime_filter_session(execution, task_key, true)
         });
-        let facts = Arc::clone(&self.participation_facts);
+        let facts = Arc::clone(&self.node_execution_facts);
         let catalog_read_execution: CatalogReadExecutionResolver =
             Arc::new(move |handle| facts.catalog_read_execution(execution, handle));
-        let facts = Arc::clone(&self.participation_facts);
+        let facts = Arc::clone(&self.node_execution_facts);
         let catalog_write_execution: CatalogWriteExecutionResolver =
             Arc::new(move |handle| facts.catalog_write_execution(execution, handle));
 
-        let participation_storage = self.participation_facts.storage_resolver(execution)?;
+        let node_execution_storage = self.node_execution_facts.storage_resolver(execution)?;
         let storage: Arc<dyn ConnectorStorageResolver> = match task_catalogs {
             Some(handles) => Arc::new(super::catalog_authority::TaskCatalogStorageResolver {
                 handles,
-                participation: participation_storage,
+                node_execution: node_execution_storage,
             }),
-            None => participation_storage,
+            None => node_execution_storage,
         };
-        Ok(TypedScanRuntime::new(
+        Ok(ConnectorScanRuntime::new(
             execution,
             catalog_read_execution,
             catalog_write_execution,
@@ -1753,9 +1754,9 @@ impl RpcTaskExecutionHost {
                 split.plan_node_id(),
             ));
         }
-        // Queue state classifies duplicates before any provider payload is
+        // Queue state classifies duplicates before any connector payload is
         // decoded, so a retransmission at or below the watermark never
-        // recovers provider data.
+        // recovers connector data.
         // A delivery that lands after this plan node stopped taking input is
         // moot, not illegal. The queue closes when the consumer needs nothing
         // more, which is ordinary early termination: a LIMIT that already has
@@ -1810,7 +1811,7 @@ impl RpcTaskExecutionHost {
         if !preflight.new_sequences().is_empty() {
             let binding = runtime.read_context.resolve(node).ok_or_else(|| {
                 protocol_failure(BackendPreparationContractFailure::new(BackendPreparationReason::UnknownSplitRead, format_args!(
-                    "split assignment names plan node {node}, which has no typed connector read execution"
+                    "split assignment names plan node {node}, which has no connector read execution"
                 )))
             })?;
             let decoder = binding.decoder();
@@ -1974,20 +1975,20 @@ impl RpcTaskExecutionHost {
 }
 
 impl TaskExecutionHost for RpcTaskExecutionHost {
-    fn close_participation_admission(&self, participation: ParticipationRef) {
-        self.capabilities.close_participation(participation);
+    fn close_node_execution_admission(&self, node_execution: NodeExecutionRef) {
+        self.capabilities.close_node_execution(node_execution);
     }
 
-    fn abort_participation_admission(&self, participation: ParticipationRef) {
-        self.capabilities.abort_participation(participation);
+    fn abort_node_execution_admission(&self, node_execution: NodeExecutionRef) {
+        self.capabilities.abort_node_execution(node_execution);
     }
 
-    fn forget_participation_admission(&self, participation: ParticipationRef) {
-        self.capabilities.forget_participation(participation);
+    fn forget_node_execution_admission(&self, node_execution: NodeExecutionRef) {
+        self.capabilities.forget_node_execution(node_execution);
     }
 
-    fn retains_normal_close(&self, participation: ParticipationRef) -> bool {
-        self.capabilities.retains_normal_close(participation)
+    fn retains_normal_close(&self, node_execution: NodeExecutionRef) -> bool {
+        self.capabilities.retains_normal_close(node_execution)
     }
 
     /// Interprets the winner's static plan and prepares the whole fragment.
@@ -2047,15 +2048,19 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                 },
             )?;
         }
-        let query_context = self
-            .participation_facts
-            .query_context(identity.query_execution_id())?;
+        let node_execution_resources = self
+            .node_execution_facts
+            .node_execution_resources(identity.query_execution_id())?;
         let options = self
-            .participation_facts
+            .node_execution_facts
             .query_options(identity.query_execution_id())?;
         let memory = self
             .queries
-            .prepare_task_memory(&query_context, identity, options.runtime().as_ref())
+            .prepare_task_memory(
+                &node_execution_resources,
+                identity,
+                options.runtime().as_ref(),
+            )
             .map_err(|error| memory_admission_failure_to_host(identity, error))?;
         let binding = memory.binding().clone();
         binding
@@ -2217,13 +2222,13 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
         // status owner only once it is being submitted. Before the worker
         // starts, because a producer can close its channel almost immediately
         // after the drivers begin.
-        if self.participation_facts.bind_runtime_filter_feedback(
+        if self.node_execution_facts.bind_runtime_filter_feedback(
             execution,
             task_key,
             identity,
             runtime.dynamic_filters.writer(),
         ) {
-            debug!("task {identity} carries its participation's dynamic filter feedback");
+            debug!("task {identity} carries its node execution's dynamic filter feedback");
         }
 
         // Claimed here rather than in the worker: a malformed arming is still
@@ -2487,7 +2492,7 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                 })
                 .map_err(execution_rejection)?,
             TaskDomainUpdate::TaskDynamicFilter { version, payload } => {
-                self.participation_facts
+                self.node_execution_facts
                     .deliver_task_dynamic_filter(
                         identity.query_execution_id(),
                         descriptor.task_key(),
@@ -2907,7 +2912,7 @@ impl BackendRunnableTask {
         } = prepared;
         // A stopped Task still drains the already prepared operators through
         // their real cleanup/exit protocol. The shared Task control prevents
-        // provider activation; no synthetic stopped fact bypasses those jobs.
+        // connector activation; no synthetic stopped fact bypasses those jobs.
         if stopped_before_start {
             // Never started: withdraw only this unused Running input. The
             // prepared runtime still owes its independent physical teardown.
@@ -2920,7 +2925,7 @@ impl BackendRunnableTask {
             match start.authorize_running() {
                 Ok(()) => {}
                 Err(novarocks_worker::TaskStartRefusal::Stopped { permit }) => {
-                    // A normal Participation stop may win after the observation
+                    // A normal NodeExecution stop may win after the observation
                     // above, before its ordered Task stop effect is applied.
                     // Retain this exact dormant start until that effect can
                     // drive real cleanup; do not activate or invent a cause.
@@ -3153,16 +3158,16 @@ fn observe_compiled_terminal(
             _ => None,
         }
     });
-    let participation_handoff = root_channel.is_some_and(|channel| {
+    let node_execution_handoff = root_channel.is_some_and(|channel| {
         matches!(
             channel.producer_state(),
-            novarocks_execution::runtime::task::io::RootProducerState::ParticipationHeld
+            novarocks_execution::runtime::task::io::RootProducerState::NodeExecutionHeld
         )
     });
     let intent = if let Some(stand_down) = stand_down {
         let output = (!matches!(stand_down, StandDown::Abort(_))
             && matches!(fact.outcome(), LocalTaskOutcome::Succeeded)
-            && (sink_kind != FragmentSinkKind::Result || participation_handoff))
+            && (sink_kind != FragmentSinkKind::Result || node_execution_handoff))
             .then_some(TaskOutputFacts::new(true));
         match fact.outcome() {
             LocalTaskOutcome::Failed(error) => reporter.failing(
@@ -3178,7 +3183,7 @@ fn observe_compiled_terminal(
     } else {
         match fact.outcome() {
             LocalTaskOutcome::Succeeded
-                if sink_kind != FragmentSinkKind::Result || participation_handoff =>
+                if sink_kind != FragmentSinkKind::Result || node_execution_handoff =>
             {
                 TaskTerminalIntent::SuccessfulProduction {
                     completed_output: Some(TaskOutputFacts::new(true)),
@@ -3223,7 +3228,7 @@ fn observe_compiled_terminal(
 struct RootHandoffMissing;
 impl fmt::Display for RootHandoffMissing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("root stopped without completed participation handoff")
+        f.write_str("root stopped without completed node execution handoff")
     }
 }
 impl std::error::Error for RootHandoffMissing {}
@@ -3324,7 +3329,7 @@ fn split_queue_rejection(error: SplitQueueError) -> HostRejection {
 
 /// The instance scan assignments of a compiled program: an empty range
 /// binding for each compiled scan's physical node, because a compiled scan
-/// takes every provider relation's work units as runtime splits.
+/// takes every connector relation's work units as runtime splits.
 ///
 /// The descriptor must name exactly those nodes as split-driven: a scan it
 /// omits would never be told that no more splits come, and a node it adds
@@ -3614,7 +3619,7 @@ pub(crate) mod tests {
         BackendPreparationContractFailure, BackendPreparationReason, BackendRunnableTask,
         CompositeTaskEventSink, EstablishedQueryOptions, PreparationStopGuard,
         ReceiverConstructionAborted, RootProducerPool, RpcTaskExecutionHost, StandDown,
-        TaskCompletionSupervisor, TaskParticipationFacts, TaskStandDown, internal_failure,
+        TaskCompletionSupervisor, TaskNodeExecutionFacts, TaskStandDown, internal_failure,
         rpc_inbound_close_facts, validate_rpc_strict_inputs,
     };
     use crate::established_query_options::query_options_fingerprint;
@@ -3637,7 +3642,7 @@ pub(crate) mod tests {
     use novarocks_execution::runtime::execution_runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
     };
-    use novarocks_execution::runtime::participation_resources::ParticipationResources;
+    use novarocks_execution::runtime::node_execution_resources::NodeExecutionResources;
     use novarocks_execution::runtime::profile::{ProfileUnit, RuntimeProfile};
     use novarocks_execution::runtime::query_options::QueryOptions;
     use novarocks_execution::runtime::task::io::{
@@ -3660,10 +3665,10 @@ pub(crate) mod tests {
         CodecOwnedContent, ContentFingerprint, DomainVersion, EdgeOpenVersion, ExchangeEdgeId,
         PlanNodeId, SplitOffer, SplitSequence,
     };
-    use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+    use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
     use novarocks_execution_types::task_execution::operation::{
-        CreateTask, OperationEnvelope, OperationKind, OperationOutcome, ParticipationDomainUpdate,
-        ReleaseParticipation, TaskDomainUpdate,
+        CreateTask, NodeExecutionDomainUpdate, OperationEnvelope, OperationKind, OperationOutcome,
+        ReleaseNodeExecution, TaskDomainUpdate,
     };
     use novarocks_execution_types::task_execution::status::{
         AbortCause, CancelReason, TaskFailureCategory, TaskOutputFacts, TaskState,
@@ -3680,7 +3685,7 @@ pub(crate) mod tests {
 
     use novarocks_native_adapter::rpc_query_context::RpcQueryContextRuntime;
     use novarocks_worker::{
-        FinalParticipationEvidence, HostRejection, ParticipationHost, RunnableTask,
+        FinalNodeExecutionEvidence, HostRejection, NodeExecutionHost, RunnableTask,
         SharedFactsRequest, TaskExecutionHost, TaskStatusReporter,
     };
 
@@ -3935,7 +3940,7 @@ pub(crate) mod tests {
 
     fn establish_fixture_resources(
         queries: &RpcQueryContextRuntime,
-        facts: &dyn TaskParticipationFacts,
+        facts: &dyn TaskNodeExecutionFacts,
         execution: QueryExecutionId,
     ) -> Result<(), HostRejection> {
         let options = facts.query_options(execution)?;
@@ -3950,7 +3955,7 @@ pub(crate) mod tests {
 
     fn inspect_rpc_receiver(
         host: &Arc<RpcTaskExecutionHost>,
-        facts: Arc<dyn TaskParticipationFacts>,
+        facts: Arc<dyn TaskNodeExecutionFacts>,
         descriptor: TaskDescriptor,
         input: TaskCreationInput,
         foreign_descriptor: Option<TaskDescriptor>,
@@ -3959,7 +3964,7 @@ pub(crate) mod tests {
         + 'static,
     ) {
         let factory = crate::worker_task_execution::tests::node_fixture::factory_from_host(
-            Arc::new(AcceptingParticipationHost {
+            Arc::new(AcceptingNodeExecutionHost {
                 queries: host.queries.clone(),
                 facts,
             }),
@@ -4032,12 +4037,12 @@ pub(crate) mod tests {
         BodySink::Stream(partition)
     }
 
-    /// Explicit fixture Participation resources installed by M and taken by R.
+    /// Explicit fixture NodeExecution resources installed by M and taken by R.
     #[derive(Default)]
-    struct TestParticipationResources(
-        Mutex<BTreeMap<QueryExecutionId, Arc<ParticipationResources>>>,
+    struct TestNodeExecutionResources(
+        Mutex<BTreeMap<QueryExecutionId, Arc<NodeExecutionResources>>>,
     );
-    impl TestParticipationResources {
+    impl TestNodeExecutionResources {
         fn rpc_execution_resource_snapshot(
             &self,
         ) -> super::super::RpcQueryExecutionResourceSnapshot {
@@ -4050,19 +4055,19 @@ pub(crate) mod tests {
                     .sum(),
             }
         }
-        fn participation(
+        fn node_execution(
             &self,
             execution: QueryExecutionId,
-        ) -> Option<Arc<ParticipationResources>> {
+        ) -> Option<Arc<NodeExecutionResources>> {
             self.0.lock().unwrap().get(&execution).cloned()
         }
     }
 
-    /// A participation host that answers every query-scoped question with the
+    /// A node execution host that answers every query-scoped question with the
     /// smallest legal value, and counts what it was asked.
-    struct StubParticipationFacts {
+    struct StubNodeExecutionFacts {
         local_memory: Arc<novarocks_memory::LocalMemoryManager>,
-        query_manager: Arc<TestParticipationResources>,
+        query_manager: Arc<TestNodeExecutionResources>,
         query_options: Mutex<QueryOptions>,
         query_options_fingerprint: Mutex<ContentFingerprint>,
         filter_sessions_requested: AtomicUsize,
@@ -4070,7 +4075,7 @@ pub(crate) mod tests {
         /// request order.
         compiled_filter_bindings: Mutex<Vec<BTreeSet<u32>>>,
         dynamic_filters_delivered: AtomicUsize,
-        /// Every task this host offered as the participation's feedback carrier.
+        /// Every task this host offered as the node execution's feedback carrier.
         ///
         /// It is the supply observable of the backend half of the dynamic
         /// filter loop: it records the offer, so a submission path that stopped
@@ -4078,7 +4083,7 @@ pub(crate) mod tests {
         feedback_carriers: Mutex<Vec<TaskIdentity>>,
     }
 
-    impl Default for StubParticipationFacts {
+    impl Default for StubNodeExecutionFacts {
         fn default() -> Self {
             let wire = proto::QueryOptions {
                 pipeline_dop: 1,
@@ -4086,7 +4091,7 @@ pub(crate) mod tests {
             };
             Self {
                 local_memory: novarocks_native_adapter::worker_test_support::test_local_memory(),
-                query_manager: Arc::new(TestParticipationResources::default()),
+                query_manager: Arc::new(TestNodeExecutionResources::default()),
                 query_options: Mutex::new(QueryOptions {
                     pipeline_dop: Some(1),
                     ..QueryOptions::default()
@@ -4100,8 +4105,8 @@ pub(crate) mod tests {
         }
     }
 
-    impl StubParticipationFacts {
-        fn set_participation_dop(&self, pipeline_dop: i32) {
+    impl StubNodeExecutionFacts {
+        fn set_node_execution_dop(&self, pipeline_dop: i32) {
             self.query_options
                 .lock()
                 .expect("stub query options")
@@ -4120,11 +4125,11 @@ pub(crate) mod tests {
         }
     }
 
-    impl TaskParticipationFacts for StubParticipationFacts {
-        fn query_context(
+    impl TaskNodeExecutionFacts for StubNodeExecutionFacts {
+        fn node_execution_resources(
             &self,
             execution: QueryExecutionId,
-        ) -> Result<Arc<ParticipationResources>, HostRejection> {
+        ) -> Result<Arc<NodeExecutionResources>, HostRejection> {
             Ok(self
                 .query_manager
                 .0
@@ -4134,7 +4139,7 @@ pub(crate) mod tests {
                 .expect("fixture M installed the same resource owner")
                 .clone())
         }
-        fn install_query_context_for_test(&self, context: Arc<ParticipationResources>) {
+        fn install_query_context_for_test(&self, context: Arc<NodeExecutionResources>) {
             assert!(
                 self.query_manager
                     .0
@@ -4165,7 +4170,7 @@ pub(crate) mod tests {
                     .query_options_fingerprint
                     .lock()
                     .expect("stub query options fingerprint"),
-                crate::typed_connector_test_support::test_support::operation_identity(),
+                crate::connector_scan_test_support::test_support::operation_identity(),
             ))
         }
 
@@ -4193,13 +4198,13 @@ pub(crate) mod tests {
                 .expect("stub compiled filter bindings")
                 .push(bindings.clone());
             // No participant is installed in this stub, so it answers exactly
-            // as the real host answers a participation that installed none.
+            // as the real host answers a node execution that installed none.
             if bindings.is_empty() {
                 Ok(None)
             } else {
                 Err(
                     novarocks_worker::RuntimeFilterContractError::invalid_contract(format!(
-                        "stub participation installed no participant for {bindings:?}"
+                        "stub node execution installed no participant for {bindings:?}"
                     )),
                 )
             }
@@ -4326,13 +4331,13 @@ pub(crate) mod tests {
                 self.execution_runtime
                     .node_memory()
                     .attach_pool(manager.pool_handle().expect("fixture Worker memory pool"))
-                    .expect("install the same pool the fixture uses for Participation"),
+                    .expect("install the same pool the fixture uses for NodeExecution"),
             );
             self
         }
     }
 
-    fn host(facts: Arc<StubParticipationFacts>) -> RpcTaskExecutionHost {
+    fn host(facts: Arc<StubNodeExecutionFacts>) -> RpcTaskExecutionHost {
         let limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
             256 * 1024 * 1024,
             4 * 1024 * 1024 * 1024,
@@ -4464,7 +4469,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn normal_participation_close_keeps_installed_data_and_abort_revokes_it_while_late_install_stays_fenced()
+    fn normal_node_execution_close_keeps_installed_data_and_abort_revokes_it_while_late_install_stays_fenced()
      {
         let consumer = identity(16, 1, 1);
         let producer = identity(16, 2, 1);
@@ -4477,7 +4482,7 @@ pub(crate) mod tests {
             1,
             inbound_topology(node, vec![ExchangeSource::new(producer, producer_key, 0)]),
         );
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             consumer.query_execution_id(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             consumer.worker_process_id(),
@@ -4487,8 +4492,10 @@ pub(crate) mod tests {
             .install(Arc::new(descriptor.clone()))
             .expect("a legal install");
 
-        capabilities.close_participation(participation);
-        assert!(!capabilities.participation_admission_aborted(participation.query_execution_id()));
+        capabilities.close_node_execution(node_execution);
+        assert!(
+            !capabilities.node_execution_admission_aborted(node_execution.query_execution_id())
+        );
         let route = || ExchangeRouteQuery {
             stream: novarocks_execution_types::ExchangeStreamIdentity::try_new(
                 ExchangeSource::new(producer, producer_key, 0),
@@ -4517,9 +4524,14 @@ pub(crate) mod tests {
         let rejection = capabilities
             .install(Arc::new(late_descriptor.clone()))
             .expect_err("normal close fences new receiver installation");
-        assert!(rejection.detail().as_str().contains("participation closed"));
-        capabilities.abort_participation(participation);
-        assert!(capabilities.participation_admission_aborted(participation.query_execution_id()));
+        assert!(
+            rejection
+                .detail()
+                .as_str()
+                .contains("node execution closed")
+        );
+        capabilities.abort_node_execution(node_execution);
+        assert!(capabilities.node_execution_admission_aborted(node_execution.query_execution_id()));
         assert_eq!(
             claim_frame(&capabilities, route()),
             InboundFrameClaim::FailureStopped { sender_count: 1 },
@@ -4530,11 +4542,16 @@ pub(crate) mod tests {
         );
 
         capabilities.remove(&descriptor);
-        assert!(capabilities.participation_admission_aborted(participation.query_execution_id()));
+        assert!(capabilities.node_execution_admission_aborted(node_execution.query_execution_id()));
         let rejection = capabilities
             .install(Arc::new(late_descriptor))
-            .expect_err("a create already in flight cannot reopen a closed participation");
-        assert!(rejection.detail().as_str().contains("participation closed"));
+            .expect_err("a create already in flight cannot reopen a closed node execution");
+        assert!(
+            rejection
+                .detail()
+                .as_str()
+                .contains("node execution closed")
+        );
     }
 
     /// The defect this catches: the exchange data plane asked only the
@@ -4955,7 +4972,7 @@ pub(crate) mod tests {
 
     /// Asserts a refused install left nothing of this host's own behind: no
     /// prepared task, no open split queue, no requested filter session.
-    fn assert_nothing_prepared(host: &RpcTaskExecutionHost, facts: &StubParticipationFacts) {
+    fn assert_nothing_prepared(host: &RpcTaskExecutionHost, facts: &StubNodeExecutionFacts) {
         assert!(
             host.tasks.lock().expect("host tasks").is_empty(),
             "a refused install parks no dormant fragment"
@@ -4989,7 +5006,7 @@ pub(crate) mod tests {
         use novarocks_execution_types::failure::{
             FailureClass, FailureProjection, FailureReason, domain,
         };
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(facts.clone()));
         let task = identity(90_801, 1, 1);
         let descriptor = consistent_descriptor(task, UniqueId::new(90_801, 1));
@@ -5108,7 +5125,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_assignment_this_codec_did_not_produce_cannot_be_installed() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let descriptor = consistent_descriptor(identity(17, 1, 1), UniqueId::new(111, 112));
 
@@ -5135,7 +5152,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_unreadable_static_fragment_is_refused_before_anything_is_prepared() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let descriptor = consistent_descriptor(identity(18, 1, 1), UniqueId::new(121, 122));
         let assignment = Body::values(1).input(&descriptor).into_parts().1;
@@ -5170,7 +5187,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_task_dop_outside_its_fragment_domain_is_refused_before_anything_is_prepared() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         // The descriptor is the only authority over the task's parallelism,
         // and the static fragment froze the domain it must lie in. Preparing
@@ -5218,7 +5235,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_values_task_cannot_declare_a_split_driven_scan_node() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let descriptor = TaskDescriptor::try_new(
             identity(47_001, 1, 1),
@@ -5254,7 +5271,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_scan_range_for_a_node_the_static_plan_lacks_is_refused_before_receivers_register() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let descriptor = consistent_descriptor(identity(47, 1, 1), UniqueId::new(149, 150));
         let mut body = Body::values(1);
@@ -5286,7 +5303,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_static_sink_that_disagrees_with_its_assigned_edge_is_refused_before_receivers_register() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let edge = ExchangeEdgeId::new(1).expect("nonzero edge");
         let descriptor = descriptor_with(
@@ -5354,7 +5371,7 @@ pub(crate) mod tests {
         let descriptor = descriptor_with(producer, UniqueId::new(query, 1), 1, topology);
         let body = Body::multicast();
         for swapped in [true, false] {
-            let facts = Arc::new(StubParticipationFacts::default());
+            let facts = Arc::new(StubNodeExecutionFacts::default());
             let host = Arc::new(host(Arc::clone(&facts)));
             let mut body = body.clone();
             if swapped {
@@ -5398,9 +5415,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_fragment_may_use_a_lower_dop_than_its_participation() {
-        let facts = Arc::new(StubParticipationFacts::default());
-        facts.set_participation_dop(8);
+    fn a_fragment_may_use_a_lower_dop_than_its_node_execution() {
+        let facts = Arc::new(StubNodeExecutionFacts::default());
+        facts.set_node_execution_dop(8);
         let host = Arc::new(host(Arc::clone(&facts)));
         let task = identity(46, 1, 1);
         let task_key = UniqueId::new(147, 148);
@@ -5415,7 +5432,7 @@ pub(crate) mod tests {
             |result| {
                 let prepared = result
                     .as_ref()
-                    .expect("task-local DOP 1 is legal under participation DOP 8");
+                    .expect("task-local DOP 1 is legal under node execution DOP 8");
                 assert_eq!(prepared.facts().sink_kind(), FragmentSinkKind::Result);
             },
         );
@@ -5424,7 +5441,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_domain_update_for_a_task_that_was_never_installed_is_refused() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = host(Arc::clone(&facts));
         let descriptor = consistent_descriptor(identity(20, 1, 1), UniqueId::new(151, 152));
 
@@ -5523,7 +5540,7 @@ pub(crate) mod tests {
 
     #[test]
     fn preparation_registration_rolls_back_when_a_prepared_receiver_is_removed() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let manager = facts.query_manager.clone();
         let host = Arc::new(host(facts.clone()));
         let descriptor = consistent_descriptor(identity(521, 1, 1), UniqueId::new(521, 522));
@@ -5550,7 +5567,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_prepared_task_opens_only_the_edges_its_descriptor_froze() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let producer = identity(21, 1, 1);
         let consumer = identity(21, 2, 1);
@@ -5633,7 +5650,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_prepared_task_closes_only_its_exact_frozen_destination() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let producer = identity(121, 1, 1);
         let consumer = identity(121, 2, 1);
@@ -5728,8 +5745,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_task_dynamic_filter_is_handed_to_the_participation_participant() {
-        let facts = Arc::new(StubParticipationFacts::default());
+    fn a_task_dynamic_filter_is_handed_to_the_node_execution_participant() {
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let task = identity(22, 1, 1);
         let task_key = UniqueId::new(171, 172);
@@ -5749,7 +5766,7 @@ pub(crate) mod tests {
                 let descriptor = &prepared_descriptor;
                 let facts = &prepared_facts;
 
-                // The filter participant belongs to the participation, not to this
+                // The filter participant belongs to the node execution, not to this
                 // task: delivering it here would create a second owner of the same
                 // installed contract.
                 host.apply_task_domain(
@@ -5763,7 +5780,7 @@ pub(crate) mod tests {
                     },
                     novarocks_execution_types::testkit::task_operation_id(),
                 )
-                .expect("the participation host accepts it");
+                .expect("the node execution host accepts it");
                 assert_eq!(facts.dynamic_filters_delivered.load(Ordering::SeqCst), 1);
             },
         );
@@ -5796,7 +5813,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_split_payload_of_another_domain_is_refused_rather_than_reinterpreted() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let task = identity(27, 1, 1);
         let descriptor = consistent_descriptor(task, UniqueId::new(221, 222));
@@ -5848,7 +5865,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_split_intent_whose_payload_names_another_plan_node_is_refused() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let task = identity(28, 1, 1);
         let descriptor = consistent_descriptor(task, UniqueId::new(231, 232));
@@ -5896,7 +5913,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_standalone_terminal_marker_seals_a_node_that_never_bound_a_reader() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let task = identity(29, 1, 1);
         let descriptor = consistent_descriptor(task, UniqueId::new(241, 242));
@@ -5914,7 +5931,7 @@ pub(crate) mod tests {
                 let descriptor = &prepared_descriptor;
 
                 // An assignment with no splits carries only the terminal marker. It
-                // must not demand a typed read execution: a node that was pruned to
+                // must not demand a connector read execution: a node that was pruned to
                 // zero splits still has to be sealed, or its scan waits forever.
                 host.apply_task_domain(
                     descriptor,
@@ -5926,7 +5943,7 @@ pub(crate) mod tests {
                     ),
                     novarocks_execution_types::testkit::task_operation_id(),
                 )
-                .expect("a terminal marker needs no provider payload");
+                .expect("a terminal marker needs no connector payload");
             },
         );
         assert!(
@@ -5936,8 +5953,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn splits_for_a_plan_node_with_no_typed_read_execution_are_refused() {
-        let facts = Arc::new(StubParticipationFacts::default());
+    fn splits_for_a_plan_node_with_no_connector_read_execution_are_refused() {
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let task = identity(30, 1, 1);
         let descriptor = consistent_descriptor(task, UniqueId::new(251, 252));
@@ -5963,7 +5980,7 @@ pub(crate) mod tests {
                 &split_intent(
                     PlanNodeId::new(10).expect("nonnegative node"),
                     10,
-                    vec![novarocks_native_adapter::typed_connector_test_support::test_support::split_proto(
+                    vec![novarocks_native_adapter::connector_scan_test_support::test_support::split_proto(
                         10, 1,
                     )],
                     SplitOffer::batch(SplitSequence::FIRST, SplitSequence::FIRST, false)
@@ -5971,11 +5988,11 @@ pub(crate) mod tests {
                 ),
                 novarocks_execution_types::testkit::task_operation_id(),
             )
-            .expect_err("no typed connector read execution exists");
+            .expect_err("no connector read execution exists");
                 assert_backend_preparation_refusal(
                     &rejection,
                     BackendPreparationReason::UnknownSplitRead,
-                    "no typed connector read execution",
+                    "no connector read execution",
                 );
             },
         );
@@ -5993,7 +6010,7 @@ pub(crate) mod tests {
     /// only exists so a hang fails the test instead of blocking the suite.
 
     #[test]
-    fn submitting_a_task_offers_it_as_the_participation_dynamic_filter_carrier() {
+    fn submitting_a_task_offers_it_as_the_node_execution_dynamic_filter_carrier() {
         let fixture = OwnerFixture::new(26);
         let task = fixture.identity(1);
         let descriptor = consistent_descriptor(task, UniqueId::new(213, 214));
@@ -6126,7 +6143,7 @@ pub(crate) mod tests {
                 source_pointer
             );
             // Source forwarding and wire projection are pure RPC concerns;
-            // peer refinement belongs to the original ParticipationCore tests.
+            // peer refinement belongs to the original NodeExecutionCore tests.
             let origin = &forwarded;
             assert_eq!(origin.failure_fact(), expected);
             assert_eq!(origin.site(), failure.site());
@@ -7096,25 +7113,25 @@ pub(crate) mod tests {
         });
         rpc_host.exchange_receiver_port = port.clone();
         let host = Arc::new(CountingHost::from_rpc_host(rpc_host));
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             descriptor.identity().query_execution_id(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             descriptor.identity().worker_process_id(),
         );
-        // A held activation callback occupies this Participation's original
+        // A held activation callback occupies this NodeExecution's original
         // serialized lifecycle group. Close must wait for its true return;
         // another worker cannot bypass that same-group ordering.
         let node = RpcNodeFixture::start(
-            participation.worker_process_id(),
-            factory_from_host(Arc::new(AcceptingParticipationHost {
+            node_execution.worker_process_id(),
+            factory_from_host(Arc::new(AcceptingNodeExecutionHost {
                 queries: host.inner.queries.clone(),
-                facts: host.inner.participation_facts.clone(),
+                facts: host.inner.node_execution_facts.clone(),
             })),
             host.clone(),
             host.inner.execution_runtime.execution_health(),
             1,
         );
-        node.establish(participation);
+        node.establish(node_execution);
         let (started, reached_retirement) = std::sync::mpsc::sync_channel(1);
         let gate = Arc::new(PausedRootWorker {
             open: Mutex::new(false),
@@ -7140,7 +7157,7 @@ pub(crate) mod tests {
         });
         let request = CreateTask::try_new(
             novarocks_execution_types::testkit::task_operation_id(),
-            participation,
+            node_execution,
             descriptor.clone(),
             vec![],
         )
@@ -7148,8 +7165,8 @@ pub(crate) mod tests {
         let accepted = node.create(request, input);
         assert!(matches!(
             accepted.reply(),
-            novarocks_worker::WorkerCreateReply::Participation(
-                novarocks_worker::WorkerParticipationReplyBody::Create {
+            novarocks_worker::WorkerCreateReply::NodeExecution(
+                novarocks_worker::WorkerNodeExecutionReplyBody::Create {
                     outcome: OperationOutcome::Accepted,
                     ..
                 }
@@ -7280,9 +7297,9 @@ pub(crate) mod tests {
                     match stop {
                         ReceiverStop::Abort => control
                             .abort(
-                                novarocks_execution_types::AbortParticipation::new(
+                                novarocks_execution_types::AbortNodeExecution::new(
                                     novarocks_execution_types::testkit::task_operation_id(),
-                                    participation,
+                                    node_execution,
                                     AbortCause::QueryFailed,
                                 ),
                                 deadline,
@@ -7291,9 +7308,9 @@ pub(crate) mod tests {
                             .map(drop),
                         _ => control
                             .release(
-                                ReleaseParticipation::new(
+                                ReleaseNodeExecution::new(
                                     novarocks_execution_types::testkit::task_operation_id(),
-                                    participation,
+                                    node_execution,
                                 ),
                                 deadline,
                             )
@@ -7366,9 +7383,9 @@ pub(crate) mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             let reply = await_original(node.control.abort(
-                novarocks_execution_types::AbortParticipation::new(
+                novarocks_execution_types::AbortNodeExecution::new(
                     novarocks_execution_types::testkit::task_operation_id(),
-                    participation,
+                    node_execution,
                     AbortCause::QueryFailed,
                 ),
                 node.deadline(),
@@ -7378,9 +7395,9 @@ pub(crate) mod tests {
                 panic!("original host retained")
             };
             assert!(
-                matches!(delivery.body(),novarocks_worker::WorkerParticipationReplyBody::Participation(ack) if ack.outcome==OperationOutcome::ParticipationTerminalReceipt && ack.termination_cause.is_none())
+                matches!(delivery.body(),novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::NodeExecutionTerminalReceipt && ack.termination_cause.is_none())
             );
-            assert!(!host.participation_abort_returned.load(Ordering::Acquire));
+            assert!(!host.node_execution_abort_returned.load(Ordering::Acquire));
         }
         let until = std::time::Instant::now() + Duration::from_secs(5);
         while port.snapshot(key).is_some() {
@@ -7477,7 +7494,7 @@ pub(crate) mod tests {
     }
 
     /// Catches a composition that hands a task's events to one owner only.
-    /// The participation folds runtime-filter evidence and the task owns its
+    /// The node execution folds runtime-filter evidence and the task owns its
     /// metrics; whichever sink were dropped would lose its facts silently,
     /// because a fragment reports through exactly one sink handle.
     #[test]
@@ -7507,16 +7524,15 @@ pub(crate) mod tests {
         let profiler = RuntimeProfile::new("execute_fragment (plan_node_id=10)");
         let common = profiler
             .child("Pipeline (id=0)")
-            .child("PipelineDriver (id=0)")
+            .child("Driver (id=0)")
             .child("ValuesSource (id=10)")
             .child("CommonMetrics");
         common.counter_set("PushRowNum", ProfileUnit::Unit, 0);
         common.counter_set("PullRowNum", ProfileUnit::Unit, 7);
-        let actual =
-            novarocks_execution::runtime::operator_statistics::project_operator_statistics(
-                &profiler.to_tree(),
-            )
-            .into_statistics();
+        let actual = novarocks_execution::runtime::operator_stats::project_operator_stats(
+            &profiler.to_tree(),
+        )
+        .into_statistics();
         assert_eq!(actual.len(), 1);
         assert_eq!(actual[0].plan_node_id(), 10);
         assert_eq!(actual[0].operator().as_str(), "ValuesSource");
@@ -7529,7 +7545,7 @@ pub(crate) mod tests {
     /// always empty, so an `EXPLAIN ANALYZE` over the task protocol had
     /// nothing to render.
     #[test]
-    fn a_profiled_task_reports_its_operator_statistics_in_its_final_info() {
+    fn a_profiled_task_reports_its_operator_stats_in_its_final_info() {
         let fixture = OwnerFixture::profiled(42);
         let task = fixture.identity(1);
         let descriptor = consistent_descriptor(task, UniqueId::new(271, 272));
@@ -7540,7 +7556,7 @@ pub(crate) mod tests {
         assert_eq!(reply.outcome(), OperationOutcome::Accepted);
         wait_bounded_root_finished(&fixture, task);
         let final_info = fixture.final_info(task);
-        let entries = final_info.operator_statistics();
+        let entries = final_info.operator_stats();
         assert_eq!(
             entries.len(),
             1,
@@ -7549,12 +7565,12 @@ pub(crate) mod tests {
         assert_eq!(entries[0].plan_node_id(), 10);
         assert_eq!(entries[0].operator().as_str(), "ValuesSource");
         assert_eq!(entries[0].output_rows(), Some(1));
-        assert!(!final_info.operator_statistics_truncated());
+        assert!(!final_info.operator_stats_truncated());
         fixture.abort();
     }
 
     #[test]
-    fn an_unprofiled_task_reports_original_operator_statistics() {
+    fn an_unprofiled_task_reports_original_operator_stats() {
         let fixture = OwnerFixture::new(43);
         let task = fixture.identity(1);
         let descriptor = consistent_descriptor(task, UniqueId::new(281, 282));
@@ -7565,13 +7581,13 @@ pub(crate) mod tests {
         assert_eq!(reply.outcome(), OperationOutcome::Accepted);
         wait_bounded_root_finished(&fixture, task);
         let final_info = fixture.final_info(task);
-        let entries = final_info.operator_statistics();
+        let entries = final_info.operator_stats();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].plan_node_id(), 10);
         assert_eq!(entries[0].operator().as_str(), "ValuesSource");
         assert_eq!(entries[0].input_rows(), Some(0));
         assert_eq!(entries[0].output_rows(), Some(1));
-        assert!(!final_info.operator_statistics_truncated());
+        assert!(!final_info.operator_stats_truncated());
         fixture.abort();
     }
 
@@ -7595,7 +7611,7 @@ pub(crate) mod tests {
         retire_pause: Mutex<Option<Arc<PausedRootWorker>>>,
         remove_pause: Mutex<Option<Arc<PausedRootWorker>>>,
         retired_mode: Mutex<Option<novarocks_worker::TaskIngressRetirement>>,
-        participation_abort_returned: AtomicBool,
+        node_execution_abort_returned: AtomicBool,
     }
 
     impl CountingHost {
@@ -7611,7 +7627,7 @@ pub(crate) mod tests {
                 retire_pause: Mutex::new(None),
                 remove_pause: Mutex::new(None),
                 retired_mode: Mutex::new(None),
-                participation_abort_returned: AtomicBool::new(false),
+                node_execution_abort_returned: AtomicBool::new(false),
             }
         }
     }
@@ -7648,13 +7664,13 @@ pub(crate) mod tests {
     }
 
     impl TaskExecutionHost for CountingHost {
-        fn abort_participation_admission(&self, participation: ParticipationRef) {
-            self.inner.abort_participation_admission(participation);
-            self.participation_abort_returned
+        fn abort_node_execution_admission(&self, node_execution: NodeExecutionRef) {
+            self.inner.abort_node_execution_admission(node_execution);
+            self.node_execution_abort_returned
                 .store(true, Ordering::Release);
         }
-        fn retains_normal_close(&self, participation: ParticipationRef) -> bool {
-            self.inner.retains_normal_close(participation)
+        fn retains_normal_close(&self, node_execution: NodeExecutionRef) -> bool {
+            self.inner.retains_normal_close(node_execution)
         }
         fn retire_receiver_checked(
             &self,
@@ -7668,12 +7684,12 @@ pub(crate) mod tests {
             self.inner.retire_receiver_checked(descriptor, retirement)
         }
 
-        fn close_participation_admission(&self, participation: ParticipationRef) {
-            self.inner.close_participation_admission(participation);
+        fn close_node_execution_admission(&self, node_execution: NodeExecutionRef) {
+            self.inner.close_node_execution_admission(node_execution);
         }
 
-        fn forget_participation_admission(&self, participation: ParticipationRef) {
-            self.inner.forget_participation_admission(participation);
+        fn forget_node_execution_admission(&self, node_execution: NodeExecutionRef) {
+            self.inner.forget_node_execution_admission(node_execution);
         }
 
         fn install_receiver(
@@ -7748,28 +7764,28 @@ pub(crate) mod tests {
 
     /// The fixture owns the actual query resources while keeping its unrelated
     /// catalog and runtime-filter ports closed, as those tests declare.
-    struct AcceptingParticipationHost {
+    struct AcceptingNodeExecutionHost {
         queries: RpcQueryContextRuntime,
-        facts: Arc<dyn TaskParticipationFacts>,
+        facts: Arc<dyn TaskNodeExecutionFacts>,
     }
 
-    impl ParticipationHost for AcceptingParticipationHost {
+    impl NodeExecutionHost for AcceptingNodeExecutionHost {
         fn materialize(&self, request: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
             establish_fixture_resources(
                 &self.queries,
                 self.facts.as_ref(),
-                request.participation().query_execution_id(),
+                request.node_execution().query_execution_id(),
             )
         }
-        fn release(&self, participation: ParticipationRef) -> FinalParticipationEvidence {
+        fn release(&self, node_execution: NodeExecutionRef) -> FinalNodeExecutionEvidence {
             self.facts
-                .release_query_context_for_test(participation.query_execution_id());
-            FinalParticipationEvidence::none()
+                .release_query_context_for_test(node_execution.query_execution_id());
+            FinalNodeExecutionEvidence::none()
         }
         fn advance_shared_domain(
             &self,
-            _participation: ParticipationRef,
-            _domain: &ParticipationDomainUpdate,
+            _node_execution: NodeExecutionRef,
+            _domain: &NodeExecutionDomainUpdate,
         ) -> Result<(), HostRejection> {
             Ok(())
         }
@@ -7780,9 +7796,9 @@ pub(crate) mod tests {
         task: TaskIdentity,
     ) -> (
         super::super::tests::node_fixture::RpcNodeFixture,
-        ParticipationRef,
+        NodeExecutionRef,
     ) {
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             task.query_execution_id(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             task.worker_process_id(),
@@ -7790,17 +7806,17 @@ pub(crate) mod tests {
         let node = super::super::tests::node_fixture::RpcNodeFixture::start(
             task.worker_process_id(),
             super::super::tests::node_fixture::factory_from_host(Arc::new(
-                AcceptingParticipationHost {
+                AcceptingNodeExecutionHost {
                     queries: host.inner.queries.clone(),
-                    facts: host.inner.participation_facts.clone(),
+                    facts: host.inner.node_execution_facts.clone(),
                 },
             )),
             host.clone(),
             host.inner.execution_runtime.execution_health(),
             1,
         );
-        node.establish(participation);
-        (node, participation)
+        node.establish(node_execution);
+        (node, node_execution)
     }
     fn original_installed_read(host: &CountingHost, task: TaskIdentity) -> TaskStatusReporter {
         let until = std::time::Instant::now() + Duration::from_secs(5);
@@ -7818,19 +7834,19 @@ pub(crate) mod tests {
         }
     }
 
-    struct OriginalCreate(novarocks_worker::WorkerParticipationReplyBody);
+    struct OriginalCreate(novarocks_worker::WorkerNodeExecutionReplyBody);
     impl OriginalCreate {
         fn acknowledgement(&self) -> &novarocks_execution_types::CreateTaskReceipt {
             match &self.0 {
-                novarocks_worker::WorkerParticipationReplyBody::Create { receipt, .. } => receipt,
+                novarocks_worker::WorkerNodeExecutionReplyBody::Create { receipt, .. } => receipt,
                 _ => unreachable!("OriginalCreate is constructed only from the actual Create body"),
             }
         }
 
         fn outcome(&self) -> OperationOutcome {
             match &self.0 {
-                novarocks_worker::WorkerParticipationReplyBody::Create { outcome, .. } => *outcome,
-                _ => panic!("the original established Participation must reply to Create"),
+                novarocks_worker::WorkerNodeExecutionReplyBody::Create { outcome, .. } => *outcome,
+                _ => panic!("the original established NodeExecution must reply to Create"),
             }
         }
     }
@@ -7843,21 +7859,21 @@ pub(crate) mod tests {
         }
     }
 
-    /// One established participation on a real task owner whose task host is
+    /// One established node execution on a real task owner whose task host is
     /// this production host.
     struct OwnerFixture {
         node: super::super::tests::node_fixture::RpcNodeFixture,
         host: Arc<CountingHost>,
-        participation: ParticipationRef,
-        manager: Arc<TestParticipationResources>,
-        facts: Arc<StubParticipationFacts>,
+        node_execution: NodeExecutionRef,
+        manager: Arc<TestNodeExecutionResources>,
+        facts: Arc<StubNodeExecutionFacts>,
     }
 
     impl OwnerFixture {
         fn new(query: i64) -> Self {
-            Self::new_with_participation_dop(query, 1)
+            Self::new_with_node_execution_dop(query, 1)
         }
-        fn new_with_participation_dop(query: i64, dop: i32) -> Self {
+        fn new_with_node_execution_dop(query: i64, dop: i32) -> Self {
             Self::new_with_legacy_root_limit(query, dop, 256 * 1024 * 1024)
         }
         fn new_with_legacy_root_limit(query: i64, dop: i32, legacy_root_bytes: usize) -> Self {
@@ -7878,8 +7894,8 @@ pub(crate) mod tests {
             configure: impl FnOnce(&mut RpcTaskExecutionHost),
         ) -> Self {
             let backend = novarocks_cluster_types::testkit::worker_process_id();
-            let facts = Arc::new(StubParticipationFacts::default());
-            facts.set_participation_dop(dop);
+            let facts = Arc::new(StubNodeExecutionFacts::default());
+            facts.set_node_execution_dop(dop);
             facts.query_options.lock().unwrap().enable_profile = profile;
             facts.set_wire_options(proto::QueryOptions {
                 pipeline_dop: dop,
@@ -7899,7 +7915,7 @@ pub(crate) mod tests {
             let node = super::super::tests::node_fixture::RpcNodeFixture::start_observed(
                 backend,
                 super::super::tests::node_fixture::factory_from_host(Arc::new(
-                    AcceptingParticipationHost {
+                    AcceptingNodeExecutionHost {
                         queries: counting.inner.queries.clone(),
                         facts: facts.clone(),
                     },
@@ -7909,16 +7925,16 @@ pub(crate) mod tests {
                 1,
                 history,
             );
-            let participation = ParticipationRef::new(
+            let node_execution = NodeExecutionRef::new(
                 execution(query),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 backend,
             );
-            node.establish(participation);
+            node.establish(node_execution);
             Self {
                 node,
                 host: counting,
-                participation,
+                node_execution,
                 manager,
                 facts,
             }
@@ -7934,7 +7950,7 @@ pub(crate) mod tests {
                 .node
                 .control
                 .begin_status_subscription(
-                    self.participation,
+                    self.node_execution,
                     novarocks_execution_types::testkit::task_operation_id(),
                     self.node.deadline(),
                     self.node.next_subscription_generation(),
@@ -7963,7 +7979,7 @@ pub(crate) mod tests {
             };
             drop(stream);
             let original = await_original(self.node.control.get_final_task_info(
-                self.participation,
+                self.node_execution,
                 novarocks_execution_types::GetFinalTaskInfo::new(
                     novarocks_execution_types::testkit::task_operation_id(),
                     key,
@@ -7971,7 +7987,7 @@ pub(crate) mod tests {
                 self.node.deadline(),
             ))
             .expect("original Task final-info R");
-            let novarocks_worker::WorkerParticipationReplyBody::FinalInfo(frozen) = original.body()
+            let novarocks_worker::WorkerNodeExecutionReplyBody::FinalInfo(frozen) = original.body()
             else {
                 panic!("expected the original final-info body")
             };
@@ -7997,7 +8013,7 @@ pub(crate) mod tests {
         ) -> Result<novarocks_worker::WorkerRootRead, novarocks_worker::WorkerRootReadError>
         {
             self.node.control.begin_root_read(
-                self.participation,
+                self.node_execution,
                 novarocks_execution_types::testkit::task_operation_id(),
                 self.node.deadline(),
                 request,
@@ -8006,9 +8022,9 @@ pub(crate) mod tests {
         fn abort(&self) {
             let original =
                 super::super::tests::node_fixture::await_original(self.node.control.abort(
-                    novarocks_execution_types::AbortParticipation::new(
+                    novarocks_execution_types::AbortNodeExecution::new(
                         novarocks_execution_types::testkit::task_operation_id(),
-                        self.participation,
+                        self.node_execution,
                         AbortCause::QueryFailed,
                     ),
                     self.node.deadline(),
@@ -8019,21 +8035,21 @@ pub(crate) mod tests {
             };
             assert!(matches!(
                 original.body(),
-                novarocks_worker::WorkerParticipationReplyBody::Participation(_)
+                novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(_)
             ));
         }
         fn release(&self) {
             let original =
                 super::super::tests::node_fixture::await_original(self.node.control.release(
-                    ReleaseParticipation::new(
+                    ReleaseNodeExecution::new(
                         novarocks_execution_types::testkit::task_operation_id(),
-                        self.participation,
+                        self.node_execution,
                     ),
                     self.node.deadline(),
                 ))
                 .unwrap();
             match original.body() {
-                novarocks_worker::WorkerParticipationReplyBody::Release {
+                novarocks_worker::WorkerNodeExecutionReplyBody::Release {
                     release:
                         novarocks_execution_types::ReleaseOutcome::Released
                         | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
@@ -8045,10 +8061,10 @@ pub(crate) mod tests {
 
         fn identity(&self, task: u32) -> TaskIdentity {
             TaskIdentity::new(
-                self.participation.query_execution_id(),
+                self.node_execution.query_execution_id(),
                 StageId::new(1).expect("nonzero stage"),
                 TaskId::new(task).expect("nonzero task"),
-                self.participation.worker_process_id(),
+                self.node_execution.worker_process_id(),
             )
         }
 
@@ -8057,7 +8073,7 @@ pub(crate) mod tests {
         /// the owner the neutral request and the creation input it carries.
         fn create(&self, descriptor: &TaskDescriptor, body: &Body) -> OriginalCreate {
             let metadata = novarocks_rpc_codec::creation::encode_creation_metadata(
-                self.participation,
+                self.node_execution,
                 descriptor,
                 body.assignment.clone(),
                 Vec::new(),
@@ -8081,8 +8097,8 @@ pub(crate) mod tests {
             };
             let (request, input): (CreateTask, TaskCreationInput) = decoded.into_parts();
             let original = self.node.create(request, input);
-            let novarocks_worker::WorkerCreateReply::Participation(body) = original.reply() else {
-                panic!("an established Participation must author the Create reply");
+            let novarocks_worker::WorkerCreateReply::NodeExecution(body) = original.reply() else {
+                panic!("an established NodeExecution must author the Create reply");
             };
             // Copy only the Core's frozen neutral reply before the original
             // external delivery exits; no Task/Source authority is retained.
@@ -8093,18 +8109,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn release_retires_the_materialized_zero_task_participation_context() {
+    fn release_retires_the_materialized_zero_task_node_execution_context() {
         let fixture = OwnerFixture::new(60_901);
-        let execution = fixture.participation.query_execution_id();
-        let original = fixture.facts.query_context(execution).unwrap();
+        let execution = fixture.node_execution.query_execution_id();
+        let original = fixture.facts.node_execution_resources(execution).unwrap();
         let query = execution;
         assert_eq!(original.active_tasks(), 0);
         drop(original);
-        assert!(fixture.manager.participation(query).is_some());
+        assert!(fixture.manager.node_execution(query).is_some());
 
         fixture.release();
         let until = std::time::Instant::now() + Duration::from_secs(10);
-        while fixture.manager.participation(query).is_some() {
+        while fixture.manager.node_execution(query).is_some() {
             assert!(
                 std::time::Instant::now() < until,
                 "accepted release must eventually retire its query context"
@@ -8238,13 +8254,13 @@ pub(crate) mod tests {
         assert_eq!(read.current().unwrap().state(), TaskState::Planned);
         assert!(history.drain(4096).complete);
         let control = fixture.node.control.clone();
-        let participation = fixture.participation;
+        let node_execution = fixture.node_execution;
         let deadline = fixture.node.deadline();
         let abort = std::thread::spawn(move || {
             super::super::tests::node_fixture::await_original(control.abort(
-                novarocks_execution_types::AbortParticipation::new(
+                novarocks_execution_types::AbortNodeExecution::new(
                     novarocks_execution_types::testkit::task_operation_id(),
-                    participation,
+                    node_execution,
                     AbortCause::QueryFailed,
                 ),
                 deadline,
@@ -8315,7 +8331,7 @@ pub(crate) mod tests {
         let accepted = fixture.create(&descriptor, &Body::values(1));
         assert_eq!(accepted.outcome(), OperationOutcome::Accepted);
         let original = fixture.node.wait_status(
-            fixture.participation,
+            fixture.node_execution,
             identity,
             Duration::from_secs(5),
             |status| status.is_terminal(),
@@ -8349,11 +8365,11 @@ pub(crate) mod tests {
         assert!(
             fixture
                 .node
-                .status(fixture.participation, later)
+                .status(fixture.node_execution, later)
                 .installed()
         );
         assert_eq!(
-            fixture.node.status(fixture.participation, identity),
+            fixture.node.status(fixture.node_execution, identity),
             original
         );
         fixture.abort();
@@ -8361,7 +8377,7 @@ pub(crate) mod tests {
 
     fn wait_bounded_root_finished(fixture: &OwnerFixture, root: TaskIdentity) {
         let status = fixture.node.wait_status(
-            fixture.participation,
+            fixture.node_execution,
             root,
             Duration::from_secs(5),
             |status| status.is_terminal(),
@@ -8492,7 +8508,7 @@ pub(crate) mod tests {
             "actual child exit is independent of source acceptance"
         );
         let status = fixture.node.wait_status(
-            fixture.participation,
+            fixture.node_execution,
             root,
             Duration::from_secs(5),
             |status| status.is_terminal(),
@@ -8528,7 +8544,7 @@ pub(crate) mod tests {
 
     #[test]
     fn prepared_rollback_after_driver_shutdown_releases_its_original_registration() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let manager = facts.query_manager.clone();
         let host = Arc::new(host(facts.clone()));
         let pause = RootWorkerPause::new(&host.root_producer_pool);
@@ -8842,12 +8858,12 @@ pub(crate) mod tests {
                 }));
             let control = fixture.node.control.clone();
             let original_deadline = fixture.node.deadline();
-            let participation = fixture.participation;
+            let node_execution = fixture.node_execution;
             let abort = std::thread::spawn(move || {
                 super::super::tests::node_fixture::await_original(control.abort(
-                    novarocks_execution_types::AbortParticipation::new(
+                    novarocks_execution_types::AbortNodeExecution::new(
                         novarocks_execution_types::testkit::task_operation_id(),
-                        participation,
+                        node_execution,
                         cause,
                     ),
                     original_deadline,
@@ -8874,7 +8890,7 @@ pub(crate) mod tests {
             // Every final assertion follows actual fan-out exit and completion
             // cleanup, even when the intended observation would be RED.
             // End this internal metadata loan while the original Stop body
-            // still keeps Task/Participation retirement behind its actual exit.
+            // still keeps Task/NodeExecution retirement behind its actual exit.
             let notification_still_running = !notification_exited.load(Ordering::Acquire);
             drop(stop_observer);
             drop(channel);
@@ -8894,7 +8910,7 @@ pub(crate) mod tests {
                 };
                 let accepted = matches!(
                     original.body(),
-                    novarocks_worker::WorkerParticipationReplyBody::Participation(ack)
+                    novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack)
                         if ack.outcome == OperationOutcome::Accepted
                 );
                 // The same real R delivery must exit before Node's true join.
@@ -9038,7 +9054,7 @@ pub(crate) mod tests {
         let read = bounded_read(root, RootOutputKind::CountOnly);
         let first = fixture
             .begin_read(&read)
-            .expect("retired producer lost participation output");
+            .expect("retired producer lost node execution output");
         let first = runtime.block_on(first.read()).unwrap();
         assert!(
             matches!(first.reply().outcome, RootReadOutcome::End(end) if end.output_rows == 3 && end.sequence.get() == 1)
@@ -9047,24 +9063,24 @@ pub(crate) mod tests {
         drop(first);
         let replay = fixture
             .begin_read(&read)
-            .expect("participation cannot replay End");
+            .expect("node execution cannot replay End");
         let replay = runtime.block_on(replay.read()).unwrap();
         assert_eq!(replay.reply(), &reply);
         let control = fixture.node.control.clone();
-        let participation = fixture.participation;
+        let node_execution = fixture.node_execution;
         let deadline = fixture.node.deadline();
         let (sent, received) = std::sync::mpsc::sync_channel(1);
         let release = std::thread::spawn(move || {
             let original = super::super::tests::node_fixture::await_original(control.release(
-                ReleaseParticipation::new(
+                ReleaseNodeExecution::new(
                     novarocks_execution_types::testkit::task_operation_id(),
-                    participation,
+                    node_execution,
                 ),
                 deadline,
             ))
             .unwrap();
             match original.body() {
-                novarocks_worker::WorkerParticipationReplyBody::Release {
+                novarocks_worker::WorkerNodeExecutionReplyBody::Release {
                     release:
                         novarocks_execution_types::ReleaseOutcome::Released
                         | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
@@ -9099,7 +9115,7 @@ pub(crate) mod tests {
         assert!(
             fixture
                 .manager
-                .participation(fixture.participation.query_execution_id())
+                .node_execution(fixture.node_execution.query_execution_id())
                 .is_some(),
             "held End keeps actual resources live"
         );
@@ -9122,7 +9138,7 @@ pub(crate) mod tests {
         drop(replay);
         assert!(matches!(
             released.body(),
-            novarocks_worker::WorkerParticipationReplyBody::Release {
+            novarocks_worker::WorkerNodeExecutionReplyBody::Release {
                 release: novarocks_execution_types::ReleaseOutcome::Released,
                 ..
             }
@@ -9136,7 +9152,7 @@ pub(crate) mod tests {
     fn bounded_root_dop_64_values_collapse_counts_actual_rows_once() {
         use novarocks_execution_types::root_result::RootReadOutcome;
         use novarocks_result_types::{FrozenRootOutput, RootOutputKind};
-        let fixture = OwnerFixture::new_with_participation_dop(91_009, 64);
+        let fixture = OwnerFixture::new_with_node_execution_dop(91_009, 64);
         let root = fixture.identity(1);
         let descriptor = descriptor_with(
             root,
@@ -9151,7 +9167,7 @@ pub(crate) mod tests {
         wait_bounded_root_finished(&fixture, root);
         let read = fixture
             .begin_read(&bounded_read(root, RootOutputKind::CountOnly))
-            .expect("participation lost count");
+            .expect("node execution lost count");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -9227,7 +9243,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn bounded_statistics_root_runs_real_wire_decode_driver_and_participation_channel() {
+    fn bounded_statistics_root_runs_real_wire_decode_driver_and_node_execution_channel() {
         use novarocks_execution_types::root_result::RootReadOutcome;
         use novarocks_result_types::{InternalResultDomain, RootOutputKind};
         let fixture = OwnerFixture::new(91_005);
@@ -9265,7 +9281,7 @@ pub(crate) mod tests {
 
     #[test]
     fn statistics_host_refuses_an_unprotected_source_before_channel_installation() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(facts.clone()));
         let root = identity(91_007, 1, 1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_007, 1));
@@ -9308,7 +9324,7 @@ pub(crate) mod tests {
 
     #[test]
     fn statistics_host_rejects_a_field_id_that_the_generic_unpivot_would_accept() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(facts.clone()));
         let root = identity(91_006, 1, 1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_006, 1));
@@ -9352,7 +9368,7 @@ pub(crate) mod tests {
 
     #[test]
     fn bounded_root_provisional_install_rolls_back_actual_session_metadata() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(facts.clone()));
         let root = identity(91_003, 1, 1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_003, 1));
@@ -9406,7 +9422,7 @@ pub(crate) mod tests {
 
     #[test]
     fn bounded_root_unknown_internal_domain_keeps_author_protocol_fact_before_channel_install() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(facts.clone()));
         let root = identity(91_004, 1, 1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_004, 1));
@@ -9461,7 +9477,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn bounded_root_installed_statistics_domain_admits_its_typed_producer() {
-        let facts = Arc::new(StubParticipationFacts::default());
+        let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(facts.clone()));
         let root = identity(91_005, 1, 1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_005, 1));
@@ -9489,7 +9505,7 @@ pub(crate) mod tests {
     }
 
     /// Hosts composed with the compiled-package interpreter: the static
-    /// carrier is a physical package, received, provider-validated and
+    /// carrier is a physical package, received, connector-validated and
     /// compiled during preparation.
     pub(crate) mod compiled_package_host {
         mod iceberg_read {
@@ -9518,7 +9534,7 @@ pub(crate) mod tests {
             CompiledPackageCompiler, CompiledPackageError, CompiledPackageInterpreter,
             CompiledTaskOptions, CompiledTaskProgram,
         };
-        use novarocks_connector_api::PureProviderProgramCatalog;
+        use novarocks_connector_api::PureConnectorProgramCatalog;
         use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
         use novarocks_physical_plan::{
             FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink,
@@ -9574,17 +9590,17 @@ pub(crate) mod tests {
         pub(super) fn interpreter_with_functions(
             functions: Arc<PureEngineFunctionCatalog>,
         ) -> CompiledPackageInterpreter<std::convert::Infallible> {
-            let providers = PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
+            let connectors = PureConnectorProgramCatalog::<std::convert::Infallible>::try_new(
                 &[],
                 vec![],
                 &Unbounded,
             )
-            .expect("empty provider catalog");
+            .expect("empty connector catalog");
             CompiledPackageInterpreter::new(
                 FragmentDecodeResourceModel::try_new(&Unbounded).expect("decode model"),
                 decode_limits(),
                 functions,
-                Arc::new(providers),
+                Arc::new(connectors),
             )
         }
 
@@ -9592,7 +9608,7 @@ pub(crate) mod tests {
             interpreter_with_functions(crate::test_catalogue::row_number())
         }
 
-        fn compiled_host(facts: Arc<StubParticipationFacts>) -> RpcTaskExecutionHost {
+        fn compiled_host(facts: Arc<StubNodeExecutionFacts>) -> RpcTaskExecutionHost {
             host(facts).with_compiled_package_compiler(Arc::new(interpreter()))
         }
 
@@ -10264,7 +10280,7 @@ pub(crate) mod tests {
                 .into_iter()
                 .enumerate()
             {
-                let host = compiled_host(Arc::new(StubParticipationFacts::default()));
+                let host = compiled_host(Arc::new(StubNodeExecutionFacts::default()));
                 let query = 83_300 + ordinal as i64;
                 let descriptor = TaskDescriptor::try_new(
                     identity(query, 1, 1),
@@ -10303,7 +10319,7 @@ pub(crate) mod tests {
                 .into_iter()
                 .enumerate()
             {
-                let host = compiled_host(Arc::new(StubParticipationFacts::default()));
+                let host = compiled_host(Arc::new(StubNodeExecutionFacts::default()));
                 let query = 83_600 + ordinal as i64;
                 let descriptor = TaskDescriptor::try_new(
                     identity(query, 1, 1),
@@ -10348,7 +10364,7 @@ pub(crate) mod tests {
             .enumerate()
             {
                 let (package, receiver) = sql_fragment("SELECT 1", false, true);
-                let facts = Arc::new(StubParticipationFacts::default());
+                let facts = Arc::new(StubNodeExecutionFacts::default());
                 let host = compiled_host(facts);
                 let query = 83_200 + ordinal as i64;
                 let descriptor = TaskDescriptor::try_new(
@@ -10386,7 +10402,7 @@ pub(crate) mod tests {
         #[test]
         fn a_compiled_host_installs_the_fes_own_stream_producer_package() {
             let (package, receiver) = select_one_producer();
-            let facts = Arc::new(StubParticipationFacts::default());
+            let facts = Arc::new(StubNodeExecutionFacts::default());
             let host = Arc::new(compiled_host(Arc::clone(&facts)));
             let identity = super::identity(70, 1, 1);
             let descriptor = producer_descriptor(identity, receiver, &[]);
@@ -10434,7 +10450,7 @@ pub(crate) mod tests {
             };
 
             let (package, receiver) = select_one_producer();
-            let facts = Arc::new(StubParticipationFacts::default());
+            let facts = Arc::new(StubNodeExecutionFacts::default());
             let host = Arc::new(
                 host(Arc::clone(&facts)).with_compiled_package_compiler(Arc::new(
                     RenumberedCompiler {
@@ -10496,7 +10512,7 @@ pub(crate) mod tests {
         #[test]
         fn compiled_host_refuses_absent_or_malformed_package_before_installation() {
             let (_, receiver) = select_one_producer();
-            let facts = Arc::new(StubParticipationFacts::default());
+            let facts = Arc::new(StubNodeExecutionFacts::default());
             let compiled = Arc::new(compiled_host(facts.clone()));
             let identity = super::identity(71, 1, 1);
             let descriptor = producer_descriptor(identity, receiver, &[]);
@@ -10946,22 +10962,22 @@ pub(crate) mod tests {
             assert_eq!(tracker.current(), 0);
         }
 
-        /// A participation that leases the fixture catalog with its installed
+        /// A node execution that leases the fixture catalog with its installed
         /// read execution; every other fact is the stub's.
         #[derive(Default)]
-        struct ScanParticipationFacts(
-            StubParticipationFacts,
+        struct ScanNodeExecutionFacts(
+            StubNodeExecutionFacts,
             Option<ConnectorExecutionReadBinding>,
         );
 
-        impl TaskParticipationFacts for ScanParticipationFacts {
-            fn query_context(
+        impl TaskNodeExecutionFacts for ScanNodeExecutionFacts {
+            fn node_execution_resources(
                 &self,
                 execution: QueryExecutionId,
-            ) -> Result<Arc<ParticipationResources>, HostRejection> {
-                self.0.query_context(execution)
+            ) -> Result<Arc<NodeExecutionResources>, HostRejection> {
+                self.0.node_execution_resources(execution)
             }
-            fn install_query_context_for_test(&self, context: Arc<ParticipationResources>) {
+            fn install_query_context_for_test(&self, context: Arc<NodeExecutionResources>) {
                 self.0.install_query_context_for_test(context)
             }
             fn release_query_context_for_test(&self, execution: QueryExecutionId) {
@@ -11033,7 +11049,7 @@ pub(crate) mod tests {
             ) -> Result<ConnectorExecutionReadBinding, novarocks_worker::CatalogExecutionAccessError>
             {
                 let installed = self.1.clone().unwrap_or_else(
-                    crate::typed_connector_test_support::test_support::installed_read_execution,
+                    crate::connector_scan_test_support::test_support::installed_read_execution,
                 );
                 if installed.binding().catalog_handle() == handle {
                     Ok(installed)
@@ -11063,8 +11079,8 @@ pub(crate) mod tests {
             }
         }
 
-        /// A compiled host whose provider catalog seals fixture reads.
-        fn scan_host(facts: Arc<ScanParticipationFacts>) -> RpcTaskExecutionHost {
+        /// A compiled host whose connector catalog seals fixture reads.
+        fn scan_host(facts: Arc<ScanNodeExecutionFacts>) -> RpcTaskExecutionHost {
             let data_runtime =
                 novarocks_native_adapter::worker_test_support::test_worker_data_runtime();
             let completion_supervisor =
@@ -11121,7 +11137,7 @@ pub(crate) mod tests {
                 FragmentDecodeResourceModel::try_new(&Unbounded).expect("decode model"),
                 decode_limits(),
                 crate::test_catalogue::scan_predicate(),
-                Arc::new(crate::compiled_scan_binding::tests::fixture_providers()),
+                Arc::new(crate::compiled_scan_binding::tests::fixture_connectors()),
             )))
         }
 
@@ -11135,17 +11151,17 @@ pub(crate) mod tests {
         // A compiled scan package is compiled, its scan bound to the
         // installed read execution, and prepared; a split delivered to the
         // task is decoded by that execution and read by the compiled scan's
-        // own driver, which reaches the fixture provider.
+        // own driver, which reaches the fixture connector.
         #[test]
         fn a_compiled_host_runs_a_scan_package_from_its_delivered_splits() {
             use super::super::super::tests::node_fixture::await_original;
             use crate::compiled_scan_binding::tests::{SCAN_NODE, scan_producer_package};
             let (package, receiver) = scan_producer_package();
-            let facts = Arc::new(ScanParticipationFacts::default());
+            let facts = Arc::new(ScanNodeExecutionFacts::default());
             let host = Arc::new(CountingHost::from_rpc_host(scan_host(facts.clone())));
             let identity = super::identity(72, 1, 1);
             let descriptor = producer_descriptor(identity, receiver, &[SCAN_NODE]);
-            let (node, participation) = original_node_for(&host, identity);
+            let (node, node_execution) = original_node_for(&host, identity);
             let (started, reached) = std::sync::mpsc::sync_channel(1);
             let gate = Arc::new(PausedRootWorker {
                 open: Mutex::new(false),
@@ -11157,7 +11173,7 @@ pub(crate) mod tests {
             let accepted = node.create(
                 CreateTask::try_new(
                     novarocks_execution_types::testkit::task_operation_id(),
-                    participation,
+                    node_execution,
                     descriptor.clone(),
                     vec![],
                 )
@@ -11170,8 +11186,8 @@ pub(crate) mod tests {
             );
             assert!(matches!(
                 accepted.reply(),
-                novarocks_worker::WorkerCreateReply::Participation(
-                    novarocks_worker::WorkerParticipationReplyBody::Create {
+                novarocks_worker::WorkerCreateReply::NodeExecution(
+                    novarocks_worker::WorkerNodeExecutionReplyBody::Create {
                         outcome: OperationOutcome::Accepted,
                         ..
                     }
@@ -11206,13 +11222,13 @@ pub(crate) mod tests {
                 let original = weak_control
                     .upgrade()
                     .and_then(|control| control.accepted())
-                    .expect("the real stop callback borrows the accepted provider source");
+                    .expect("the real stop callback borrows the accepted connector source");
                 *captured.lock().unwrap() = Some(original);
             }));
             drop(control);
             let updated = await_original(
                 node.control.update_task(
-                    participation,
+                    node_execution,
                     novarocks_execution_types::UpdateTask::try_new(
                         novarocks_execution_types::testkit::task_operation_id(),
                         identity,
@@ -11220,7 +11236,7 @@ pub(crate) mod tests {
                             PlanNodeId::new(SCAN_NODE).unwrap(),
                             SCAN_NODE,
                             vec![
-                                crate::typed_connector_test_support::test_support::split_proto(
+                                crate::connector_scan_test_support::test_support::split_proto(
                                     SCAN_NODE, 1,
                                 ),
                             ],
@@ -11236,7 +11252,7 @@ pub(crate) mod tests {
             .expect("the original split R");
             assert!(matches!(
                 updated.body(),
-                novarocks_worker::WorkerParticipationReplyBody::TaskDomain {
+                novarocks_worker::WorkerNodeExecutionReplyBody::TaskDomain {
                     outcome: OperationOutcome::Accepted,
                     ..
                 }
@@ -11244,11 +11260,11 @@ pub(crate) mod tests {
             drop(updated);
             reached
                 .recv_timeout(Duration::from_secs(5))
-                .expect("actual provider exit precedes its original retirement callback");
+                .expect("actual connector exit precedes its original retirement callback");
             let status = read.current().unwrap();
             assert_eq!(status.state(), TaskState::Failed);
             let Some(TerminationDetail::Failed(failure)) = status.termination() else {
-                panic!("the actual provider refusal remains originating")
+                panic!("the actual connector refusal remains originating")
             };
             use novarocks_execution_types::failure::{
                 FailureClass, FailureFact, FailureProjection, FailureReason, domain,
@@ -11266,10 +11282,10 @@ pub(crate) mod tests {
                 .lock()
                 .unwrap()
                 .take()
-                .expect("the actual stop callback retained the original provider refusal");
+                .expect("the actual stop callback retained the original connector refusal");
             let original = accepted
                 .originating_failure()
-                .expect("retain the original local provider source");
+                .expect("retain the original local connector source");
             assert_eq!(
                 original.failure_fact(),
                 FailureFact::new(
@@ -11278,24 +11294,24 @@ pub(crate) mod tests {
                 )
             );
             let mut cursor: Option<&(dyn std::error::Error + 'static)> = Some(original);
-            let mut provider = None;
+            let mut connector = None;
             while let Some(current) = cursor {
                 if let Some(source) =
                     current.downcast_ref::<novarocks_connector_types::ConnectorError>()
                 {
-                    provider = Some(source);
+                    connector = Some(source);
                     break;
                 }
                 cursor = current.source();
             }
-            let provider =
-                provider.expect("the actual ConnectorError survives its original source chain");
+            let connector =
+                connector.expect("the actual ConnectorError survives its original source chain");
             assert_eq!(
-                provider.kind(),
+                connector.kind(),
                 novarocks_connector_types::ConnectorErrorKind::Internal
             );
-            assert_eq!(provider.message(), "fixture page provider is never read");
-            assert!(!provider.retryable_before_progress());
+            assert_eq!(connector.message(), "fixture page connector is never read");
+            assert!(!connector.retryable_before_progress());
             drop(accepted);
             drop(stop_subscription);
             drop(retirement);
@@ -11308,23 +11324,23 @@ pub(crate) mod tests {
         fn a_compiled_system_scan_opens_its_delivered_unit_and_closes_on_abort() {
             use super::super::super::tests::node_fixture::await_original;
             use crate::compiled_scan_binding::tests::{SCAN_NODE, system_scan_producer_package};
-            use crate::typed_connector_test_support::test_support::{
+            use crate::connector_scan_test_support::test_support::{
                 PendingReadProbe, installed_pending_read_execution,
             };
             let probe = Arc::new(PendingReadProbe::default());
-            let facts = Arc::new(ScanParticipationFacts(
-                StubParticipationFacts::default(),
+            let facts = Arc::new(ScanNodeExecutionFacts(
+                StubNodeExecutionFacts::default(),
                 Some(installed_pending_read_execution(probe.clone())),
             ));
             let host = Arc::new(CountingHost::from_rpc_host(scan_host(facts)));
             let identity = super::identity(74, 1, 1);
             let (package, receiver) = system_scan_producer_package();
             let descriptor = producer_descriptor(identity, receiver, &[SCAN_NODE]);
-            let (node, participation) = original_node_for(&host, identity);
+            let (node, node_execution) = original_node_for(&host, identity);
             let accepted = node.create(
                 CreateTask::try_new(
                     novarocks_execution_types::testkit::task_operation_id(),
-                    participation,
+                    node_execution,
                     descriptor.clone(),
                     vec![],
                 )
@@ -11337,8 +11353,8 @@ pub(crate) mod tests {
             );
             assert!(matches!(
                 accepted.reply(),
-                novarocks_worker::WorkerCreateReply::Participation(
-                    novarocks_worker::WorkerParticipationReplyBody::Create {
+                novarocks_worker::WorkerCreateReply::NodeExecution(
+                    novarocks_worker::WorkerNodeExecutionReplyBody::Create {
                         outcome: OperationOutcome::Accepted,
                         ..
                     }
@@ -11348,7 +11364,7 @@ pub(crate) mod tests {
             let read = original_installed_read(&host, identity);
             let updated = await_original(
                 node.control.update_task(
-                    participation,
+                    node_execution,
                     novarocks_execution_types::UpdateTask::try_new(
                         novarocks_execution_types::testkit::task_operation_id(),
                         identity,
@@ -11356,7 +11372,7 @@ pub(crate) mod tests {
                             PlanNodeId::new(SCAN_NODE).unwrap(),
                             SCAN_NODE,
                             vec![
-                                crate::typed_connector_test_support::test_support::split_proto(
+                                crate::connector_scan_test_support::test_support::split_proto(
                                     SCAN_NODE, 1,
                                 ),
                             ],
@@ -11372,7 +11388,7 @@ pub(crate) mod tests {
             .expect("the original system-split R");
             assert!(matches!(
                 updated.body(),
-                novarocks_worker::WorkerParticipationReplyBody::TaskDomain {
+                novarocks_worker::WorkerNodeExecutionReplyBody::TaskDomain {
                     outcome: OperationOutcome::Accepted,
                     ..
                 }
@@ -11382,13 +11398,13 @@ pub(crate) mod tests {
             while probe.opens.load(Ordering::Acquire) != 1 {
                 assert!(
                     std::time::Instant::now() < until,
-                    "actual provider reader did not open"
+                    "actual connector reader did not open"
                 );
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert_eq!(
                 probe.identity.lock().unwrap().as_ref(),
-                Some(&crate::typed_connector_test_support::test_support::operation_identity())
+                Some(&crate::connector_scan_test_support::test_support::operation_identity())
             );
             assert_eq!(probe.user.lock().unwrap().as_deref(), Some("alice"));
             assert!(
@@ -11397,9 +11413,9 @@ pub(crate) mod tests {
             );
             drop(
                 await_original(node.control.abort(
-                    novarocks_execution_types::AbortParticipation::new(
+                    novarocks_execution_types::AbortNodeExecution::new(
                         novarocks_execution_types::testkit::task_operation_id(),
-                        participation,
+                        node_execution,
                         AbortCause::QueryFailed,
                     ),
                     node.deadline(),
@@ -11409,7 +11425,7 @@ pub(crate) mod tests {
             // Abort acknowledges its accepted close decision before the
             // original reader and kernel finish their physical teardown.
             let terminal =
-                node.wait_status(participation, identity, Duration::from_secs(5), |status| {
+                node.wait_status(node_execution, identity, Duration::from_secs(5), |status| {
                     status.is_terminal()
                 });
             assert_eq!(terminal.state(), TaskState::Aborted);
@@ -11431,7 +11447,7 @@ pub(crate) mod tests {
             use crate::compiled_scan_binding::tests::{SCAN_NODE, scan_producer_package};
 
             let (package, receiver) = scan_producer_package();
-            let facts = Arc::new(ScanParticipationFacts::default());
+            let facts = Arc::new(ScanNodeExecutionFacts::default());
             let host = Arc::new(scan_host(facts.clone()));
             let refusal = |identity: TaskIdentity,
                            split_nodes: &[i32],
@@ -11501,22 +11517,22 @@ pub(crate) mod tests {
             );
         }
 
-        /// A participation that leases the test write catalog with a recording
+        /// A node execution that leases the test write catalog with a recording
         /// write execution; every other fact is the stub's.
         #[derive(Default)]
-        struct WriteParticipationFacts {
-            stub: StubParticipationFacts,
+        struct WriteNodeExecutionFacts {
+            stub: StubNodeExecutionFacts,
             execution: Option<Arc<crate::connector_write_test_support::RecordingWriteExecution>>,
         }
 
-        impl TaskParticipationFacts for WriteParticipationFacts {
-            fn query_context(
+        impl TaskNodeExecutionFacts for WriteNodeExecutionFacts {
+            fn node_execution_resources(
                 &self,
                 execution: QueryExecutionId,
-            ) -> Result<Arc<ParticipationResources>, HostRejection> {
-                self.stub.query_context(execution)
+            ) -> Result<Arc<NodeExecutionResources>, HostRejection> {
+                self.stub.node_execution_resources(execution)
             }
-            fn install_query_context_for_test(&self, context: Arc<ParticipationResources>) {
+            fn install_query_context_for_test(&self, context: Arc<NodeExecutionResources>) {
                 self.stub.install_query_context_for_test(context)
             }
             fn release_query_context_for_test(&self, execution: QueryExecutionId) {
@@ -11615,9 +11631,9 @@ pub(crate) mod tests {
             }
         }
 
-        /// A compiled host whose provider catalog seals the test provider's
+        /// A compiled host whose connector catalog seals the test connector's
         /// writer recipes.
-        fn writer_host(facts: Arc<WriteParticipationFacts>) -> RpcTaskExecutionHost {
+        fn writer_host(facts: Arc<WriteNodeExecutionFacts>) -> RpcTaskExecutionHost {
             let data_runtime =
                 novarocks_native_adapter::worker_test_support::test_worker_data_runtime();
             let completion_supervisor =
@@ -11674,7 +11690,7 @@ pub(crate) mod tests {
                 FragmentDecodeResourceModel::try_new(&Unbounded).expect("decode model"),
                 decode_limits(),
                 Arc::new(sealed_rand_subset()),
-                Arc::new(crate::compiled_writer_binding::tests::writer_providers()),
+                Arc::new(crate::compiled_writer_binding::tests::writer_connectors()),
             )))
         }
 
@@ -11723,7 +11739,7 @@ pub(crate) mod tests {
             .expect("a legal descriptor")
         }
 
-        // A compiled writer package is received, provider-validated and
+        // A compiled writer package is received, connector-validated and
         // compiled, its writer bound to the write execution the query leased
         // for the recipe's own catalog, and prepared into an ordinary task
         // runtime streaming its writer relation. Nothing is opened yet.
@@ -11734,8 +11750,8 @@ pub(crate) mod tests {
             let (package, receiver) = writer_producer_package();
             let recording =
                 Arc::new(crate::connector_write_test_support::RecordingWriteExecution::new());
-            let facts = Arc::new(WriteParticipationFacts {
-                stub: StubParticipationFacts::default(),
+            let facts = Arc::new(WriteNodeExecutionFacts {
+                stub: StubNodeExecutionFacts::default(),
                 execution: Some(recording.clone()),
             });
             let host = Arc::new(writer_host(facts.clone()));
@@ -11771,7 +11787,7 @@ pub(crate) mod tests {
             use crate::compiled_writer_binding::tests::writer_producer_package;
 
             let (package, receiver) = writer_producer_package();
-            let facts = Arc::new(WriteParticipationFacts::default());
+            let facts = Arc::new(WriteNodeExecutionFacts::default());
             let host = Arc::new(writer_host(facts.clone()));
             let identity = super::identity(77, 1, 1);
             let descriptor = writer_descriptor(identity, receiver, UniqueId::new(803, 804));

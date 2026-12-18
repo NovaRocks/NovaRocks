@@ -64,7 +64,7 @@ impl SqlMvPrivateAggregateBranchWindow {
 }
 
 /// Admit the original grouped numeric SELECT/INNER JOIN arms only when they
-/// match the exact bound UNION roster. Provider windows remain FE-owned.
+/// match the exact bound UNION roster. Connector windows remain FE-owned.
 pub fn private_aggregate_union_incremental_available(
     functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,

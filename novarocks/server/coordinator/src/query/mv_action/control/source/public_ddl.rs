@@ -38,7 +38,7 @@ impl ControlSource {
         let pin = body.planning.as_ref().expect("prepared rename pin");
         let ports = &body.input.ports;
         let writer = pin.control_runtime_id();
-        let current = || admitted_runtime(ports.catalog_application(), &rename.new.instance_id);
+        let current = || admitted_runtime(ports.catalog_application(), &rename.new.catalog_name);
         let Some(ticket) = ports.rewrite().index.begin_rename(
             current(),
             writer,
@@ -71,25 +71,23 @@ impl ControlSource {
         body: &mut Body,
         planning: ConnectorControlPlanningPin,
         action: &PublicMvDdl,
-    ) -> Result<(), MvProviderFailure> {
+    ) -> Result<(), MvConnectorFailure> {
         use novarocks_connector_api::connector::{
             ConnectorMaterializedViewMutation, ConnectorOperationControl, ConnectorTableRequest,
             ConnectorTableResolution, ConnectorViewRequest,
         };
-        use novarocks_connector_types::{
-            ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
-        };
+        use novarocks_connector_types::{CatalogName, ConnectorErrorKind, ConnectorTableIdentity};
         use novarocks_connector_types::{
             ConnectorObjectKind, ConnectorPropertyChange, ConnectorViewIdentity,
         };
         let view = ConnectorViewIdentity {
-            instance_id: planning.binding().descriptor().instance_id.clone(),
+            catalog_name: planning.binding().descriptor().catalog_name.clone(),
             namespace: self.target.namespace().into(),
             view: self.target.name().into(),
         };
         let destination = match action {
             PublicMvDdl::Rename { destination, .. } => {
-                let instance_id = ConnectorInstanceId::parse(
+                let catalog_name = CatalogName::parse(
                     destination
                         .catalog
                         .as_deref()
@@ -97,7 +95,7 @@ impl ControlSource {
                 )
                 .map_err(|error| shared(SharedFailureCause::new(error)))?;
                 Some(ConnectorViewIdentity {
-                    instance_id,
+                    catalog_name,
                     namespace: destination.database.as_str().into(),
                     view: destination.name.as_str().into(),
                 })
@@ -150,7 +148,7 @@ impl ControlSource {
                 };
                 let qualified = format!(
                     "{}.{}.{}",
-                    view.instance_id.as_str(),
+                    view.catalog_name.as_str(),
                     view.namespace,
                     view.view
                 );
@@ -158,7 +156,7 @@ impl ControlSource {
                     planning.binding().metadata().as_ref(),
                     ConnectorTableRequest {
                         table: ConnectorTableIdentity {
-                            instance_id: view.instance_id.clone(),
+                            catalog_name: view.catalog_name.clone(),
                             namespace: view.namespace.clone(),
                             table: view.view.clone(),
                         },
@@ -188,9 +186,9 @@ impl ControlSource {
                     ))
                 })?;
                 let ports = &body.input.ports;
-                let target = crate::catalog_application::resolver::TargetBackend {
-                    provider_id: planning.binding().descriptor().provider_id.clone(),
-                    catalog: view.instance_id.as_str().to_owned(),
+                let target = crate::catalog_application::resolver::ResolvedTableTarget {
+                    connector_name: planning.binding().descriptor().connector_name.clone(),
+                    catalog: view.catalog_name.as_str().to_owned(),
                     namespace: view.namespace.to_string(),
                     table: view.view.to_string(),
                 };
@@ -208,7 +206,7 @@ impl ControlSource {
                 })?;
                 body.operation = Some(ConnectorCatalogMutationOperation::AlterSchema {
                     table: ConnectorTableIdentity {
-                        instance_id: view.instance_id,
+                        catalog_name: view.catalog_name,
                         namespace: view.namespace,
                         table: view.view,
                     },
@@ -231,7 +229,7 @@ impl ControlSource {
                         planning.binding().metadata().as_ref(),
                         ConnectorTableRequest {
                             table: ConnectorTableIdentity {
-                                instance_id: view.instance_id.clone(),
+                                catalog_name: view.catalog_name.clone(),
                                 namespace: view.namespace.clone(),
                                 table: view.view.clone(),
                             },
@@ -260,7 +258,7 @@ impl ControlSource {
                 }
                 let qualified = format!(
                     "{}.{}.{}",
-                    view.instance_id.as_str(),
+                    view.catalog_name.as_str(),
                     view.namespace,
                     view.view
                 );
@@ -317,18 +315,18 @@ impl ControlSource {
         let operation = match action {
             PublicMvDdl::Rename { .. } => {
                 let target = destination.expect("qualified MV rename destination");
-                let target_pin = if target.instance_id == view.instance_id {
+                let target_pin = if target.catalog_name == view.catalog_name {
                     planning.clone()
                 } else {
                     novarocks_connector_api::connector::ConnectorControlResolver::acquire_current(
                         body.input.ports.connector_control(),
-                        &target.instance_id,
+                        &target.catalog_name,
                     )
                     .map_err(|error| {
                         if error.kind() == ConnectorErrorKind::NotFound {
                             ddl_failure(CatalogDdlFailure::CatalogNotFound(format!(
                                 "Target catalog '{}' not found",
-                                target.instance_id.as_str()
+                                target.catalog_name.as_str()
                             )))
                         } else {
                             connector(error)
@@ -352,7 +350,7 @@ impl ControlSource {
                 };
                 let qualified = format!(
                     "{}.{}.{}",
-                    target.instance_id.as_str(),
+                    target.catalog_name.as_str(),
                     target.namespace,
                     target.view
                 );
@@ -373,7 +371,7 @@ impl ControlSource {
                     target_pin.binding().metadata().as_ref(),
                     ConnectorTableRequest {
                         table: ConnectorTableIdentity {
-                            instance_id: target.instance_id.clone(),
+                            catalog_name: target.catalog_name.clone(),
                             namespace: target.namespace.clone(),
                             table: target.view.clone(),
                         },
@@ -393,7 +391,7 @@ impl ControlSource {
                     Err(error) if error.kind() == ConnectorErrorKind::NotFound => {}
                     Err(error) => return Err(connector(error)),
                 }
-                if target.instance_id != view.instance_id {
+                if target.catalog_name != view.catalog_name {
                     return Err(ddl_failure(CatalogDdlFailure::NotSupported(
                         "Materialized View rename across catalogs is not supported".into(),
                     )));
@@ -461,7 +459,7 @@ impl ControlSource {
     pub(super) async fn carry_comment_publication(
         &self,
         body: &mut Body,
-    ) -> Result<(), MvProviderFailure> {
+    ) -> Result<(), MvConnectorFailure> {
         use novarocks_connector_api::connector::{
             ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
             ConnectorMvVersionCarry, ExternalMutationEffect, KeyedMutation, KeyedMutationIntent,
@@ -472,7 +470,7 @@ impl ControlSource {
         let Some(storage) = body.comment_storage.take() else {
             return Ok(());
         };
-        // The journal's early Applied receipt proves the effect. The Provider
+        // The journal's early Applied receipt proves the effect. The Connector
         // attaches the confirmed view version to its necessary committed receipt.
         let Some(written) = self
             .call
@@ -608,7 +606,7 @@ impl ControlSource {
             })) => Ok(()),
             Some(Ok(ExternalMutationOutcome::CommitUnknown { failure, .. })) => Err(rekind(
                 mutation(failure.clone()),
-                MvProviderFailureKind::CommitUnknown,
+                MvConnectorFailureKind::CommitUnknown,
             )),
             Some(Ok(
                 ExternalMutationOutcome::KnownUncommitted { failure, .. }

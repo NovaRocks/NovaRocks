@@ -434,12 +434,12 @@ fn project_and_writer_entries_observe_original_slot_before_complete_custody_capt
 }
 
 #[test]
-fn input_source_provider_token_survives_actual_frame_and_last_buffer_alias() {
+fn input_source_connector_token_survives_actual_frame_and_last_buffer_alias() {
     let program = program(RandArgument::Input, false);
     let original = input_chunk(&program, vec![Some(11), None, Some(7)]);
-    let tracker = LayoutProbe::new("frame-provider-finite-custody");
+    let tracker = LayoutProbe::new("frame-connector-finite-custody");
     let (chunk, bytes) =
-        crate::exec::pipeline::async_writer::tests::provider_chunk_with_original_token(
+        crate::exec::pipeline::async_writer::tests::connector_chunk_with_original_token(
             original.record_batch().clone(),
             &tracker,
         );

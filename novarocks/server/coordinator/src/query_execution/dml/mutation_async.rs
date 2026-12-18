@@ -34,9 +34,9 @@ use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::column_value_type::ColumnValueType;
 
 type DmlError = crate::dml::error::DmlExecutionError;
-type Target = crate::catalog_application::resolver::TargetBackend;
+type Target = crate::catalog_application::resolver::ResolvedTableTarget;
 
-/// Pure provider-signed preparation of the exact admitted UPDATE or MERGE.
+/// Pure connector-signed preparation of the exact admitted UPDATE or MERGE.
 /// Its original signed facts remain stable through asynchronous preparation.
 pub(crate) enum PreparedMutationFacts {
     Update(Box<PreparedUpdateMutation>),
@@ -164,7 +164,9 @@ impl PreparedMutationFacts {
             Self::Update(p) => p.mor_preparations.as_ref(),
             Self::Merge(p) => p.mor_preparations.as_ref(),
         }
-        .ok_or_else(|| "mutation preparation lost its original signed provider facts".to_owned())?;
+        .ok_or_else(|| {
+            "mutation preparation lost its original signed connector facts".to_owned()
+        })?;
         Ok(&preparations.preparation)
     }
 
@@ -181,7 +183,7 @@ impl PreparedMutationFacts {
         })?;
         let session = ConnectorWriteSession::begin_async_in(
             crate::connector::write_target::derive_write_stack_lease(
-                state.typed_connector_control(),
+                state.connector_control_host(),
                 self.planning_pin(),
             )?,
             catalog_properties,
@@ -280,7 +282,7 @@ pub(crate) struct PreparedMorMutationWrite {
 impl PreparedMorMutationWrite {
     pub(crate) async fn compile_async(
         &self,
-        provider: &CoordinatorCompletionCustody,
+        connector: &CoordinatorCompletionCustody,
         options: Option<QueryOptions>,
     ) -> Result<crate::query_execution::compiler::PreparedDmlWriteAssembly, DmlError> {
         let (routes, statistics_targets) = bind_change_stream_routes(
@@ -304,7 +306,7 @@ impl PreparedMorMutationWrite {
                 routes,
                 statistics_targets,
             },
-            provider,
+            connector,
             options,
         )
         .await
@@ -313,7 +315,7 @@ impl PreparedMorMutationWrite {
 
 pub(crate) struct RoutedMutationWrite<'a> {
     pub state: &'a DmlExecutionKernel,
-    pub target: &'a crate::catalog_application::resolver::TargetBackend,
+    pub target: &'a crate::catalog_application::resolver::ResolvedTableTarget,
     pub execution: &'a QueryExecutionContext,
     pub context: &'a novarocks_connector_api::connector::ConnectorRequestContext,
     pub bindings: &'a Arc<QueryTableBindingStore>,
@@ -328,7 +330,7 @@ pub(crate) struct RoutedMutationWrite<'a> {
 
 pub(crate) async fn compile_routed_mutation_write(
     write: RoutedMutationWrite<'_>,
-    provider: &CoordinatorCompletionCustody,
+    connector: &CoordinatorCompletionCustody,
     options: Option<QueryOptions>,
 ) -> Result<crate::query_execution::compiler::PreparedDmlWriteAssembly, DmlError> {
     let RoutedMutationWrite {
@@ -352,7 +354,7 @@ pub(crate) async fn compile_routed_mutation_write(
         context,
         bindings,
         std::slice::from_ref(match_read),
-        provider,
+        connector,
     )?;
     let control = crate::query_execution::planning::sql_compile_control_from_execution(execution);
     let assignments = mutation_write_assignments(query, &kind, &routes, &control)
@@ -388,7 +390,7 @@ pub(crate) async fn compile_routed_mutation_write(
             .map_err(DmlError::from_compile)?;
     }
     while !preparation.needs().is_empty() {
-        let facts = provider
+        let facts = connector
             .resolve_catalog_relations(preparation.needs())
             .await
             .map_err(DmlError::from_compile)?;
@@ -397,7 +399,7 @@ pub(crate) async fn compile_routed_mutation_write(
             .map_err(DmlError::from_compile)?;
     }
     bindings.seal_catalog_observations().await;
-    let analyzed = provider
+    let analyzed = connector
         .analyze_dml_source(
             preparation,
             state.function_catalog().as_ref(),
@@ -428,8 +430,8 @@ pub(crate) async fn compile_routed_mutation_write(
         decimal_overflow_policy,
     )?;
     let sink = novarocks_query::preparation::ReadAccessSink::new();
-    let facts = provider.resolve_provider_reads(&needs, &sink).await?;
-    provider
+    let facts = connector.resolve_connector_reads(&needs, &sink).await?;
+    connector
         .close()
         .await
         .map_err(|error| format!("{}: {}", error.detail(), error.cause()))?;
@@ -453,11 +455,11 @@ pub(crate) async fn compile_routed_mutation_write(
 fn install_dml_fact_source(
     state: &DmlExecutionKernel,
     execution: &QueryExecutionContext,
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
     bindings: &Arc<QueryTableBindingStore>,
     overlays: &[crate::catalog_application::query_materializer::QueryLocalTableOverlay],
-    provider: &CoordinatorCompletionCustody,
+    connector: &CoordinatorCompletionCustody,
 ) -> Result<(), String> {
     let capacity = execution.result_capacity().cloned().ok_or_else(|| {
         "async mutation compilation requires its admitted result capacity".to_owned()
@@ -475,13 +477,13 @@ fn install_dml_fact_source(
         crate::query_execution::completion_facts::SystemTableSourcePolicy::Mutation,
     );
     crate::query_execution::completion_facts::install_coordinator_fact_source(
-        provider,
+        connector,
         state.completion_fact_owners()?,
         scope.with_snapshot_planning_owned(
             crate::query_execution::planning::sql_compile_control_from_execution(execution),
             execution.cancellation().clone(),
         ),
-        crate::query_execution::compiler::typed_connector_session(context)?,
+        crate::query_execution::compiler::connector_session(context)?,
         Arc::clone(execution.session_property_inputs()),
     )
 }

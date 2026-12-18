@@ -174,7 +174,7 @@ impl OperandBindings {
             value_type: bigint(),
         };
         if require_append {
-            // Validate each provider event before cancellation can hide a
+            // Validate each connector event before cancellation can hide a
             // negative weight. This transition has zero old rows and takes
             // the physical action as insertion multiplicity.
             let absent = TypedExpr {

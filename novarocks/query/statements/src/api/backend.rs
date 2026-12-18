@@ -951,7 +951,7 @@ impl AttemptPreparationRequest {
     }
 
     /// Consumes this exact prepare ticket and seals rpc-owned scheduling
-    /// inputs. Query Application alone derives the participation and Task manifest.
+    /// inputs. Query Application alone derives the node execution and Task manifest.
     pub fn bind(
         self,
         scheduling: ExecutionSchedulingFacts,

@@ -20,10 +20,10 @@
 
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptIssueSettlement,
-    AttemptRequestToken, AttemptRootProjection, AttemptStopReason, ResultParticipationWithdrawal,
+    AttemptRequestToken, AttemptRootProjection, AttemptStopReason, ResultNodeExecutionWithdrawal,
     RuntimeFilterDiagnostic,
 };
-use novarocks_execution_types::{OperationOutcome, ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{NodeExecutionRef, OperationOutcome, TaskOperationId};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AttemptTerminal<F> {
@@ -57,7 +57,7 @@ pub enum AttemptToLogicalBody<F> {
     DiagnosticsPublished,
     HeaderDispatch {
         send: AttemptActionId,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation_id: TaskOperationId,
         settlement: AttemptIssueSettlement,
     },
@@ -67,14 +67,14 @@ pub enum AttemptToLogicalBody<F> {
         generation: AttemptActionId,
         /// The canonical positive receipt can come from a different generation.
         receipt_generation: Option<AttemptActionId>,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation_id: TaskOperationId,
         settlement: AbortIssueSettlement,
     },
     RootStatus(Box<AttemptRootProjection>),
     SealResult {
         token: AttemptRequestToken,
-        result: Result<std::sync::Arc<[ResultParticipationWithdrawal]>, F>,
+        result: Result<std::sync::Arc<[ResultNodeExecutionWithdrawal]>, F>,
     },
     TerminalControlResult {
         token: AttemptRequestToken,
@@ -84,7 +84,7 @@ pub enum AttemptToLogicalBody<F> {
     /// The failed core is never read to reconstruct this host-authored fact.
     AttemptLost {
         failure: F,
-        unknown_participations: Box<[ParticipationRef]>,
+        unknown_node_executions: Box<[NodeExecutionRef]>,
         unresolved_actions: Box<[AttemptActionId]>,
     },
     ConvergenceProgress {

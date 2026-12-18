@@ -71,7 +71,7 @@ pub(crate) fn subscribe_task_status(
         ));
     }
     let generation = decoded.generation.get();
-    let participation = decoded.participation;
+    let node_execution = decoded.node_execution;
     let resume_revision = decoded.resume_revision;
     // Observation RPCs carry no wire operation id. This local correlation id
     // is not a Work, source, capacity or replay authority.
@@ -79,7 +79,7 @@ pub(crate) fn subscribe_task_status(
         .expect("fresh UUIDv7 is a valid TaskOperationId");
     let stream = control
         .begin_status_subscription(
-            participation,
+            node_execution,
             operation,
             control.now().saturating_add(remaining),
             generation,
@@ -87,7 +87,7 @@ pub(crate) fn subscribe_task_status(
         )
         .map_err(crate::worker_node_ingress::request_status)?;
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    participation.hash(&mut hasher);
+    node_execution.hash(&mut hasher);
     let stagger = Duration::from_millis(hasher.finish() % 750);
     let first = tokio::time::Instant::now() + Duration::from_millis(250) + stagger;
     // The real outer Observation lane stream guard remains with the HTTP
@@ -109,7 +109,7 @@ pub(crate) fn subscribe_task_status(
         bookmark_timer: Box::pin(tokio::time::sleep_until(first)),
         catch_up_complete: false,
         ended: false,
-        participation,
+        node_execution,
         diagnostic: ObservationDiagnostic::default(),
         #[cfg(novarocks_dev_controls)]
         test_controls,
@@ -134,7 +134,7 @@ struct NodeObservationStream {
     catch_up_complete: bool,
     ended: bool,
     diagnostic: ObservationDiagnostic,
-    participation: novarocks_execution_types::ParticipationRef,
+    node_execution: novarocks_execution_types::NodeExecutionRef,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
@@ -226,7 +226,7 @@ impl NodeObservationStream {
         };
         self.diagnostic.last_bookmark = Some(bookmark);
         if log {
-            tracing::debug!(pid = std::process::id(), connection_id=self.connection_id,participation = ?self.participation, generation = self.generation, resume_revision = self.resume_revision,
+            tracing::debug!(pid = std::process::id(), connection_id=self.connection_id,node_execution = ?self.node_execution, generation = self.generation, resume_revision = self.resume_revision,
                 delivery, phase = fact.phase, fact = fact.fact, revision = ?fact.revision,
                 task = ?fact.task, status = ?fact.status, stop_version = ?fact.stop_version,
                 initial_cut = ?fact.initial_cut,
@@ -246,7 +246,7 @@ impl NodeObservationStream {
                 self.diagnostic.live_remaining -= 1;
             }
             self.diagnostic.bookmark_logged = true;
-            tracing::debug!(pid = std::process::id(), connection_id=self.connection_id,participation = ?self.participation, generation = bookmark.generation, resume_revision = self.resume_revision,
+            tracing::debug!(pid = std::process::id(), connection_id=self.connection_id,node_execution = ?self.node_execution, generation = bookmark.generation, resume_revision = self.resume_revision,
                 sequence = bookmark.sequence, covered_prefix = bookmark.covered_prefix, source_cut = bookmark.source_cut,
                 "Original covered source emitted an RPC bookmark");
         }
@@ -263,7 +263,7 @@ impl NodeObservationStream {
         .map_err(|error| Status::internal(error.to_string()))
     }
     fn end(&mut self, error: Status) -> Poll<Option<Result<proto::TaskStatusStreamEvent, Status>>> {
-        tracing::debug!(pid=std::process::id(),connection_id=self.connection_id,participation=?self.participation,generation=self.generation,code=?error.code(),"Covered RPC stream ended with a status");
+        tracing::debug!(pid=std::process::id(),connection_id=self.connection_id,node_execution=?self.node_execution,generation=self.generation,code=?error.code(),"Covered RPC stream ended with a status");
         self.stream.end();
         self.ended = true;
         Poll::Ready(Some(Err(error)))
@@ -319,9 +319,9 @@ impl NodeObservationStream {
         if controls.has_counter_gate() {
             self.counter_deliveries.insert(receipt.identity(), true);
             if self.counter_deliveries.values().all(|done| *done)
-                && let Some(claim) = crate::task_protocol_fault::participation_fault(
+                && let Some(claim) = crate::task_protocol_fault::node_execution_fault(
                     controls,
-                    self.participation,
+                    self.node_execution,
                     novarocks_dev_controls::QueryLifecycleFaultKind::TaskFinalCountersHold,
                     novarocks_observation_markers::TASK_FINAL_COUNTERS_HELD,
                 )?
@@ -382,7 +382,7 @@ impl Stream for NodeObservationStream {
             Poll::Pending => {
                 if !this.diagnostic.pending_logged {
                     this.diagnostic.pending_logged = true;
-                    tracing::debug!(pid = std::process::id(), connection_id=this.connection_id,participation = ?this.participation, generation = this.generation,
+                    tracing::debug!(pid = std::process::id(), connection_id=this.connection_id,node_execution = ?this.node_execution, generation = this.generation,
                         catch_up_complete = this.catch_up_complete,
                         "Original covered stream is awaiting its first unavailable frame");
                 }
@@ -395,7 +395,7 @@ impl Stream for NodeObservationStream {
         if !this.initial_fault_checked {
             this.initial_fault_checked = true;
             if let Some(controls) = &this.test_controls {
-                match crate::task_protocol_fault::task_status_subscription_dropped(controls, this.participation, this.generation) {
+                match crate::task_protocol_fault::task_status_subscription_dropped(controls, this.node_execution, this.generation) {
                     Ok(true) => return this.end(Status::unavailable("runner-owned task status stream dropped after the subscription was established")),
                     Err(error) => return this.end(error),
                     Ok(false) => {}
@@ -462,7 +462,7 @@ impl NodeObservationStream {
                     && !this.catch_up_complete
                     && let Some(controls) = &this.test_controls
                 {
-                    controls.observe_stream_recovery(this.participation, this.generation);
+                    controls.observe_stream_recovery(this.node_execution, this.generation);
                 }
                 this.catch_up_complete |= catch_up_complete;
                 Poll::Ready(Some(Ok(wire)))
@@ -479,7 +479,7 @@ impl Drop for NodeObservationStream {
     fn drop(&mut self) {
         // Read only the last actual receipt; requesting a fresh bookmark here
         // would change source sequence during diagnostic teardown.
-        tracing::debug!(pid = std::process::id(), connection_id=self.connection_id,participation = ?self.participation, generation = self.generation, resume_revision = self.resume_revision,
+        tracing::debug!(pid = std::process::id(), connection_id=self.connection_id,node_execution = ?self.node_execution, generation = self.generation, resume_revision = self.resume_revision,
             catch_up_complete = self.catch_up_complete, ended = self.ended,
             initial_frames = self.diagnostic.initial_frames,
             last_bookmark = ?self.diagnostic.last_bookmark,
@@ -494,14 +494,14 @@ fn observation_status(error: WorkerObservationError) -> Status {
             E::FrameTooLarge { .. } => Status::resource_exhausted(refusal.to_string()),
             E::DuplicateSubscription
             | E::InvalidGeneration
-            | E::MismatchedParticipation
+            | E::MismatchedNodeExecution
             | E::FutureResumeRevision => Status::invalid_argument(refusal.to_string()),
             _ => Status::internal(refusal.to_string()),
         };
     }
     match error.kind() {
-        WorkerObservationErrorKind::ParticipationRemoved => Status::failed_precondition(
-            "the original status subscription Participation was removed",
+        WorkerObservationErrorKind::NodeExecutionRemoved => Status::failed_precondition(
+            "the original status subscription NodeExecution was removed",
         ),
         WorkerObservationErrorKind::OwnerFailed => {
             Status::internal("the original status subscription owner failed")

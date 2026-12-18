@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{
-    PureProviderCompileError,
+    PureConnectorCompileError,
     owned_copy::{ObservedCopy, WriterOwnedResourceFacts},
 };
 use arrow_schema::{IntervalUnit, TimeUnit, UnionFields, UnionMode};
@@ -27,7 +27,7 @@ use novarocks_scalar_types::{
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-type Error = PureProviderCompileError<ConnectorError>;
+type Error = PureConnectorCompileError<ConnectorError>;
 const SOURCE: usize = 32 * 1024 * 1024;
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
@@ -41,7 +41,7 @@ struct Control {
 }
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert_eq!(phase, CompilePhase::ProviderValidation);
+        assert_eq!(phase, CompilePhase::ConnectorValidation);
         assert!(units <= 256);
         let mut trace = self.trace.lock().unwrap();
         let at = trace.len();
@@ -64,12 +64,12 @@ fn execute<A: FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError
     c: &Control,
     admit: &mut A,
 ) -> Result<Field, Error> {
-    let mut work = CompileCheckpoints::try_new(c, CompilePhase::ProviderValidation)?;
+    let mut work = CompileCheckpoints::try_new(c, CompilePhase::ConnectorValidation)?;
     let result = (|| {
         let mut context = ObservedCopy::new(source, admit, &mut work)?;
         assert!(owned_field_core(field, &mut context)?.is_none());
         context.begin_copy()?;
-        owned_field_core(field, &mut context)?.ok_or_else(|| Error::Provider(absent()))
+        owned_field_core(field, &mut context)?.ok_or_else(|| Error::Connector(absent()))
     })();
     if matches!(&result, Err(Error::Control(_))) {
         return result;
@@ -327,7 +327,7 @@ fn owned_schema_public_union_identity_rejection_and_valid_max_copy_remain_distin
     // the largest valid identity namespace instead of fabricating an SDK error.
     let source = union(128);
     let c = Control::default();
-    let mut work = CompileCheckpoints::try_new(&c, CompilePhase::ProviderValidation).unwrap();
+    let mut work = CompileCheckpoints::try_new(&c, CompilePhase::ConnectorValidation).unwrap();
     let mut last = WriterOwnedResourceFacts::default();
     let mut admit = |facts: &WriterOwnedResourceFacts| {
         last = *facts;
@@ -394,7 +394,7 @@ fn owned_schema_source_capacity_floor_and_parent_requests_reject_without_late_co
     assert!(copy.name().capacity() < source.name().capacity());
     let (error, _) = observed(&source, minimum - 1, &Control::default());
     assert!(
-        matches!(error,Err(Error::Provider(e)) if e.kind()==ConnectorErrorKind::InvalidRequest&&e.message()=="writer retained source invoice is understated")
+        matches!(error,Err(Error::Connector(e)) if e.kind()==ConnectorErrorKind::InvalidRequest&&e.message()=="writer retained source invoice is understated")
     );
     for axis in 0..3 {
         let invoke = |c: &Control| {

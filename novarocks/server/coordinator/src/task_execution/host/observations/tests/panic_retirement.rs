@@ -275,12 +275,12 @@ async fn source_cleanup_only() {
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
     let source =
-        SubscriptionSource::from_parent(f.key.participation, &scope, f.input.clone()).unwrap();
+        SubscriptionSource::from_parent(f.key.node_execution, &scope, f.input.clone()).unwrap();
     let child = source.scope().unwrap();
     let generation = NonZeroU64::new(2).unwrap();
     let phase = f.phase(2);
     let request = Arc::new(SubscriptionRequest {
-        participation: f.key.participation,
+        node_execution: f.key.node_execution,
         generation,
         resume: 0,
     });

@@ -57,7 +57,7 @@ async fn failed_view_and_failed_second_page_have_distinct_scopes() {
     assert_eq!(
         coverage.failed_views,
         [ConnectorViewIdentity {
-            instance_id: name,
+            catalog_name: name,
             namespace: "sales".into(),
             view: "b".into()
         }]

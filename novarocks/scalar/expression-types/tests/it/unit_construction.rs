@@ -206,7 +206,7 @@ fn dense_definitions_keep_complete_typed_source_and_repeated_ordered_children() 
     use arrow_schema::{DataType, Field};
     let child = Arc::new(
         Field::new("authored-child", DataType::Int64, false).with_metadata(
-            std::collections::HashMap::from([("provider".into(), "exact".into())]),
+            std::collections::HashMap::from([("connector".into(), "exact".into())]),
         ),
     );
     // The original type author first normalizes the declared layout. The unit

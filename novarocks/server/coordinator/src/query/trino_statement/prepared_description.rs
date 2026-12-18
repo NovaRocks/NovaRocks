@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::query::read_action::{
-    ReadServices, close_provider, io_source::ReadMetadataIoSource,
+    ReadServices, close_connector, io_source::ReadMetadataIoSource,
     local_preparation_profile_with_dependencies,
 };
 use crate::query::session_property_computation::QuerySessionPropertyCpuInput;
@@ -259,7 +259,7 @@ async fn prepare_description(
     if let Err(error) = &result {
         cancellation.fail(error);
     }
-    close_provider(catalog, cpu).await?;
+    close_connector(catalog, cpu).await?;
     match health {
         Some(health) => Err(health),
         None => Ok(result),
@@ -569,8 +569,7 @@ async fn run_description(
         .map_err(statement_work_error)?
         .with_snapshot_planning_owned(control.clone(), execution.cancellation().clone())
         .with_query_local_overlays(overlays),
-        crate::query_execution::compiler::typed_connector_session(&connector)
-            .map_err(internal_error)?,
+        crate::query_execution::compiler::connector_session(&connector).map_err(internal_error)?,
         property_inputs,
     )
     .map_err(internal_error)?;

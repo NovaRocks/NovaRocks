@@ -33,7 +33,7 @@
 //!   routing facts SQL needs. This is the port of the old
 //!   `activate_row_mutation` route graph: a route's `cohort_id` becomes its
 //!   [`WriteTargetOrdinal`](novarocks_connector_types::WriteTargetOrdinal)
-//!   and its `preparation` is subsumed by the provider-private writer recipe,
+//!   and its `preparation` is subsumed by the connector-private writer recipe,
 //!   so neither comes back.
 //! * `DistributedRewrite` seals one branch per frozen rewrite group: a data
 //!   branch when the frozen operation republishes data files, a deletion-vector
@@ -88,7 +88,7 @@ pub(crate) struct IcebergSessionMaterial {
     pub write_binding: ConnectorWriteBinding,
     /// The writer's spec may be newly prepared for a managed repartition.
     pub write_partition_spec_id: i32,
-    /// The provider-signed input shape the caller's fields were bound into.
+    /// The connector-signed input shape the caller's fields were bound into.
     pub input: ConnectorWriteInputShape,
     /// The physical output every data branch writes.
     pub data_output: IcebergWriterOutput,
@@ -187,7 +187,7 @@ fn delete_branch_format(branch: IcebergWriteBranch) -> Result<IcebergFileFormat,
 /// One flavor's resolved branch structure.
 #[derive(Clone, Debug)]
 pub(crate) struct IcebergSessionFlavorPlan {
-    /// The provider-private flavor the session commits as.
+    /// The connector-private flavor the session commits as.
     pub flavor: IcebergWriteFlavor,
     /// Present exactly on an application-document publication.
     pub document_publication: Option<IcebergDocumentPublicationFacts>,

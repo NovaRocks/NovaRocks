@@ -841,20 +841,22 @@ mod tests {
         }
     }
     fn package() -> p::FragmentPackage {
-        let instance = c::ConnectorInstanceId::try_from_canonical("lake").unwrap();
-        let catalog =
-            c::CatalogHandle::new(instance.clone(), c::CatalogVersion::from_bytes([7; 32]));
-        let provider = c::ConnectorProviderId::parse("iceberg").unwrap();
+        let selected_catalog_name = c::CatalogName::try_from_canonical("lake").unwrap();
+        let catalog = c::CatalogHandle::new(
+            selected_catalog_name.clone(),
+            c::CatalogVersion::from_bytes([7; 32]),
+        );
+        let connector = c::ConnectorName::parse("iceberg").unwrap();
         let binding = c::ConnectorWriteBinding::new(
-            c::ConnectorInstanceDescriptor {
-                provider_id: provider.clone(),
-                instance_id: instance,
+            c::CatalogConnectorBinding {
+                connector_name: connector.clone(),
+                catalog_name: selected_catalog_name,
             },
             catalog.clone(),
         );
         let payload = c::ConnectorEncodedPayload::new(
             c::ConnectorEnvelopeHeader::new(
-                provider,
+                connector,
                 catalog,
                 c::ConnectorCodecCategory::WriteHandle,
             ),

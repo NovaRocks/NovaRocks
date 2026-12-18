@@ -17,38 +17,38 @@
 
 use novarocks_connector_types::{
     ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorReadRelationRecipeDraft,
-    ConnectorReadRelationRecipeError, FrozenConnectorRead, PureProviderCompileError,
+    ConnectorReadRelationRecipeError, FrozenConnectorRead, PureConnectorCompileError,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::{error::Error, fmt};
 
-/// The exact installed pure provider definition validates private facts against
+/// The exact installed pure connector definition validates private facts against
 /// the entire frozen input. It may canonicalize private bytes only; the public
 /// source and scan facts are borrowed and cannot be replaced by this result.
 /// Decode, canonicalization and copying loops must observe bounded work through
-/// control; interruption returns Control unchanged, never a Provider diagnostic.
+/// control; interruption returns Control unchanged, never a Connector diagnostic.
 pub trait ConnectorReadProgramCompiler: Send + Sync {
     type Error: Error;
     fn compile_private(
         &self,
         frozen: &FrozenConnectorRead,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<Self::Error>>;
+    ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<Self::Error>>;
 }
 
 #[derive(Debug)]
 pub enum ConnectorReadProgramCompileError<E: Error> {
     Contract(ConnectorError),
-    Provider(E),
+    Connector(E),
     Control(CompileControlError),
 }
 impl<E: Error> fmt::Display for ConnectorReadProgramCompileError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Contract(e) => fmt::Display::fmt(e, f),
-            Self::Provider(e) => fmt::Display::fmt(e, f),
+            Self::Connector(e) => fmt::Display::fmt(e, f),
             Self::Control(e) => fmt::Display::fmt(e, f),
         }
     }
@@ -57,7 +57,7 @@ impl<E: Error + 'static> Error for ConnectorReadProgramCompileError<E> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Contract(error) => Some(error),
-            Self::Provider(error) => Some(error),
+            Self::Connector(error) => Some(error),
             Self::Control(error) => Some(error),
         }
     }
@@ -66,23 +66,23 @@ impl<E: Error + 'static> Error for ConnectorReadProgramCompileError<E> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorReadProgramRecipe(FrozenConnectorRead);
 impl ConnectorReadProgramRecipe {
-    /// Seal the complete frozen input after provider validation.
-    pub fn try_compile_with_provider<C: ConnectorReadProgramCompiler + ?Sized>(
+    /// Seal the complete frozen input after connector validation.
+    pub fn try_compile_with_connector<C: ConnectorReadProgramCompiler + ?Sized>(
         frozen: &FrozenConnectorRead,
         compiler: &C,
         control: &dyn PureCompileControl,
     ) -> Result<Self, ConnectorReadProgramCompileError<C::Error>> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)
             .map_err(ConnectorReadProgramCompileError::Control)?;
         let result = (|| {
             work.flush()
                 .map_err(ConnectorReadProgramCompileError::Control)?;
             let canonical = compiler.compile_private(frozen, work.control()).map_err(
                 |failure| match failure {
-                    PureProviderCompileError::Provider(error) => {
-                        ConnectorReadProgramCompileError::Provider(error)
+                    PureConnectorCompileError::Connector(error) => {
+                        ConnectorReadProgramCompileError::Connector(error)
                     }
-                    PureProviderCompileError::Control(error) => {
+                    PureConnectorCompileError::Control(error) => {
                         ConnectorReadProgramCompileError::Control(error)
                     }
                 },
@@ -171,19 +171,22 @@ mod tests {
         }
     }
     fn scan() -> FrozenConnectorScan {
-        let provider = ConnectorProviderId::parse("fixture").unwrap();
-        let instance = ConnectorInstanceId::parse("fixture").unwrap();
-        let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([1; 32]));
+        let connector = ConnectorName::parse("fixture").unwrap();
+        let selected_catalog_name = CatalogName::parse("fixture").unwrap();
+        let catalog = CatalogHandle::new(
+            selected_catalog_name.clone(),
+            CatalogVersion::from_bytes([1; 32]),
+        );
         let binding = ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: provider.clone(),
-                instance_id: instance,
+            CatalogConnectorBinding {
+                connector_name: connector.clone(),
+                catalog_name: selected_catalog_name,
             },
             catalog.clone(),
         );
         let payload = |category| {
             ConnectorEncodedPayload::new(
-                ConnectorEnvelopeHeader::new(provider.clone(), catalog.clone(), category),
+                ConnectorEnvelopeHeader::new(connector.clone(), catalog.clone(), category),
                 Bytes::from_static(b"private"),
             )
         };
@@ -217,12 +220,12 @@ mod tests {
             &self,
             frozen: &FrozenConnectorRead,
             _: &dyn PureCompileControl,
-        ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<ConnectorError>>
+        ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<ConnectorError>>
         {
             if frozen.public_facts().source().input_version().as_bytes() != [9]
                 || frozen.public_facts().source().selection_digest() != [7; 32]
             {
-                return Err(PureProviderCompileError::Provider(invalid(
+                return Err(PureConnectorCompileError::Connector(invalid(
                     "fixture private source identity differs from public facts",
                 )));
             }
@@ -246,7 +249,7 @@ mod tests {
                 ),
                 draft.columns().iter().map(canonical).collect(),
             )
-            .map_err(|error| PureProviderCompileError::Provider(invalid(error.to_string())))
+            .map_err(|error| PureConnectorCompileError::Connector(invalid(error.to_string())))
         }
     }
     fn frozen_with_columns(
@@ -310,7 +313,7 @@ mod tests {
         );
         let budget = Budget(std::sync::Mutex::default());
         assert!(matches!(
-            ConnectorReadProgramRecipe::try_compile_with_provider(
+            ConnectorReadProgramRecipe::try_compile_with_connector(
                 &frozen,
                 &Compiler(false),
                 &budget
@@ -333,7 +336,7 @@ mod tests {
                 &self,
                 frozen: &FrozenConnectorRead,
                 _: &dyn PureCompileControl,
-            ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<Self::Error>>
+            ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<Self::Error>>
             {
                 let original = frozen.scan().recipe();
                 ConnectorReadRelationRecipeDraft::try_new(
@@ -344,13 +347,13 @@ mod tests {
                         Bytes::from(vec![0; 17 * 1024 * 1024]),
                     )],
                 )
-                .map_err(|e| PureProviderCompileError::Provider(invalid(e.to_string())))
+                .map_err(|e| PureConnectorCompileError::Connector(invalid(e.to_string())))
             }
         }
         let frozen =
             FrozenConnectorRead::try_new(scan(), novarocks_connector_types::testkit::public())
                 .unwrap();
-        let compiled = ConnectorReadProgramRecipe::try_compile_with_provider(
+        let compiled = ConnectorReadProgramRecipe::try_compile_with_connector(
             &frozen,
             &Expanding,
             &Control(false),
@@ -388,11 +391,11 @@ mod tests {
     }
 
     #[test]
-    fn complete_provider_compile_preserves_public_facts_and_refuses_header_drift() {
+    fn complete_connector_compile_preserves_public_facts_and_refuses_header_drift() {
         let frozen =
             FrozenConnectorRead::try_new(scan(), novarocks_connector_types::testkit::public())
                 .unwrap();
-        let recipe = ConnectorReadProgramRecipe::try_compile_with_provider(
+        let recipe = ConnectorReadProgramRecipe::try_compile_with_connector(
             &frozen,
             &Compiler(false),
             &Control(false),
@@ -414,7 +417,7 @@ mod tests {
             b"canonical"
         );
         assert!(matches!(
-            ConnectorReadProgramRecipe::try_compile_with_provider(
+            ConnectorReadProgramRecipe::try_compile_with_connector(
                 &frozen,
                 &Compiler(true),
                 &Control(false)
@@ -422,7 +425,7 @@ mod tests {
             Err(ConnectorReadProgramCompileError::Contract(_))
         ));
         assert!(matches!(
-            ConnectorReadProgramRecipe::try_compile_with_provider(
+            ConnectorReadProgramRecipe::try_compile_with_connector(
                 &frozen,
                 &Compiler(false),
                 &Control(true)
@@ -433,7 +436,7 @@ mod tests {
         ));
     }
     #[test]
-    fn ordinary_provider_and_contract_failures_keep_their_first_error_and_actual_control_prefix() {
+    fn ordinary_connector_and_contract_failures_keep_their_first_error_and_actual_control_prefix() {
         struct Refusing;
         impl ConnectorReadProgramCompiler for Refusing {
             type Error = ConnectorError;
@@ -441,10 +444,10 @@ mod tests {
                 &self,
                 _: &FrozenConnectorRead,
                 _: &dyn PureCompileControl,
-            ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<Self::Error>>
+            ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<Self::Error>>
             {
-                Err(PureProviderCompileError::Provider(invalid(
-                    "provider refusal",
+                Err(PureConnectorCompileError::Connector(invalid(
+                    "connector refusal",
                 )))
             }
         }
@@ -465,14 +468,14 @@ mod tests {
         let frozen =
             FrozenConnectorRead::try_new(scan(), novarocks_connector_types::testkit::public())
                 .unwrap();
-        for provider in [true, false] {
+        for connector in [true, false] {
             let run = |control: &Tail| {
-                if provider {
-                    ConnectorReadProgramRecipe::try_compile_with_provider(
+                if connector {
+                    ConnectorReadProgramRecipe::try_compile_with_connector(
                         &frozen, &Refusing, control,
                     )
                 } else {
-                    ConnectorReadProgramRecipe::try_compile_with_provider(
+                    ConnectorReadProgramRecipe::try_compile_with_connector(
                         &frozen,
                         &Compiler(true),
                         control,
@@ -485,8 +488,8 @@ mod tests {
             };
             let expected = run(&baseline).unwrap_err();
             let original = match &expected {
-                ConnectorReadProgramCompileError::Provider(cause) if provider => cause,
-                ConnectorReadProgramCompileError::Contract(cause) if !provider => cause,
+                ConnectorReadProgramCompileError::Connector(cause) if connector => cause,
+                ConnectorReadProgramCompileError::Contract(cause) if !connector => cause,
                 other => panic!("original refusal changed: {other:?}"),
             };
             let trace = baseline.trace.lock().unwrap().clone();
@@ -512,15 +515,15 @@ mod tests {
                 };
                 let actual = run(&control).unwrap_err();
                 let returned = match &actual {
-                    ConnectorReadProgramCompileError::Provider(cause) if provider => cause,
-                    ConnectorReadProgramCompileError::Contract(cause) if !provider => cause,
+                    ConnectorReadProgramCompileError::Connector(cause) if connector => cause,
+                    ConnectorReadProgramCompileError::Contract(cause) if !connector => cause,
                     other => panic!("late control replaced original refusal: {other:?}"),
                 };
                 use novarocks_failure_types::FailureProjection;
                 assert_eq!(returned.failure_fact(), original.failure_fact());
                 assert_eq!(returned.kind(), original.kind());
                 assert_eq!(returned.message(), original.message());
-                if !provider {
+                if !connector {
                     let shared = returned
                         .source()
                         .unwrap()
@@ -537,7 +540,7 @@ mod tests {
     }
 
     #[test]
-    fn primary_provider_control_returns_without_another_callback_and_preserves_source() {
+    fn primary_connector_control_returns_without_another_callback_and_preserves_source() {
         struct Interrupted;
         impl ConnectorReadProgramCompiler for Interrupted {
             type Error = ConnectorError;
@@ -545,9 +548,9 @@ mod tests {
                 &self,
                 _: &FrozenConnectorRead,
                 _: &dyn PureCompileControl,
-            ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<Self::Error>>
+            ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<Self::Error>>
             {
-                Err(PureProviderCompileError::Control(
+                Err(PureConnectorCompileError::Control(
                     CompileControlError::Cancelled,
                 ))
             }
@@ -564,7 +567,7 @@ mod tests {
                 .unwrap();
         let count = Count(std::sync::Mutex::new(0));
         let error =
-            ConnectorReadProgramRecipe::try_compile_with_provider(&frozen, &Interrupted, &count)
+            ConnectorReadProgramRecipe::try_compile_with_connector(&frozen, &Interrupted, &count)
                 .unwrap_err();
         assert!(matches!(
             &error,
@@ -572,8 +575,8 @@ mod tests {
         ));
         assert_eq!(*count.0.lock().unwrap(), 2);
         assert!(error.source().unwrap().is::<CompileControlError>());
-        let provider: ConnectorReadProgramCompileError<ConnectorError> =
-            ConnectorReadProgramCompileError::Provider(invalid("source"));
-        assert!(provider.source().unwrap().is::<ConnectorError>());
+        let connector: ConnectorReadProgramCompileError<ConnectorError> =
+            ConnectorReadProgramCompileError::Connector(invalid("source"));
+        assert!(connector.source().unwrap().is::<ConnectorError>());
     }
 }

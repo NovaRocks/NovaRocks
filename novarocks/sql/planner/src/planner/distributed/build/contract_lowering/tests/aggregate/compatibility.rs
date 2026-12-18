@@ -274,7 +274,7 @@ fn nested_type(child_nullable: bool, origin: &str) -> ValueType {
                     child_nullable,
                 )
                 .with_metadata(std::collections::HashMap::<String, String>::from(
-                    [("provider-origin".into(), origin.into())],
+                    [("connector-origin".into(), origin.into())],
                 )),
             )]
             .into(),

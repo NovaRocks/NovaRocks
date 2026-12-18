@@ -488,7 +488,7 @@ fn input_destructor_panic_retains_unknown_work_and_payload_while_other_context_p
 }
 
 #[test]
-fn never_invoked_host_body_needs_no_late_cleanup_derivation_or_provider_hook() {
+fn never_invoked_host_body_needs_no_late_cleanup_derivation_or_connector_hook() {
     let mut fixture = Fixture::new();
     let scope = fixture.scope();
     let drops = Arc::new(AtomicUsize::new(0));

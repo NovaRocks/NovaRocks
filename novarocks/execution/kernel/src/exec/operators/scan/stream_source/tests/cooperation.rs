@@ -91,7 +91,7 @@ fn cancel_a_cooperating_scan_joins_the_original_stream_close_without_delivery() 
     }));
 
     // Run the original source until its first cooperative checkpoint. A zero
-    // slice keeps the acquired Provider chunk unpublished at that checkpoint.
+    // slice keeps the acquired Connector chunk unpublished at that checkpoint.
     for _ in 0..16 {
         assert!(matches!(driver.process(Duration::ZERO), DriverState::Ready));
         if control.polls.load(Ordering::Acquire) > 0 {

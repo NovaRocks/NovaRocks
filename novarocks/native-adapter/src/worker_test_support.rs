@@ -88,7 +88,7 @@ pub fn test_process_memory() -> crate::worker_metrics::ProcessMemoryObservation 
     }
 }
 
-/// The runtime RPC adapter tests poll typed scan streams in, standing in
+/// The runtime RPC adapter tests poll connector scan streams in, standing in
 /// for the Server's scan I/O runtime.
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn test_scan_stream_runtime() -> tokio::runtime::Handle {

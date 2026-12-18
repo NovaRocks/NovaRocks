@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_connector_types::ConnectorProviderId;
+use novarocks_connector_types::ConnectorName;
 use novarocks_iceberg::catalog_config::{
     IcebergCatalogReadConfig, PARQUET_MAX_READ_BLOCK_ROW_COUNT, PARQUET_MAX_READ_BLOCK_SIZE,
     PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY as ROWS,
@@ -229,10 +229,10 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
     root.owner.complete();
 }
 
-struct IcebergReadProperties(ConnectorProviderId);
+struct IcebergReadProperties(ConnectorName);
 
 impl CatalogPropertyDeclarationFactory for IcebergReadProperties {
-    fn provider_id(&self) -> &ConnectorProviderId {
+    fn connector_name(&self) -> &ConnectorName {
         &self.0
     }
 
@@ -302,7 +302,7 @@ pub(crate) fn capture_catalog_read_settings(
     const SESSION: &str = "ice_rest_parquet_session";
     let registry = Arc::new(
         SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(IcebergReadProperties(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
         ))])
         .unwrap(),
     );
@@ -464,8 +464,8 @@ pub(crate) fn capture_catalog_read_settings(
 #[test]
 fn catalog_read_settings_follow_set_with_and_reset() {
     use novarocks_connector_types::{
-        ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorProviderBindingKey,
-        ProviderBindingEpoch,
+        CatalogName, ConnectorControlRuntimeId, LocalConnectorBindingEpoch,
+        LocalConnectorBindingKey,
     };
     let observations = capture_catalog_read_settings(|name| {
         let generation = match name {
@@ -474,16 +474,16 @@ fn catalog_read_settings_follow_set_with_and_reset() {
             "ice_rest_parquet_session" => 3,
             other => panic!("unexpected catalog {other}"),
         };
-        let instance_id = ConnectorInstanceId::parse(name).unwrap();
+        let catalog_name = CatalogName::parse(name).unwrap();
         CatalogPropertyIdentity {
             source_entry_id: uuid::Uuid::from_u128(u128::from(generation)),
             control_runtime_id: ConnectorControlRuntimeId::from_bytes([generation; 16]),
-            instance_id: instance_id.clone(),
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+            catalog_name: catalog_name.clone(),
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
             generation: u64::from(generation),
-            binding_key: ConnectorProviderBindingKey {
-                instance_id,
-                incarnation: ProviderBindingEpoch::from_bytes([generation; 16]),
+            binding_key: LocalConnectorBindingKey {
+                catalog_name,
+                incarnation: LocalConnectorBindingEpoch::from_bytes([generation; 16]),
             },
         }
     });

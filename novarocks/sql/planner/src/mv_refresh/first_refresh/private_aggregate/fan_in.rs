@@ -184,7 +184,7 @@ fn rewrite_input(
             let mut columns = crate::planner::plan_output_columns(plan)?;
             let action = new_action(factory);
             columns.push(action.clone());
-            // A provider-proved zero difference contributes no rows and
+            // A connector-proved zero difference contributes no rows and
             // needs no Delta or context scan. Keep the original set mapping.
             plan.kind = LogicalPlanKind::Values(PlanValuesNode {
                 rows: Vec::new(),

@@ -22,7 +22,7 @@ use crate::fixtures::recipe::{
     run_actual_statistics_case,
 };
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
-use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::CatalogName;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding, cancellation::QueryCancellationView,
 };
@@ -114,11 +114,11 @@ impl Drop for OriginalStatisticsCpuCause {
     }
 }
 // A finite typed phase Source, not an arbitrary Fn callback. The fixture uses
-// the same positive factory/offer/receipt and explicitly limits its Provider
-// substitution to this component; it proves no Provider IO profile.
+// the same positive factory/offer/receipt and explicitly limits its Connector
+// substitution to this component; it proves no Connector IO profile.
 struct OriginalStatisticsCpuPhase {
-    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
-    epoch: novarocks_connector_types::ProviderBindingEpoch,
+    descriptor: novarocks_connector_types::CatalogConnectorBinding,
+    epoch: novarocks_connector_types::LocalConnectorBindingEpoch,
     calls: std::sync::atomic::AtomicUsize,
     panic: bool,
     cause_drops: Arc<std::sync::atomic::AtomicUsize>,
@@ -131,10 +131,10 @@ impl Drop for OriginalStatisticsCpuPhase {
     }
 }
 impl novarocks_connector_api::connector::StatisticsSchemaCpuSource for OriginalStatisticsCpuPhase {
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
         self.epoch
     }
     fn run_schema(&self) {
@@ -151,10 +151,10 @@ impl novarocks_connector_api::connector::StatisticsSchemaCpuSource for OriginalS
 // Copying the lease's public identity cannot qualify another concrete factory.
 struct ForeignStatisticsCpuPhase(Arc<OriginalStatisticsCpuPhase>);
 impl novarocks_connector_api::connector::StatisticsSchemaCpuSource for ForeignStatisticsCpuPhase {
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         &self.0.descriptor
     }
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
         self.0.epoch
     }
     fn run_schema(&self) {
@@ -164,7 +164,7 @@ impl novarocks_connector_api::connector::StatisticsSchemaCpuSource for ForeignSt
 
 async fn original_statistics_scoped_cpu_case(panic: bool) {
     use novarocks_connector_api::connector::StatisticsCpuInput;
-    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorProviderId};
+    use novarocks_connector_types::{CatalogConnectorBinding, ConnectorName};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let mut owner = InternalResultCpuOwner::try_new_for_test().unwrap();
     let (typed, (control, stage, capacity)) = typed_statistics_custody(&mut owner);
@@ -172,11 +172,11 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
     let binding =
         QueryResultCapacityBinding::from_internal_computation(&typed.root.owner.scope(), &stage)
             .unwrap();
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("test").unwrap(),
-        instance_id: ConnectorInstanceId::parse("statistics_cpu_component").unwrap(),
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("test").unwrap(),
+        catalog_name: CatalogName::parse("statistics_cpu_component").unwrap(),
     };
-    let epoch = novarocks_connector_types::testkit::provider_binding_epoch();
+    let epoch = novarocks_connector_types::testkit::local_connector_binding_epoch();
     let cause_drops = Arc::new(AtomicUsize::new(0));
     let source_drops = Arc::new(AtomicUsize::new(0));
     let phase = Arc::new(OriginalStatisticsCpuPhase {
@@ -213,7 +213,7 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
     // A real generation refusal leaves the exact input at its original caller.
     let foreign = Arc::new(OriginalStatisticsCpuPhase {
         descriptor: phase.descriptor.clone(),
-        epoch: novarocks_connector_types::testkit::provider_binding_epoch(),
+        epoch: novarocks_connector_types::testkit::local_connector_binding_epoch(),
         calls: AtomicUsize::new(0),
         panic: false,
         cause_drops: cause_drops.clone(),

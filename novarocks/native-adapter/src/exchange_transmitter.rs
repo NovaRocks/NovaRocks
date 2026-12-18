@@ -1383,7 +1383,7 @@ pub(crate) mod tests {
             );
             rx.recv_timeout(Duration::from_secs(2)).unwrap()
         };
-        let participation = novarocks_execution_types::ParticipationRef::new(
+        let node_execution = novarocks_execution_types::NodeExecutionRef::new(
             stream.destination().query_execution_id(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             stream.destination().worker_process_id(),
@@ -1395,20 +1395,20 @@ pub(crate) mod tests {
         ));
         let descriptor = unit_frame_descriptor(stream);
         capabilities.install(Arc::new(descriptor.clone())).unwrap();
-        capabilities.close_participation(participation);
+        capabilities.close_node_execution(node_execution);
         assert!(matches!(
             call(stream, ExchangeDemandOperation::StopSender),
             ExchangeDemandCallOutcome::NotProcessed(_)
         ));
         let other_execution = QueryExecutionId::new(
-            participation.query_execution_id().query_id(),
+            node_execution.query_execution_id().query_id(),
             AttemptId::new(2).unwrap(),
         )
         .unwrap();
-        capabilities.abort_participation(novarocks_execution_types::ParticipationRef::new(
+        capabilities.abort_node_execution(novarocks_execution_types::NodeExecutionRef::new(
             other_execution,
-            participation.coordinator_process_id(),
-            participation.worker_process_id(),
+            node_execution.coordinator_process_id(),
+            node_execution.worker_process_id(),
         ));
         assert!(matches!(
             call(stream, ExchangeDemandOperation::StopSender),
@@ -1416,7 +1416,7 @@ pub(crate) mod tests {
         ));
         // The original positive abort fences all routes and late installation
         // even after their receiver descriptors have actually been removed.
-        capabilities.abort_participation(participation);
+        capabilities.abort_node_execution(node_execution);
         capabilities.remove(&descriptor);
         assert!(
             matches!(call(stream, ExchangeDemandOperation::StopSender), ExchangeDemandCallOutcome::RouteRetired(actual) if actual == stream)
@@ -1449,7 +1449,7 @@ pub(crate) mod tests {
             call(stream, ExchangeDemandOperation::Register(demand)),
             ExchangeDemandCallOutcome::NotProcessed(_)
         ));
-        capabilities.forget_participation(participation);
+        capabilities.forget_node_execution(node_execution);
         assert!(matches!(
             call(stream, ExchangeDemandOperation::StopSender),
             ExchangeDemandCallOutcome::NotProcessed(_)

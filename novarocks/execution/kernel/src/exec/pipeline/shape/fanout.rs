@@ -1753,7 +1753,7 @@ pub(crate) mod test_support {
     #[test]
     fn branch_boxes_retire_independently_after_actual_join_and_unknown_keeps_the_parent_owner() {
         use crate::exec::pipeline::{
-            driver::{DriverState, PipelineDriver},
+            driver::{Driver, DriverState},
             operator::FinishWatch,
             shape::{Source, SourceKernel, SourceStart},
         };
@@ -2061,7 +2061,7 @@ pub(crate) mod test_support {
             prepare_on(&mut fanout, &state);
             let source_queries = Arc::new(AtomicUsize::new(0));
             let source_drops = Arc::new(AtomicUsize::new(0));
-            let mut driver = PipelineDriver::new(
+            let mut driver = Driver::new(
                 1,
                 vec![
                     Box::new(Source::new(EmptySource {

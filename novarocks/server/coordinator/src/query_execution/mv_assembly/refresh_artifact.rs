@@ -25,7 +25,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_connector_types::{ConnectorProviderBindingKey, ConnectorTableHandle};
+use novarocks_connector_types::{ConnectorTableHandle, LocalConnectorBindingKey};
 
 use crate::mv::domain::rewrite::context::{MvRewriteAnalysisFacts, MvRewriteSourceSnapshot};
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
@@ -126,7 +126,7 @@ pub(crate) struct MvFirstRefreshWriteRequest {
     expected_target_snapshot_id: Option<i64>,
     target_table: ConnectorTableHandle,
     write_input_fields: Arc<[novarocks_connector_types::ConnectorWriteFieldRequest]>,
-    observed_binding: ConnectorProviderBindingKey,
+    observed_binding: LocalConnectorBindingKey,
 }
 
 impl MvFirstRefreshWriteRequest {
@@ -139,14 +139,14 @@ impl MvFirstRefreshWriteRequest {
         expected_target_snapshot_id: Option<i64>,
         target_table: ConnectorTableHandle,
         write_input_fields: Arc<[novarocks_connector_types::ConnectorWriteFieldRequest]>,
-        observed_binding: ConnectorProviderBindingKey,
+        observed_binding: LocalConnectorBindingKey,
     ) -> Result<Self, String> {
         if target_catalog.is_empty()
             || target_namespace.is_empty()
             || target_name.is_empty()
             || current_database.is_empty()
             || write_input_fields.is_empty()
-            || target_table.owner() != &observed_binding.instance_id
+            || target_table.owner() != &observed_binding.catalog_name
         {
             return Err("invalid MV first-refresh write request identity".to_string());
         }
@@ -192,14 +192,14 @@ impl MvFirstRefreshWriteRequest {
     }
 
     /// Independent source fields and complete declarations from the validated
-    /// target before admission, without a SQL planner or provider handle.
+    /// target before admission, without a SQL planner or connector handle.
     pub(crate) fn write_input_fields(
         &self,
     ) -> &[novarocks_connector_types::ConnectorWriteFieldRequest] {
         &self.write_input_fields
     }
 
-    pub(crate) fn observed_binding(&self) -> &ConnectorProviderBindingKey {
+    pub(crate) fn observed_binding(&self) -> &LocalConnectorBindingKey {
         &self.observed_binding
     }
 }
@@ -213,7 +213,7 @@ pub struct PreparedMvFirstRefreshWrite {
 }
 
 impl PreparedMvFirstRefreshWrite {
-    pub(crate) fn observed_binding(&self) -> &ConnectorProviderBindingKey {
+    pub(crate) fn observed_binding(&self) -> &LocalConnectorBindingKey {
         self.request.observed_binding()
     }
 
@@ -367,7 +367,7 @@ pub(crate) struct MvIncrementalWriteRequest {
     pub(crate) target_namespace: String,
     pub(crate) target_name: String,
     pub(crate) expected_target_snapshot_id: Option<i64>,
-    pub(crate) observed_binding: ConnectorProviderBindingKey,
+    pub(crate) observed_binding: LocalConnectorBindingKey,
     /// The opaque target handle frozen with this request, so the publication
     /// base is asked of the same object the preparation admitted.
     target_table: novarocks_connector_types::ConnectorTableHandle,
@@ -384,7 +384,7 @@ impl MvIncrementalWriteRequest {
         target_name: String,
         current_database: String,
         expected_target_snapshot_id: Option<i64>,
-        observed_binding: ConnectorProviderBindingKey,
+        observed_binding: LocalConnectorBindingKey,
         target_table: novarocks_connector_types::ConnectorTableHandle,
     ) -> Result<Self, String> {
         if target_catalog.is_empty()
@@ -497,7 +497,7 @@ pub struct PreparedMvMetadataOnlyWrite {
     intent: MvRefreshPublicationIntent,
     target_table: ConnectorTableHandle,
     write_input_fields: Arc<[novarocks_connector_types::ConnectorWriteFieldRequest]>,
-    observed_binding: ConnectorProviderBindingKey,
+    observed_binding: LocalConnectorBindingKey,
 }
 
 impl PreparedMvMetadataOnlyWrite {
@@ -505,9 +505,9 @@ impl PreparedMvMetadataOnlyWrite {
         intent: MvRefreshPublicationIntent,
         target_table: ConnectorTableHandle,
         write_input_fields: Arc<[novarocks_connector_types::ConnectorWriteFieldRequest]>,
-        observed_binding: ConnectorProviderBindingKey,
+        observed_binding: LocalConnectorBindingKey,
     ) -> Result<Self, String> {
-        if write_input_fields.is_empty() || target_table.owner() != &observed_binding.instance_id {
+        if write_input_fields.is_empty() || target_table.owner() != &observed_binding.catalog_name {
             return Err("invalid MV metadata-only publication identity".to_string());
         }
         Ok(Self {
@@ -532,7 +532,7 @@ impl PreparedMvMetadataOnlyWrite {
         &self.write_input_fields
     }
 
-    pub(crate) const fn observed_binding(&self) -> &ConnectorProviderBindingKey {
+    pub(crate) const fn observed_binding(&self) -> &LocalConnectorBindingKey {
         &self.observed_binding
     }
 }

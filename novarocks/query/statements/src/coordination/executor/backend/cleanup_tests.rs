@@ -412,7 +412,7 @@ impl Fixture {
         let session = accepted.accept(open.bind().unwrap()).unwrap();
         let registry = crate::coordination::LogicalExecutionRuntimeRegistry::new();
         let mut reservation = registry
-            .reserve(execution, schedule.participations().to_vec())
+            .reserve(execution, schedule.node_executions().to_vec())
             .unwrap();
         let registration = reservation.runtime_registration();
         // This is the one original constructor argument, retained verbatim;
@@ -544,7 +544,7 @@ impl Fixture {
     }
 
     /// Explicit disposal of this task-free component probe. This does not
-    /// report a successful Backend, AP Scope, remote participation or Work exit.
+    /// report a successful Backend, AP Scope, remote node execution or Work exit.
     async fn dispose_probe(mut self) {
         let OriginalFixture {
             backend,

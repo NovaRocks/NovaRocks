@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned normalization of Iceberg catalog configuration.
+//! Connector-owned normalization of Iceberg catalog configuration.
 //!
-//! This is deliberately limited to provider configuration. Catalog clients,
+//! This is deliberately limited to connector configuration. Catalog clients,
 //! caches, and control generations are added by the control runtime; SQL and
 //! application table projections never enter this module.
 
@@ -226,7 +226,7 @@ impl IcebergCatalogWriteConfig {
     }
 
     /// The catalog session declaration uses the same positive SQL INTEGER
-    /// as provider materialization, without opening or authenticating a catalog.
+    /// as connector materialization, without opening or authenticating a catalog.
     pub fn max_partitions_from_properties(properties: &[(String, String)]) -> Result<i32, String> {
         parse_max_partitions_per_writer(
             properties.iter().rev().find_map(|(key, value)| {
@@ -834,7 +834,7 @@ pub fn parse_catalog_configuration(
 
 /// Parse catalog properties with credentials injected by the process
 /// composition root.  Catalog properties may provide the same credentials for
-/// a CREATE request, but they must match the role-local binding: a provider
+/// a CREATE request, but they must match the role-local binding: a connector
 /// generation can never depend on a credential that its BE installers do not
 /// also possess.
 pub fn parse_catalog_configuration_with_object_store_binding(
@@ -1138,7 +1138,7 @@ fn resolve_object_store_config(
         (Some(supplied), Some(injected)) => {
             Ok(Some(merge_object_store_config(&supplied, injected)?))
         }
-        // The legacy parser remains useful to provider unit tests and tools
+        // The legacy parser remains useful to connector unit tests and tools
         // that only construct a catalog configuration. Production factory
         // construction performs the stronger role-resource check after
         // parsing, where it can distinguish an omitted binding from this

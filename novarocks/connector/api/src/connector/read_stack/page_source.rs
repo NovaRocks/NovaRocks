@@ -171,7 +171,7 @@ impl SourcePage {
 
     /// Keep only a prefix of the channels.
     ///
-    /// This is how a provider drops the hidden columns it added for delete
+    /// This is how a connector drops the hidden columns it added for delete
     /// evaluation after the deletes have been applied.
     pub fn truncate_channels(&mut self, keep: usize) -> Result<(), ConnectorError> {
         if keep > self.channels.len() {
@@ -199,7 +199,7 @@ pub struct PageSourceMetrics {
     pub completed_bytes: u64,
     pub completed_positions: u64,
     pub read_time_nanos: u64,
-    /// Provider-neutral physical file-reader counters, when this page source
+    /// Connector-neutral physical file-reader counters, when this page source
     /// is backed by files. Non-file sources leave this snapshot empty.
     pub file: PageSourceFileMetrics,
 }
@@ -207,7 +207,7 @@ pub struct PageSourceMetrics {
 /// Physical file-reader counters retained across the typed page-source
 /// boundary.
 ///
-/// These are execution facts rather than provider semantics: a provider may
+/// These are execution facts rather than connector semantics: a connector may
 /// obtain them from any file implementation, while the backend projects them
 /// into the stable runtime-profile counter names.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -268,7 +268,7 @@ impl PageSourceFileMetrics {
 }
 
 /// Query-scoped reader policy supplied when a worker creates a page-source
-/// provider. It is separate from the provider's generation-scoped resources:
+/// connector. It is separate from the connector's generation-scoped resources:
 /// two queries using the same installed connector generation may choose
 /// different physical reader behavior.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
@@ -352,11 +352,11 @@ pub trait ConnectorPreparationControl: Send + Sync {
     fn wait_drained(&self) -> Pin<Box<dyn Future<Output = ConnectorPreparationExit> + Send + '_>>;
 }
 
-/// Opaque, provider-owned input for a future split. The engine can drive and
+/// Opaque, connector-owned input for a future split. The engine can drive and
 /// account for it, but cannot inspect metadata, ranges, or a decoder.
 pub trait ConnectorPreparedPageSource: Send {
     /// Advance only work that fits the remaining speculative input capacity.
-    /// This call must not wait for I/O or queue space. A provider may retain a
+    /// This call must not wait for I/O or queue space. A connector may retain a
     /// partial input and return `Deferred` when the next step needs capacity.
     fn advance(
         &mut self,
@@ -371,7 +371,7 @@ pub trait ConnectorPreparedPageSource: Send {
     fn control(&self) -> Arc<dyn ConnectorPreparationControl>;
 
     /// Transfer prepared input to a page stream the host polls with
-    /// `turn`, using the latest dynamic filter. The provider constructs the
+    /// `turn`, using the latest dynamic filter. The connector constructs the
     /// decoder only after this call starts. The preparation control must
     /// cease owning transferred demand input, so a timer holding an old
     /// control cannot stop the promoted stream.

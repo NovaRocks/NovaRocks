@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A prepaid Ordinary input role for one frozen participation.
+//! A prepaid Ordinary input role for one frozen node execution.
 
 use super::{ObservationError, backing};
 use crate::control_runtime::actor::{CoordinatorActor, CoordinatorInput};
@@ -25,7 +25,7 @@ use novarocks_control_runtime::{
     coalescing_input::{CoalescedReceipt, CoalescingInput, Merge},
 };
 use novarocks_control_runtime_core::identity::InputId;
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 
 pub(super) struct ReadProgressUpdate(Option<ReadProgressSnapshot>);
 
@@ -50,7 +50,7 @@ pub(super) type ReadProgressReceipt = CoalescedReceipt<CoordinatorActor, ReadPro
 #[derive(Clone)]
 pub(crate) struct ReadProgressInput {
     registration: ActorRegistration,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     role: CoalescingInput<CoordinatorActor, ReadProgressUpdate>,
     backing: Option<backing::ObservationBackingPin>,
 }
@@ -58,7 +58,7 @@ pub(crate) struct ReadProgressInput {
 impl ReadProgressInput {
     pub(crate) fn new(
         registration: &ActorRegistration,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         standing: StandingInputObligation<CoordinatorActor>,
     ) -> Self {
         assert!(
@@ -70,7 +70,7 @@ impl ReadProgressInput {
         );
         Self {
             registration: registration.clone(),
-            participation,
+            node_execution,
             role: CoalescingInput::new(standing, |update: &ReadProgressUpdate| {
                 CoordinatorInput::Attempt(Box::new(AttemptInput::Executor(
                     ExecutorFact::ReadProgress(update.0.expect("actual read resume fact")),
@@ -85,13 +85,13 @@ impl ReadProgressInput {
         self
     }
 
-    pub(super) fn backing_bytes(participants: usize) -> Result<usize, ObservationError> {
+    pub(super) fn backing_bytes(node_execution_count: usize) -> Result<usize, ObservationError> {
         let layout =
             CoalescingInput::<CoordinatorActor, ReadProgressUpdate>::backing_payload_layout();
         let role = novarocks_scalar_types::owned_resources::layout::arc_layout(layout)
             .map_err(|_| ObservationError::Budget)?;
         backing::sum([role.size(), std::mem::size_of::<AttemptInput>()])?
-            .checked_mul(participants)
+            .checked_mul(node_execution_count)
             .ok_or(ObservationError::Budget)
     }
 
@@ -107,7 +107,7 @@ impl ReadProgressInput {
         &self,
         progress: ReadProgressSnapshot,
     ) -> Result<ReadProgressReceipt, ObservationError> {
-        if self.participation != progress.participation {
+        if self.node_execution != progress.node_execution {
             return Err(ObservationError::UnknownStream);
         }
         self.role

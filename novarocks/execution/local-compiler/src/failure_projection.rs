@@ -16,7 +16,7 @@
 // under the License.
 
 //! Compiler-owned facts; diagnostic phase labels never choose a category.
-use crate::{FragmentCompileError, FragmentCreationError, ProviderPreparationError};
+use crate::{ConnectorPreparationError, FragmentCompileError, FragmentCreationError};
 use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, domain,
 };
@@ -64,7 +64,7 @@ impl<H: FailureProjection> FailureProjection for FragmentCreationError<H> {
         }
     }
 }
-impl<E: Error + FailureProjection + 'static> FailureProjection for ProviderPreparationError<E> {
+impl<E: Error + FailureProjection + 'static> FailureProjection for ConnectorPreparationError<E> {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),

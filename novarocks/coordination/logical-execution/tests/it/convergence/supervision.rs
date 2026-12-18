@@ -23,7 +23,7 @@ use novarocks_coordination_types::{
 fn activated_with_registration_and_output_pending()
 -> (AttemptFixture, LogicalActionId, LogicalActionId) {
     let mut original = start(LogicalOutputMode::ResultStream);
-    original.first_attempt.participations = roster(1).into_boxed_slice();
+    original.first_attempt.node_executions = roster(1).into_boxed_slice();
     let mut r = AttemptFixture::unstarted(original);
     r.f.send(LogicalInput::Started);
     let registration = r.f.take(|b| matches!(b, LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { activation: a,  }) if *a == activation(1)));
@@ -57,7 +57,7 @@ fn mandatory_failure() -> QueryExecutionError {
 #[test]
 fn mandatory_output_failure_refuses_new_business_permissions() {
     let mut original = start(LogicalOutputMode::ResultStream);
-    original.first_attempt.participations = roster(1).into_boxed_slice();
+    original.first_attempt.node_executions = roster(1).into_boxed_slice();
     let mut r = AttemptFixture::unstarted(original);
     r.f.send(LogicalInput::Started);
     let expose = r.f.take(|b| {

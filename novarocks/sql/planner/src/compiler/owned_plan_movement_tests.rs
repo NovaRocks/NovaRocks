@@ -18,7 +18,7 @@
 //! Owned driver for the final physical-plan completion protocol.
 //!
 //! Every pending state in this module contains SQL values only. Catalog and
-//! provider capabilities remain with the application that answers a typed
+//! connector capabilities remain with the application that answers a typed
 //! need batch. The optimizer is run only after the corresponding immutable
 //! catalog, MV and statistics facts have been installed.
 

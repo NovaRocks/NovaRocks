@@ -551,10 +551,10 @@ async fn original_executor_panic_keeps_failure_cause_and_retires_only_after_actu
 }
 
 #[test]
-fn fixed_logical_geometry_does_not_grow_with_participation_fan_in() {
+fn fixed_logical_geometry_does_not_grow_with_node_execution_fan_in() {
     let empty = start();
     let mut many = empty.clone();
-    many.first_attempt.participations = participations(257).into_boxed_slice();
+    many.first_attempt.node_executions = node_executions(257).into_boxed_slice();
     let scope = novarocks_control_runtime_core::identity::ScopeId::new(41).unwrap();
     let first = LogicalGeometry::derive(scope, &empty).unwrap();
     let second = LogicalGeometry::derive(scope, &many).unwrap();

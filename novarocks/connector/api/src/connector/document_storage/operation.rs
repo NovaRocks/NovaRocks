@@ -22,15 +22,15 @@ use super::observation::{
     validate_table,
 };
 use crate::connector::{
-    CatalogHandle, ConnectorControlRuntimeId, ConnectorError, ConnectorInstanceDescriptor,
-    ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorRequestContext,
-    ConnectorTableIdentity, ConnectorTableObjectId, ConnectorWriteBaseVersion, LakePublicationId,
-    ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogHandle, ConnectorControlRuntimeId, ConnectorError,
+    ConnectorMutationOperationId, ConnectorRequestContext, ConnectorTableIdentity,
+    ConnectorTableObjectId, ConnectorWriteBaseVersion, LakePublicationId,
+    LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
-const MAX_DOCUMENT_PROVIDER_TOKEN_BYTES: usize = 1024 * 1024;
+const MAX_DOCUMENT_CONNECTOR_TOKEN_BYTES: usize = 1024 * 1024;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ConnectorDocumentManagementOperation {
     Create,
@@ -42,7 +42,7 @@ pub enum ConnectorDocumentManagementOperation {
 
 #[derive(Clone)]
 pub struct ConnectorDocumentManagementAdmissionRequest {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     catalog_handle: CatalogHandle,
     operation_id: ConnectorMutationOperationId,
     target: ConnectorTableIdentity,
@@ -53,7 +53,7 @@ pub struct ConnectorDocumentManagementAdmissionRequest {
 
 impl ConnectorDocumentManagementAdmissionRequest {
     pub fn try_new(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         catalog_handle: CatalogHandle,
         operation_id: ConnectorMutationOperationId,
         target: ConnectorTableIdentity,
@@ -62,8 +62,8 @@ impl ConnectorDocumentManagementAdmissionRequest {
         context: ConnectorRequestContext,
     ) -> Result<Self, ConnectorError> {
         validate_table(&target)?;
-        if target.instance_id != owner.instance_id
-            || catalog_handle.catalog_name() != &owner.instance_id
+        if target.catalog_name != owner.catalog_name
+            || catalog_handle.catalog_name() != &owner.catalog_name
             || (operation == ConnectorDocumentManagementOperation::Create)
                 == expected_object_id.is_some()
         {
@@ -84,8 +84,8 @@ impl ConnectorDocumentManagementAdmissionRequest {
 
     fn validate(&self) -> Result<(), ConnectorError> {
         validate_table(&self.target)?;
-        if self.target.instance_id != self.owner.instance_id
-            || self.catalog_handle.catalog_name() != &self.owner.instance_id
+        if self.target.catalog_name != self.owner.catalog_name
+            || self.catalog_handle.catalog_name() != &self.owner.catalog_name
             || (self.operation == ConnectorDocumentManagementOperation::Create)
                 == self.expected_object_id.is_some()
         {
@@ -96,7 +96,7 @@ impl ConnectorDocumentManagementAdmissionRequest {
         Ok(())
     }
 
-    pub const fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub const fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
     pub const fn catalog_handle(&self) -> &CatalogHandle {
@@ -121,24 +121,24 @@ impl ConnectorDocumentManagementAdmissionRequest {
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct ConnectorDocumentManagementAdmission {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     catalog_handle: CatalogHandle,
     operation_id: ConnectorMutationOperationId,
     target: ConnectorTableIdentity,
     expected_object_id: Option<ConnectorTableObjectId>,
     operation: ConnectorDocumentManagementOperation,
-    provider_token: Bytes,
+    connector_token: Bytes,
     digest: [u8; 32],
 }
 
 impl ConnectorDocumentManagementAdmission {
     fn try_new(
         request: &ConnectorDocumentManagementAdmissionRequest,
-        provider_token: Bytes,
+        connector_token: Bytes,
     ) -> Result<Self, ConnectorError> {
         request.validate()?;
-        validate_provider_token(&provider_token)?;
-        let digest = admission_digest(request, &provider_token);
+        validate_connector_token(&connector_token)?;
+        let digest = admission_digest(request, &connector_token);
         Ok(Self {
             owner: request.owner.clone(),
             catalog_handle: request.catalog_handle.clone(),
@@ -146,7 +146,7 @@ impl ConnectorDocumentManagementAdmission {
             target: request.target.clone(),
             expected_object_id: request.expected_object_id.clone(),
             operation: request.operation,
-            provider_token,
+            connector_token,
             digest,
         })
     }
@@ -160,7 +160,7 @@ impl ConnectorDocumentManagementAdmission {
                 &self.target,
                 self.expected_object_id.as_ref(),
                 self.operation,
-                &self.provider_token,
+                &self.connector_token,
             )
         {
             return Err(invalid("document admission digest is invalid"));
@@ -168,7 +168,7 @@ impl ConnectorDocumentManagementAdmission {
         Ok(())
     }
 
-    pub const fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub const fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
     pub const fn catalog_handle(&self) -> &CatalogHandle {
@@ -186,8 +186,8 @@ impl ConnectorDocumentManagementAdmission {
     pub const fn operation(&self) -> ConnectorDocumentManagementOperation {
         self.operation
     }
-    pub const fn provider_token(&self) -> &Bytes {
-        &self.provider_token
+    pub const fn connector_token(&self) -> &Bytes {
+        &self.connector_token
     }
     pub const fn digest(&self) -> [u8; 32] {
         self.digest
@@ -204,14 +204,14 @@ impl std::fmt::Debug for ConnectorDocumentManagementAdmission {
             .field("target", &self.target)
             .field("expected_object_id", &self.expected_object_id)
             .field("operation", &self.operation)
-            .field("provider_token_bytes", &self.provider_token.len())
+            .field("connector_token_bytes", &self.connector_token.len())
             .field("digest", &self.digest)
             .finish()
     }
 }
 
 /// Ordered replacement of an existing slot in the same managed publication.
-/// The old digest includes the prior slot writer. The provider supplies the
+/// The old digest includes the prior slot writer. The connector supplies the
 /// new writer from the snapshot selected by the original overwrite attempt.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorDocumentPublicationSlotUpdate {
@@ -328,7 +328,7 @@ impl ConnectorDocumentPublicationDeclaration {
             .is_some_and(|replacement| replacement.storage_properties().is_some());
         if combined != storage_projection_digest.is_some() {
             return Err(invalid(
-                "document publication storage changes require their exact provider preview",
+                "document publication storage changes require their exact connector preview",
             ));
         }
         if let Some(replacement) = &partition_spec_replacement {
@@ -431,7 +431,7 @@ impl ConnectorDocumentPublicationDeclaration {
         self.fixed_result_head
     }
 
-    /// Guard the original application binding across all Provider commit rounds.
+    /// Guard the original application binding across all Connector commit rounds.
     pub fn with_expected_root(
         mut self,
         owner: String,
@@ -560,11 +560,11 @@ impl ConnectorDocumentPublicationDeclaration {
     }
 }
 
-/// Provider-owned admission. Final effects remain on the existing create,
+/// Connector-owned admission. Final effects remain on the existing create,
 /// catalog-mutation and write-session owners.
 pub trait ConnectorDocumentStorageManagement: Send + Sync {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn admit_management(
         &self,
         request: ConnectorDocumentManagementAdmissionRequest,
@@ -573,16 +573,16 @@ pub trait ConnectorDocumentStorageManagement: Send + Sync {
 /// Independently optional FE document facets for one exact generation.
 #[derive(Clone)]
 pub struct ConnectorDocumentStorageBinding {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     observation: Option<Arc<dyn ConnectorDocumentStorageObservation>>,
     management: Option<Arc<dyn ConnectorDocumentStorageManagement>>,
 }
 
 impl ConnectorDocumentStorageBinding {
     pub fn try_new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         observation: Option<Arc<dyn ConnectorDocumentStorageObservation>>,
         management: Option<Arc<dyn ConnectorDocumentStorageManagement>>,
     ) -> Result<Self, ConnectorError> {
@@ -609,10 +609,10 @@ impl ConnectorDocumentStorageBinding {
         })
     }
 
-    pub const fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub const fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    pub const fn incarnation(&self) -> ProviderBindingEpoch {
+    pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
     pub(crate) fn observation(&self) -> Option<Arc<dyn ConnectorDocumentStorageObservation>> {
@@ -634,7 +634,7 @@ impl ConnectorDocumentStorageBinding {
 #[derive(Clone)]
 pub struct ConnectorDocumentStorage {
     control_runtime_id: ConnectorControlRuntimeId,
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     catalog_handle: CatalogHandle,
     binding: ConnectorDocumentStorageBinding,
     _release: Arc<DocumentStorageReleaseGuard>,
@@ -646,16 +646,16 @@ struct DocumentStorageReleaseGuard {
 
 impl ConnectorDocumentStorage {
     pub(crate) fn new(
-        descriptor: ConnectorInstanceDescriptor,
+        descriptor: CatalogConnectorBinding,
         control_runtime_id: ConnectorControlRuntimeId,
-        incarnation: ProviderBindingEpoch,
+        incarnation: LocalConnectorBindingEpoch,
         catalog_handle: CatalogHandle,
         binding: ConnectorDocumentStorageBinding,
         release: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Self, ConnectorError> {
         if binding.descriptor() != &descriptor
             || binding.incarnation() != incarnation
-            || catalog_handle.catalog_name() != &descriptor.instance_id
+            || catalog_handle.catalog_name() != &descriptor.catalog_name
         {
             return Err(invalid(
                 "document storage binding does not match its retained control generation",
@@ -663,8 +663,8 @@ impl ConnectorDocumentStorage {
         }
         Ok(Self {
             control_runtime_id,
-            owner: ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id,
+            owner: LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name,
                 incarnation,
             },
             catalog_handle,
@@ -678,7 +678,7 @@ impl ConnectorDocumentStorage {
     pub const fn control_runtime_id(&self) -> ConnectorControlRuntimeId {
         self.control_runtime_id
     }
-    pub const fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub const fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
     pub const fn catalog_handle(&self) -> &CatalogHandle {
@@ -842,7 +842,7 @@ impl ConnectorDocumentStorage {
         if admission.owner() != self.owner()
             || admission.catalog_handle() != self.catalog_handle()
             || admission.target() != &table.identity
-            || table.table.owner() != &self.owner().instance_id
+            || table.table.owner() != &self.owner().catalog_name
         {
             return Err(invalid(
                 "document layout preparation differs from its admitted table or generation",
@@ -856,7 +856,7 @@ impl ConnectorDocumentStorage {
         expected_object_id: ConnectorTableObjectId,
         condition: super::ConnectorMvTablePurgeCondition,
     ) -> Result<crate::connector::ConnectorCatalogMutationOperation, ConnectorError> {
-        if table.instance_id != self.owner().instance_id {
+        if table.catalog_name != self.owner().catalog_name {
             return Err(invalid(
                 "MV storage purge target belongs to another catalog generation",
             ));
@@ -877,7 +877,7 @@ impl ConnectorDocumentStorage {
         selection: &crate::connector::read_stack::ConnectorMvTargetPartitionSelection,
         context: ConnectorRequestContext,
     ) -> Result<super::ConnectorMvPartitionRemoval, ConnectorError> {
-        if table.identity.instance_id != self.owner().instance_id {
+        if table.identity.catalog_name != self.owner().catalog_name {
             return Err(invalid("MV partition removal targets another connector"));
         }
         let evidence = self
@@ -901,7 +901,7 @@ impl ConnectorDocumentStorage {
         include_private_records: bool,
         context: ConnectorRequestContext,
     ) -> Result<Option<super::KeyedSnapshotObservation>, super::KeyedDocumentReadError> {
-        if table.identity.instance_id != self.owner().instance_id {
+        if table.identity.catalog_name != self.owner().catalog_name {
             return Err(invalid("snapshot observation targets another connector").into());
         }
         let observed = self.observation()?.project_keyed_snapshot(
@@ -931,8 +931,8 @@ impl ConnectorDocumentStorage {
             context,
         };
         request.validate()?;
-        let provider = self.observation()?;
-        let view = provider.project_keyed_documents_from_observed(&request, table)?;
+        let connector = self.observation()?;
+        let view = connector.project_keyed_documents_from_observed(&request, table)?;
         view.validate_for(&super::KeyedDocumentObservationRequest {
             owner: request.owner,
             catalog_handle: request.catalog_handle,
@@ -1106,8 +1106,8 @@ impl ConnectorDocumentStorage {
         validate_owner_key(&self.owner, request.owner())?;
         validate_catalog_handle(&self.catalog_handle, request.catalog_handle())?;
         let retained_request = request.clone();
-        let provider_token = self.management()?.admit_management(request)?;
-        ConnectorDocumentManagementAdmission::try_new(&retained_request, provider_token)
+        let connector_token = self.management()?.admit_management(request)?;
+        ConnectorDocumentManagementAdmission::try_new(&retained_request, connector_token)
     }
 }
 
@@ -1124,10 +1124,10 @@ impl Drop for DocumentStorageReleaseGuard {
     }
 }
 
-fn validate_provider_token(token: &Bytes) -> Result<(), ConnectorError> {
-    if token.is_empty() || token.len() > MAX_DOCUMENT_PROVIDER_TOKEN_BYTES {
+fn validate_connector_token(token: &Bytes) -> Result<(), ConnectorError> {
+    if token.is_empty() || token.len() > MAX_DOCUMENT_CONNECTOR_TOKEN_BYTES {
         return Err(exhausted(
-            "document provider token is empty or exceeds its byte limit",
+            "document connector token is empty or exceeds its byte limit",
         ));
     }
     Ok(())
@@ -1149,7 +1149,7 @@ fn admission_digest(
 }
 
 fn admission_digest_fields(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     catalog_handle: &CatalogHandle,
     operation_id: ConnectorMutationOperationId,
     target: &ConnectorTableIdentity,
@@ -1159,7 +1159,7 @@ fn admission_digest_fields(
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"novarocks.connector-document-admission.v1\0");
-    digest_bytes(&mut hasher, owner.instance_id.as_str().as_bytes());
+    digest_bytes(&mut hasher, owner.catalog_name.as_str().as_bytes());
     hasher.update(owner.incarnation.to_bytes());
     hasher.update(catalog_handle.version().as_bytes());
     hasher.update(operation_id.to_bytes());

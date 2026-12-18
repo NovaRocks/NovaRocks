@@ -100,13 +100,13 @@ pub enum TaskDomainKind {
     CloseExchangeDestination,
 }
 
-/// Query-context domains, advanced only by `UpdateParticipation`.
+/// Query-context domains, advanced only by `UpdateNodeExecution`.
 ///
 /// These are shared by every task of one query on one backend, so they never
 /// borrow a task as a carrier: a terminal or unknown-outcome task can no
 /// longer drag a healthy shared fact down with it.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub enum ParticipationDomainKind {
+pub enum NodeExecutionDomainKind {
     CatalogBinding,
     SharedDynamicFilter,
     Credential,

@@ -58,7 +58,7 @@ fn root_positive_source_structural_local_compiler_unknown_owner_and_materialized
     assert!(canonical.is_typed());
     // The immutable typed author has no retained annotation table. Its actual
     // zero-capacity representation is a distinct bounded source; it claims no
-    // provider/M07 construction receipt or capacity grant.
+    // connector/M07 construction receipt or capacity grant.
     assert!(borrowed_root_chunk_schema_storage(&canonical, limits()).is_ok());
     // An explicitly legacy field import does not elect that typed source just
     // because its visible Arrow representation is equal and empty.

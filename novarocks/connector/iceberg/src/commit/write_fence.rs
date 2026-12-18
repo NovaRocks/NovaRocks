@@ -19,7 +19,7 @@
 
 use crate::iceberg::spec::Summary;
 
-/// Prefix used by legacy provider-private write-fence refs.
+/// Prefix used by legacy connector-private write-fence refs.
 pub const WRITE_FENCE_REF_PREFIX: &str = "novarocks-write-fence-";
 
 const FENCE_PROP_VERSION: &str = "novarocks.write-fence.version";

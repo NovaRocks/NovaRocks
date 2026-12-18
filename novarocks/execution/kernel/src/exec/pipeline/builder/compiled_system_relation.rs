@@ -39,14 +39,14 @@ fn invalid(message: &str) -> ExecutionFailure {
 }
 
 /// Source factory for one compiled system relation node that has dynamic cells.
-pub(crate) struct CompiledSystemRelationSourceFactory {
+pub(crate) struct SystemRelationOperatorFactory {
     name: String,
     program: Arc<LocalProgram>,
     node: ProgramNodeId,
     error: Arc<RuntimeErrorState>,
 }
 
-impl CompiledSystemRelationSourceFactory {
+impl SystemRelationOperatorFactory {
     pub(crate) fn try_new(
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
@@ -79,13 +79,13 @@ impl CompiledSystemRelationSourceFactory {
     }
 }
 
-impl OperatorFactory for CompiledSystemRelationSourceFactory {
+impl OperatorFactory for SystemRelationOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Source::new(CompiledSystemRelationSource {
+        Box::new(Source::new(SystemRelationOperator {
             name: self.name.clone(),
             program: Arc::clone(&self.program),
             node: self.node,
@@ -106,7 +106,7 @@ impl OperatorFactory for CompiledSystemRelationSourceFactory {
     }
 }
 
-struct CompiledSystemRelationSource {
+struct SystemRelationOperator {
     name: String,
     program: Arc<LocalProgram>,
     node: ProgramNodeId,
@@ -117,7 +117,7 @@ struct CompiledSystemRelationSource {
     cursor: usize,
 }
 
-impl OperatorLifecycle for CompiledSystemRelationSource {
+impl OperatorLifecycle for SystemRelationOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -165,7 +165,7 @@ impl OperatorLifecycle for CompiledSystemRelationSource {
     }
 }
 
-impl SourceKernel for CompiledSystemRelationSource {
+impl SourceKernel for SystemRelationOperator {
     fn start(&self) -> SourceStart {
         if self.driver_id != 0 {
             SourceStart::Finished

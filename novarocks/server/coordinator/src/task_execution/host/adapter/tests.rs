@@ -51,7 +51,7 @@ pub(crate) fn start() -> AttemptStart {
     let graph = crate::task_execution::tests::unstarted_chain_graph();
     let root = graph.root_identity();
     let original = graph.task(root.task_id()).unwrap();
-    let participation = original.participation();
+    let node_execution = original.node_execution();
     let activation = AttemptActivationIdentity::from_parts(92, root.query_execution_id(), 1);
     let coordination = CoordinationBudgets::DEFAULT;
     let source = |id| AttemptSourceId(positive(id));
@@ -72,7 +72,7 @@ pub(crate) fn start() -> AttemptStart {
                     FrozenTask {
                         initial_splits: Box::new([]),
                         identity: root,
-                        participation,
+                        node_execution,
                         task_key: original.task_key(),
                         fragment_id: original.fragment_id(),
                         split_plan_nodes: Box::new([]),
@@ -95,7 +95,7 @@ pub(crate) fn start() -> AttemptStart {
             max_error_duration: Duration::from_secs(20),
             statement_deadline: None,
             headers: [(
-                participation,
+                node_execution,
                 FrozenHeader {
                     material: PayloadRef(positive(2)),
                     size: OperationSize {
@@ -154,7 +154,7 @@ pub(crate) fn confirmed_streams(
     core: &mut novarocks_attempt::Core,
     sources: AttemptSources,
     now: MonotonicInstant,
-) -> std::collections::BTreeMap<novarocks_execution_types::ParticipationRef, NonZeroU64> {
+) -> std::collections::BTreeMap<novarocks_execution_types::NodeExecutionRef, NonZeroU64> {
     installed_streams(core, sources, now, None)
 }
 pub(crate) fn installed_streams(
@@ -162,7 +162,7 @@ pub(crate) fn installed_streams(
     sources: AttemptSources,
     now: MonotonicInstant,
     mut record: Option<&mut crate::task_execution::host::publication::PublicationRecord>,
-) -> std::collections::BTreeMap<novarocks_execution_types::ParticipationRef, NonZeroU64> {
+) -> std::collections::BTreeMap<novarocks_execution_types::NodeExecutionRef, NonZeroU64> {
     use novarocks_attempt::{
         AttemptCore,
         effect::{OperationIntent, Publication, TaskDomainIntent},
@@ -173,8 +173,8 @@ pub(crate) fn installed_streams(
         port_output::AttemptToLogicalBody,
     };
     use novarocks_execution_types::{
-        CreateTaskReceipt, DomainProgression, OperationOutcome, ParticipationReceipt,
-        ParticipationState, TaskDomainReceipt, TaskStatus, UpdateTaskReceipt,
+        CreateTaskReceipt, DomainProgression, NodeExecutionReceipt, NodeExecutionState,
+        OperationOutcome, TaskDomainReceipt, TaskStatus, UpdateTaskReceipt,
         operation::OperationResult,
     };
     let mut streams = std::collections::BTreeMap::new();
@@ -212,10 +212,10 @@ pub(crate) fn installed_streams(
                     ));
                     for op in batch.operations.iter() {
                         let acknowledgement = match op {
-                            OperationIntent::CreationHeader { participation, .. } => {
-                                AckPayload::Participation(ParticipationReceipt::new(
-                                    *participation,
-                                    ParticipationState::Active,
+                            OperationIntent::CreationHeader { node_execution, .. } => {
+                                AckPayload::NodeExecution(NodeExecutionReceipt::new(
+                                    *node_execution,
+                                    NodeExecutionState::Active,
                                 ))
                             }
                             OperationIntent::CreateTask { identity, .. } => {
@@ -264,7 +264,7 @@ pub(crate) fn installed_streams(
                 EffectBody::OpenSubscription(request) => {
                     assert!(
                         streams
-                            .insert(request.participation, request.generation)
+                            .insert(request.node_execution, request.generation)
                             .is_none()
                     );
                     continue;
@@ -360,8 +360,8 @@ fn original_runtime_commits_complete_batch_and_projects_isolated_failure() {
         .plan
         .headers
         .keys()
-        .map(|participation| FrozenMember {
-            participation: *participation,
+        .map(|node_execution| FrozenMember {
+            node_execution: *node_execution,
             endpoint: novarocks_execution_types::RuntimeEndpoint::new("127.0.0.1", 19091).unwrap(),
             observation: None,
         })
@@ -511,7 +511,7 @@ fn original_runtime_commits_complete_batch_and_projects_isolated_failure() {
     assert!(
         read_progress
             .keys()
-            .eq(members.iter().map(|member| &member.participation))
+            .eq(members.iter().map(|member| &member.node_execution))
     );
     let progress_positions: Vec<_> = inventory()
         .into_iter()
@@ -857,12 +857,12 @@ fn bound_observation_backing_waits_for_actual_strong_weak_and_progress_aliases()
     let (mut failure, mut failure_capacity) =
         reserve(&scope, ReservationResources::work_only(), WorkKind::Cleanup);
     let start = start();
-    let participants = start
+    let node_execution_refs = start
         .plan
         .headers
         .keys()
-        .map(|participation| FrozenMember {
-            participation: *participation,
+        .map(|node_execution| FrozenMember {
+            node_execution: *node_execution,
             endpoint: novarocks_execution_types::RuntimeEndpoint::new("127.0.0.1", 19091).unwrap(),
             observation: None,
         })
@@ -879,7 +879,7 @@ fn bound_observation_backing_waits_for_actual_strong_weak_and_progress_aliases()
     let mut attempt = AttemptActor::register(
         &runtime,
         start,
-        &participants,
+        &node_execution_refs,
         scope.clone(),
         config,
         &failure,
@@ -887,7 +887,8 @@ fn bound_observation_backing_waits_for_actual_strong_weak_and_progress_aliases()
     .unwrap();
     let actor = attempt.original.actor();
     let requests = RootControlRequests::new(attempt.root_control_binding().clone());
-    let resources = AttemptActorRegistration::observation_resources(participants.len()).unwrap();
+    let resources =
+        AttemptActorRegistration::observation_resources(node_execution_refs.len()).unwrap();
     let bytes = resources.quota.get(OBSERVATION_BACKING_BYTES);
     let (mut work, mut positions) = reserve(&scope, resources, WorkKind::Settlement);
     let (mut root_work, mut root_capacity) = reserve(
@@ -980,10 +981,10 @@ fn original_creation_and_response_limits_precede_freezing_the_input() {
     assert_eq!(graph.tasks.len(), creations.len());
 
     let original = *start.plan.headers.values().next().unwrap();
-    let participation = graph.tasks[&graph.root.task_id()].participation;
+    let node_execution = graph.tasks[&graph.root.task_id()].node_execution;
     start.activation.identity =
         AttemptActivationIdentity::from_parts(92, graph.root.query_execution_id(), 1);
-    start.plan.headers = [(participation, original)].into();
+    start.plan.headers = [(node_execution, original)].into();
     start.plan.graph = graph;
     let transport = &mut start.plan.transport;
     let request = start

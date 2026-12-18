@@ -90,7 +90,7 @@ fn start() -> LogicalStart {
         },
         first_attempt: InitialAttempt {
             activation: first,
-            participations: Box::new([]),
+            node_executions: Box::new([]),
         },
         statement_deadline: None,
         id_seed: IdSeed::new(7, 100),

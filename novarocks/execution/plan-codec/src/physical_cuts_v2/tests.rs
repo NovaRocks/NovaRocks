@@ -146,7 +146,7 @@ fn partition() -> p::EdgePartitioning {
         routing_only: Box::default(),
     }
 }
-// Representation-only sparse declarations. Provider-route and writer-result
+// Representation-only sparse declarations. Connector-route and writer-result
 // payloads occupy separate cuts. The writer cut has no import type occurrence,
 // so the independent source order remains route import -> writer field -> the
 // two outbound type occurrences. This fixture does not certify a complete graph.
@@ -169,7 +169,7 @@ fn cut() -> p::FragmentCuts {
                 partitioning: partition(),
                 source_port: p::FragmentOutputPort::Root,
                 delivery: p::DeliveryRequirement::MustDrain,
-                payload: p::ExchangePayloadContract::ProviderRoute(p::ChangeStreamWriterCut {
+                payload: p::ExchangePayloadContract::ConnectorRoute(p::ChangeStreamWriterCut {
                     route_id: ConnectorWriteRouteId::from_bytes([7; 32]),
                     write_target_ordinal: WriteTargetOrdinal::try_new(4095).unwrap(),
                     fields: Box::from([p::ChangeStreamWriterCutField {
@@ -230,13 +230,13 @@ fn cut() -> p::FragmentCuts {
 fn raw_route(cut: &wire::InboundFragmentCut) -> &wire::ChangeStreamWriterCut {
     match cut.payload.as_ref().expect("explicit cut payload") {
         wire::inbound_fragment_cut::Payload::ChangeStreamWriter(route) => route,
-        _ => panic!("expected provider route payload"),
+        _ => panic!("expected connector route payload"),
     }
 }
 fn raw_route_mut(cut: &mut wire::InboundFragmentCut) -> &mut wire::ChangeStreamWriterCut {
     match cut.payload.as_mut().expect("explicit cut payload") {
         wire::inbound_fragment_cut::Payload::ChangeStreamWriter(route) => route,
-        _ => panic!("expected provider route payload"),
+        _ => panic!("expected connector route payload"),
     }
 }
 fn raw_writer(cut: &wire::InboundFragmentCut) -> &wire::WriterResultCut {
@@ -1200,18 +1200,21 @@ fn actual_wide_imports_preserve_order_and_sample_real_quantum() {
 #[test]
 fn lawful_original_checked_package_cuts_project_without_fake_topology() {
     use novarocks_connector_types as c;
-    let instance = c::ConnectorInstanceId::try_from_canonical("lake").unwrap();
-    let catalog = c::CatalogHandle::new(instance.clone(), c::CatalogVersion::from_bytes([7; 32]));
-    let provider = c::ConnectorProviderId::parse("iceberg").unwrap();
+    let selected_catalog_name = c::CatalogName::try_from_canonical("lake").unwrap();
+    let catalog = c::CatalogHandle::new(
+        selected_catalog_name.clone(),
+        c::CatalogVersion::from_bytes([7; 32]),
+    );
+    let connector = c::ConnectorName::parse("iceberg").unwrap();
     let binding = c::ConnectorWriteBinding::new(
-        c::ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
+        c::CatalogConnectorBinding {
+            connector_name: connector.clone(),
+            catalog_name: selected_catalog_name,
         },
         catalog.clone(),
     );
     let payload = c::ConnectorEncodedPayload::new(
-        c::ConnectorEnvelopeHeader::new(provider, catalog, c::ConnectorCodecCategory::WriteHandle),
+        c::ConnectorEnvelopeHeader::new(connector, catalog, c::ConnectorCodecCategory::WriteHandle),
         vec![7u8].into(),
     );
     let recipe = c::ConnectorWriteRecipeDraft::try_new(
@@ -1477,8 +1480,8 @@ fn position_contributions_and_final_shards_roundtrip_as_distinct_cut_roles() {
     let control = Control::default();
     let mut physical = cut();
     let group = ConnectorMutationContributionGroupId::from_bytes([11; 32]);
-    let p::ExchangePayloadContract::ProviderRoute(route) = &physical.inbound[0].payload else {
-        panic!("expected provider route");
+    let p::ExchangePayloadContract::ConnectorRoute(route) = &physical.inbound[0].payload else {
+        panic!("expected connector route");
     };
     let route = route.clone();
     let target = route.write_target_ordinal;

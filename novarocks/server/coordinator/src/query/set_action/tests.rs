@@ -376,7 +376,7 @@ async fn set_whole_cpu_business_failure_is_atomic_and_resource_source_is_not_pro
 #[tokio::test(flavor = "current_thread")]
 async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
     use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch,
+        CatalogName, ConnectorName, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
     use novarocks_mv::session_properties::{
         INCREMENTAL_REFRESH_ENABLED, incremental_refresh_enabled_declaration,
@@ -386,9 +386,9 @@ async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
         PropertyDeclaration, SessionPropertyError,
     };
 
-    struct IcebergDeclarations(ConnectorProviderId);
+    struct IcebergDeclarations(ConnectorName);
     impl CatalogPropertyDeclarationFactory for IcebergDeclarations {
-        fn provider_id(&self) -> &ConnectorProviderId {
+        fn connector_name(&self) -> &ConnectorName {
             &self.0
         }
         fn declarations(
@@ -411,25 +411,25 @@ async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
         }
     }
 
-    let provider_id = ConnectorProviderId::parse("iceberg").unwrap();
+    let connector_name = ConnectorName::parse("iceberg").unwrap();
     let registry = Arc::new(
         SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(IcebergDeclarations(
-            provider_id.clone(),
+            connector_name.clone(),
         ))])
         .unwrap(),
     );
-    let instance_id = ConnectorInstanceId::parse("lake").unwrap();
-    let binding_key = ConnectorProviderBindingKey {
-        instance_id: instance_id.clone(),
-        incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+    let catalog_name = CatalogName::parse("lake").unwrap();
+    let binding_key = LocalConnectorBindingKey {
+        catalog_name: catalog_name.clone(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
     };
     let identity = CatalogPropertyIdentity {
         source_entry_id: uuid::Uuid::from_u128(1),
         control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
             [1; 16],
         ),
-        instance_id,
-        provider_id,
+        catalog_name,
+        connector_name,
         generation: 1,
         binding_key: binding_key.clone(),
     };
@@ -729,9 +729,9 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
                 .push(format!("external:{catalog}.{database}"));
             match database {
                 "missing" => Ok(false),
-                "provider_offline" => Err(QueryServiceError::new(
+                "connector_offline" => Err(QueryServiceError::new(
                     QueryServiceErrorKind::Unavailable,
-                    "original provider failure",
+                    "original connector failure",
                 )),
                 "cancelled" => Err(QueryServiceError::new(
                     QueryServiceErrorKind::Interrupted,
@@ -817,10 +817,10 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
             &["ready:forbidden"][..],
         ),
         (
-            "USE lake.provider_offline",
+            "USE lake.connector_offline",
             None,
             Err((QueryServiceErrorKind::Unavailable, None)),
-            &["ready:lake", "external:lake.provider_offline"][..],
+            &["ready:lake", "external:lake.connector_offline"][..],
         ),
         (
             "USE lake.cancelled",

@@ -58,14 +58,14 @@ fn invoke(
     columns: Vec<ConnectorEncodedPayload>,
     control: &Control,
     admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
-) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<ReadRecipeOwnedError>> {
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<ReadRecipeOwnedError>> {
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
     let result = ConnectorReadRelationRecipeDraft::try_new_observed(
         binding, relation, columns, SOURCE, admit, &mut work,
     );
     match result {
-        Err(PureProviderCompileError::Control(cause)) => {
-            Err(PureProviderCompileError::Control(cause))
+        Err(PureConnectorCompileError::Control(cause)) => {
+            Err(PureConnectorCompileError::Control(cause))
         }
         other => {
             work.finish()?;
@@ -155,7 +155,7 @@ fn observed_read_recipe_retains_original_header_errors_without_string_reclassifi
         })
         .unwrap_err();
         assert!(
-            matches!(actual,PureProviderCompileError::Provider(ReadRecipeOwnedError::Contract(error)) if error==expected)
+            matches!(actual,PureConnectorCompileError::Connector(ReadRecipeOwnedError::Contract(error)) if error==expected)
         );
     }
     let bad_category = ConnectorReadRelationPayload::new(
@@ -175,7 +175,7 @@ fn observed_read_recipe_retains_original_header_errors_without_string_reclassifi
             &Control::default(),
             &mut |_| Ok(())
         ),
-        Err(PureProviderCompileError::Provider(
+        Err(PureConnectorCompileError::Connector(
             ReadRecipeOwnedError::Contract(ConnectorReadRelationRecipeError::Header(
                 ConnectorCodecContractError::CategoryMismatch
             ))
@@ -184,7 +184,7 @@ fn observed_read_recipe_retains_original_header_errors_without_string_reclassifi
     // The header mismatch precedes the byte law exactly as in the original.
     let wrong = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.descriptor().connector_name.clone(),
             super::tests::binding(2).catalog_handle().clone(),
             ConnectorCodecCategory::ReadColumn,
         ),
@@ -199,7 +199,7 @@ fn observed_read_recipe_retains_original_header_errors_without_string_reclassifi
             &Control::default(),
             &mut |_| Ok(())
         ),
-        Err(PureProviderCompileError::Provider(
+        Err(PureConnectorCompileError::Connector(
             ReadRecipeOwnedError::Contract(ConnectorReadRelationRecipeError::Header(
                 ConnectorCodecContractError::CatalogMismatch
             ))
@@ -293,7 +293,7 @@ fn observed_read_recipe_hand_layout_and_each_axis_exact_under_cover_complete_cop
             } else {
                 assert!(matches!(
                     result,
-                    Err(PureProviderCompileError::Control(
+                    Err(PureConnectorCompileError::Control(
                         CompileControlError::ResourceExhausted
                     ))
                 ));
@@ -342,7 +342,7 @@ fn observed_read_recipe_success_and_ordinary_failure_keep_all_three_actual_contr
                     &mut |_| Ok(()),
                 );
                 assert!(
-                    matches!(result,Err(PureProviderCompileError::Control(actual))if actual==cause)
+                    matches!(result,Err(PureConnectorCompileError::Control(actual))if actual==cause)
                 );
                 assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
             }
@@ -362,7 +362,7 @@ fn observed_read_recipe_numeric_request_refusal_precedes_pending_255_next_contro
             stop: Some((1, cause)),
         };
         let mut work =
-            CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+            CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
         for _ in 0..255 {
             work.step().unwrap();
         }
@@ -382,7 +382,7 @@ fn observed_read_recipe_numeric_request_refusal_precedes_pending_255_next_contro
         );
         assert!(matches!(
             result,
-            Err(PureProviderCompileError::Control(
+            Err(PureConnectorCompileError::Control(
                 CompileControlError::ResourceExhausted
             ))
         ));
@@ -438,7 +438,7 @@ fn observed_read_recipe_actual_wide_chunk_copy_and_source_counts_observe_quantum
                 &mut |_| Ok(()),
             );
             assert!(
-                matches!(result,Err(PureProviderCompileError::Control(actual))if actual==cause)
+                matches!(result,Err(PureConnectorCompileError::Control(actual))if actual==cause)
             );
             assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
         }

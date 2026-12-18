@@ -783,7 +783,7 @@ fn required_rf_wait_is_rejected_when_its_own_cycle_remains() {
 
 #[test]
 fn summary_backpressure_does_not_stop_the_computing_root() {
-    // The provider route drains the computing root. The independent summary
+    // The connector route drains the computing root. The independent summary
     // is read only afterwards. Blocking its delivery must not block that drain.
     let root = operator(0, 0);
     let writer = operator(1, 0);

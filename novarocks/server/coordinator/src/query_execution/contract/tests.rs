@@ -178,7 +178,7 @@ fn reconstructed_runtime_options_preserve_protocol_scalars() {
         enable_profile: true,
         runtime_profile_report_interval: 7,
         pipeline_dop: 8,
-        node_query_memory_limit_bytes: Some(1 << 20),
+        query_memory_limit_per_node_bytes: Some(1 << 20),
         runtime_filter_scan_wait_time_ms: Some(250),
         runtime_filter_wait_timeout_ms: Some(5000),
 
@@ -205,7 +205,7 @@ fn reconstructed_runtime_options_preserve_protocol_scalars() {
     assert!(runtime.enable_profile);
     assert_eq!(runtime.runtime_profile_report_interval, Some(7));
     assert_eq!(runtime.pipeline_dop, Some(8));
-    assert_eq!(runtime.node_query_memory_limit_bytes, Some(1 << 20));
+    assert_eq!(runtime.query_memory_limit_per_node_bytes, Some(1 << 20));
     assert_eq!(runtime.runtime_filter_scan_wait_time_ms, Some(250));
     assert_eq!(runtime.runtime_filter_wait_timeout_ms, Some(5000));
 

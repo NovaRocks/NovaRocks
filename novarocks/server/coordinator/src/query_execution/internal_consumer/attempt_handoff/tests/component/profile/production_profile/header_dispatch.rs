@@ -51,7 +51,7 @@ pub(super) async fn cancel_original_header_handoff(
     // The whole Run owns this alias before any frontier assertion/await.
     original.held_establish = Some(observed.0);
     let held = observed.1;
-    assert_eq!(held.participation, first.participations[0]);
+    assert_eq!(held.node_execution, first.node_executions[0]);
     assert_eq!(held.result_actor, first.actual_actor().unwrap());
     let gate = original.held_establish.as_ref().unwrap();
     assert_eq!(gate.additional_matches(), 0);

@@ -53,7 +53,7 @@ fn dependency_refusals_preserve_the_first_cause_without_an_enclosing_tail() {
             NodeCodecError::from(RelationCodecError::Control(cause.clone())),
             NodeCodecError::from(ConnectorPayloadCodecError::Control(cause.clone())),
             NodeCodecError::from(RelationCodecError::from(
-                crate::physical_provider_read_v2::ProviderReadCodecError::from(
+                crate::physical_connector_read_v2::PlanConnectorReadCodecError::from(
                     ConnectorPayloadCodecError::Control(cause.clone()),
                 ),
             )),

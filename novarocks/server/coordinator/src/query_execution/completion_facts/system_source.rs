@@ -43,12 +43,11 @@ use crate::system_tables::{
 };
 use crate::wake::NotifyWake;
 use novarocks_connector_api::connector::{
-    ConnectorOperationControl, DiscoveredColumn, DiscoveredRelation, DiscoveryProjection,
-    DiscoveryRelationKind, ProviderMetadataCpuPort,
+    ConnectorMetadataCpuPort, ConnectorOperationControl, DiscoveredColumn, DiscoveredRelation,
+    DiscoveryProjection, DiscoveryRelationKind,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
-    ConnectorTableObjectId,
+    CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity, ConnectorTableObjectId,
 };
 use novarocks_mv::{
     freshness::{MvReadFreshness, MvSourceObservation, MvSourceState},
@@ -116,7 +115,7 @@ struct IoState {
     closing: bool,
     joined: bool,
     pins: BTreeMap<String, Arc<PinnedCatalogListing>>,
-    ports: BTreeMap<String, Arc<dyn ProviderMetadataCpuPort>>,
+    ports: BTreeMap<String, Arc<dyn ConnectorMetadataCpuPort>>,
     health: Option<StatementBackendHealthFailure>,
 }
 #[derive(Debug)]
@@ -161,7 +160,7 @@ fn work_error(error: novarocks_workload_control::WorkError) -> SystemTableError 
 }
 fn sql_error(error: SystemTableError) -> SqlCompileError {
     match error {
-        SystemTableError::Provider(error) => {
+        SystemTableError::Connector(error) => {
             use std::error::Error;
             if let Some(cause) = error
                 .source()
@@ -339,7 +338,7 @@ impl CoordinatorSystemTableFacts {
         Ok(CurrentBindingMetadataCpu::business(
             self.owners
                 .blocking
-                .provider_creator_cpu()
+                .connector_creator_cpu()
                 .map_err(work_error)?,
             self.scope.capacity.scope().clone(),
             self.scope.capacity.try_window_alias().map_err(work_error)?,
@@ -352,7 +351,7 @@ impl CoordinatorSystemTableFacts {
         &self,
         catalog: &str,
         pin: &PinnedCatalogListing,
-    ) -> Result<Arc<dyn ProviderMetadataCpuPort>, SystemTableError> {
+    ) -> Result<Arc<dyn ConnectorMetadataCpuPort>, SystemTableError> {
         {
             let state = self.io.lock().unwrap_or_else(|p| p.into_inner());
             if state.closing {
@@ -644,7 +643,7 @@ impl OwnedMvInventory for LakeMvInventory {
                     continue;
                 }
                 let pin = source.pin(catalog)?;
-                if pin.pin().binding().descriptor().provider_id.as_str() != "iceberg" {
+                if pin.pin().binding().descriptor().connector_name.as_str() != "iceberg" {
                     continue;
                 }
                 let schemas =
@@ -667,7 +666,7 @@ impl OwnedMvInventory for LakeMvInventory {
                 self.scopes = None;
                 continue;
             };
-            let catalog = scope.pin.pin().binding().descriptor().instance_id.clone();
+            let catalog = scope.pin.pin().binding().descriptor().catalog_name.clone();
             let typed_context = crate::connector::context_for_planning_pin_typed(
                 scope.pin.pin(),
                 context
@@ -708,7 +707,7 @@ impl OwnedMvInventory for LakeMvInventory {
                 let name = names.iter().nth(scope.exact_index);
                 scope.exact_index += 1;
                 name.map(|name| ConnectorViewIdentity {
-                    instance_id: catalog.clone(),
+                    catalog_name: catalog.clone(),
                     namespace: schema.as_str().into(),
                     view: name.as_str().into(),
                 })
@@ -878,7 +877,7 @@ impl CoordinatorSystemTableFacts {
                 Ok(_) => {}
                 Err(error) => {
                     let error = system_mv_document_error(error);
-                    if !matches!(&error, SystemTableError::Provider(error) if unavailable_view_inventory_item(error.kind()))
+                    if !matches!(&error, SystemTableError::Connector(error) if unavailable_view_inventory_item(error.kind()))
                     {
                         return Err(error);
                     }
@@ -1009,13 +1008,13 @@ impl CoordinatorSystemTableFacts {
             return Ok(None);
         };
         let mut row = MaterializedViewFacts {
-            catalog: public.identity.instance_id.as_str().to_owned(),
+            catalog: public.identity.catalog_name.as_str().to_owned(),
             schema: public.identity.namespace.to_string(),
             name: public.identity.view.to_string(),
             storage_catalog: storage_table
                 .catalog
                 .as_deref()
-                .or(Some(public.identity.instance_id.as_str()))
+                .or(Some(public.identity.catalog_name.as_str()))
                 .map(str::to_owned),
             storage_schema: match storage_table.namespace.as_ref() {
                 [name] => Some(name.to_string()),
@@ -1099,7 +1098,7 @@ impl CoordinatorSystemTableFacts {
             Ok(current) => current,
             Err(error) => {
                 let error = system_mv_document_error(error);
-                if matches!(&error, SystemTableError::Provider(cause) if matches!(cause.kind(),
+                if matches!(&error, SystemTableError::Connector(cause) if matches!(cause.kind(),
                     ConnectorErrorKind::Cancelled | ConnectorErrorKind::DeadlineExceeded | ConnectorErrorKind::ResourceExhausted))
                 {
                     return Err(error);
@@ -1153,7 +1152,7 @@ impl CoordinatorSystemTableFacts {
 }
 
 fn validate_current_mv_storage_properties(
-    provider: &dyn novarocks_connector_api::connector::ConnectorMetadata,
+    connector: &dyn novarocks_connector_api::connector::ConnectorMetadata,
     original: &novarocks_connector_api::connector::ConnectorTableMetadata,
     definition: &novarocks_connector_types::ConnectorViewDefinition,
     context: &ConnectorRequestContext,
@@ -1176,7 +1175,7 @@ fn validate_current_mv_storage_properties(
         });
         types.push(column.value_type.value_type().clone());
     }
-    provider.validate_mv_storage_properties(original, &columns, &types, context)
+    connector.validate_mv_storage_properties(original, &columns, &types, context)
 }
 
 struct CurrentSources {
@@ -1194,7 +1193,7 @@ impl CurrentSourceCapture for CurrentSources {
     ) -> Result<MvSourceState, CurrentSourceObservationError> {
         let pin = self
             .pins
-            .get(table.instance_id.as_str())
+            .get(table.catalog_name.as_str())
             .expect("selected original source catalog");
         observe_current_source_with_pin(
             pin.pin(),
@@ -1260,7 +1259,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
                 .pin()
                 .binding()
                 .descriptor()
-                .provider_id
+                .connector_name
                 .as_str()
                 == "iceberg")
     }
@@ -1278,7 +1277,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
             .clone()
             .with_metadata_cpu(self.metadata_cpu(catalog, &pin)?);
         let view = ConnectorViewIdentity {
-            instance_id: pin.pin().binding().descriptor().instance_id.clone(),
+            catalog_name: pin.pin().binding().descriptor().catalog_name.clone(),
             namespace: schema.into(),
             view: name.into(),
         };
@@ -1312,7 +1311,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
             let mut show = self.show.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(facts) = show.as_mut()
                 && facts.relation.as_ref().is_some_and(|cached| {
-                    cached.identity.instance_id.as_str() == catalog
+                    cached.identity.catalog_name.as_str() == catalog
                         && cached.identity.namespace.as_ref() == schema
                         && cached.identity.table.as_ref() == name
                         && kind.is_none_or(|kind| cached.kind == kind)
@@ -1383,8 +1382,8 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
             };
             return Ok(Some(DiscoveredRelation {
                 identity: ConnectorTableIdentity {
-                    instance_id: ConnectorInstanceId::try_from_canonical(catalog)
-                        .expect("the built-in default catalog is a valid instance id"),
+                    catalog_name: CatalogName::try_from_canonical(catalog)
+                        .expect("the built-in default catalog is a valid catalog name"),
                     namespace: schema,
                     table: name,
                 },
@@ -1655,7 +1654,7 @@ impl SystemTableSnapshotFactPort for CoordinatorSystemTableFacts {
             .self_ref
             .upgrade()
             .expect("same original snapshot source");
-        let provider =
+        let connector =
             CoordinatorSystemTableProvider::new(Arc::clone(&self.owners.system_relations), source);
         let mut facts = Vec::with_capacity(needs.len());
         for need in needs {
@@ -1669,7 +1668,7 @@ impl SystemTableSnapshotFactPort for CoordinatorSystemTableFacts {
             .map_err(sql_error)?;
             let snapshot = match need.statement_relation() {
                 Some(kind) => self.snapshot_show(kind, &request).await,
-                None => provider.snapshot(&request).await,
+                None => connector.snapshot(&request).await,
             }
             .map_err(sql_error)?;
             facts.push(

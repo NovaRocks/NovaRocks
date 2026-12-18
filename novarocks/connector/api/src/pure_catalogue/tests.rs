@@ -39,7 +39,7 @@ enum Stop {
 }
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert_eq!(phase, CompilePhase::ProviderValidation);
+        assert_eq!(phase, CompilePhase::ConnectorValidation);
         assert!(units <= 256);
         let mut trace = self.trace.lock().unwrap();
         trace.push(units);
@@ -56,17 +56,17 @@ impl PureCompileControl for Control {
         Ok(())
     }
 }
-fn id(name: &str) -> ConnectorProviderId {
-    ConnectorProviderId::parse(name).unwrap()
+fn id(name: &str) -> ConnectorName {
+    ConnectorName::parse(name).unwrap()
 }
 fn binding(name: &str) -> ConnectorReadBinding {
-    let instance = ConnectorInstanceId::try_from_canonical("lake").unwrap();
+    let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: id(name),
-            instance_id: instance.clone(),
+        CatalogConnectorBinding {
+            connector_name: id(name),
+            catalog_name: selected_catalog_name.clone(),
         },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
     )
 }
 fn payload(
@@ -76,7 +76,7 @@ fn payload(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.descriptor().connector_name.clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -180,14 +180,14 @@ fn write(name: &str) -> ConnectorWriteRecipeDraft {
 enum Behavior {
     #[default]
     Normal,
-    Provider(ConnectorErrorKind),
+    Connector(ConnectorErrorKind),
     Control(CompileControlError),
     ReadRelationMutation,
     LargePrivateRead,
     WriteInputMutation,
 }
 struct Port {
-    provider: ConnectorProviderId,
+    connector: ConnectorName,
     behavior: Behavior,
     reads: AtomicUsize,
     writes: AtomicUsize,
@@ -197,7 +197,7 @@ struct Port {
 impl Port {
     fn new(name: &str, behavior: Behavior) -> Arc<Self> {
         Arc::new(Self {
-            provider: id(name),
+            connector: id(name),
             behavior,
             reads: AtomicUsize::new(0),
             writes: AtomicUsize::new(0),
@@ -208,19 +208,19 @@ impl Port {
     fn begin<'a>(
         &self,
         control: &'a dyn PureCompileControl,
-    ) -> Result<CompileCheckpoints<'a>, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<CompileCheckpoints<'a>, PureConnectorCompileError<ConnectorError>> {
         self.controls
             .lock()
             .unwrap()
             .push(control as *const dyn PureCompileControl as *const () as usize);
-        CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation).map_err(Into::into)
+        CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation).map_err(Into::into)
     }
-    fn refusal(&self) -> Result<(), PureProviderCompileError<ConnectorError>> {
+    fn refusal(&self) -> Result<(), PureConnectorCompileError<ConnectorError>> {
         match self.behavior.clone() {
-            Behavior::Provider(kind) => Err(PureProviderCompileError::Provider(
+            Behavior::Connector(kind) => Err(PureConnectorCompileError::Connector(
                 ConnectorError::new(kind, "private refusal"),
             )),
-            Behavior::Control(error) => Err(PureProviderCompileError::Control(error)),
+            Behavior::Control(error) => Err(PureConnectorCompileError::Control(error)),
             _ => Ok(()),
         }
     }
@@ -231,17 +231,17 @@ impl ConnectorReadProgramCompiler for Port {
         &self,
         frozen: &FrozenConnectorRead,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<ConnectorError>> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         let mut work = self.begin(control)?;
         let draft = frozen.scan().recipe();
-        if draft.binding().descriptor().provider_id != self.provider
+        if draft.binding().descriptor().connector_name != self.connector
             || frozen.public_facts().source().input_version().as_bytes() != [9]
             || frozen.public_facts().source().selection_digest() != [7; 32]
             || draft.relation().table().payload().as_ref() != b"read-table"
             || draft.relation().view().payload().as_ref() != b"read-view"
         {
-            return Err(PureProviderCompileError::Provider(ConnectorError::new(
+            return Err(PureConnectorCompileError::Connector(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "wrong complete read facts",
             )));
@@ -254,7 +254,7 @@ impl ConnectorReadProgramCompiler for Port {
                 && draft.columns()[i].payload().as_ref() == (i as u32).to_le_bytes();
             work.step()?;
             if !matches {
-                return Err(PureProviderCompileError::Provider(ConnectorError::new(
+                return Err(PureConnectorCompileError::Connector(ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
                     "wrong complete read column",
                 )));
@@ -265,7 +265,7 @@ impl ConnectorReadProgramCompiler for Port {
         let canonical = |original: &ConnectorEncodedPayload| {
             ConnectorEncodedPayload::new(
                 original.header().clone(),
-                Bytes::copy_from_slice(self.provider.as_str().as_bytes()),
+                Bytes::copy_from_slice(self.connector.as_str().as_bytes()),
             )
         };
         let table = if matches!(self.behavior, Behavior::LargePrivateRead) {
@@ -290,7 +290,7 @@ impl ConnectorReadProgramCompiler for Port {
             draft.columns().iter().map(canonical).collect(),
         )
         .map_err(|error| {
-            PureProviderCompileError::Provider(ConnectorError::new(
+            PureConnectorCompileError::Connector(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 error.to_string(),
             ))
@@ -303,13 +303,13 @@ impl ConnectorWriteRecipeCompiler for Port {
         &self,
         draft: &ConnectorWriteRecipeDraft,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<ConnectorError>> {
         self.writes.fetch_add(1, Ordering::Relaxed);
         let mut work = self.begin(control)?;
-        if draft.binding().descriptor().provider_id != self.provider
+        if draft.binding().descriptor().connector_name != self.connector
             || draft.payload().payload().as_ref() != b"writer"
         {
-            return Err(PureProviderCompileError::Provider(ConnectorError::new(
+            return Err(PureConnectorCompileError::Connector(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "wrong complete write facts",
             )));
@@ -339,20 +339,20 @@ impl ConnectorWriteRecipeCompiler for Port {
             draft.binding().clone(),
             ConnectorEncodedPayload::new(
                 draft.payload().header().clone(),
-                Bytes::copy_from_slice(self.provider.as_str().as_bytes()),
+                Bytes::copy_from_slice(self.connector.as_str().as_bytes()),
             ),
             input,
         )
-        .map_err(PureProviderCompileError::Provider)
+        .map_err(PureConnectorCompileError::Connector)
     }
 }
 fn definition(
     port: &Arc<Port>,
     read: bool,
     write: bool,
-) -> PureProviderProgramDefinition<ConnectorError> {
-    PureProviderProgramDefinition::new(
-        port.provider.clone(),
+) -> PureConnectorProgramDefinition<ConnectorError> {
+    PureConnectorProgramDefinition::new(
+        port.connector.clone(),
         read.then(|| {
             Arc::clone(port) as Arc<dyn ConnectorReadProgramCompiler<Error = ConnectorError>>
         }),
@@ -365,10 +365,10 @@ fn catalogue(
     port: &Arc<Port>,
     read: bool,
     write: bool,
-) -> PureProviderProgramCatalog<ConnectorError> {
-    PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            port.provider.clone(),
+) -> PureConnectorProgramCatalog<ConnectorError> {
+    PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            port.connector.clone(),
             read,
             write,
         )],
@@ -389,17 +389,17 @@ fn errors() -> [CompileControlError; 3] {
 fn manifest_rejects_duplicate_missing_extra_empty_and_mismatched_facets() {
     let alpha = Port::new("alpha", Behavior::Normal);
     let beta = Port::new("beta", Behavior::Normal);
-    let entry = PureProviderManifestEntry::new(id("alpha"), true, false);
+    let entry = PureConnectorManifestEntry::new(id("alpha"), true, false);
     let cases = [
         (
             vec![entry.clone(), entry.clone()],
             vec![definition(&alpha, true, false)],
-            PureProviderCatalogError::DuplicateManifest(id("alpha")),
+            PureConnectorCatalogError::DuplicateManifest(id("alpha")),
         ),
         (
             vec![entry.clone()],
             vec![],
-            PureProviderCatalogError::MissingDefinition(id("alpha")),
+            PureConnectorCatalogError::MissingDefinition(id("alpha")),
         ),
         (
             vec![entry.clone()],
@@ -407,38 +407,36 @@ fn manifest_rejects_duplicate_missing_extra_empty_and_mismatched_facets() {
                 definition(&alpha, true, false),
                 definition(&alpha, true, false),
             ],
-            PureProviderCatalogError::DuplicateDefinition(id("alpha")),
+            PureConnectorCatalogError::DuplicateDefinition(id("alpha")),
         ),
         (
             vec![entry.clone()],
             vec![definition(&beta, true, false)],
-            PureProviderCatalogError::UnexpectedDefinition(id("beta")),
+            PureConnectorCatalogError::UnexpectedDefinition(id("beta")),
         ),
         (
-            vec![PureProviderManifestEntry::new(id("alpha"), false, false)],
+            vec![PureConnectorManifestEntry::new(id("alpha"), false, false)],
             vec![],
-            PureProviderCatalogError::EmptyManifestEntry(id("alpha")),
+            PureConnectorCatalogError::EmptyManifestEntry(id("alpha")),
         ),
         (
             vec![entry.clone()],
             vec![definition(&alpha, false, true)],
-            PureProviderCatalogError::CapabilityMismatch(id("alpha")),
+            PureConnectorCatalogError::CapabilityMismatch(id("alpha")),
         ),
         (
             vec![entry],
             vec![definition(&alpha, true, true)],
-            PureProviderCatalogError::CapabilityMismatch(id("alpha")),
+            PureConnectorCatalogError::CapabilityMismatch(id("alpha")),
         ),
     ];
     for (manifest, definitions, expected) in cases {
-        let error = match PureProviderProgramCatalog::try_new(
-            &manifest,
-            definitions,
-            &Control::default(),
-        ) {
-            Ok(_) => panic!("invalid installed catalogue accepted"),
-            Err(error) => error,
-        };
+        let error =
+            match PureConnectorProgramCatalog::try_new(&manifest, definitions, &Control::default())
+            {
+                Ok(_) => panic!("invalid installed catalogue accepted"),
+                Err(error) => error,
+            };
         assert_eq!(error, expected);
     }
     assert_eq!(alpha.reads.load(Ordering::Relaxed), 0);
@@ -446,13 +444,13 @@ fn manifest_rejects_duplicate_missing_extra_empty_and_mismatched_facets() {
 }
 
 #[test]
-fn exact_provider_lookup_dispatches_only_the_complete_installed_port() {
+fn exact_connector_lookup_dispatches_only_the_complete_installed_port() {
     let alpha = Port::new("alpha", Behavior::Normal);
     let beta = Port::new("beta", Behavior::Normal);
-    let catalog = PureProviderProgramCatalog::try_new(
+    let catalog = PureConnectorProgramCatalog::try_new(
         &[
-            PureProviderManifestEntry::new(id("beta"), true, true),
-            PureProviderManifestEntry::new(id("alpha"), true, true),
+            PureConnectorManifestEntry::new(id("beta"), true, true),
+            PureConnectorManifestEntry::new(id("alpha"), true, true),
         ],
         vec![
             definition(&alpha, true, true),
@@ -461,7 +459,7 @@ fn exact_provider_lookup_dispatches_only_the_complete_installed_port() {
         &Control::default(),
     )
     .unwrap();
-    assert_eq!(catalog.provider_count(), 2);
+    assert_eq!(catalog.connector_count(), 2);
     for name in ["alpha", "beta"] {
         let original = frozen_read(name, 2);
         let owner = Control::default();
@@ -493,22 +491,22 @@ fn exact_provider_lookup_dispatches_only_the_complete_installed_port() {
 }
 
 #[test]
-fn missing_provider_and_unavailable_facet_never_call_other_ports() {
+fn missing_connector_and_unavailable_facet_never_call_other_ports() {
     let reader = Port::new("reader", Behavior::Normal);
     let writer = Port::new("writer", Behavior::Normal);
     let read_catalog = catalogue(&reader, true, false);
     let write_catalog = catalogue(&writer, false, true);
     assert!(
         matches!(read_catalog.compile_read(&frozen_read("missing", 1), &Control::default()),
-        Err(PureProviderProgramError::Catalog(PureProviderCatalogError::MissingProvider(provider))) if provider == id("missing"))
+        Err(PureConnectorProgramError::Catalog(PureConnectorCatalogError::MissingConnector(connector))) if connector == id("missing"))
     );
     assert!(
         matches!(read_catalog.compile_write(&write("reader"), &Control::default()),
-        Err(PureProviderProgramError::Catalog(PureProviderCatalogError::WriteUnavailable(provider))) if provider == id("reader"))
+        Err(PureConnectorProgramError::Catalog(PureConnectorCatalogError::WriteUnavailable(connector))) if connector == id("reader"))
     );
     assert!(
         matches!(write_catalog.compile_read(&frozen_read("writer", 1), &Control::default()),
-        Err(PureProviderProgramError::Catalog(PureProviderCatalogError::ReadUnavailable(provider))) if provider == id("writer"))
+        Err(PureConnectorProgramError::Catalog(PureConnectorCatalogError::ReadUnavailable(connector))) if connector == id("writer"))
     );
     assert_eq!(reader.reads.load(Ordering::Relaxed), 0);
     assert_eq!(reader.writes.load(Ordering::Relaxed), 0);
@@ -561,12 +559,12 @@ fn canonicalization_cannot_replace_checked_read_relation_or_write_public_input()
     let reader = Port::new("alpha", Behavior::ReadRelationMutation);
     assert!(
         matches!(catalogue(&reader, true, false).compile_read(&frozen_read("alpha", 1), &Control::default()),
-        Err(PureProviderProgramError::Contract(error)) if error.kind() == ConnectorErrorKind::InvalidRequest)
+        Err(PureConnectorProgramError::Contract(error)) if error.kind() == ConnectorErrorKind::InvalidRequest)
     );
     let writer = Port::new("alpha", Behavior::WriteInputMutation);
     assert!(
         matches!(catalogue(&writer, false, true).compile_write(&write("alpha"), &Control::default()),
-        Err(PureProviderProgramError::Contract(error)) if error.kind() == ConnectorErrorKind::InvalidRequest)
+        Err(PureConnectorProgramError::Contract(error)) if error.kind() == ConnectorErrorKind::InvalidRequest)
     );
 }
 
@@ -579,8 +577,8 @@ fn original_control_failures_remain_typed_at_registration_entry_and_private_quan
             refusal: Some((error.clone(), Stop::Entry)),
         };
         assert!(
-            matches!(PureProviderProgramCatalog::try_new(&[PureProviderManifestEntry::new(id("alpha"), true, true)],
-            vec![definition(&port, true, true)], &owner), Err(PureProviderCatalogError::Control(cause)) if cause == error)
+            matches!(PureConnectorProgramCatalog::try_new(&[PureConnectorManifestEntry::new(id("alpha"), true, true)],
+            vec![definition(&port, true, true)], &owner), Err(PureConnectorCatalogError::Control(cause)) if cause == error)
         );
         let catalog = catalogue(&port, true, true);
         for write_call in [false, true] {
@@ -596,7 +594,7 @@ fn original_control_failures_remain_typed_at_registration_entry_and_private_quan
                     .map(|_| ())
             };
             assert!(
-                matches!(result, Err(PureProviderProgramError::Control(cause)) if cause == error)
+                matches!(result, Err(PureConnectorProgramError::Control(cause)) if cause == error)
             );
         }
         assert_eq!(port.reads.load(Ordering::Relaxed), 0);
@@ -606,7 +604,7 @@ fn original_control_failures_remain_typed_at_registration_entry_and_private_quan
             refusal: Some((error.clone(), Stop::Quantum)),
         };
         assert!(
-            matches!(catalog.compile_read(&frozen_read("alpha", 320), &owner), Err(PureProviderProgramError::Control(cause)) if cause == error)
+            matches!(catalog.compile_read(&frozen_read("alpha", 320), &owner), Err(PureConnectorProgramError::Control(cause)) if cause == error)
         );
         assert_eq!(owner.trace.lock().unwrap().last(), Some(&256));
         assert_eq!(port.reads.load(Ordering::Relaxed), 1);
@@ -614,18 +612,18 @@ fn original_control_failures_remain_typed_at_registration_entry_and_private_quan
 }
 
 #[test]
-fn ordinary_read_provider_and_catalog_errors_keep_the_original_error_and_control_prefix() {
+fn ordinary_read_connector_and_catalog_errors_keep_the_original_error_and_control_prefix() {
     let port = Port::new(
         "alpha",
-        Behavior::Provider(ConnectorErrorKind::InvalidRequest),
+        Behavior::Connector(ConnectorErrorKind::InvalidRequest),
     );
     let catalog = catalogue(&port, true, true);
     let frozen = frozen_read("alpha", 1);
     let baseline = Control::default();
-    let Err(PureProviderProgramError::Provider(original)) =
+    let Err(PureConnectorProgramError::Connector(original)) =
         catalog.compile_read(&frozen, &baseline)
     else {
-        panic!("original read provider error required");
+        panic!("original read connector error required");
     };
     assert_eq!(original.message(), "private refusal");
     let trace = baseline.trace.lock().unwrap().clone();
@@ -636,7 +634,7 @@ fn ordinary_read_provider_and_catalog_errors_keep_the_original_error_and_control
                 refusal: Some((cause.clone(), Stop::Call(at))),
             };
             assert!(
-                matches!(catalog.compile_read(&frozen, &owner), Err(PureProviderProgramError::Control(actual)) if actual == cause)
+                matches!(catalog.compile_read(&frozen, &owner), Err(PureConnectorProgramError::Control(actual)) if actual == cause)
             );
             assert_eq!(*owner.trace.lock().unwrap(), trace[..at]);
         }
@@ -644,9 +642,10 @@ fn ordinary_read_provider_and_catalog_errors_keep_the_original_error_and_control
             trace: Mutex::default(),
             refusal: Some((cause, Stop::Call(trace.len() + 1))),
         };
-        let Err(PureProviderProgramError::Provider(actual)) = catalog.compile_read(&frozen, &owner)
+        let Err(PureConnectorProgramError::Connector(actual)) =
+            catalog.compile_read(&frozen, &owner)
         else {
-            panic!("a later callback replaced the original provider error");
+            panic!("a later callback replaced the original connector error");
         };
         assert_eq!(actual, original);
         assert_eq!(*owner.trace.lock().unwrap(), trace);
@@ -654,7 +653,7 @@ fn ordinary_read_provider_and_catalog_errors_keep_the_original_error_and_control
     let missing = frozen_read("missing", 1);
     let baseline = Control::default();
     assert!(
-        matches!(catalog.compile_read(&missing, &baseline), Err(PureProviderProgramError::Catalog(PureProviderCatalogError::MissingProvider(actual))) if actual == id("missing"))
+        matches!(catalog.compile_read(&missing, &baseline), Err(PureConnectorProgramError::Catalog(PureConnectorCatalogError::MissingConnector(actual))) if actual == id("missing"))
     );
     let trace = baseline.trace.lock().unwrap().clone();
     assert_eq!(trace, [0]);
@@ -664,32 +663,32 @@ fn ordinary_read_provider_and_catalog_errors_keep_the_original_error_and_control
             refusal: Some((cause.clone(), Stop::Call(1))),
         };
         assert!(
-            matches!(catalog.compile_read(&missing, &early), Err(PureProviderProgramError::Control(actual)) if actual == cause)
+            matches!(catalog.compile_read(&missing, &early), Err(PureConnectorProgramError::Control(actual)) if actual == cause)
         );
         let late = Control {
             trace: Mutex::default(),
             refusal: Some((cause, Stop::Call(2))),
         };
         assert!(
-            matches!(catalog.compile_read(&missing, &late), Err(PureProviderProgramError::Catalog(PureProviderCatalogError::MissingProvider(actual))) if actual == id("missing"))
+            matches!(catalog.compile_read(&missing, &late), Err(PureConnectorProgramError::Catalog(PureConnectorCatalogError::MissingConnector(actual))) if actual == id("missing"))
         );
         assert_eq!(*late.trace.lock().unwrap(), trace);
     }
 }
 
 #[test]
-fn ordinary_writer_provider_error_keeps_original_cause_and_actual_control_prefix() {
+fn ordinary_writer_connector_error_keeps_original_cause_and_actual_control_prefix() {
     let port = Port::new(
         "alpha",
-        Behavior::Provider(ConnectorErrorKind::InvalidRequest),
+        Behavior::Connector(ConnectorErrorKind::InvalidRequest),
     );
     let catalog = catalogue(&port, true, true);
     let draft = write("alpha");
     let baseline = Control::default();
-    let Err(PureProviderProgramError::Provider(original)) =
+    let Err(PureConnectorProgramError::Connector(original)) =
         catalog.compile_write(&draft, &baseline)
     else {
-        panic!("original provider error required");
+        panic!("original connector error required");
     };
     assert_eq!(original.message(), "private refusal");
     let trace = baseline.trace.lock().unwrap().clone();
@@ -700,7 +699,7 @@ fn ordinary_writer_provider_error_keeps_original_cause_and_actual_control_prefix
                 refusal: Some((cause.clone(), Stop::Call(at))),
             };
             assert!(
-                matches!(catalog.compile_write(&draft, &early), Err(PureProviderProgramError::Control(actual)) if actual == cause)
+                matches!(catalog.compile_write(&draft, &early), Err(PureConnectorProgramError::Control(actual)) if actual == cause)
             );
             assert_eq!(*early.trace.lock().unwrap(), trace[..at]);
         }
@@ -708,9 +707,10 @@ fn ordinary_writer_provider_error_keeps_original_cause_and_actual_control_prefix
             trace: Mutex::default(),
             refusal: Some((cause, Stop::Call(trace.len() + 1))),
         };
-        let Err(PureProviderProgramError::Provider(actual)) = catalog.compile_write(&draft, &late)
+        let Err(PureConnectorProgramError::Connector(actual)) =
+            catalog.compile_write(&draft, &late)
         else {
-            panic!("late callback replaced original provider error");
+            panic!("late callback replaced original connector error");
         };
         assert_eq!(actual, original);
         assert_eq!(*late.trace.lock().unwrap(), trace);
@@ -718,19 +718,19 @@ fn ordinary_writer_provider_error_keeps_original_cause_and_actual_control_prefix
 }
 
 #[test]
-fn provider_contract_resource_and_primary_control_failures_keep_distinct_owners() {
+fn connector_contract_resource_and_primary_control_failures_keep_distinct_owners() {
     let port = Port::new(
         "alpha",
-        Behavior::Provider(ConnectorErrorKind::ResourceExhausted),
+        Behavior::Connector(ConnectorErrorKind::ResourceExhausted),
     );
     let catalog = catalogue(&port, true, true);
     assert!(
         matches!(catalog.compile_read(&frozen_read("alpha", 1), &Control::default()),
-        Err(PureProviderProgramError::Provider(error)) if error.kind() == ConnectorErrorKind::ResourceExhausted)
+        Err(PureConnectorProgramError::Connector(error)) if error.kind() == ConnectorErrorKind::ResourceExhausted)
     );
     assert!(
         matches!(catalog.compile_write(&write("alpha"), &Control::default()),
-        Err(PureProviderProgramError::Provider(error)) if error.kind() == ConnectorErrorKind::ResourceExhausted)
+        Err(PureConnectorProgramError::Connector(error)) if error.kind() == ConnectorErrorKind::ResourceExhausted)
     );
     let large = Port::new("alpha", Behavior::LargePrivateRead);
     let compiled = catalogue(&large, true, false)
@@ -751,10 +751,10 @@ fn provider_contract_resource_and_primary_control_failures_keep_distinct_owners(
         let port = Port::new("alpha", Behavior::Control(cause.clone()));
         let catalog = catalogue(&port, true, true);
         assert!(
-            matches!(catalog.compile_read(&frozen_read("alpha", 1), &Control::default()), Err(PureProviderProgramError::Control(error)) if error == cause)
+            matches!(catalog.compile_read(&frozen_read("alpha", 1), &Control::default()), Err(PureConnectorProgramError::Control(error)) if error == cause)
         );
         assert!(
-            matches!(catalog.compile_write(&write("alpha"), &Control::default()), Err(PureProviderProgramError::Control(error)) if error == cause)
+            matches!(catalog.compile_write(&write("alpha"), &Control::default()), Err(PureConnectorProgramError::Control(error)) if error == cause)
         );
     }
 }

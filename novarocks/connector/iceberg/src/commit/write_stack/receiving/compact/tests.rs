@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The original provider codec's representative artifacts preserve both the
+//! The original connector codec's representative artifacts preserve both the
 //! exact decoded payment and the frozen manifest projection.
 
 use super::*;
@@ -38,8 +38,7 @@ use novarocks_connector_api::connector::{
     ConnectorWriteFragmentWireEncoder,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderId,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorName,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -99,13 +98,16 @@ fn window() -> (Arc<Mutex<Window>>, ConnectorPayloadRetentionGuard) {
 }
 
 fn adapter(version: u8) -> IcebergWriteAdapter {
-    let instance = ConnectorInstanceId::parse("compact-iceberg").unwrap();
+    let selected_catalog_name = CatalogName::parse("compact-iceberg").unwrap();
     build_write_adapter(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap(),
-            instance_id: instance.clone(),
+        CatalogConnectorBinding {
+            connector_name: ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
+            catalog_name: selected_catalog_name.clone(),
         },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([version; 32])),
+        CatalogHandle::new(
+            selected_catalog_name,
+            CatalogVersion::from_bytes([version; 32]),
+        ),
     )
 }
 

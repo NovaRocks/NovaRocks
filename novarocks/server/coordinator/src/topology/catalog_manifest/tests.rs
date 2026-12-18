@@ -19,7 +19,7 @@ use super::*;
 use crate::topology::{ClusterWorkerOpenConfig, NodeVersionStatus};
 use novarocks_cluster_types::ClusterRole;
 use novarocks_cluster_types::NodeVersion;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion};
 use novarocks_execution_types::{CatalogManifest, WorkerProcessDescriptor};
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyPort,
@@ -28,7 +28,7 @@ use tokio::sync::Notify;
 
 const LOCAL_VERSION: &str = "novarocks-00000006";
 
-fn service(strict: bool) -> Arc<ClusterWorkerService> {
+fn service(strict: bool) -> Arc<CoordinatorNodeManager> {
     let config = ClusterWorkerOpenConfig::new(
         ClusterRole::Coordinator,
         NodeVersion::try_new(LOCAL_VERSION).unwrap(),
@@ -41,7 +41,7 @@ fn service(strict: bool) -> Arc<ClusterWorkerService> {
     } else {
         config
     };
-    Arc::new(ClusterWorkerService::new(
+    Arc::new(CoordinatorNodeManager::new(
         &config,
         "manifest-topology".into(),
         |_, _| unreachable!(),
@@ -70,14 +70,14 @@ fn backend(
     }
 }
 
-fn observe(service: &ClusterWorkerService, descriptor: &WorkerProcessDescriptor) {
+fn observe(service: &CoordinatorNodeManager, descriptor: &WorkerProcessDescriptor) {
     service.observe_backend_for_test(descriptor);
 }
 
 fn manifest(name: &str) -> Arc<CatalogManifest> {
     Arc::new(
         CatalogManifest::try_from_handles([CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical(name).unwrap(),
+            CatalogName::try_from_canonical(name).unwrap(),
             CatalogVersion::from_bytes([3; 32]),
         )])
         .unwrap(),
@@ -245,7 +245,7 @@ impl Drop for ReportDrop {
     }
 }
 
-async fn wait_target(service: &ClusterWorkerService, target: WorkerProcessId) {
+async fn wait_target(service: &CoordinatorNodeManager, target: WorkerProcessId) {
     let mut revisions = service.subscribe_changes();
     tokio::time::timeout(Duration::from_secs(4), async {
         loop {

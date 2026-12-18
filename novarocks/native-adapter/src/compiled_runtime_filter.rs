@@ -320,7 +320,7 @@ impl CompiledRuntimeFilterEndpoints {
                     )?;
                     let node = local(cut.binding_id, &consumer.endpoint)?;
                     // The package retains the original mandatory cut. The FE
-                    // consumes its presence feedback before the provider opens.
+                    // consumes its presence feedback before the connector opens.
                     if consumer.is_required_scope_scan() {
                         continue;
                     }
@@ -328,7 +328,7 @@ impl CompiledRuntimeFilterEndpoints {
                         filter.id.get(),
                         node,
                         CompiledRuntimeFilterRole::Consumer {
-                            scan_source: consumer.constrains_provider_scan_value(),
+                            scan_source: consumer.constrains_connector_scan_value(),
                         },
                     )
                 }

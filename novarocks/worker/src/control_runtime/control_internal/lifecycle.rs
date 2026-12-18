@@ -21,60 +21,62 @@
 
 use super::{ControlInput, ControlInternalError};
 use crate::control_runtime::actors::WorkerActor;
-use crate::control_runtime::participation_lifecycle::ParticipationRetirementIdentity;
-use crate::control_runtime::participation_ready::ParticipationReadyNotice;
+use crate::control_runtime::node_execution_lifecycle::NodeExecutionRetirementIdentity;
+use crate::control_runtime::node_execution_ready::NodeExecutionReadyNotice;
 use novarocks_control_runtime::actor_turn::{ActorRegistration, ActorRuntime};
 use novarocks_control_runtime_core::identity::{InputId, ScopedWorkRef};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ControlLifecycleFact {
     ExecutionRetired {
-        participation: ParticipationRef,
-        retirement: ParticipationRetirementIdentity,
+        node_execution: NodeExecutionRef,
+        retirement: NodeExecutionRetirementIdentity,
     },
-    ParticipationExpired {
-        participation: ParticipationRef,
-        retirement: ParticipationRetirementIdentity,
+    NodeExecutionExpired {
+        node_execution: NodeExecutionRef,
+        retirement: NodeExecutionRetirementIdentity,
     },
     HostRemoved {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         subject: ScopedWorkRef,
     },
 }
 impl ControlLifecycleFact {
-    pub(crate) fn participation(self) -> ParticipationRef {
+    pub(crate) fn node_execution(self) -> NodeExecutionRef {
         match self {
-            Self::ExecutionRetired { participation, .. }
-            | Self::ParticipationExpired { participation, .. }
-            | Self::HostRemoved { participation, .. } => participation,
+            Self::ExecutionRetired { node_execution, .. }
+            | Self::NodeExecutionExpired { node_execution, .. }
+            | Self::HostRemoved { node_execution, .. } => node_execution,
         }
     }
-    pub(crate) fn retirement(self) -> Option<ParticipationRetirementIdentity> {
+    pub(crate) fn retirement(self) -> Option<NodeExecutionRetirementIdentity> {
         match self {
             Self::ExecutionRetired { retirement, .. }
-            | Self::ParticipationExpired { retirement, .. } => Some(retirement),
+            | Self::NodeExecutionExpired { retirement, .. } => Some(retirement),
             Self::HostRemoved { .. } => None,
         }
     }
     pub(super) fn into_command(self) -> ControlInput {
         match self {
             Self::ExecutionRetired {
-                participation,
+                node_execution,
                 retirement,
             } => ControlInput::ExecutionRetired {
-                participation,
+                node_execution,
                 retirement: retirement.local(),
             },
-            Self::ParticipationExpired {
-                participation,
+            Self::NodeExecutionExpired {
+                node_execution,
                 retirement,
-            } => ControlInput::ParticipationExpired {
-                participation,
+            } => ControlInput::NodeExecutionExpired {
+                node_execution,
                 retirement: retirement.local(),
             },
-            Self::HostRemoved { participation, .. } => ControlInput::HostRemoved { participation },
+            Self::HostRemoved { node_execution, .. } => {
+                ControlInput::HostRemoved { node_execution }
+            }
         }
     }
 }
@@ -108,12 +110,12 @@ impl ControlLifecycleReceipt {
         &self,
         root: &ActorRegistration,
         subject: ScopedWorkRef,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> bool {
         self.2.same_registration(root)
             && self.1
                 == (ControlLifecycleFact::HostRemoved {
-                    participation,
+                    node_execution,
                     subject,
                 })
     }
@@ -133,7 +135,7 @@ pub(super) struct PendingLifecycle {
     notice: LifecycleNotice,
 }
 enum LifecycleNotice {
-    Participation(ParticipationReadyNotice),
+    NodeExecution(NodeExecutionReadyNotice),
     Root {
         runtime: ActorRuntime<WorkerActor>,
         registration: ActorRegistration,
@@ -142,7 +144,7 @@ enum LifecycleNotice {
 impl LifecycleNotice {
     fn notify(&self) -> Result<(), ControlInternalError> {
         match self {
-            Self::Participation(notice) => {
+            Self::NodeExecution(notice) => {
                 notice.notify();
                 Ok(())
             }
@@ -158,10 +160,10 @@ impl LifecycleNotice {
 impl PendingLifecycle {
     pub(super) fn new(
         fact: ControlLifecycleFact,
-        notice: ParticipationReadyNotice,
+        notice: NodeExecutionReadyNotice,
         root: &ActorRegistration,
     ) -> (Self, ControlLifecycleReceipt) {
-        Self::with_notice(fact, LifecycleNotice::Participation(notice), root)
+        Self::with_notice(fact, LifecycleNotice::NodeExecution(notice), root)
     }
     pub(super) fn for_root(
         fact: ControlLifecycleFact,

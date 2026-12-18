@@ -62,7 +62,7 @@ impl ResetEffects {
                     Some(StatementEffect::CommitUnknown)
                 }
                 Some(Ok(_)) => None,
-                _ if raw.provider_call_started() => Some(StatementEffect::CommitUnknown),
+                _ if raw.connector_call_started() => Some(StatementEffect::CommitUnknown),
                 _ => None,
             }
         }
@@ -86,25 +86,25 @@ pub(super) async fn reset_storage(
     effects: &ResetEffects,
     cleanup: ResetAggregateCleanup,
 ) -> Result<(), MvApplicationError> {
-    use super::io_gate::provider_error;
+    use super::io_gate::connector_error;
     context
         .original_operation_control()
         .check_active()
-        .map_err(provider_error)?;
+        .map_err(connector_error)?;
     let documents = planning
         .derive_document_storage_lease()
-        .map_err(provider_error)?;
-    let lease = planning.derive_mutation_lease().map_err(provider_error)?;
+        .map_err(connector_error)?;
+    let lease = planning.derive_mutation_lease().map_err(connector_error)?;
     let receiving = &effects.publication;
     let call = lease
         .execute_operation_async_in(operation_id, operation, context.clone(), receiving)
         .await;
-    let (outcome, provider_call_started) = {
+    let (outcome, connector_call_started) = {
         let seen = receiving.observation();
         (
             seen.validated_outcome()
                 .map(|result| result.cloned().map_err(Clone::clone)),
-            seen.provider_call_started(),
+            seen.connector_call_started(),
         )
     };
     let (disposition, result) = match outcome {
@@ -158,7 +158,7 @@ pub(super) async fn reset_storage(
                 ),
             }
         }
-        _ if provider_call_started => (
+        _ if connector_call_started => (
             EffectDisposition::CommitUnknown,
             Err(MvApplicationError::new(
                 MvApplicationErrorKind::CommitUnknown,
@@ -169,7 +169,7 @@ pub(super) async fn reset_storage(
             EffectDisposition::KnownUncommitted,
             Err(call.err().map_or_else(
                 || invalid("MV storage reset has no terminal receipt"),
-                provider_error,
+                connector_error,
             )),
         ),
     };

@@ -25,11 +25,11 @@ use novarocks_scalar_types::ValueTypeStorageLifetime;
 #[test]
 fn ordinary_storage_mapping_keeps_the_original_width_error() {
     let width = PrimitiveType::Fixed(i32::MAX as u64 + 1);
-    let Failure::Provider(original) = primitive_layout(&width, None).unwrap_err() else {
+    let Failure::Connector(original) = primitive_layout(&width, None).unwrap_err() else {
         panic!("expected width failure")
     };
     assert_eq!(DiscoveryTableColumnsUnavailable::stage(&original), None);
-    let Failure::Provider(discovery) = primitive_layout_for(
+    let Failure::Connector(discovery) = primitive_layout_for(
         &width,
         None,
         DeclarationPurpose::Storage(StoragePurpose::Discovery),
@@ -50,7 +50,7 @@ fn semantic_layout_disagreement_does_not_authorize_skipping_a_table() {
     let semantic =
         ValueTypeRef::try_new(ValueKind::Scalar(DataType::Int32), false, storage.clone()).unwrap();
     let layout = ValueLayout::try_from_normalized_arrow(DataType::Boolean, storage).unwrap();
-    let Failure::Provider(error) = bind_layout(semantic, layout).unwrap_err() else {
+    let Failure::Connector(error) = bind_layout(semantic, layout).unwrap_err() else {
         panic!("expected binding failure")
     };
     assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral activation for the current coordinator-owned MV refresh route.
+//! Connector-neutral activation for the current coordinator-owned MV refresh route.
 //!
 //! The adapter translates application publication facts into the generic
 //! managed-publication intent. The exact connector generation owns physical
@@ -34,23 +34,23 @@ use crate::query_execution::kernels::QueryPreparationKernel;
 use crate::query_execution::mv_assembly::refresh_artifact::{
     MvIncrementalWriteRequest, PreparedMvFirstRefreshWrite, PreparedMvMetadataOnlyWrite,
 };
-use crate::query_execution::mv_write::MvRefreshProviderActivation;
+use crate::query_execution::mv_write::MvRefreshConnectorActivation;
 use novarocks_mv::product::MvIncrementalWriteMode;
 use novarocks_mv::publication::{
     MvRefreshCommittedFacts, MvRefreshPublicationIntent, MvRefreshPublicationTechnique,
 };
 
-/// Core-side provider adapter installed into the coordinator composition.
+/// Core-side connector adapter installed into the coordinator composition.
 ///
 /// It owns only the query-preparation kernel and MV leaf ports required to
 /// bind an already admitted write. It cannot recover a state aggregate or
 /// create a hidden all-in-one activation path.
-pub struct IcebergMvRefreshProviderActivation {
+pub struct IcebergMvRefreshConnectorActivation {
     query_kernel: QueryPreparationKernel,
     ports: IcebergMvCorePorts,
 }
 
-impl IcebergMvRefreshProviderActivation {
+impl IcebergMvRefreshConnectorActivation {
     pub fn new(query_kernel: QueryPreparationKernel, ports: IcebergMvCorePorts) -> Self {
         Self {
             query_kernel,
@@ -59,7 +59,7 @@ impl IcebergMvRefreshProviderActivation {
     }
 }
 
-impl MvRefreshProviderActivation for IcebergMvRefreshProviderActivation {
+impl MvRefreshConnectorActivation for IcebergMvRefreshConnectorActivation {
     fn prepare_write_source(
         &self,
         request: super::activation_request::OriginalMvWritePreparationRequest,
@@ -110,7 +110,7 @@ impl MvRefreshProviderActivation for IcebergMvRefreshProviderActivation {
 /// A first refresh republishes the materialization wholesale, so it sends plain
 /// data rows and the publication seals exactly one unrouted data branch --
 /// `ConnectorManagedPublicationShape::Data`. The shape is declared here rather
-/// than inferred because the provider cannot tell a publication's data rows from
+/// than inferred because the connector cannot tell a publication's data rows from
 /// ordinary DML by input alone, and the difference decides whether the commit is
 /// a publication.
 ///
@@ -122,7 +122,7 @@ pub(crate) async fn begin_first_refresh_connector_write_session_async_in(
     connector_context: ConnectorRequestContext,
     exact_lease: &ConnectorWrite,
     planning_pin: &ConnectorControlPlanningPin,
-    typed_connector_control: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
+    connector_control_host: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
     receiving: &crate::query_execution::write_session::WriteBeginReceiving,
 ) -> Result<
     std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
@@ -134,7 +134,7 @@ pub(crate) async fn begin_first_refresh_connector_write_session_async_in(
         request,
         exact_lease,
         planning_pin,
-        typed_connector_control,
+        connector_control_host,
         receiving,
     )
     .await
@@ -148,19 +148,19 @@ fn prepare_first_refresh_document_write_request(
     novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
     ConnectorError,
 > {
-    if !exact_lease.matches_provider_binding_key(prepared.observed_binding()) {
+    if !exact_lease.matches_local_connector_binding_key(prepared.observed_binding()) {
         return Err(invalid_activation(
             "MV first-refresh write lease drifted from prepared binding".to_string(),
         ));
     }
-    if !exact_lease.matches_provider_instance(prepared.target_table().owner()) {
+    if !exact_lease.matches_catalog_name(prepared.target_table().owner()) {
         return Err(invalid_activation(
-            "MV first-refresh target table belongs to a different connector instance".to_string(),
+            "MV first-refresh target table belongs to a different catalog".to_string(),
         ));
     }
-    let target = crate::catalog_application::resolver::TargetBackend {
-        provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-            .expect("static Iceberg provider ID"),
+    let target = crate::catalog_application::resolver::ResolvedTableTarget {
+        connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+            .expect("static Iceberg connector name"),
         catalog: prepared.target_catalog().to_string(),
         namespace: prepared.target_namespace().to_string(),
         table: prepared.target_name().to_string(),
@@ -188,7 +188,7 @@ fn prepare_first_refresh_document_write_request(
     // refresh re-read a window it had already consumed.
     let empty_input = ConnectorManagedPublicationEmptyInputDisposition::CommitEmptyWrite;
     // A document publication is one commit against the target itself: there is
-    // no staging branch to fast-forward from, and the provider refuses a
+    // no staging branch to fast-forward from, and the connector refuses a
     // publication opened anywhere but main.
     let target_ref = "main";
     let input = ConnectorWriteInputRequest::Data {
@@ -243,7 +243,7 @@ pub(crate) async fn begin_metadata_only_connector_write_session_async_in(
     connector_context: ConnectorRequestContext,
     exact_lease: &ConnectorWrite,
     planning_pin: &ConnectorControlPlanningPin,
-    typed_connector_control: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
+    connector_control_host: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
     receiving: &crate::query_execution::write_session::WriteBeginReceiving,
 ) -> Result<
     std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
@@ -255,7 +255,7 @@ pub(crate) async fn begin_metadata_only_connector_write_session_async_in(
         request,
         exact_lease,
         planning_pin,
-        typed_connector_control,
+        connector_control_host,
         receiving,
     )
     .await
@@ -278,19 +278,19 @@ fn prepare_metadata_only_document_write_request(
             "MV metadata-only session opened for another technique".to_string(),
         ));
     }
-    if !exact_lease.matches_provider_binding_key(prepared.observed_binding()) {
+    if !exact_lease.matches_local_connector_binding_key(prepared.observed_binding()) {
         return Err(invalid_activation(
             "MV metadata-only write lease drifted from prepared binding".to_string(),
         ));
     }
-    if !exact_lease.matches_provider_instance(prepared.target_table().owner()) {
+    if !exact_lease.matches_catalog_name(prepared.target_table().owner()) {
         return Err(invalid_activation(
-            "MV metadata-only target belongs to a different connector instance".to_string(),
+            "MV metadata-only target belongs to a different catalog".to_string(),
         ));
     }
-    let target = crate::catalog_application::resolver::TargetBackend {
-        provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-            .expect("static Iceberg provider ID"),
+    let target = crate::catalog_application::resolver::ResolvedTableTarget {
+        connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+            .expect("static Iceberg connector name"),
         catalog: publication.target_catalog().to_string(),
         namespace: publication.target_namespace().to_string(),
         table: publication.target_name().to_string(),
@@ -376,7 +376,7 @@ pub(crate) fn target_file_metadata(
 
 /// The shape is the whole decision this function exists to make, and it cannot
 /// be inferred from the input: a row-lineage input with a `_file`/`_pos`
-/// identity is exactly what ordinary DML row mutation sends, so the provider
+/// identity is exactly what ordinary DML row mutation sends, so the connector
 /// reading the input alone could not tell a publication from DML -- and that
 /// difference decides whether the single commit is a publication.
 pub(super) fn incremental_publication_write_input(
@@ -486,7 +486,7 @@ pub(crate) async fn begin_incremental_connector_write_session_async_in(
     connector_context: ConnectorRequestContext,
     exact_lease: &ConnectorWrite,
     planning_pin: &ConnectorControlPlanningPin,
-    typed_connector_control: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
+    connector_control_host: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
     receiving: &crate::query_execution::write_session::WriteBeginReceiving,
 ) -> Result<
     std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
@@ -505,7 +505,7 @@ pub(crate) async fn begin_incremental_connector_write_session_async_in(
         request,
         exact_lease,
         planning_pin,
-        typed_connector_control,
+        connector_control_host,
         receiving,
     )
     .await
@@ -523,9 +523,9 @@ fn prepare_incremental_document_write_request(
     novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
     ConnectorError,
 > {
-    let target = crate::catalog_application::resolver::TargetBackend {
-        provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-            .expect("static Iceberg provider ID"),
+    let target = crate::catalog_application::resolver::ResolvedTableTarget {
+        connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+            .expect("static Iceberg connector name"),
         catalog: request.target_catalog.clone(),
         namespace: request.target_namespace.clone(),
         table: request.target_name.clone(),
@@ -567,7 +567,7 @@ fn prepare_incremental_document_write_request(
 /// Freeze the declaration one MV publication commits under.
 ///
 /// The declaration names the admission, the exact target object and the exact
-/// base the provider issued for this session. Everything the publication
+/// base the connector issued for this session. Everything the publication
 /// *describes* — its inputs, its output and its computation — lives in the
 /// publication document bound before the commit, not here.
 pub(crate) fn document_publication_declaration(
@@ -666,14 +666,14 @@ pub(super) async fn begin_pending_document_write_async_in(
     request: novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
     exact_lease: &ConnectorWrite,
     planning_pin: &ConnectorControlPlanningPin,
-    typed_connector_control: &novarocks_catalog::ConnectorControlHost,
+    connector_control_host: &novarocks_catalog::ConnectorControlHost,
     receiving: &crate::query_execution::write_session::WriteBeginReceiving,
 ) -> Result<
     std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
     ConnectorError,
 > {
     let lease =
-        typed_connector_control.acquire_exact_write_stack(planning_pin.control_runtime_id())?;
+        connector_control_host.acquire_exact_write_stack(planning_pin.control_runtime_id())?;
     crate::query_execution::write_session::begin_connector_application_document_write_session_pending_async_in(
         lease, exact_lease, request, receiving,
     ).await
@@ -693,10 +693,9 @@ mod tests {
         ConnectorWritePreparationRequest,
     };
     use novarocks_connector_types::{
-        ConnectorExactSemanticRevision, ConnectorInstanceId, ConnectorProviderBindingKey,
-        ConnectorProviderId, ConnectorTableHandle, ConnectorTableObjectId,
-        ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-        ProviderBindingEpoch,
+        CatalogName, ConnectorExactSemanticRevision, ConnectorName, ConnectorTableHandle,
+        ConnectorTableObjectId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+        ConnectorWriteInputShape, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
     use novarocks_mv::product::{MvIncrementalRewriteEvidence, MvRefreshAttemptIdentity, MvTarget};
     use novarocks_mv::publication::MvRefreshPublicationBase;
@@ -823,10 +822,10 @@ mod tests {
         }
     }
 
-    struct PublicationBaseControl(ConnectorProviderBindingKey);
+    struct PublicationBaseControl(LocalConnectorBindingKey);
 
     impl ConnectorWriteControl for PublicationBaseControl {
-        fn binding_key(&self) -> &ConnectorProviderBindingKey {
+        fn binding_key(&self) -> &LocalConnectorBindingKey {
             &self.0
         }
 
@@ -888,7 +887,7 @@ mod tests {
                 snapshot_id: 12,
                 semantic_revision:
                     ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                        ConnectorProviderId::parse("iceberg").unwrap(),
+                        ConnectorName::parse("iceberg").unwrap(),
                         &source,
                         Some(12),
                     )
@@ -946,12 +945,12 @@ mod tests {
 
     #[test]
     fn first_and_incremental_refresh_begin_on_main_with_the_bound_publication_intent() {
-        let binding = ConnectorProviderBindingKey {
-            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
-            incarnation: ProviderBindingEpoch::from_bytes([8; 16]),
+        let binding = LocalConnectorBindingKey {
+            catalog_name: CatalogName::parse("ice").unwrap(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([8; 16]),
         };
         let table =
-            ConnectorTableHandle::try_new(binding.instance_id.clone(), Bytes::from_static(b"mv"))
+            ConnectorTableHandle::try_new(binding.catalog_name.clone(), Bytes::from_static(b"mv"))
                 .unwrap();
         let lease = ConnectorWrite::new_with_control_runtime_id(
             novarocks_connector_types::testkit::connector_control_runtime_id(),
@@ -1073,8 +1072,8 @@ mod tests {
             ConnectorWritePreparationOutcome, ConnectorWritePreparationRequest,
         };
         use novarocks_connector_types::{
-            ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey,
-            ConnectorTableHandle, ProviderBindingEpoch,
+            CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableHandle,
+            LocalConnectorBindingEpoch, LocalConnectorBindingKey,
         };
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use std::sync::{
@@ -1083,14 +1082,14 @@ mod tests {
         };
 
         struct AdmissionControl {
-            key: ConnectorProviderBindingKey,
+            key: LocalConnectorBindingKey,
             denied: bool,
             calls: AtomicUsize,
             request: Mutex<Option<ConnectorWritePreparationRequest>>,
             failure: Mutex<Option<ConnectorError>>,
         }
         impl ConnectorWriteControl for AdmissionControl {
-            fn binding_key(&self) -> &ConnectorProviderBindingKey {
+            fn binding_key(&self) -> &LocalConnectorBindingKey {
                 &self.key
             }
             fn prepare_write(
@@ -1127,9 +1126,9 @@ mod tests {
                 .clone();
             let fact = original.failure_fact();
             let message = error.to_string();
-            let key = ConnectorProviderBindingKey {
-                instance_id: ConnectorInstanceId::parse("mv_activation_test").unwrap(),
-                incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+            let key = LocalConnectorBindingKey {
+                catalog_name: CatalogName::parse("mv_activation_test").unwrap(),
+                incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
             };
             let control = Arc::new(AdmissionControl {
                 key: key.clone(),
@@ -1146,7 +1145,7 @@ mod tests {
             )
             .unwrap();
             let table = ConnectorTableHandle::try_new(
-                key.instance_id.clone(),
+                key.catalog_name.clone(),
                 bytes::Bytes::from_static(b"admitted-mv-table"),
             )
             .unwrap();
@@ -1180,7 +1179,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .take()
-                .expect("actual Provider request");
+                .expect("actual Connector request");
             assert_eq!(actual.table.owner(), table.owner());
             assert_eq!(actual.table.payload(), table.payload());
             assert_eq!(actual.target_ref.as_str(), "main");

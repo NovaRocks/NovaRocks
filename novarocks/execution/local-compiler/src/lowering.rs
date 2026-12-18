@@ -22,7 +22,7 @@ use crate::project_metadata::{
     project_output_requests,
 };
 use crate::{
-    ProviderValidatedFragment,
+    ConnectorValidatedFragment,
     aggregate::lower_aggregate_with_creation,
     assert_rows::lower_assert_rows,
     change_events::lower_change_events_with_creation,
@@ -232,14 +232,14 @@ owner_error!(ProgramResolvedCallsError, "relation calls");
 owner_error!(ProgramChannelTypeError, "typed channels");
 owner_error!(LocalProgramCompileError, "local program");
 
-/// This entry consumes the provider intermediate rather than retaining a
+/// This entry consumes the connector intermediate rather than retaining a
 /// second package beside the resulting graph. Unsupported families remain
 /// explicit while the compiler is integrated; they cannot enter legacy decode.
 pub fn compile_fragment_with_creation<
     H,
     F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
-    input: ProviderValidatedFragment,
+    input: ConnectorValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     options: LocalCompileOptions,
     creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
@@ -267,7 +267,7 @@ pub fn compile_fragment_with_creation_and_project_metadata_host<
     F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
     P: ProjectMetadataScope,
 >(
-    input: ProviderValidatedFragment,
+    input: ConnectorValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     options: LocalCompileOptions,
     creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
@@ -297,7 +297,7 @@ fn lower_with_creation<
     F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
     P: ProjectMetadataScope,
 >(
-    input: ProviderValidatedFragment,
+    input: ConnectorValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     options: LocalCompileOptions,
     work: &mut CompileCheckpoints<'_>,
@@ -307,7 +307,7 @@ fn lower_with_creation<
     path_allocator: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     metadata: &mut ProjectMetadataMode<'_, P>,
 ) -> Result<LocalProgram, crate::FragmentCreationError<H>> {
-    // Each validated provider recipe moves into its one lowered owner.
+    // Each validated connector recipe moves into its one lowered owner.
     let (package, mut reads, mut writes, mut layouts) = input.into_parts();
     let package = &package;
     let physical = package.fragment();
@@ -430,7 +430,7 @@ fn lower_with_creation<
             routing_receivers.insert(cut.destination_node);
         }
     }
-    // Provider reads and writes are admitted per scan and writer below; each
+    // Connector reads and writes are admitted per scan and writer below; each
     // local runtime-filter endpoint is admitted here and later lowered by its
     // own scan or join.
     let mut runtime_filters = crate::runtime_filter::plan_runtime_filters(
@@ -793,13 +793,13 @@ fn lower_with_creation<
     work.step()?;
     if reads.len() != scans.len() {
         return Err((FragmentCompileError::Invalid(
-            "provider read recipe names no admitted scan node",
+            "connector read recipe names no admitted scan node",
         ))
         .into());
     }
     if writes.len() != writers.len() || writes.keys().any(|node| !writers.contains(node)) {
         return Err((FragmentCompileError::Invalid(
-            "provider write recipe names no admitted table writer",
+            "connector write recipe names no admitted table writer",
         ))
         .into());
     }
@@ -1068,7 +1068,7 @@ fn lower_with_creation<
     let mut scan_inputs = BTreeMap::new();
     let mut aggregates = BTreeMap::new();
     let mut program_writes = BTreeMap::new();
-    // Local nodes whose layout is a provider scan layout unchanged.
+    // Local nodes whose layout is a connector scan layout unchanged.
     let mut scan_layouts = BTreeSet::new();
     crate::assert_rows::reserve_vec(&mut nodes, expanded_nodes, work)?;
     crate::assert_rows::reserve_vec(&mut operators, expanded_nodes, work)?;
@@ -1417,7 +1417,7 @@ fn lower_with_creation<
             }
             NodeKind::Scan { .. } => {
                 let recipe = reads.remove(&source).ok_or(FragmentCompileError::Invalid(
-                    "missing provider read recipe",
+                    "missing connector read recipe",
                 ))?;
                 let mut lowered = lower_scan_with_creation(
                     node,
@@ -1990,7 +1990,7 @@ fn lower_with_creation<
                         "missing lowered table writer child",
                     ))?;
                 let recipe = writes.remove(&source).ok_or(FragmentCompileError::Invalid(
-                    "missing provider write recipe",
+                    "missing connector write recipe",
                 ))?;
                 let projection_slots = channels_plan.writer_projections.get(&source).ok_or(
                     FragmentCompileError::Invalid("missing planned writer projection"),
@@ -2073,8 +2073,8 @@ fn lower_with_creation<
         {
             return Err((FragmentCompileError::Invalid("output occurrence width changed")).into());
         }
-        // A one-input family that reuses the child's provider schema object
-        // still publishes the provider's field names, not SQL labels.
+        // A one-input family that reuses the child's connector schema object
+        // still publishes the connector's field names, not SQL labels.
         if let [child] = node.inputs.as_ref() {
             let inherited = local_ids.get(child).is_some_and(|child| {
                 scan_layouts.contains(child)
@@ -2125,7 +2125,7 @@ fn lower_with_creation<
         nodes.push(ProgramNode::new_local(id, vec![source_id], kind, layout));
     }
     // Each inbound cut is consumed by exactly one lowered receiver, and each
-    // provider recipe by exactly one lowered scan.
+    // connector recipe by exactly one lowered scan.
     if exchange_inputs.len() != package.cuts().inbound.len() {
         return Err((FragmentCompileError::Invalid(
             "inbound exchange cut has no lowered receiver",
@@ -2134,12 +2134,12 @@ fn lower_with_creation<
     }
     if !reads.is_empty() {
         return Err(
-            (FragmentCompileError::Invalid("provider read recipe has no lowered scan")).into(),
+            (FragmentCompileError::Invalid("connector read recipe has no lowered scan")).into(),
         );
     }
     if !writes.is_empty() {
         return Err((FragmentCompileError::Invalid(
-            "provider write recipe has no lowered table writer",
+            "connector write recipe has no lowered table writer",
         ))
         .into());
     }
@@ -2333,10 +2333,10 @@ fn lower_with_creation<
         (None, None) => {
             // The published layout's names are the result's: the coordinator
             // checks them against the declared schema. Any root other than a
-            // provider scan publishes a layout some node labeled from the
-            // result port. A provider layout cannot be relabeled -- its fields
+            // connector scan publishes a layout some node labeled from the
+            // result port. A connector layout cannot be relabeled -- its fields
             // must equal the public schema -- so its result labels must be
-            // exactly the provider names.
+            // exactly the connector names.
             let result = result.ok_or(FragmentCompileError::Invalid("missing result port"))?;
             let fields = root_layout.schema().fields();
             if result.fields.len() != fields.len() {
@@ -2352,7 +2352,7 @@ fn lower_with_creation<
                     return Err((FragmentCompileError::Unsupported {
                         node: Some(physical.root()),
                         feature: if scan_layouts.contains(&root) {
-                            "result labels differ from the provider scan layout"
+                            "result labels differ from the connector scan layout"
                         } else {
                             "result labels differ from the published root layout"
                         },
@@ -2758,7 +2758,7 @@ fn unsupported_node_shape(kind: &NodeKind) -> &'static str {
 /// control and the same mandatory-creator body. Runtime callers supply their
 /// actual creator through `compile_fragment_with_creation`.
 pub fn compile_fragment(
-    input: ProviderValidatedFragment,
+    input: ConnectorValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     options: LocalCompileOptions,
     control: &dyn PureCompileControl,
@@ -2782,7 +2782,7 @@ pub fn compile_fragment(
 
 /// Explicit funding observer around the same pure typed Project author.
 pub fn compile_fragment_with_project_metadata_host<P: ProjectMetadataScope>(
-    input: ProviderValidatedFragment,
+    input: ConnectorValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     options: LocalCompileOptions,
     control: &dyn PureCompileControl,

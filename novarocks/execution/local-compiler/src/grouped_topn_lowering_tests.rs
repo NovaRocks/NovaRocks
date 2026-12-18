@@ -23,7 +23,7 @@
 
 use super::*;
 use crate::expressions::checked_reference_tests::values_lowering_tests::{
-    build, checked_pool, compile_options, providers as value_providers,
+    build, checked_pool, compile_options, connectors as value_connectors,
 };
 use arrow_array::{ArrayRef, Int64Array};
 use novarocks_local_program::{ProgramAggregateCallScope, ProgramCallSite, ProgramStateTemplate};
@@ -332,7 +332,7 @@ fn ordered_scan_package_with_distinct(
     );
     let mut packages = extract_fragment_packages(
         &plan,
-        &BTreeMap::from([(ProviderReadOccurrenceId::new(0), read)]),
+        &BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]),
         &BTreeMap::new(),
         &BTreeMap::from([(
             PROBE,
@@ -355,7 +355,7 @@ fn ordered_topn_compiler_installs_exact_existing_roots_bindings_and_complete_typ
             for null_ordering in [NullOrdering::First, NullOrdering::Last] {
                 let (package, catalog) = ordered_scan_package(nullable, direction, null_ordering);
                 let validated =
-                    validate_fragment_providers(package.clone(), &providers(), &FixtureControl)
+                    validate_fragment_connectors(package.clone(), &connectors(), &FixtureControl)
                         .unwrap();
                 let program =
                     compile_fragment(validated, &catalog, options(None), &FixtureControl).unwrap();
@@ -474,7 +474,7 @@ fn ordered_topn_compiler_installs_exact_existing_roots_bindings_and_complete_typ
 fn grouped_topn_installs_intermediate_scope_independent_roots_and_fresh_state_channels() {
     let (package, catalog) = grouped_package();
     let program = compile_fragment(
-        value_providers(Arc::clone(&package)),
+        value_connectors(Arc::clone(&package)),
         &catalog,
         compile_options(),
         &FixtureControl,

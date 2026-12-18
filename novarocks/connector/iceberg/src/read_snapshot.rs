@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One provider-owned manifest observation and compact delete closures.
+//! One connector-owned manifest observation and compact delete closures.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -70,7 +70,7 @@ pub(crate) mod scoped_capture;
 use nested_size::{NestedAverageSizeField, manifest_nested_size, nested_average_size_fields};
 use scoped_capture::{CaptureScope, ReadFailure, active as check_scoped_active};
 
-/// Mint exactly once at the provider's pinned handle boundary. Standalone
+/// Mint exactly once at the connector's pinned handle boundary. Standalone
 /// snapshot callers intentionally create an independent observation.
 pub(crate) fn mint_read_domain(
     metadata: &TableMetadata,
@@ -2005,7 +2005,7 @@ pub(crate) mod tests {
             let original = ConnectorError::compile_interruption(control);
             let checker = Refused(original.clone());
             let failure = check_read_control(Some(&checker)).unwrap_err();
-            let ConnectorScopedBeginCause::Provider(actual) = failure.into_cause() else {
+            let ConnectorScopedBeginCause::Connector(actual) = failure.into_cause() else {
                 panic!("the original connector error must survive the read boundary");
             };
             assert_eq!(actual.failure_fact(), original.failure_fact());
@@ -2701,12 +2701,12 @@ pub(crate) mod tests {
         use crate::typed_read::delete_manager::{
             DeleteDomainBindings, DeleteEvaluationMode, DeleteManager,
         };
-        use crate::typed_read::split_source::{
-            IcebergPlannedDataFile, IcebergSplitSource, IcebergSplitSourceOptions,
+        use crate::typed_read::split_enumerator::{
+            IcebergPlannedDataFile, IcebergSplitEnumerator, IcebergSplitEnumeratorOptions,
         };
         use crate::typed_read::table_handle::{IcebergTableHandle, IcebergTableHandleParams};
         use novarocks_connector_api::connector::read_stack::{
-            ConnectorSplitSource, DynamicFilterSnapshot, SchemaTableName,
+            ConnectorSplitEnumerator, DynamicFilterSnapshot, SchemaTableName,
         };
         use novarocks_connector_types::TupleDomain;
         let mut params = IcebergTableHandleParams {
@@ -2740,10 +2740,10 @@ pub(crate) mod tests {
             file_statistics_domain: TupleDomain::all(),
             decryption_data: None,
         };
-        let mut source = IcebergSplitSource::try_new(
+        let mut source = IcebergSplitEnumerator::try_new(
             &handle,
             vec![planned],
-            IcebergSplitSourceOptions::default(),
+            IcebergSplitEnumeratorOptions::default(),
         )
         .unwrap();
         let splits = source
@@ -2764,9 +2764,12 @@ pub(crate) mod tests {
         params.snapshot_id = None;
         params.read_domain = None;
         let empty = IcebergTableHandle::try_new(params).unwrap();
-        let empty =
-            IcebergSplitSource::try_new(&empty, Vec::new(), IcebergSplitSourceOptions::default())
-                .unwrap();
+        let empty = IcebergSplitEnumerator::try_new(
+            &empty,
+            Vec::new(),
+            IcebergSplitEnumeratorOptions::default(),
+        )
+        .unwrap();
         assert!(empty.is_finished());
         let spec: PartitionSpec =
             serde_json::from_str(&domain.endpoint().partition_spec_jsons()[&0]).unwrap();
@@ -3169,10 +3172,10 @@ pub(crate) mod tests {
     }
     fn assert_descriptor_conflict(error: ReadFailure) {
         let ReadFailure::Original(
-            novarocks_connector_api::connector::ConnectorScopedBeginCause::Provider(error),
+            novarocks_connector_api::connector::ConnectorScopedBeginCause::Connector(error),
         ) = error
         else {
-            panic!("descriptor conflict lost its typed Provider cause");
+            panic!("descriptor conflict lost its typed Connector cause");
         };
         assert_eq!(
             error.kind(),

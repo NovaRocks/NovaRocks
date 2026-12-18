@@ -238,7 +238,7 @@ fn oversized_role_declaration_is_rejected_before_owner_publication() {
 fn subscription_probe_is_granted_once_per_role_without_repeating_statement_faults() {
     let owner = SqlIntentOwner::default();
     let mut selected = spec("SELECT 1");
-    selected.faults.push((1, "participation-release-ack-hold"));
+    selected.faults.push((1, "node-execution-release-ack-hold"));
     let plan = owner
         .freeze_subscription_with_holds(
             vec![selected, spec("SELECT 2")],

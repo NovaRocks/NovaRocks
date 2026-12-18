@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-private REST staged-table preparation.
+//! Connector-private REST staged-table preparation.
 //!
 //! One control generation retains the exact concrete REST client used for
 //! ordinary metadata. Staging therefore neither rebuilds a client nor
@@ -44,8 +44,8 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorColumnDefinition;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
-    ConnectorTableIdentity, DdlPropertyValue, ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity,
+    DdlPropertyValue, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 
 use crate::catalog::staged_metadata_path::{StagedMetadataPath, WRITE_METADATA_PATH};
@@ -284,7 +284,7 @@ fn prepare_mv_staged_table(
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Internal,
-                "Typed staged MV application properties contain a provider-owned key",
+                "Typed staged MV application properties contain a connector-owned key",
             ));
         }
         if storage_facts.raw_properties.contains_key(key.as_ref()) {
@@ -758,9 +758,9 @@ fn prepare_rest_staged_table(
 /// assert-create publication.
 #[derive(Clone)]
 pub struct IcebergStagedCreateAdapter {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
-    provider: Arc<IcebergMetadata>,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
+    connector: Arc<IcebergMetadata>,
     runtime: Arc<IcebergMetadataContext>,
     operations: Arc<Mutex<HashMap<ConnectorStagedCreateOperationId, OperationState>>>,
 }
@@ -843,19 +843,19 @@ struct PublishEvidenceV2 {
 }
 
 impl IcebergStagedCreateAdapter {
-    pub fn try_new(provider: Arc<IcebergMetadata>) -> Result<Self, ConnectorError> {
+    pub fn try_new(connector: Arc<IcebergMetadata>) -> Result<Self, ConnectorError> {
         Ok(Self {
-            descriptor: provider.descriptor().clone(),
-            incarnation: provider.incarnation(),
-            runtime: Arc::clone(provider.runtime()),
-            provider,
+            descriptor: connector.descriptor().clone(),
+            incarnation: connector.incarnation(),
+            runtime: Arc::clone(connector.runtime()),
+            connector,
             operations: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
-    fn owner(&self) -> ConnectorProviderBindingKey {
-        ConnectorProviderBindingKey {
-            instance_id: self.descriptor.instance_id.clone(),
+    fn owner(&self) -> LocalConnectorBindingKey {
+        LocalConnectorBindingKey {
+            catalog_name: self.descriptor.catalog_name.clone(),
             incarnation: self.incarnation,
         }
     }
@@ -1487,7 +1487,8 @@ impl IcebergStagedCreateAdapter {
         &self,
         request: ConnectorStagedCreatePrepareRequest,
     ) -> Result<ConnectorStagedCreatePrepareOutcome, ConnectorError> {
-        if request.owner != self.owner() || request.table.instance_id != self.descriptor.instance_id
+        if request.owner != self.owner()
+            || request.table.catalog_name != self.descriptor.catalog_name
         {
             return Err(invalid("Iceberg staged-create prepare has a foreign owner"));
         }
@@ -1927,7 +1928,7 @@ impl IcebergStagedCreateAdapter {
         }
         let prepared = unknown.prepared;
         let evidence: PublishEvidenceV2 =
-            serde_json::from_slice(request.evidence.provider_payload()).map_err(|error| {
+            serde_json::from_slice(request.evidence.connector_payload()).map_err(|error| {
                 invalid(format!(
                     "Iceberg staged-create publish evidence is invalid: {error}"
                 ))
@@ -2234,11 +2235,11 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         Box::pin(adjudicate_publication_entry(self.clone(), request))
     }
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
 
@@ -2246,7 +2247,8 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         &self,
         request: ConnectorStagedCreatePrepareRequest,
     ) -> Result<ConnectorStagedCreatePrepareOutcome, ConnectorError> {
-        if request.owner != self.owner() || request.table.instance_id != self.descriptor.instance_id
+        if request.owner != self.owner()
+            || request.table.catalog_name != self.descriptor.catalog_name
         {
             return Err(invalid("Iceberg staged-create prepare has a foreign owner"));
         }
@@ -2548,7 +2550,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
             return Ok(existing);
         }
         let result = self
-            .provider
+            .connector
             .staged_write_table_handle(
                 &prepared.staged.table,
                 target_operation_id,
@@ -2601,7 +2603,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
             .as_ref()
             .expect("validated staged planning");
         let owner = self.owner();
-        let seal = crate::metadata::staged_target_metadata(&owner.instance_id, planning.table())
+        let seal = crate::metadata::staged_target_metadata(&owner.catalog_name, planning.table())
             .and_then(|target| {
                 crate::write_codec::open_compact_staged_files(
                     write.receipt(),
@@ -2787,7 +2789,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         }
         let prepared = unknown.prepared;
         let evidence: PublishEvidenceV2 =
-            serde_json::from_slice(request.evidence.provider_payload()).map_err(|error| {
+            serde_json::from_slice(request.evidence.connector_payload()).map_err(|error| {
                 invalid(format!(
                     "Iceberg staged-create publish evidence is invalid: {error}"
                 ))

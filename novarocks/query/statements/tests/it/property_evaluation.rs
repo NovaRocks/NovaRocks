@@ -67,7 +67,7 @@ fn constant(array: ArrayRef, logical: ValueLogicalType) -> ConstantValue {
     assert_eq!(array.len(), 2);
     let mut field = Arc::new(
         Field::new("source_property", array.data_type().clone(), true).with_metadata(
-            HashMap::from([("original-provider".into(), "retained".into())]),
+            HashMap::from([("original-connector".into(), "retained".into())]),
         ),
     );
     let ty = if logical == ValueLogicalType::Physical {
@@ -78,7 +78,7 @@ fn constant(array: ArrayRef, logical: ValueLogicalType) -> ConstantValue {
     if logical != ValueLogicalType::Physical {
         let declared = ty.try_to_field("source_property").unwrap();
         let mut metadata = declared.metadata().clone();
-        metadata.insert("original-provider", "retained");
+        metadata.insert("original-connector", "retained");
         field = Arc::new(declared.with_metadata(metadata));
     }
     let policy = novarocks_constant_types::ConstantValidation::bounded(
@@ -109,7 +109,7 @@ fn constant(array: ArrayRef, logical: ValueLogicalType) -> ConstantValue {
     let value = pool.value(1).unwrap();
     assert_eq!(value.ordinal(), 1);
     assert_eq!(value.pool().backing_identity(), pool.backing_identity());
-    assert_eq!(value.field().metadata()["original-provider"], "retained");
+    assert_eq!(value.field().metadata()["original-connector"], "retained");
     value
 }
 fn text(value: Option<&str>) -> ConstantValue {
@@ -165,7 +165,7 @@ impl DdlPropertyConstantPort for Port<'_> {
         self.seen.push(expression);
         if let Ok(value) = &call.result {
             assert_eq!(value.ordinal(), 1);
-            assert_eq!(value.field().metadata()["original-provider"], "retained");
+            assert_eq!(value.field().metadata()["original-connector"], "retained");
             let alias = value.clone();
             assert!(Arc::ptr_eq(
                 alias.pool().field_ref(),
@@ -1313,7 +1313,7 @@ fn assert_create_authorization_refusal(
 }
 
 #[test]
-fn trino_catalog_refuses_authorization_and_delimited_provider_names() {
+fn trino_catalog_refuses_authorization_and_delimited_connector_names() {
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let source =
@@ -1351,8 +1351,8 @@ fn trino_schema_properties_use_the_scope_declaration_and_original_value_slot() {
     use novarocks_sql::semantic::CatalogSqlCommand;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
-    // Independent declaration fixture of the Iceberg provider's current
-    // location profile. The provider's own REST/Hadoop tests own publication.
+    // Independent declaration fixture of the Iceberg connector's current
+    // location profile. The connector's own REST/Hadoop tests own publication.
     let declarations = [declaration("location", Type::Varchar, Value::Null)];
     for (property, selected_location) in [
         (
@@ -1661,15 +1661,15 @@ fn trino_branch_uses_the_authentic_bigint_expression_and_original_ref_command() 
 }
 
 #[test]
-fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments() {
-    use novarocks_connector_types::ConnectorProviderId;
+fn trino_table_execute_resolves_connector_and_where_before_evaluating_arguments() {
+    use novarocks_connector_types::ConnectorName;
     use novarocks_query::sql::{
         table_procedure::{BoundProcedureArgument, TableProcedureKind},
         trino_table_command::bind_trino_table_execute,
     };
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
     let control = Control::default();
     for (source, code) in [
         (
@@ -1691,7 +1691,7 @@ fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments()
         let error = bind_trino_table_execute(
             source,
             &statement,
-            &provider,
+            &connector,
             &mut Port::new(vec![]),
             "lake",
             &control,
@@ -1707,7 +1707,7 @@ fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments()
     let bound = bind_trino_table_execute(
         source,
         &statement,
-        &provider,
+        &connector,
         &mut Port::new(vec![]),
         "lake",
         &control,
@@ -1723,11 +1723,11 @@ fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments()
 
 #[test]
 fn iceberg_maintenance_rejects_the_retired_absolute_time_before_evaluation() {
-    use novarocks_connector_types::ConnectorProviderId;
+    use novarocks_connector_types::ConnectorName;
     use novarocks_query::sql::trino_table_command::bind_trino_table_execute;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
     let control = Control::default();
     for name in [
         "optimize_manifests",
@@ -1742,7 +1742,7 @@ fn iceberg_maintenance_rejects_the_retired_absolute_time_before_evaluation() {
         };
         let mut port = Port::new(vec![]);
         let error =
-            bind_trino_table_execute(&source, &statement, &provider, &mut port, "lake", &control)
+            bind_trino_table_execute(&source, &statement, &connector, &mut port, "lake", &control)
                 .unwrap_err();
         let user = error.user_error().unwrap();
         assert_eq!(
@@ -1759,11 +1759,11 @@ fn iceberg_maintenance_rejects_the_retired_absolute_time_before_evaluation() {
 
 #[test]
 fn add_files_enum_binding_preserves_trino_property_messages() {
-    use novarocks_connector_types::ConnectorProviderId;
+    use novarocks_connector_types::ConnectorName;
     use novarocks_query::sql::trino_table_command::bind_trino_table_execute;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
     for (name, value, cause) in [
         (
             "format",
@@ -1788,7 +1788,7 @@ fn add_files_enum_binding_preserves_trino_property_messages() {
         let error = bind_trino_table_execute(
             &sql,
             &statement,
-            &provider,
+            &connector,
             &mut Port::new(vec![Call {
                 expression: &statement.arguments[0].value,
                 target: Target::Varchar,

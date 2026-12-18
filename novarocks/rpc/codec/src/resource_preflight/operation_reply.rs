@@ -78,7 +78,7 @@ struct AckCounts {
     create_nodes: usize,
     cancel_nodes: usize,
     update_domains: usize,
-    participation_domains: usize,
+    node_execution_domains: usize,
 }
 impl AckCounts {
     fn verdict(&mut self, raw: &[u8]) -> ScanResult {
@@ -103,9 +103,9 @@ impl AckCounts {
                         // The actual typed context decoder uses the same 256
                         // bound as task domains; its older IDL comment says 16.
                         checked_increment(
-                            &mut self.participation_domains,
+                            &mut self.node_execution_domains,
                             MAX_DOMAIN_UPDATES,
-                            "participation acknowledgement exceeds domain bound",
+                            "node execution acknowledgement exceeds domain bound",
                         )?;
                     }
                     Ok(())
@@ -115,13 +115,13 @@ impl AckCounts {
         })
     }
 }
-pub fn check_final_participation_reply(
+pub fn check_final_node_execution_reply(
     raw: &[u8],
     limit: usize,
 ) -> Result<(), ResourcePreflightError> {
     if raw.len() > limit {
         return Err(ResourcePreflightError(
-            "final participation reply exceeds RPC decoded-message limit",
+            "final node execution reply exceeds RPC decoded-message limit",
         ));
     }
     let mut sections = [0; 4];

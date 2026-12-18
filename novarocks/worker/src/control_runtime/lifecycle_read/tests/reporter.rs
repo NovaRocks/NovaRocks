@@ -103,7 +103,7 @@ fn original_host_reporters_only_propose_and_keep_the_same_sealed_neutral_read_af
         detail: SafeDetail::truncating("original neutral reporter diagnostic"),
         cleanup: true,
     });
-    f.command(ParticipationInput::Summary {
+    f.command(NodeExecutionInput::Summary {
         task: reporter.identity(),
         generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
         cut: None,

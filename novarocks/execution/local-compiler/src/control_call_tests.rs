@@ -437,10 +437,10 @@ fn compile(
     source: Arc<FragmentPackage>,
     functions: &PureEngineFunctionCatalog,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     compile_fragment(
-        validate_fragment_providers(source, &providers, &Control).unwrap(),
+        validate_fragment_connectors(source, &connectors, &Control).unwrap(),
         functions,
         options(),
         &Control,

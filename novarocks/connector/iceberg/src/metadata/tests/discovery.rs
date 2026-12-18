@@ -28,7 +28,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::super::plan_splits_pruning_tests::{
-    provider_with_catalog, provider_with_catalog_at, provider_with_delegation_at,
+    connector_with_catalog, connector_with_catalog_at, connector_with_delegation_at,
 };
 use super::{IcebergMetadata, context, footer_port, original_capture_request};
 use crate::catalog_runtime::RestAccessDelegationMode;
@@ -42,12 +42,12 @@ use crate::testkit::rest_catalog::RestTestCatalog;
 const TARGET: &str = "/v1/namespaces/db/tables/t";
 
 async fn discover(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     context: ConnectorRequestContext,
     types: Option<bool>,
 ) -> Result<DiscoveredRelation, ConnectorError> {
     let request = ConnectorTableRequest {
-        table: original_capture_request(provider, "db").table,
+        table: original_capture_request(connector, "db").table,
         resolution: ConnectorTableResolution::StrictBaseTable,
         context,
     };
@@ -58,8 +58,8 @@ async fn discover(
         }),
         view_definition: false,
     };
-    let (_release, port) = footer_port(provider);
-    provider
+    let (_release, port) = footer_port(connector);
+    connector
         .discover_table_async(request, projection, port)
         .await
 }
@@ -82,7 +82,7 @@ fn target_status_and_metadata_decode_failures_only_mark_column_requests() {
         let warehouse = RestTestCatalog::with_interceptor(move |request| {
             (request.method == "GET" && request.path() == TARGET).then(|| reply.clone())
         });
-        let (runtime, provider) = provider_with_catalog_at(
+        let (runtime, connector) = connector_with_catalog_at(
             "rest",
             warehouse.uri().strip_prefix("http://").unwrap(),
             warehouse.path(),
@@ -90,7 +90,7 @@ fn target_status_and_metadata_decode_failures_only_mark_column_requests() {
         runtime.block_on(async {
             for types in [None, Some(false), Some(true)] {
                 let before = warehouse.requests_to("GET", TARGET).len();
-                let error = discover(&provider, context(), types).await.unwrap_err();
+                let error = discover(&connector, context(), types).await.unwrap_err();
                 assert_eq!(warehouse.requests_to("GET", TARGET).len() - before, 1);
                 assert_eq!(error.kind(), kind);
                 assert_eq!(Failure::stage(&error), types.and(stage));
@@ -155,18 +155,18 @@ fn private_declaration_failure_reaches_both_column_projections_through_the_origi
     response["metadata"]["properties"][crate::schema_mapping::nominal_declaration::PROPERTY] =
         declaration.to_string().into();
     let server = scripted_load(&response);
-    let (runtime, provider) = provider_with_catalog_at(
+    let (runtime, connector) = connector_with_catalog_at(
         "rest",
         &server.address().to_string(),
         std::path::Path::new("s3://warehouse"),
     );
     runtime.block_on(async {
-        let relation = discover(&provider, context(), None).await.unwrap();
+        let relation = discover(&connector, context(), None).await.unwrap();
         assert!(relation.columns.is_empty());
         assert!(relation.version.is_some());
         for types in [false, true] {
             let before = server.count("GET", TARGET);
-            let error = discover(&provider, context(), Some(types))
+            let error = discover(&connector, context(), Some(types))
                 .await
                 .unwrap_err();
             assert_eq!(server.count("GET", TARGET) - before, 1);
@@ -188,7 +188,7 @@ fn vended_table_without_credentials_fails_after_successful_metadata_load() {
         .unwrap();
     assert!(decoded.storage_credentials.is_none());
     let server = scripted_load(&response);
-    let (runtime, provider) = provider_with_delegation_at(
+    let (runtime, connector) = connector_with_delegation_at(
         "rest",
         &server.address().to_string(),
         std::path::Path::new("s3://warehouse"),
@@ -196,7 +196,7 @@ fn vended_table_without_credentials_fails_after_successful_metadata_load() {
     );
     runtime.block_on(async {
         for types in [false, true] {
-            let error = discover(&provider, context(), Some(types))
+            let error = discover(&connector, context(), Some(types))
                 .await
                 .unwrap_err();
             assert_eq!(error.kind(), Kind::InvalidRequest);
@@ -242,10 +242,10 @@ impl ConnectorIoAdmissionPort for DeniedIo {
     }
 }
 
-async fn check_admission(provider: &IcebergMetadata) -> Arc<DeniedIo> {
+async fn check_admission(connector: &IcebergMetadata) -> Arc<DeniedIo> {
     let io = Arc::new(DeniedIo::default());
     let error = discover(
-        provider,
+        connector,
         context().with_io_admission(io.clone()),
         Some(false),
     )
@@ -263,17 +263,17 @@ async fn check_admission(provider: &IcebergMetadata) -> Arc<DeniedIo> {
 #[test]
 fn rest_target_io_denial_preserves_original_cause_before_send() {
     let server = scripted_load(&serde_json::to_value(load_response()).unwrap());
-    let (runtime, provider) = provider_with_catalog_at(
+    let (runtime, connector) = connector_with_catalog_at(
         "rest",
         &server.address().to_string(),
         std::path::Path::new("s3://warehouse"),
     );
     runtime.block_on(async {
         // Establish this same session before installing a refusal on the table GET.
-        discover(&provider, context(), None).await.unwrap();
+        discover(&connector, context(), None).await.unwrap();
         let before = server.count("GET", TARGET);
         assert_eq!(before, 1);
-        let io = check_admission(&provider).await;
+        let io = check_admission(&connector).await;
         assert_eq!(io.network.load(Ordering::SeqCst), 1);
         assert_eq!(server.count("GET", TARGET) - before, 0);
     });
@@ -285,12 +285,12 @@ fn hms_thrift_admission_and_upstream_table_failure_are_distinct() {
     // reaches the refused connection.
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let (runtime, _warehouse, provider) =
-        provider_with_catalog("hive", &socket.local_addr().unwrap().to_string());
+    let (runtime, _warehouse, connector) =
+        connector_with_catalog("hive", &socket.local_addr().unwrap().to_string());
     runtime.block_on(async {
-        let io = check_admission(&provider).await;
+        let io = check_admission(&connector).await;
         assert_eq!(io.thrift.load(Ordering::SeqCst), 1);
-        let error = discover(&provider, context(), Some(true))
+        let error = discover(&connector, context(), Some(true))
             .await
             .unwrap_err();
         assert_eq!(Failure::stage(&error), Some(Stage::Load));

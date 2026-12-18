@@ -37,10 +37,10 @@ use novarocks_control_runtime_core::{
     scope::WorkKind,
 };
 use novarocks_execution_types::{
-    CodecOwnedContent, CredentialUpdate, ParticipationCreationHeader,
-    ParticipationCreationHeaderParts, ParticipationRef, TaskOperationId,
+    CodecOwnedContent, CredentialUpdate, NodeExecutionCreationHeader,
+    NodeExecutionCreationHeaderParts, NodeExecutionRef, TaskOperationId,
 };
-use novarocks_worker_decisions::participation::HeaderClaim;
+use novarocks_worker_decisions::node_execution::HeaderClaim;
 use novarocks_worker_decisions::{control::HeaderFacts, creation::PayloadId};
 use std::{
     any::Any,
@@ -57,7 +57,7 @@ type PanicPayload = ManuallyDrop<Box<dyn Any + Send>>;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct EstablishProjection {
     pub operation: TaskOperationId,
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     pub payload: PayloadId,
     pub semantics: HeaderFacts,
 }
@@ -65,7 +65,7 @@ pub(crate) struct EstablishProjection {
 struct Sources {
     identity: novarocks_connector_types::OperationIdentity,
     operation: TaskOperationId,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     payload: PayloadId,
     query_deadline: Option<std::time::Instant>,
     requires_task_catalogs: bool,
@@ -76,11 +76,11 @@ struct Sources {
     credential: ManuallyDrop<CredentialUpdate>,
 }
 impl Sources {
-    fn new(request: ParticipationCreationHeader, payload: PayloadId) -> Self {
-        let ParticipationCreationHeaderParts {
+    fn new(request: NodeExecutionCreationHeader, payload: PayloadId) -> Self {
+        let NodeExecutionCreationHeaderParts {
             identity,
             envelope,
-            participation,
+            node_execution,
             catalog_binding,
             requires_task_catalogs,
             initial_runtime_filter,
@@ -91,7 +91,7 @@ impl Sources {
         Self {
             identity,
             operation: envelope.operation_id(),
-            participation,
+            node_execution,
             payload,
             query_deadline,
             requires_task_catalogs,
@@ -104,7 +104,7 @@ impl Sources {
     fn project(&self) -> EstablishProjection {
         EstablishProjection {
             operation: self.operation,
-            participation: self.participation,
+            node_execution: self.node_execution,
             payload: self.payload,
             semantics: HeaderFacts {
                 identity: novarocks_execution_types::operation_identity_fingerprint(&self.identity),
@@ -119,7 +119,7 @@ impl Sources {
     }
     fn shared_facts(&self) -> crate::SharedFactsRequest<'_> {
         crate::SharedFactsRequest::new(
-            self.participation,
+            self.node_execution,
             &self.catalog,
             &self.filter,
             &self.options,
@@ -214,14 +214,14 @@ pub(crate) struct EstablishIngressReturned {
 #[must_use = "A queue refusal returns this same original authority and sender"]
 pub(crate) struct EstablishIngressJob {
     owner: EstablishIngressOwner,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     authority: Option<ExitObligation>,
     sender: Option<OwnedReturnSender<EstablishIngressReturned>>,
 }
 #[must_use = "Run raw field disposal only on the actual cleanup host"]
 pub(crate) struct EstablishDisposalJob {
     owner: EstablishIngressOwner,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     sources: Option<Sources>,
     active: bool,
 }
@@ -237,7 +237,7 @@ pub(crate) struct EstablishMaterializationLoan {
 }
 /// Selection authority from the actual original Root, kept separate from the
 /// raw borrow. A same-shaped request from another runtime cannot enter a
-/// Participation's independently admitted host roles.
+/// NodeExecution's independently admitted host roles.
 pub(crate) struct ValidatedMaterializationSource {
     runtime: ActorRuntime<WorkerActor>,
     root: ActorId,
@@ -274,7 +274,7 @@ impl ValidatedMaterializationSource {
         &self,
         runtime: &ActorRuntime<WorkerActor>,
         root: ActorId,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         generation: Generation,
         establishment: HeaderClaim,
     ) -> bool {
@@ -282,7 +282,7 @@ impl ValidatedMaterializationSource {
             && self.root == root
             && self.generation == generation
             && self.establishment == establishment
-            && self.shared_facts().participation() == participation
+            && self.shared_facts().node_execution() == node_execution
     }
 }
 impl EstablishMaterializationLoan {
@@ -402,7 +402,7 @@ impl EstablishIngressOwner {
     }
     pub(super) fn capture(
         &self,
-        request: ParticipationCreationHeader,
+        request: NodeExecutionCreationHeader,
         payload: PayloadId,
     ) -> (
         EstablishIngressJob,
@@ -410,7 +410,7 @@ impl EstablishIngressOwner {
     ) {
         // Splitting the owned transport fields invokes no getter or Drop.
         let sources = Sources::new(request, payload);
-        let participation = sources.participation;
+        let node_execution = sources.node_execution;
         // The child owns the getter return; R's report remains its terminal report.
         let (sender, reader) = self
             .0
@@ -428,7 +428,7 @@ impl EstablishIngressOwner {
         (
             EstablishIngressJob {
                 owner: self.clone(),
-                participation,
+                node_execution,
                 authority: Some(authority),
                 sender: Some(sender),
             },
@@ -457,11 +457,11 @@ impl EstablishIngressOwner {
             return None;
         }
         let sources = state.sources.take()?;
-        let participation = sources.participation;
+        let node_execution = sources.node_execution;
         state.disposal_issued = true;
         Some(EstablishDisposalJob {
             owner: self.clone(),
-            participation,
+            node_execution,
             sources: Some(sources),
             active: true,
         })
@@ -552,7 +552,7 @@ impl QueuedPreparation for EstablishIngressJob {
         (self.owner.0.scope.id(), self.owner.0.work)
     }
     fn fairness_group(&self, _scope: ScopeId) -> super::preparation::HostFairnessGroup {
-        super::preparation::HostFairnessGroup::Participation(self.participation)
+        super::preparation::HostFairnessGroup::NodeExecution(self.node_execution)
     }
 }
 impl QueuedPreparation for EstablishDisposalJob {
@@ -560,7 +560,7 @@ impl QueuedPreparation for EstablishDisposalJob {
         (self.owner.0.scope.id(), self.owner.0.work)
     }
     fn fairness_group(&self, _scope: ScopeId) -> super::preparation::HostFairnessGroup {
-        super::preparation::HostFairnessGroup::Participation(self.participation)
+        super::preparation::HostFairnessGroup::NodeExecution(self.node_execution)
     }
 }
 impl EstablishIngressJob {

@@ -68,8 +68,8 @@ pub mod conclusion;
 pub mod domain_tracker;
 pub mod error;
 pub mod graph;
-pub mod participation_owner;
-pub mod participation_state;
+pub mod node_execution_state;
+pub mod remote_node_execution;
 pub mod status_validation;
 #[cfg(test)]
 mod test_support;

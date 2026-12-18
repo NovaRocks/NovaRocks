@@ -344,21 +344,21 @@ fn duplicate_scan_payloads_keep_runtime_filter_assignment_occurrences() {
     let mut nodes = fragment.nodes().clone();
     let NodeKind::Scan {
         relation,
-        provider_outputs,
+        connector_outputs,
         ..
     } = &mut nodes.get_mut(&scan_id).unwrap().kind
     else {
         unreachable!()
     };
-    let first_field = provider_outputs[0].0.clone();
-    provider_outputs[1].0 = first_field.clone();
+    let first_field = connector_outputs[0].0.clone();
+    connector_outputs[1].0 = first_field.clone();
     let schema = Box::from([relation.schema()[0].clone(), relation.schema()[0].clone()]);
     match relation.as_mut() {
         Relation::Data(relation) => relation.schema = schema,
         Relation::Metadata(relation) => relation.schema = schema,
     }
     let mut values = fragment.values().clone();
-    values.get_mut(&second).unwrap().origin = ValueOrigin::ProviderField {
+    values.get_mut(&second).unwrap().origin = ValueOrigin::ConnectorField {
         scan_node: scan_id,
         field: first_field,
     };
@@ -784,7 +784,7 @@ fn package_parameters_are_the_exact_call_dependency_closure() {
 }
 
 #[test]
-fn writer_package_separates_declared_value_binding_from_provider_dictionary_facts() {
+fn writer_package_separates_declared_value_binding_from_connector_dictionary_facts() {
     let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     use novarocks_connector_types::{
         ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteInputShape,

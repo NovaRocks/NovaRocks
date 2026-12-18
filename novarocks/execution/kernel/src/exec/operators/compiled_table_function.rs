@@ -87,7 +87,7 @@ enum Producer {
     Result(usize),
 }
 
-pub struct CompiledTableFunctionProcessorFactory {
+pub struct TableFunctionOperatorFactory {
     name: String,
     node: usize,
     kernel: Arc<dyn PreparedTableKernel>,
@@ -102,7 +102,7 @@ pub struct CompiledTableFunctionProcessorFactory {
     batch_rows: std::num::NonZeroU32,
 }
 
-impl CompiledTableFunctionProcessorFactory {
+impl TableFunctionOperatorFactory {
     pub(crate) fn try_new(
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
@@ -271,13 +271,13 @@ impl CompiledTableFunctionProcessorFactory {
     }
 }
 
-impl OperatorFactory for CompiledTableFunctionProcessorFactory {
+impl OperatorFactory for TableFunctionOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(CompiledTableFunctionProcessor {
+        Box::new(Transform::hydrating(TableFunctionOperator {
             name: self.name.clone(),
             node: self.node,
             kernel: Arc::clone(&self.kernel),
@@ -297,7 +297,7 @@ impl OperatorFactory for CompiledTableFunctionProcessorFactory {
     }
 }
 
-struct CompiledTableFunctionProcessor {
+struct TableFunctionOperator {
     name: String,
     node: usize,
     kernel: Arc<dyn PreparedTableKernel>,
@@ -335,7 +335,7 @@ struct OutputCursor {
     offset: usize,
 }
 
-impl CompiledTableFunctionProcessor {
+impl TableFunctionOperator {
     fn alive(&self) -> ExecutionResult<()> {
         if self.failed {
             Err(self.failure(CompiledTableFailureKind::AlreadyFailed))
@@ -564,7 +564,7 @@ impl CompiledTableFunctionProcessor {
     }
 }
 
-impl OperatorLifecycle for CompiledTableFunctionProcessor {
+impl OperatorLifecycle for TableFunctionOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -614,8 +614,8 @@ impl OperatorLifecycle for CompiledTableFunctionProcessor {
     }
 }
 
-impl InputEncodingPolicy for CompiledTableFunctionProcessor {}
-impl TransformKernel for CompiledTableFunctionProcessor {
+impl InputEncodingPolicy for TableFunctionOperator {}
+impl TransformKernel for TableFunctionOperator {
     fn apply(
         &mut self,
         _: &mut DriverStep<'_>,

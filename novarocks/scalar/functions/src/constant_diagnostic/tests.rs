@@ -172,8 +172,8 @@ fn diagnostic_selects_nonzero_ordinal_and_exact_largeint_without_unused_pool_out
 }
 
 #[test]
-fn diagnostic_keeps_typed_null_json_and_provider_metadata() {
-    let metadata = HashMap::from([("provider.id".to_owned(), "42".to_owned())]);
+fn diagnostic_keeps_typed_null_json_and_connector_metadata() {
+    let metadata = HashMap::from([("connector.id".to_owned(), "42".to_owned())]);
     let ty = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         true,
@@ -191,7 +191,7 @@ fn diagnostic_keeps_typed_null_json_and_provider_metadata() {
     assert_eq!(diagnostic(&p.value(0).unwrap()), "0220");
     assert_eq!(diagnostic(&p.value(1).unwrap()), "NULL");
     assert_eq!(p.value_type(), &ty);
-    assert_eq!(p.field().metadata().get("provider.id").unwrap(), "42");
+    assert_eq!(p.field().metadata().get("connector.id").unwrap(), "42");
     let p = pool(Arc::new(Int64Array::from(vec![None, Some(7)])), true);
     assert_eq!(diagnostic(&p.value(0).unwrap()), "NULL");
     assert_all_callbacks(&p.value(0).unwrap(), false);
@@ -276,7 +276,7 @@ fn diagnostic_observes_wide_actual_fields_and_ordinary_date_failure_tail() {
         .collect::<Vec<_>>();
     let array = StructArray::new(fields.into(), arrays, None);
     let metadata = (0..320)
-        .map(|n| (format!("provider.{n}"), format!("value{n}")))
+        .map(|n| (format!("connector.{n}"), format!("value{n}")))
         .collect();
     let ty = FunctionValueType::new(array.data_type().clone(), false);
     let p = typed_pool(Arc::new(array), ty, metadata);

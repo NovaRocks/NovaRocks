@@ -980,7 +980,7 @@ mod tests {
                 String,
                 String,
             >::from([
-                ("provider.field_id".into(), "123".into()),
+                ("connector.field_id".into(), "123".into()),
                 // A layout author must not parse or validate this annotation.
                 (crate::NR_LOGICAL_TYPE_KEY.into(), "uninterpreted".into()),
             ])),
@@ -1045,7 +1045,7 @@ mod tests {
         };
         assert!(Arc::ptr_eq(retained, &item));
         for invalid in [
-            DataType::List(Arc::new(Field::new("provider_item", DataType::Utf8, true))),
+            DataType::List(Arc::new(Field::new("connector_item", DataType::Utf8, true))),
             DataType::List(Arc::new(
                 Field::new("item", DataType::Utf8, true).with_metadata(
                     std::collections::HashMap::<String, String>::from([(

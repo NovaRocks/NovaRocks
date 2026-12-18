@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned projection from an Iceberg schema into bounded connector
+//! Connector-owned projection from an Iceberg schema into bounded connector
 //! table-definition facts. Core renders SQL from these facts and never reads
 //! an Iceberg table or type.
 
@@ -94,24 +94,24 @@ pub(crate) fn discover_columns(
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     Vec<novarocks_connector_api::connector::DiscoveredColumn>,
-    novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+    novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
 > {
     use crate::schema_mapping::{nominal_declaration::TableNominalDocument, typed_value};
     use novarocks_connector_api::connector::DiscoveredColumn;
-    use novarocks_connector_types::PureProviderCompileError;
+    use novarocks_connector_types::PureConnectorCompileError;
 
     let schema = metadata.current_schema();
     let fields = schema.as_struct().fields();
     let mut columns = creation.reserve(fields.len())?;
     let document = {
-        // Only the declaration validator authors provider errors here. Keep
+        // Only the declaration validator authors connector errors here. Keep
         // caller interruptions distinct even inside the Serde visitor.
         let work = std::cell::RefCell::new(creation.observers().1);
         TableNominalDocument::from_metadata_checked(metadata, &|_| {
-            work.borrow_mut()(1).map_err(PureProviderCompileError::<ConnectorError>::Control)
+            work.borrow_mut()(1).map_err(PureConnectorCompileError::<ConnectorError>::Control)
         })
         .map_err(|error| match error {
-            PureProviderCompileError::Provider(error) => column_definition_error(error).into(),
+            PureConnectorCompileError::Connector(error) => column_definition_error(error).into(),
             control => control,
         })?
     };

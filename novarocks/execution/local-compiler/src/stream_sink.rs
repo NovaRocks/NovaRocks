@@ -41,7 +41,7 @@ pub(crate) struct LoweredStreamSink {
 pub(crate) fn cut_role(payload: &ExchangePayloadContract) -> ProgramOutputRole {
     match payload {
         ExchangePayloadContract::Relational => ProgramOutputRole::Relational,
-        ExchangePayloadContract::ProviderRoute(route) => ProgramOutputRole::ProviderRoute {
+        ExchangePayloadContract::ConnectorRoute(route) => ProgramOutputRole::ConnectorRoute {
             target: route.write_target_ordinal,
         },
         ExchangePayloadContract::PositionContribution { group, route } => {

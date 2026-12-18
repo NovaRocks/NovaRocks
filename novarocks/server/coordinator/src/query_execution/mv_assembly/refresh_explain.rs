@@ -108,12 +108,12 @@ async fn explain_original_inner(
     {
         return Err("EXPLAIN REFRESH observed a different MV generation".into());
     }
-    let provider = novarocks_connector_types::ConnectorProviderBindingKey {
-        instance_id: binding
+    let connector = novarocks_connector_types::LocalConnectorBindingKey {
+        catalog_name: binding
             .planning_pin()
             .binding()
             .descriptor()
-            .instance_id
+            .catalog_name
             .clone(),
         incarnation: binding.planning_pin().binding().incarnation(),
     };
@@ -153,7 +153,7 @@ async fn explain_original_inner(
                 },
                 target_binding: binding,
                 target_schema_observation: schema,
-                target_binding_key: provider,
+                target_binding_key: connector,
                 mv_definition: projection,
                 observed_current: current,
                 binding: state,
@@ -402,7 +402,7 @@ async fn explain_original_inner(
     };
     let physical = binding.identity();
     let table = novarocks_catalog_types::naming::TableIdentity::new(
-        physical.instance_id.as_str(),
+        physical.catalog_name.as_str(),
         &physical.namespace,
         &physical.table,
     );

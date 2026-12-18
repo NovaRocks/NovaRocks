@@ -20,6 +20,6 @@
 use super::*;
 use fixtures::*;
 mod fixtures;
+mod node_execution;
 mod observation;
-mod participation;
 mod tasks;

@@ -15,21 +15,21 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original Root inventory cell for the shared host poller. Each Participation
+//! Original Root inventory cell for the shared host poller. Each NodeExecution
 //! transfer is prepared under Root, then bound with that Root guard released.
 
 use super::{ControlRequestAdvanceError, ProcessControlOwner};
-use crate::ParticipationHostFactory;
+use crate::NodeExecutionHostFactory;
 use crate::control_runtime::{
     actors::{WorkerAction, WorkerActor},
     control_request::{ControlRequestError, RequestIoProgress},
     establish_executors::EstablishExecutorHandles,
     establish_route::EstablishRouteError,
-    participation_host::ParticipationHostError,
-    participation_host_jobs::{
-        MaterializationCaptureRefusal, ParticipationHostJob, ParticipationHostJobError,
+    node_execution_host::NodeExecutionHostError,
+    node_execution_host_jobs::{
+        MaterializationCaptureRefusal, NodeExecutionHostJob, NodeExecutionHostJobError,
     },
-    service::ParticipationHostAddress,
+    service::NodeExecutionHostAddress,
 };
 use novarocks_control_runtime::actor_turn::{
     ActorHostTurn, ActorRegistration, ActorTurnError, EffectCompletionRefusal, EffectTicket,
@@ -53,7 +53,7 @@ pub(crate) struct RootHostProgress {
 #[derive(Debug)]
 pub(crate) enum RootMaterializationError {
     ActorTurn(ActorTurnError),
-    Participation(ParticipationHostError),
+    NodeExecution(NodeExecutionHostError),
     Control(ControlRequestError),
     WrongTarget,
 }
@@ -63,17 +63,17 @@ impl std::fmt::Display for RootMaterializationError {
             Self::ActorTurn(error) => {
                 write!(f, "Root materialization actor operation failed: {error}")
             }
-            Self::Participation(error) => {
+            Self::NodeExecution(error) => {
                 write!(
                     f,
-                    "Root materialization Participation handoff failed: {error}"
+                    "Root materialization NodeExecution handoff failed: {error}"
                 )
             }
             Self::Control(error) => {
                 write!(f, "Root materialization request operation failed: {error}")
             }
             Self::WrongTarget => {
-                f.write_str("Root materialization target does not match the original Participation")
+                f.write_str("Root materialization target does not match the original NodeExecution")
             }
         }
     }
@@ -82,7 +82,7 @@ impl std::error::Error for RootMaterializationError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::ActorTurn(error) => Some(error),
-            Self::Participation(error) => Some(error),
+            Self::NodeExecution(error) => Some(error),
             Self::Control(error) => Some(error),
             Self::WrongTarget => None,
         }
@@ -90,25 +90,25 @@ impl std::error::Error for RootMaterializationError {
 }
 
 /// Every refusal preserves the exclusive Root ticket. Captures which have
-/// already moved to the original Participation inventory are never copied back.
+/// already moved to the original NodeExecution inventory are never copied back.
 #[must_use = "Retain the original ticket and every refused capture"]
 pub(crate) enum RootMaterializationRefusal {
     Rejected {
         error: RootMaterializationError,
         ticket: EffectTicket<WorkerAction>,
-        _target: ParticipationHostAddress,
-        _factory: Arc<dyn ParticipationHostFactory>,
+        _target: NodeExecutionHostAddress,
+        _factory: Arc<dyn NodeExecutionHostFactory>,
     },
     Capture {
         ticket: EffectTicket<WorkerAction>,
-        _target: ParticipationHostAddress,
+        _target: NodeExecutionHostAddress,
         refusal: MaterializationCaptureRefusal,
     },
     Stage {
-        error: ParticipationHostJobError,
+        error: NodeExecutionHostJobError,
         ticket: EffectTicket<WorkerAction>,
-        _target: ParticipationHostAddress,
-        _job: ParticipationHostJob,
+        _target: NodeExecutionHostAddress,
+        _job: NodeExecutionHostJob,
     },
     Completion(EffectCompletionRefusal<WorkerAction>),
 }
@@ -157,25 +157,25 @@ impl ControlHostCell {
             .expect("original Root host inventory")
     }
     /// Move the original committed Materialize into its already-adopted
-    /// Participation. Root and Participation inventory guards never overlap. The factory
+    /// NodeExecution. Root and NodeExecution inventory guards never overlap. The factory
     /// is captured only after M/R/H and both callback directions are admitted;
     /// no foreign call or destructor runs in this metadata handoff.
     pub(crate) fn handoff_materialization(
         &self,
         ticket: EffectTicket<WorkerAction>,
-        target: ParticipationHostAddress,
-        factory: Arc<dyn ParticipationHostFactory>,
+        target: NodeExecutionHostAddress,
+        factory: Arc<dyn NodeExecutionHostFactory>,
     ) -> Result<(), RootMaterializationRefusal> {
-        let (participation, admission) = match &ticket.effect {
+        let (node_execution, admission) = match &ticket.effect {
             WorkerAction::Control {
                 effect:
                     ControlEffect::Materialize {
-                        participation,
+                        node_execution,
                         reservation,
                         ..
                     },
                 admitted: Some(original),
-            } if original.get() == reservation.get() => (*participation, *reservation),
+            } if original.get() == reservation.get() => (*node_execution, *reservation),
             _ => {
                 return Err(RootMaterializationRefusal::Rejected {
                     error: RootMaterializationError::WrongTarget,
@@ -188,7 +188,8 @@ impl ControlHostCell {
         let preflight = {
             let owner = self.lock();
             let runtime = owner.runtime();
-            if ticket.actor != self.registration.actor() || target.participation() != participation
+            if ticket.actor != self.registration.actor()
+                || target.node_execution() != node_execution
             {
                 Err(RootMaterializationError::WrongTarget)
             } else {
@@ -212,7 +213,7 @@ impl ControlHostCell {
         };
 
         // Preparing a target admits only metadata and original empty roles.
-        // A partial remains in that Participation; no source or factory moved yet.
+        // A partial remains in that NodeExecution; no source or factory moved yet.
         let prepared = {
             match target.lock() {
                 Some(mut host)
@@ -225,7 +226,7 @@ impl ControlHostCell {
                         Ok(())
                     };
                     prepared
-                        .map_err(RootMaterializationError::Participation)
+                        .map_err(RootMaterializationError::NodeExecution)
                         .and_then(|()| {
                             host.host_jobs()
                                 .cloned()
@@ -278,7 +279,7 @@ impl ControlHostCell {
         };
         let staged = match target.lock() {
             Some(mut host) => host.stage_materialization(job),
-            None => Err((ParticipationHostJobError::WrongOwner, job)),
+            None => Err((NodeExecutionHostJobError::WrongOwner, job)),
         };
         if let Err((error, job)) = staged {
             return Err(RootMaterializationRefusal::Stage {
@@ -289,7 +290,7 @@ impl ControlHostCell {
             });
         }
         // This completion acknowledges captured ownership, not M's physical
-        // execution or the Participation Core's eventual establishment decision.
+        // execution or the NodeExecution Core's eventual establishment decision.
         let input = ticket.input;
         runtime
             .effect_completed_for(&self.registration, ticket)

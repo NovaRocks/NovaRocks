@@ -42,7 +42,7 @@ PLAN FRAGMENT 3
     PARTITION: HASH_PARTITIONED (a.k)
 8:SCAN ${case_db}.g3_ro_left (alias=a) stats={rows=2}
      TABLE: ${case_db}.g3_ro_left
-     provider-filter scan=pr0 disposition=not-offered
+     connector-filter scan=cr0 disposition=not-offered
      columns: k, v, _file, _pos, _spec_id, _partition
 PLAN FRAGMENT 4
   OUTPUT EXPRS: *
@@ -54,5 +54,5 @@ PLAN FRAGMENT 4
     PARTITION: HASH_PARTITIONED (b.k)
 9:SCAN ${case_db}.date_dim (alias=b) stats={rows=2}
      TABLE: ${case_db}.date_dim
-     provider-filter scan=pr1 disposition=not-offered
+     connector-filter scan=cr1 disposition=not-offered
      columns: k, w, _file, _pos, _spec_id, _partition

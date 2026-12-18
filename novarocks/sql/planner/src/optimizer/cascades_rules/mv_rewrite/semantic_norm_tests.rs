@@ -31,7 +31,7 @@ fn selected(name: &str, metadata: &str, values: Vec<Option<i64>>, ordinal: u32) 
     ConstantPool::try_new(
         Arc::new(Field::new(name, DataType::Int64, nullable).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                "provider".into(),
+                "connector".into(),
                 metadata.into(),
             )]),
         )),
@@ -100,7 +100,7 @@ fn normalization_keeps_original_selected_ordinal_backing_and_nested_field_facts(
     assert_eq!(value.ordinal(), 1);
     assert!(Arc::ptr_eq(value.pool().array(), original.pool().array()));
     assert_eq!(value_type, original.value_type());
-    assert_eq!(value.field().metadata().get("provider").unwrap(), "frozen");
+    assert_eq!(value.field().metadata().get("connector").unwrap(), "frozen");
     assert!(same(&norm, &constant(equivalent)));
     assert!(!same(
         &norm,
@@ -126,7 +126,7 @@ fn normalization_keeps_original_selected_ordinal_backing_and_nested_field_facts(
     ]);
     let field = Arc::new(Field::new("elements", DataType::Int64, true).with_metadata(
         std::collections::HashMap::<String, String>::from([(
-            "provider-child".into(),
+            "connector-child".into(),
             "retained".into(),
         )]),
     ));
@@ -161,7 +161,7 @@ fn normalization_keeps_original_selected_ordinal_backing_and_nested_field_facts(
     assert!(
         matches!(value.field().data_type(),DataType::List(f) if std::sync::Arc::ptr_eq(f, &field))
     );
-    assert_eq!(field.metadata()["provider-child"], "retained");
+    assert_eq!(field.metadata()["connector-child"], "retained");
 }
 
 #[test]
@@ -324,7 +324,7 @@ fn normalized_types_policy_and_authored_ordering_are_complete_identity() {
             DataType::List(Arc::new(
                 Field::new("item", DataType::Int64, value == "one").with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "provider".into(),
+                        "connector".into(),
                         value.into(),
                     )]),
                 ),
@@ -477,7 +477,7 @@ fn mv_dimension_mapping_requires_exact_source_and_output_types_before_publicatio
             DataType::List(Arc::new(
                 Field::new("item", DataType::Int64, metadata == "source").with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "provider".into(),
+                        "connector".into(),
                         metadata.into(),
                     )]),
                 ),

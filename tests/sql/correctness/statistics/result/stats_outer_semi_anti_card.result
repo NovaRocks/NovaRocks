@@ -19,7 +19,7 @@ PLAN FRAGMENT 1
   2:HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.k = r.k]) bcast_verdict=feasible stats={rows=8000}
     3:SCAN ${case_db}.oq12_stats_join_l (alias=l) stats={rows=1000}
          TABLE: ${case_db}.oq12_stats_join_l
-         provider-filter scan=pr0 disposition=not-offered
+         connector-filter scan=cr0 disposition=not-offered
          columns: k
          min-max stats
     4:BROADCAST EXCHANGE stats={rows=800}
@@ -33,7 +33,7 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 5:SCAN ${case_db}.oq12_stats_join_r (alias=r) stats={rows=800}
      TABLE: ${case_db}.oq12_stats_join_r
-     provider-filter scan=pr1 disposition=not-offered
+     connector-filter scan=cr1 disposition=not-offered
      columns: k, flag
      min-max stats
 
@@ -62,7 +62,7 @@ PLAN FRAGMENT 1
   2:HASH JOIN (BROADCAST, LEFT SEMI, eq: [l.k = r.k]) bcast_verdict=feasible stats={rows=1000}
     3:SCAN ${case_db}.oq12_stats_join_l (alias=l) stats={rows=1000}
          TABLE: ${case_db}.oq12_stats_join_l
-         provider-filter scan=pr0 disposition=not-offered
+         connector-filter scan=cr0 disposition=not-offered
          columns: k
          min-max stats
     4:BROADCAST EXCHANGE stats={rows=720}
@@ -77,8 +77,8 @@ PLAN FRAGMENT 2
 5:PROJECT [r.k] stats={rows=720}
   6:SCAN ${case_db}.oq12_stats_join_r (alias=r) stats={rows=720}
        TABLE: ${case_db}.oq12_stats_join_r
-       provider-filter scan=pr1 disposition=pruning-only
-         provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-filter scan=cr1 disposition=pruning-only
+         connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
        columns: k
        min-max stats
        predicates: r.k IS NOT NULL
@@ -104,7 +104,7 @@ PLAN FRAGMENT 1
   2:HASH JOIN (BROADCAST, LEFT ANTI, eq: [l.k = r.k]) bcast_verdict=feasible stats={rows=400}
     3:SCAN ${case_db}.oq12_stats_join_l (alias=l) stats={rows=1000}
          TABLE: ${case_db}.oq12_stats_join_l
-         provider-filter scan=pr0 disposition=not-offered
+         connector-filter scan=cr0 disposition=not-offered
          columns: k
          min-max stats
     4:BROADCAST EXCHANGE stats={rows=800}
@@ -119,6 +119,6 @@ PLAN FRAGMENT 2
 5:PROJECT [r.k] stats={rows=800}
   6:SCAN ${case_db}.oq12_stats_join_r (alias=r) stats={rows=800}
        TABLE: ${case_db}.oq12_stats_join_r
-       provider-filter scan=pr1 disposition=not-offered
+       connector-filter scan=cr1 disposition=not-offered
        columns: k
        min-max stats

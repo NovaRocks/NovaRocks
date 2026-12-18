@@ -400,10 +400,10 @@ impl Scenario for CatalogDropWithMvReference {
             !namespaces
                 .iter()
                 .any(|namespace| *namespace == json!(["ns"])),
-            "private REST provider still serves the removed W6 namespace: {namespaces:?}"
+            "private REST connector still serves the removed W6 namespace: {namespaces:?}"
         );
         context
-            .action("confirmed the cleaned private REST provider still serves namespace listing");
+            .action("confirmed the cleaned private REST connector still serves namespace listing");
         std::fs::write(
             context.scenario_root().join("w6-drop-reference.json"),
             serde_json::to_vec_pretty(&json!({
@@ -414,7 +414,7 @@ impl Scenario for CatalogDropWithMvReference {
                 "fresh_session": "CATALOG_NOT_FOUND",
                 "retained_rows": retained_rows,
                 "cleanup": {"view_and_storage_absence_status": 404, "reattached_catalog_drop": "succeeded"},
-                "provider_namespaces": namespaces,
+                "connector_namespaces": namespaces,
             }))?,
         )?;
         Ok(())
@@ -438,7 +438,7 @@ fn w6_rest_client(context: &ScenarioContext) -> Result<reqwest::blocking::Client
         .no_proxy()
         .timeout(
             context
-                .remaining("observe the private catalog provider")?
+                .remaining("observe the private catalog connector")?
                 .min(Duration::from_secs(30)),
         )
         .build()?)

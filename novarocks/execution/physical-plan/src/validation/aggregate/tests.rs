@@ -189,7 +189,7 @@ fn state_contract_preserves_nested_semantics_and_charges_actual_type_work() {
             Arc::new(
                 Field::new(format!("field_{index}"), DataType::Utf8, false).with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "provider.id".to_owned(),
+                        "connector.id".to_owned(),
                         index.to_string(),
                     )]),
                 ),
@@ -226,7 +226,7 @@ fn state_contract_preserves_nested_semantics_and_charges_actual_type_work() {
                     .as_ref()
                     .clone()
                     .with_metadata(std::collections::HashMap::<String, String>::from([(
-                        "provider.id".to_owned(),
+                        "connector.id".to_owned(),
                         "foreign".to_owned(),
                     )])),
                 _ => unreachable!(),

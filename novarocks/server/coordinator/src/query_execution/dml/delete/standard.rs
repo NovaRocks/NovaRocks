@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::catalog_application::query_materializer::QueryLocalTableOverlay;
-use crate::catalog_application::resolver::{TargetBackend, resolve_existing_table_target};
+use crate::catalog_application::resolver::{ResolvedTableTarget, resolve_existing_table_target};
 use crate::connector::write_target::ConnectorWriteTargetBinding;
 use crate::dml::error::DmlExecutionError;
 use crate::query_execution::kernels::DmlExecutionKernel;
@@ -61,7 +61,10 @@ pub(super) fn resolve_target(
     stmt: &PreparedPredicateDelete,
     current_catalog: Option<&str>,
     current_database: &str,
-) -> Result<(TargetBackend, String), crate::catalog_application::resolver::TargetResolutionError> {
+) -> Result<
+    (ResolvedTableTarget, String),
+    crate::catalog_application::resolver::TargetResolutionError,
+> {
     let (table_name, target_ref) = stmt
         .target
         .table_and_reference()
@@ -70,10 +73,10 @@ pub(super) fn resolve_target(
     // Resolve only local catalog admission facts.
     let target =
         resolve_existing_table_target(state, table_name, current_catalog, current_database)?;
-    if target.provider_id.as_str() != "iceberg" {
+    if target.connector_name.as_str() != "iceberg" {
         return Err((format!(
             "phase 1 DELETE only supports iceberg backends, got `{}`",
-            target.provider_id.as_str()
+            target.connector_name.as_str()
         ))
         .into());
     }
@@ -97,7 +100,7 @@ fn delete_where_expr<'a>(
 }
 
 pub(crate) async fn load_delete_target(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     planning_pin: ConnectorControlPlanningPin,
     connector_context: &ConnectorRequestContext,
 ) -> Result<ConnectorWriteTargetBinding, DmlExecutionError> {
@@ -119,7 +122,7 @@ pub(crate) async fn load_delete_target(
 
 pub(super) async fn describe_predicate_delete(
     statement: &PreparedPredicateDelete,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     target_ref: &str,
     planning_pin: ConnectorControlPlanningPin,
     connector_context: &ConnectorRequestContext,
@@ -164,7 +167,7 @@ pub(super) async fn describe_predicate_delete(
 pub(super) async fn prepare_delete_statement_async(
     state: &DmlExecutionKernel,
     stmt: &PreparedPredicateDelete,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     target_ref: &str,
     target_binding: ConnectorWriteTargetBinding,
     execution: QueryExecutionContext,
@@ -183,7 +186,7 @@ pub(super) async fn prepare_delete_statement_async(
             .as_ref()
             .ok_or_else(|| "Row-level DELETE lost its original predicate".to_owned())?
     };
-    // This provider author is pure over the frozen table metadata. It keeps
+    // This connector author is pure over the frozen table metadata. It keeps
     // the original operation identity and signs strategy, base and routing.
     let (write_lease, mutation) = target_binding.prepare_row_mutation(
         target_ref,
@@ -264,7 +267,7 @@ fn delete_write_mode(
 }
 
 fn bind_delete_write(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     target_ref: &str,
     where_expr: &Expr,
     sink_mode: DmlWriteSinkMode,
@@ -272,7 +275,7 @@ fn bind_delete_write(
     write_session: &crate::query_execution::write_session::ConnectorWriteSession,
 ) -> Result<(Query, super::DeleteWritePlan, Arc<QueryTableBindingStore>), String> {
     // A DELETE writes exactly one branch, so the session must have sealed
-    // exactly one target and that target must carry the provider's row-mutation
+    // exactly one target and that target must carry the connector's row-mutation
     // routing facts. Both are proved here rather than assumed: a session that
     // sealed something else would otherwise plan a writer for a branch this
     // statement never admitted.
@@ -338,7 +341,7 @@ pub(super) const fn delete_change_stream_kind() -> novarocks_sql::planning::dml:
 }
 
 fn build_delete_position_sink_query(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     where_clause: &Expr,
     sink_columns: &[ColumnDef],
     target_ref: &str,
@@ -348,7 +351,7 @@ fn build_delete_position_sink_query(
 }
 
 fn delete_position_sink_query_ast(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     where_clause: &Expr,
     sink_columns: &[ColumnDef],
     target_ref: &str,
@@ -361,7 +364,7 @@ fn delete_position_sink_query_ast(
 }
 
 fn delete_match_query(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     where_clause: &Expr,
     projection: Vec<ast::SelectItem>,
     target_ref: &str,
@@ -394,7 +397,7 @@ fn delete_match_query(
 /// The delete-shaped input this statement asks the session to admit.
 ///
 /// The identity columns are the engine's own row-position projection; the
-/// Iceberg Provider derives the frozen partition-source fields from the exact
+/// Iceberg Connector derives the frozen partition-source fields from the exact
 /// admitted metadata, so SQL never reconstructs them.
 fn delete_input_request(
     deletion_vectors: bool,
@@ -1200,7 +1203,7 @@ mod tests {
             .expect("query-looking literal text has no parser-owned query occurrence");
     }
 
-    /// DELETE takes its sink and distribution from the Provider's signed
+    /// DELETE takes its sink and distribution from the Connector's signed
     /// strategy; another mutation strategy cannot silently choose a fallback.
     #[test]
     fn signed_delete_strategy_selects_its_sink_and_file_shuffle_requirement() {
@@ -1222,9 +1225,9 @@ mod tests {
 
     #[test]
     fn delete_position_sink_query_projects_row_identity_and_partition_sources() {
-        let target = crate::catalog_application::resolver::TargetBackend {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("static Iceberg provider ID"),
+        let target = crate::catalog_application::resolver::ResolvedTableTarget {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("static Iceberg connector name"),
             catalog: "ice".to_string(),
             namespace: "db".to_string(),
             table: "orders".to_string(),
@@ -1273,9 +1276,9 @@ mod tests {
 
     #[test]
     fn delete_position_sink_query_pins_branch_read_snapshot() {
-        let target = crate::catalog_application::resolver::TargetBackend {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("static Iceberg provider ID"),
+        let target = crate::catalog_application::resolver::ResolvedTableTarget {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("static Iceberg connector name"),
             catalog: "ice".to_string(),
             namespace: "db".to_string(),
             table: "orders".to_string(),
@@ -1317,8 +1320,8 @@ mod tests {
 
     #[test]
     fn delete_position_sink_keeps_branch_bytes_and_user_predicate_positions() {
-        let target = crate::catalog_application::resolver::TargetBackend {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+        let target = crate::catalog_application::resolver::ResolvedTableTarget {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
             catalog: "ice".into(),
             namespace: "db".into(),
             table: "orders".into(),
@@ -1358,8 +1361,8 @@ mod tests {
                 ast::walk_expr(self, expression);
             }
         }
-        let target = crate::catalog_application::resolver::TargetBackend {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+        let target = crate::catalog_application::resolver::ResolvedTableTarget {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
             catalog: "ice".into(),
             namespace: "db".into(),
             table: "orders".into(),

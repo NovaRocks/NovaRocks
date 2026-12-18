@@ -291,7 +291,7 @@ fn nested_field_metadata_logical_identity_and_nullability_are_exact() {
     let child = Field::new("payload", DataType::LargeBinary, false).with_metadata(
         std::collections::HashMap::<String, String>::from([
             ("nr_logical_type".into(), "json".into()),
-            ("provider.field-id".into(), "17".into()),
+            ("connector.field-id".into(), "17".into()),
         ]),
     );
     let array = StructArray::new(
@@ -339,7 +339,7 @@ fn nested_field_metadata_logical_identity_and_nullability_are_exact() {
     )
     .unwrap();
     let mut metadata = child.metadata().clone();
-    metadata.insert("provider.field-id".to_owned(), "18".to_owned());
+    metadata.insert("connector.field-id".to_owned(), "18".to_owned());
     let mut physical_metadata = child.metadata().clone();
     physical_metadata.remove("nr_logical_type");
     let same_semantics = FunctionValueType::from_legacy_declared_projection(
@@ -439,7 +439,7 @@ fn nested_field_metadata_logical_identity_and_nullability_are_exact() {
     let DataType::Struct(fields) = original.field().data_type() else {
         panic!("raw Struct")
     };
-    assert_eq!(fields[0].metadata()["provider.field-id"], "17");
+    assert_eq!(fields[0].metadata()["connector.field-id"], "17");
     assert_eq!(fields[0].metadata()["nr_logical_type"], "json");
     // A different semantic child/nullable source cannot hide behind an exact
     // canonical carrier. The SAME old Constant semantic checks apply.
@@ -543,7 +543,7 @@ fn run_end_ordinal_uses_logical_address_without_slicing_or_expanding() {
             Arc::new(
                 ends.as_ref().clone().with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "provider.id".into(),
+                        "connector.id".into(),
                         "other".into(),
                     )]),
                 ),

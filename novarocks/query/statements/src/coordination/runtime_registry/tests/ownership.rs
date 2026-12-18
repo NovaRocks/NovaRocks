@@ -36,19 +36,19 @@ use std::time::Duration;
 fn execution(tag: u64) -> QueryExecutionId {
     QueryExecutionId::new(QueryId::new(91, tag as i64), AttemptId::new(1).unwrap()).unwrap()
 }
-fn participation(execution: QueryExecutionId) -> ParticipationRef {
-    ParticipationRef::new(
+fn node_execution(execution: QueryExecutionId) -> NodeExecutionRef {
+    NodeExecutionRef::new(
         execution,
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
     )
 }
-fn root(participation: ParticipationRef) -> TaskIdentity {
+fn root(node_execution: NodeExecutionRef) -> TaskIdentity {
     TaskIdentity::new(
-        participation.query_execution_id(),
+        node_execution.query_execution_id(),
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        participation.worker_process_id(),
+        node_execution.worker_process_id(),
     )
 }
 fn borrowed(original: &LogicalExecutionRegistration) -> LogicalExecutionRegistration {
@@ -62,10 +62,10 @@ fn original_return(
     registry: &LogicalExecutionRuntimeRegistryHandle,
     registration: &LogicalExecutionRegistration,
     activation: AttemptActivationIdentity,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
 ) -> BackendActivationReturnObligation {
     let mut reservation = registry
-        .reserve_active_backend_owner(registration, activation.execution(), &[participation])
+        .reserve_active_backend_owner(registration, activation.execution(), &[node_execution])
         .unwrap();
     let mut pending = None;
     reservation.receive_activated_in(
@@ -73,7 +73,7 @@ fn original_return(
         crate::api::ActivatedAttempt::completion(activation),
     );
     reservation
-        .stage_activated_in(activation, root(participation), &mut pending)
+        .stage_activated_in(activation, root(node_execution), &mut pending)
         .unwrap();
     let (returned, rows) = reservation.finish_activated_in(&mut pending).unwrap();
     assert!(pending.is_none() && rows.is_none());
@@ -94,7 +94,7 @@ impl Wake for WakeFlag {
 async fn pending_cleanup_reclaims_same_staged_return_during_close_without_new_reservation() {
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let exact = execution(982);
-    let member = participation(exact);
+    let member = node_execution(exact);
     let source = OriginalLogicalExit::new();
     let observer =
         crate::coordination::original_exit::LogicalExecutionExitObserver::new(source.clone());
@@ -203,7 +203,7 @@ async fn pending_cleanup_reclaims_same_staged_return_during_close_without_new_re
 async fn same_shutdown_wait_resumes_when_original_backend_return_notifies_after_metadata() {
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let exact = execution(983);
-    let member = participation(exact);
+    let member = node_execution(exact);
     let source = OriginalLogicalExit::new();
     let observer =
         crate::coordination::original_exit::LogicalExecutionExitObserver::new(source.clone());
@@ -241,7 +241,7 @@ async fn same_shutdown_wait_resumes_when_original_backend_return_notifies_after_
 async fn same_explicit_retirement_wait_keeps_registration_until_original_backend_return() {
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let exact = execution(984);
-    let member = participation(exact);
+    let member = node_execution(exact);
     let source = OriginalLogicalExit::new();
     let observer =
         crate::coordination::original_exit::LogicalExecutionExitObserver::new(source.clone());
@@ -275,7 +275,7 @@ async fn unclosed_return_is_retained_once_and_does_not_block_either_registration
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();
     let exact = execution(985);
-    let member = participation(exact);
+    let member = node_execution(exact);
     let source = OriginalLogicalExit::new();
     let (unknown, activation, release_unknown) = install_backend_component_runtime_for_original(
         &handle,
@@ -311,7 +311,7 @@ async fn shutdown_cut_refuses_late_backend_return_reservation_without_activation
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();
     let exact = execution(987);
-    let member = participation(exact);
+    let member = node_execution(exact);
     let source = OriginalLogicalExit::new();
     let observer =
         crate::coordination::original_exit::LogicalExecutionExitObserver::new(source.clone());

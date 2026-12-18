@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned process-local filesystem access binding.
+//! Connector-owned process-local filesystem access binding.
 //!
 //! The binding carries only startup-composed credentials, access resolution,
 //! and file-I/O runtime services. It is intentionally independent of Core's
@@ -30,8 +30,8 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{
     CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, CatalogProperties,
     CatalogStorageAccessDomainInput, CatalogUncredentialedStorageKind, ConnectorError,
-    ConnectorErrorKind, ConnectorProviderId, NodeLocalCredentialReference,
-    StaticCredentialReference, StorageAccessDomainId,
+    ConnectorErrorKind, ConnectorName, NodeLocalCredentialReference, StaticCredentialReference,
+    StorageAccessDomainId,
 };
 use novarocks_fs::{
     AcquisitionFailure, AliyunEcsRamRoleConfig, AuthorityCapabilityPath, AuthorityMaterial,
@@ -174,8 +174,8 @@ enum IcebergStorageAccess {
         vending_reference: Option<StaticCredentialReference>,
     },
     Uncredentialed {
-        provider_id: ConnectorProviderId,
-        catalog_name: novarocks_connector_types::ConnectorInstanceId,
+        connector_name: ConnectorName,
+        catalog_name: novarocks_connector_types::CatalogName,
         config_format_version: u32,
         non_secret_properties: Vec<CatalogNonSecretProperty>,
     },
@@ -219,7 +219,7 @@ pub struct IcebergReadBinding {
     catalog_runtime: Option<crate::resources::IcebergCatalogRuntime>,
 }
 
-/// Provider-local credentials selected for one Iceberg object-store location.
+/// Connector-local credentials selected for one Iceberg object-store location.
 /// This is process-local construction state, never a connector handle or
 /// durable catalog property.
 #[derive(Clone, Debug)]
@@ -382,12 +382,12 @@ impl IcebergReadBinding {
         credential_purpose: CatalogCredentialPurpose,
         properties: &CatalogProperties,
     ) -> Result<Self, ConnectorError> {
-        if properties.provider_id().as_str() != "iceberg" {
+        if properties.connector_name().as_str() != "iceberg" {
             return Err(invalid(
                 "Iceberg access binding received another provider kind",
             ));
         }
-        let provider_id = ConnectorProviderId::parse("iceberg").map_err(|error| {
+        let connector_name = ConnectorName::parse("iceberg").map_err(|error| {
             ConnectorError::new(ConnectorErrorKind::Internal, error.to_string())
         })?;
         let non_secret_properties = properties
@@ -418,7 +418,7 @@ impl IcebergReadBinding {
                 match binding.mode() {
                     CatalogCredentialMode::Static(reference) => {
                         let domain_input = CatalogStorageAccessDomainInput::try_new(
-                            provider_id,
+                            connector_name,
                             properties.handle().catalog_name().clone(),
                             properties.config_format_version(),
                             non_secret_properties,
@@ -433,7 +433,7 @@ impl IcebergReadBinding {
                     }
                     CatalogCredentialMode::NodeLocal(reference) => {
                         let domain_input = CatalogStorageAccessDomainInput::try_new(
-                            provider_id,
+                            connector_name,
                             properties.handle().catalog_name().clone(),
                             properties.config_format_version(),
                             non_secret_properties,
@@ -474,7 +474,7 @@ impl IcebergReadBinding {
                     ));
                 }
                 IcebergStorageAccess::Uncredentialed {
-                    provider_id,
+                    connector_name,
                     catalog_name: properties.handle().catalog_name().clone(),
                     config_format_version: properties.config_format_version(),
                     non_secret_properties,
@@ -508,7 +508,7 @@ impl IcebergReadBinding {
     ) -> Result<Self, ConnectorError> {
         if self.deployment_catalog.is_some()
             || self.development_catalogs
-            || properties.provider_id().as_str() != "iceberg"
+            || properties.connector_name().as_str() != "iceberg"
         {
             return Err(invalid(
                 "Iceberg access does not accept this static catalog definition",
@@ -534,7 +534,7 @@ impl IcebergReadBinding {
             ));
         }
         let uncredentialed = IcebergStorageAccess::Uncredentialed {
-            provider_id: properties.provider_id().clone(),
+            connector_name: properties.connector_name().clone(),
             catalog_name: owner.catalog_name().clone(),
             config_format_version: properties.config_format_version(),
             non_secret_properties: Vec::new(),
@@ -653,7 +653,8 @@ impl IcebergReadBinding {
         &self,
         properties: &CatalogProperties,
     ) -> Result<Self, ConnectorError> {
-        if properties.provider_id().as_str() != "iceberg" || self.execution_rest_authority.is_some()
+        if properties.connector_name().as_str() != "iceberg"
+            || self.execution_rest_authority.is_some()
         {
             return Err(invalid(
                 "Iceberg development access requires an uncredentialed Iceberg catalog",
@@ -672,7 +673,7 @@ impl IcebergReadBinding {
         let mut binding = self.clone();
         binding.deployment_catalog = Some(Arc::new(properties.clone()));
         binding.storage_access = Some(IcebergStorageAccess::Uncredentialed {
-            provider_id: properties.provider_id().clone(),
+            connector_name: properties.connector_name().clone(),
             catalog_name: properties.handle().catalog_name().clone(),
             config_format_version: properties.config_format_version(),
             non_secret_properties,
@@ -772,9 +773,9 @@ impl IcebergReadBinding {
                 .expect("build test static credential reference"),
             },
             None => IcebergStorageAccess::Uncredentialed {
-                provider_id: ConnectorProviderId::parse("iceberg")
-                    .expect("static Iceberg provider id"),
-                catalog_name: novarocks_connector_types::ConnectorInstanceId::try_from_canonical(
+                connector_name: ConnectorName::parse("iceberg")
+                    .expect("static Iceberg connector name"),
+                catalog_name: novarocks_connector_types::CatalogName::try_from_canonical(
                     "iceberg-test",
                 )
                 .expect("build test catalog name"),
@@ -1079,7 +1080,7 @@ impl IcebergReadBinding {
             && parsed.scheme() != FsScheme::ObjectStore
         {
             let domain = uncredentialed_access_domain(
-                properties.provider_id(),
+                properties.connector_name(),
                 properties.handle().catalog_name(),
                 properties.config_format_version(),
                 Vec::new(),
@@ -1152,12 +1153,12 @@ impl IcebergReadBinding {
                 "Iceberg vended object-store access must resolve through the query storage resolver",
             )),
             IcebergStorageAccess::Uncredentialed {
-                provider_id,
+                connector_name,
                 catalog_name,
                 config_format_version,
                 non_secret_properties,
             } => uncredentialed_access_domain(
-                provider_id,
+                connector_name,
                 catalog_name,
                 *config_format_version,
                 non_secret_properties.clone(),
@@ -1635,8 +1636,8 @@ fn invalid(message: impl Into<String>) -> ConnectorError {
 /// One role's ability to acquire data credentials for itself, resolved before
 /// the authority identity is formed because the identity depends on it.
 fn uncredentialed_access_domain(
-    provider_id: &ConnectorProviderId,
-    catalog_name: &novarocks_connector_types::ConnectorInstanceId,
+    connector_name: &ConnectorName,
+    catalog_name: &novarocks_connector_types::CatalogName,
     config_format_version: u32,
     non_secret_properties: Vec<CatalogNonSecretProperty>,
     location: &novarocks_fs::FsLocation,
@@ -1651,7 +1652,7 @@ fn uncredentialed_access_domain(
         }
     };
     CatalogStorageAccessDomainInput::try_new_uncredentialed(
-        provider_id.clone(),
+        connector_name.clone(),
         catalog_name.clone(),
         config_format_version,
         non_secret_properties,
@@ -1867,8 +1868,8 @@ mod tests {
     };
     use novarocks_connector_types::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-        CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorRangeScope, CredentialConsumerRole,
+        CatalogName, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorName,
+        ConnectorRangeScope, CredentialConsumerRole,
     };
     use novarocks_fs::{FileCancellation, TokioFileIoRuntime, TokioFileIoSpawner};
 
@@ -2204,10 +2205,10 @@ mod tests {
     fn vended_catalog_properties() -> CatalogProperties {
         CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse("vended-test").expect("catalog"),
+                CatalogName::parse("vended-test").expect("catalog"),
                 CatalogVersion::from_bytes([0x61; 32]),
             ),
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             vec![
                 CatalogProperty::new("aws.s3.endpoint", "http://minio:9000")
@@ -2229,10 +2230,10 @@ mod tests {
     fn vending_catalog_properties() -> CatalogProperties {
         CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse("vended-test").expect("catalog"),
+                CatalogName::parse("vended-test").expect("catalog"),
                 CatalogVersion::from_bytes([0x61; 32]),
             ),
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             vec![
                 CatalogProperty::new("aws.s3.endpoint", "http://minio:9000")
@@ -2526,7 +2527,7 @@ mod tests {
         // seeded authority and an acquiring one must not share a pool entry --
         // otherwise a renewing node would sign with material it cannot replace.
         let owner = CatalogHandle::new(
-            ConnectorInstanceId::parse("vended-test").expect("catalog"),
+            CatalogName::parse("vended-test").expect("catalog"),
             CatalogVersion::from_bytes([0x61; 32]),
         );
         let scope = novarocks_connector_types::StorageCredentialScopePrefix::try_from_normalized(
@@ -2698,8 +2699,8 @@ mod catalog_control_tests {
     use super::*;
     use novarocks_connector_types::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-        CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
-        ConnectorProviderId, CredentialConsumerRole,
+        CatalogName, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorName,
+        CredentialConsumerRole,
     };
     use novarocks_fs::{TokioFileIoRuntime, TokioFileIoSpawner};
 
@@ -2744,10 +2745,10 @@ mod catalog_control_tests {
         }
         CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse("control-test").expect("catalog"),
+                CatalogName::parse("control-test").expect("catalog"),
                 CatalogVersion::from_bytes([0x43; 32]),
             ),
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             vec![
                 CatalogProperty::new("aws.s3.endpoint", "http://minio:9000").expect("endpoint"),
@@ -2930,8 +2931,8 @@ mod catalog_control_tests {
 mod node_local_tests {
     use super::*;
     use novarocks_connector_types::{
-        CatalogCredentialBinding, CatalogHandle, CatalogProperty, CatalogVersion,
-        ConnectorInstanceId, CredentialConsumerRole,
+        CatalogCredentialBinding, CatalogHandle, CatalogName, CatalogProperty, CatalogVersion,
+        CredentialConsumerRole,
     };
     use novarocks_fs::{
         AliyunEcsRamRoleConfig, ObjectStoreProviderPool, TokioFileIoRuntime, TokioFileIoSpawner,
@@ -2959,10 +2960,10 @@ mod node_local_tests {
     fn binding(runtime: &tokio::runtime::Runtime) -> IcebergReadBinding {
         let properties = CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse("node-local-test").unwrap(),
+                CatalogName::parse("node-local-test").unwrap(),
                 CatalogVersion::from_bytes([0x49; 32]),
             ),
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             3,
             vec![
                 CatalogProperty::new(
@@ -3054,7 +3055,7 @@ mod deployment_tests {
         IcebergEcsStorageScopes, IcebergS3DeploymentInput, prepare_s3_deployment,
     };
     use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion};
     use novarocks_fs::{
         AliyunEcsStorageScope, FileCancellation, TokioFileIoRuntime, TokioFileIoSpawner,
     };
@@ -3072,10 +3073,10 @@ mod deployment_tests {
     fn definition(version: u8) -> CatalogProperties {
         CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse("lake").unwrap(),
+                CatalogName::parse("lake").unwrap(),
                 CatalogVersion::from_bytes([version; 32]),
             ),
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             1,
             vec![],
             vec![],
@@ -3095,7 +3096,7 @@ mod deployment_tests {
         let file = format!("{}/t", fixture.warehouse());
         let dynamic = CatalogProperties::new(
             public.handle().clone(),
-            public.provider_id().clone(),
+            public.connector_name().clone(),
             1,
             fixture
                 .catalog_properties()

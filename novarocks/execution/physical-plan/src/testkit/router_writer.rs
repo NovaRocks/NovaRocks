@@ -1055,7 +1055,7 @@ pub fn finish_router_writer_fixture(
         }
     };
     plan.add_edge(Edge {
-        role: crate::OutputRole::ProviderRoute {
+        role: crate::OutputRole::ConnectorRoute {
             target: write_target_ordinal(0),
         },
         delivery: crate::DeliveryRequirement::MustDrain,

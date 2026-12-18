@@ -962,7 +962,7 @@ impl AbandonmentRun {
             .into_iter()
             .flat_map(query_detail_tasks)
             .filter_map(|task| {
-                let worker = task["backendProcessId"].as_str()?;
+                let worker = task["workerProcessId"].as_str()?;
                 let task_id = task["taskId"].as_u64()?;
                 (task_id != 0 && task["acceptance"] == "accepted").then_some((worker, task_id))
             })
@@ -1026,7 +1026,7 @@ impl AbandonmentRun {
                 query_sent,
                 Instant::now(),
                 json!({
-                    "query_id": details.id(), "task_id": task_id, "backend_process_id": worker,
+                    "query_id": details.id(), "task_id": task_id, "worker_process_id": worker,
                     "backend_index": index, "baseline_active_tasks": before, "active_tasks": active,
                 }),
             );

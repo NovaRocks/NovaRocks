@@ -196,7 +196,7 @@ pub(crate) fn validate_frozen_mv_rewrite_identity(
 }
 
 /// Resume the frozen activation from its retained exact metadata binding.
-/// Provider failures preserve their original cause.
+/// Connector failures preserve their original cause.
 pub(crate) fn finish_frozen_mv_rewrite_context_original(
     ports: &IcebergMvCorePorts,
     expected_target_snapshot_id: Option<i64>,
@@ -207,7 +207,7 @@ pub(crate) fn finish_frozen_mv_rewrite_context_original(
     Arc<crate::mv::domain::rewrite::context::IcebergMvRewriteContext>,
     crate::mv::domain::application::MvApplicationError,
 > {
-    use super::refresh_preparation::io_gate::{contract_error, provider_error};
+    use super::refresh_preparation::io_gate::{connector_error, contract_error};
     if target_binding.table_uuid() != facts.target_table_uuid {
         return Err(contract_error(
             "MV refresh logical artifact target UUID drifted after preparation",
@@ -224,7 +224,7 @@ pub(crate) fn finish_frozen_mv_rewrite_context_original(
         target_binding.metadata(),
         connector_context.clone(),
     )
-    .map_err(provider_error)?;
+    .map_err(connector_error)?;
     if target_schema.table() != target_binding.identity() {
         return Err(contract_error(
             "MV first-refresh target schema and retained target binding differ",
@@ -289,7 +289,7 @@ mod tests {
     use crate::mv::domain::test_admission::KeyedProjectionFixture as ProjectionFixture;
     use bytes::Bytes;
     use novarocks_connector_types::{
-        ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId,
+        ConnectorExactSemanticRevision, ConnectorName, ConnectorTableObjectId,
     };
     use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
     use novarocks_mv::product::MvTarget;
@@ -308,7 +308,7 @@ mod tests {
             snapshot_id: 12,
             table_object_id: object_id.clone(),
             semantic_revision: ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                ConnectorProviderId::parse("iceberg").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
                 &object_id,
                 Some(12),
             )

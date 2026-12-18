@@ -57,7 +57,7 @@ pub(crate) enum WorkerFailureReason {
     DomainUnknownMember = 63,
     DomainNonMonotonic = 64,
     CredentialLeaseRepeated = 65,
-    InboundParticipationClosed = 74,
+    InboundNodeExecutionClosed = 74,
     InboundKeyClosed = 75,
     InboundKeyClaimed = 76,
     InboundForeignClosedKey = 77,
@@ -119,8 +119,8 @@ pub(crate) enum WorkerFailureReason {
     RootControlReadCapacity = 170,
     RootControlReadAdmission = 171,
     TaskDisposalCallback = 172,
-    ParticipationMissing = 173,
-    ParticipationWorkUnresolved = 174,
+    NodeExecutionMissing = 173,
+    NodeExecutionWorkUnresolved = 174,
 }
 
 impl WorkerFailureReason {
@@ -134,12 +134,12 @@ mod tests {
     use super::{WorkerFailureReason, domain};
 
     #[test]
-    fn unresolved_work_and_participation_missing_keep_distinct_stable_codes() {
-        let resource = WorkerFailureReason::ParticipationWorkUnresolved.reason();
-        let participation = WorkerFailureReason::ParticipationMissing.reason();
+    fn unresolved_work_and_node_execution_missing_keep_distinct_stable_codes() {
+        let resource = WorkerFailureReason::NodeExecutionWorkUnresolved.reason();
+        let node_execution = WorkerFailureReason::NodeExecutionMissing.reason();
         assert_eq!(resource.domain(), domain::WORKER.get());
         assert_eq!(resource.code(), 174);
-        assert_eq!(participation.domain(), domain::WORKER.get());
-        assert_eq!(participation.code(), 173);
+        assert_eq!(node_execution.domain(), domain::WORKER.get());
+        assert_eq!(node_execution.code(), 173);
     }
 }

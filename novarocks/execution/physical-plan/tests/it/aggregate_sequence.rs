@@ -17,7 +17,7 @@
 
 use arrow_schema::DataType;
 use novarocks_physical_plan::testkit::aggregate::{
-    BindingDrift, SEQUENCE, add_aggregate, add_provider_scan, properties,
+    BindingDrift, SEQUENCE, add_aggregate, add_connector_scan, properties,
 };
 use novarocks_physical_plan::testkit::plan::{dop, ty};
 use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
@@ -34,7 +34,7 @@ fn invalid_finalization(
     let mut builder = FragmentBuilder::new(FragmentId::new(31));
     let mut field_types = group_types.to_vec();
     field_types.push(state_type);
-    let (scan, values) = add_provider_scan(&mut builder, &field_types, input_properties.clone());
+    let (scan, values) = add_connector_scan(&mut builder, &field_types, input_properties.clone());
     let group_count = group_types.len();
     let (aggregate, _) = add_aggregate(
         &mut builder,
@@ -114,7 +114,7 @@ fn state_consuming_phase_rejects_distinct() {
 fn aggregate_call_identity_is_unique_across_a_fragment() {
     let singleton = properties(Distribution::Singleton);
     let mut builder = FragmentBuilder::new(FragmentId::new(32));
-    let (scan, inputs) = add_provider_scan(
+    let (scan, inputs) = add_connector_scan(
         &mut builder,
         &[ty(DataType::Int64, false)],
         singleton.clone(),

@@ -138,7 +138,7 @@ fn create(source: &Source) -> Box<dyn Operator> {
         .factory
         .begin_compiled_layout_construction(&source.output)
         .unwrap();
-    let mut operator = CompiledWriterPartialFactory::create_prepared_in(
+    let mut operator = WriterPartialOperatorFactory::create_prepared_in(
         source.calls.clone(),
         source.input.clone(),
         source.output.clone(),
@@ -225,7 +225,7 @@ fn plan_tree_prepared_partial_refuses_before_installed_prepare_owner() {
         .factory
         .begin_compiled_layout_construction(&source.output)
         .unwrap();
-    let mut operator = CompiledWriterPartialFactory::create_prepared_in(
+    let mut operator = WriterPartialOperatorFactory::create_prepared_in(
         source.calls.clone(),
         source.input.clone(),
         source.output.clone(),
@@ -257,7 +257,7 @@ fn plan_tree_prepared_partial_preserves_first_memory_and_original_caller_without
     let baseline = source.tracker.current();
     source.tracker.reject_above(baseline);
     let before = source.tracker.allocated();
-    let failure = CompiledWriterPartialFactory::create_prepared_in(
+    let failure = WriterPartialOperatorFactory::create_prepared_in(
         source.calls.clone(),
         source.input.clone(),
         source.output.clone(),
@@ -274,7 +274,7 @@ fn plan_tree_prepared_partial_preserves_first_memory_and_original_caller_without
     assert_eq!(
         source.tracker.allocated() - before,
         i64::try_from("COMPILED_WRITER_PARTIAL_AGGREGATE".len()).unwrap(),
-        "no later processor allocation callback"
+        "no later operator allocation callback"
     );
     let tracker = source.tracker.clone();
     drop(owner);
@@ -292,7 +292,7 @@ fn plan_tree_prepared_partial_preserves_first_memory_and_original_caller_without
     .at_operator(2, crate::runtime::task::PipelineOperation::Admission);
     source.state.error_state().set_error(original.clone());
     let before = source.tracker.allocated();
-    let failure = CompiledWriterPartialFactory::create_prepared_in(
+    let failure = WriterPartialOperatorFactory::create_prepared_in(
         source.calls.clone(),
         source.input.clone(),
         source.output.clone(),

@@ -18,7 +18,7 @@
 //! Test-only RPC connector-write fixtures for compiled binding tests.
 //!
 //! These helpers are compiled only through `test-support`. They construct
-//! generated RPC carriers and pair them with SPI-owned provider values, so
+//! generated RPC carriers and pair them with SPI-owned connector values, so
 //! role tests exercise the same decode edge as production without making the
 //! Backend package a generated-wire fixture owner.
 
@@ -29,16 +29,17 @@ use bytes::Bytes;
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
-    ConnectorWriteExecution, ConnectorWriterHandle, ProviderWriteRuntime, WriteRuntimeAdapter,
+    ConnectorWriteExecution, ConnectorWriterHandle, TypedConnectorWriteRuntime,
+    WriteRuntimeAdapter,
 };
 use novarocks_connector_api::connector::{
     ConnectorExecutionWriteBinding, ConnectorWriteFragmentWireEncoder,
     ConnectorWriteHandleWireDecoder,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorFieldPath,
-    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind,
+    ConnectorFieldPath, ConnectorName,
 };
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_proto::catalog as catalog_dto;
@@ -46,20 +47,20 @@ use novarocks_proto::connector_write as write_dto;
 use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
 
 pub const TEST_WRITE_CATALOG: &str = "write_catalog";
-const TEST_WRITE_PROVIDER: &str = "test";
+const TEST_WRITE_CONNECTOR: &str = "test";
 
 #[derive(Debug)]
-pub struct StubProviderRuntime {
-    descriptor: ConnectorInstanceDescriptor,
+pub struct StubConnectorRuntime {
+    descriptor: CatalogConnectorBinding,
     catalog_handle: CatalogHandle,
 }
 
-impl ProviderWriteRuntime for StubProviderRuntime {
+impl TypedConnectorWriteRuntime for StubConnectorRuntime {
     type CommitSession = ();
     type WriterHandle = String;
     type CommitFragment = String;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
@@ -70,24 +71,24 @@ impl ProviderWriteRuntime for StubProviderRuntime {
 
 pub fn test_write_catalog_handle() -> CatalogHandle {
     CatalogHandle::new(
-        ConnectorInstanceId::try_from_canonical(TEST_WRITE_CATALOG).expect("canonical instance id"),
+        CatalogName::try_from_canonical(TEST_WRITE_CATALOG).expect("canonical catalog name"),
         CatalogVersion::from_bytes([9; 32]),
     )
 }
 
-pub fn test_write_adapter() -> WriteRuntimeAdapter<StubProviderRuntime> {
+pub fn test_write_adapter() -> WriteRuntimeAdapter<StubConnectorRuntime> {
     let handle = test_write_catalog_handle();
-    WriteRuntimeAdapter::new(Arc::new(StubProviderRuntime {
-        descriptor: ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse(TEST_WRITE_PROVIDER).expect("provider id"),
-            instance_id: handle.catalog_name().clone(),
+    WriteRuntimeAdapter::new(Arc::new(StubConnectorRuntime {
+        descriptor: CatalogConnectorBinding {
+            connector_name: ConnectorName::parse(TEST_WRITE_CONNECTOR).expect("connector name"),
+            catalog_name: handle.catalog_name().clone(),
         },
         catalog_handle: handle,
     }))
 }
 
 struct StubHandleDecoder {
-    adapter: WriteRuntimeAdapter<StubProviderRuntime>,
+    adapter: WriteRuntimeAdapter<StubConnectorRuntime>,
 }
 
 impl ConnectorWriteHandleWireDecoder for StubHandleDecoder {
@@ -103,14 +104,14 @@ impl ConnectorWriteHandleWireDecoder for StubHandleDecoder {
         payload
             .header()
             .validate_expected::<novarocks_connector_types::ConnectorCodecError>(
-                expected.provider_id(),
+                expected.connector_name(),
                 expected.catalog(),
                 expected.category(),
             )?;
         let value = std::str::from_utf8(payload.payload())
             .map_err(|error| {
                 novarocks_connector_types::ConnectorCodecError::new(
-                    ConnectorFieldPath::root("writer_handle").field("provider_payload"),
+                    ConnectorFieldPath::root("writer_handle").field("connector_payload"),
                     novarocks_connector_types::ConnectorCodecErrorKind::InvalidValue,
                     format!("synthetic writer handle is not UTF-8: {error}"),
                 )
@@ -118,7 +119,7 @@ impl ConnectorWriteHandleWireDecoder for StubHandleDecoder {
             .to_owned();
         if value.is_empty() {
             return Err(novarocks_connector_types::ConnectorCodecError::new(
-                ConnectorFieldPath::root("writer_handle").field("provider_payload"),
+                ConnectorFieldPath::root("writer_handle").field("connector_payload"),
                 novarocks_connector_types::ConnectorCodecErrorKind::InvalidValue,
                 "synthetic writer handle must not be empty",
             ));
@@ -128,7 +129,7 @@ impl ConnectorWriteHandleWireDecoder for StubHandleDecoder {
 }
 
 struct StubFragmentEncoder {
-    adapter: WriteRuntimeAdapter<StubProviderRuntime>,
+    adapter: WriteRuntimeAdapter<StubConnectorRuntime>,
 }
 
 impl ConnectorWriteFragmentWireEncoder for StubFragmentEncoder {
@@ -160,7 +161,7 @@ impl ConnectorWriteFragmentWireEncoder for StubFragmentEncoder {
 
 fn synthetic_header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
     ConnectorEnvelopeHeader::new(
-        ConnectorProviderId::parse(TEST_WRITE_PROVIDER).expect("provider id"),
+        ConnectorName::parse(TEST_WRITE_CONNECTOR).expect("connector name"),
         test_write_catalog_handle(),
         category,
     )
@@ -285,7 +286,7 @@ pub fn test_request_context() -> novarocks_connector_api::connector::ConnectorRe
         never_cancelled(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-        crate::typed_connector_test_support::test_support::operation_identity(),
+        crate::connector_scan_test_support::test_support::operation_identity(),
     )
     .expect("request context")
 }
@@ -294,7 +295,7 @@ pub fn test_write_scan_runtime(
     execution_id: QueryExecutionId,
     task_key: UniqueId,
     execution: Arc<RecordingWriteExecution>,
-) -> novarocks_worker::TypedScanRuntime {
+) -> novarocks_worker::ConnectorScanRuntime {
     let binding = test_write_binding(execution);
     let expected = test_write_catalog_handle();
     let queues = novarocks_execution::connector::SplitQueueRegistry::new().open_attempt(
@@ -309,7 +310,7 @@ pub fn test_write_scan_runtime(
         std::time::SystemTime::UNIX_EPOCH,
     )
     .expect("session");
-    novarocks_worker::TypedScanRuntime::new(
+    novarocks_worker::ConnectorScanRuntime::new(
         execution_id,
         Arc::new(|handle| {
             Err(
@@ -351,6 +352,6 @@ pub fn iceberg_writer_handle(value: String) -> write_dto::ConnectorWriterHandle 
         Bytes::from(value),
     );
     write_dto::ConnectorWriterHandle {
-        provider_payload: Some(encode_connector_payload_message(&payload)),
+        connector_payload: Some(encode_connector_payload_message(&payload)),
     }
 }

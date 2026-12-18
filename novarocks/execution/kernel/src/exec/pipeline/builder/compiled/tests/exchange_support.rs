@@ -25,9 +25,9 @@ use std::sync::Arc;
 use arrow::array::{Array, Int64Array};
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::{
@@ -109,11 +109,11 @@ pub(in super::super) fn compile(
     // Literal-only fragments bind no function; the catalog is the real
     // sealed RAND subset because an empty catalog is refused.
     let functions = crate::test_catalogue::random();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     let validated =
-        validate_fragment_providers(Arc::new(package), &providers, &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::new(package), &connectors, &FixtureControl).unwrap();
     Arc::new(
         compile_fragment(
             validated,

@@ -280,8 +280,10 @@ fn actual_writer_alignments_preserve_borrowed_input_field_and_scalar_bits() {
         None,
         Some(f32::from_bits(0x7fc00071)),
     ]));
-    let field = Field::new("source", DataType::Float32, true)
-        .with_metadata(HashMap::from([("provider_id".to_owned(), "7".to_owned())]));
+    let field = Field::new("source", DataType::Float32, true).with_metadata(HashMap::from([(
+        "connector_name".to_owned(),
+        "7".to_owned(),
+    )]));
     for alignment in [8, 16, 32, 64] {
         let input = stream(array.clone(), &field, alignment);
         let control = Control::good();
@@ -335,7 +337,7 @@ fn read_checked_header(projected: &FlatConstantStream<'_, '_>, field: Arc<Field>
 fn verified_header_reuse_reads_exact_original_field_without_schema_conversion() {
     let field = Arc::new(
         Field::new("exact", DataType::Float32, true)
-            .with_metadata(HashMap::from([("provider".into(), "untouched".into())])),
+            .with_metadata(HashMap::from([("connector".into(), "untouched".into())])),
     );
     let array: ArrayRef = Arc::new(Float32Array::from(vec![
         Some(f32::from_bits(0xffc00071)),
@@ -419,10 +421,12 @@ fn borrowed_source_preserves_none_and_present_empty_timezone() {
 
 #[test]
 fn complete_source_fields_are_exact_without_fabricating_logical_identity() {
-    let plain = Field::new("source", DataType::Utf8, true)
-        .with_metadata(HashMap::from([("provider_id".to_owned(), "7".to_owned())]));
+    let plain = Field::new("source", DataType::Utf8, true).with_metadata(HashMap::from([(
+        "connector_name".to_owned(),
+        "7".to_owned(),
+    )]));
     let json = plain.clone().with_metadata(HashMap::from([
-        ("provider_id".to_owned(), "7".to_owned()),
+        ("connector_name".to_owned(), "7".to_owned()),
         (NR_LOGICAL_TYPE_KEY.to_owned(), "json".to_owned()),
     ]));
     let array: ArrayRef = Arc::new(StringArray::from(vec![Some("{\"v\":7}"), None]));

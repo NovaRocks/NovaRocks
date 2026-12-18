@@ -38,7 +38,7 @@ use novarocks_connector_types::{
 };
 use novarocks_mv::{
     management::EffectDisposition,
-    ports::{MvProviderFailure, MvProviderFailureKind, MvRefreshProgressPort},
+    ports::{MvConnectorFailure, MvConnectorFailureKind, MvRefreshProgressPort},
     product::{MvProductError, MvRefreshAttemptIdentity, MvTarget},
     publication::MvRefreshPublicationFinalizationFacts,
     service::MvRefreshTransition,
@@ -193,7 +193,7 @@ struct StepExecution {
     distributed_phase: Option<MvPhase>,
     publication: Option<StatementPublication>,
     call_context: Option<ConnectorRequestContext>,
-    published: Option<Result<MvRefreshPublicationFinalizationFacts, MvProviderFailure>>,
+    published: Option<Result<MvRefreshPublicationFinalizationFacts, MvConnectorFailure>>,
     committed_rows: Option<u64>,
     failure: Option<MvPhaseFailure>,
     phase: Phase,
@@ -338,7 +338,7 @@ impl MvRefreshStepOriginal {
             {
                 result = Err(error.into());
             }
-            // A Provider NoOp is not proof that this MV's declared P was
+            // A Connector NoOp is not proof that this MV's declared P was
             // published. Keep its canonical raw fact, without rendering a
             // false MV KnownCommitted/do-not-retry marker to the client.
             if publication.received_committed_effect()
@@ -558,7 +558,7 @@ impl StepExecution {
             self.call_context = Some(context);
         }
         self.fail(error.clone());
-        self.published = Some(Err(provider_error(
+        self.published = Some(Err(connector_error(
             error.service,
             self.publication.as_ref(),
         )));
@@ -601,7 +601,7 @@ impl StepExecution {
         {
             if self.publication.is_none() {
                 // The identity is created from the same original target
-                // before any provider call; no target is reconstructed.
+                // before any connector call; no target is reconstructed.
                 if let Some((target, attempt)) = source
                     .refresh_identity()
                     .map_err(|_| self.retained_health.clone())?
@@ -661,7 +661,7 @@ impl StepExecution {
                     == Some(novarocks_connector_api::connector::ExternalMutationEffect::NoOp)
                 {
                     // No new MV publication was applied. This does not rewrite
-                    // the Provider's canonical NoOp disposition.
+                    // the Connector's canonical NoOp disposition.
                     Some(EffectDisposition::KnownUncommitted)
                 } else {
                     publication
@@ -785,7 +785,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         self.execution.phase = Phase::PreCommit;
                     } else {
                         self.execution
-                            .reject_execution(service("MV NoOp entered provider activation"));
+                            .reject_execution(service("MV NoOp entered connector activation"));
                         return Poll::Ready(());
                     }
                 }
@@ -1012,7 +1012,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
     }
     fn execution_outcome(
         &self,
-    ) -> Option<Result<&MvRefreshPublicationFinalizationFacts, &MvProviderFailure>> {
+    ) -> Option<Result<&MvRefreshPublicationFinalizationFacts, &MvConnectorFailure>> {
         self.execution.published.as_ref().map(|r| r.as_ref())
     }
 }
@@ -1039,20 +1039,20 @@ fn new_publication(
         ),
     ))
 }
-fn provider_error(
+fn connector_error(
     error: QueryServiceError,
     publication: Option<&StatementPublication>,
-) -> MvProviderFailure {
+) -> MvConnectorFailure {
     let no_effect = publication.and_then(StatementPublication::received_committed_effect)
         == Some(novarocks_connector_api::connector::ExternalMutationEffect::NoOp);
     let kind = match publication.and_then(StatementPublication::disposition) {
         Some(LakePublicationDisposition::KnownCommitted) if !no_effect => {
-            MvProviderFailureKind::KnownCommittedFinalizeFailed
+            MvConnectorFailureKind::KnownCommittedFinalizeFailed
         }
-        Some(LakePublicationDisposition::CommitUnknown) => MvProviderFailureKind::CommitUnknown,
-        _ => MvProviderFailureKind::KnownUncommitted,
+        Some(LakePublicationDisposition::CommitUnknown) => MvConnectorFailureKind::CommitUnknown,
+        _ => MvConnectorFailureKind::KnownUncommitted,
     };
-    let mut failure = MvProviderFailure::new(kind, error.to_string())
+    let mut failure = MvConnectorFailure::new(kind, error.to_string())
         .with_compile_control(error.compile_control_error());
     if let Some(cause) = error.failure_cause() {
         failure = failure.with_original_failure(cause.clone());
@@ -1175,7 +1175,7 @@ mod product_failure_tests {
         // the safe detail independently. SafeDetail bounds text, not secrets.
         let cause = SharedFailureCause::from_static_detail(
             novarocks_workload_control::WorkError::Capacity(
-                "private original Provider responsibility detail",
+                "private original Connector responsibility detail",
             ),
             "MV resource capacity is unavailable",
         );
@@ -1184,7 +1184,7 @@ mod product_failure_tests {
                 .downcast_ref::<novarocks_workload_control::WorkError>()
                 .expect("same private capacity source")
                 .to_string(),
-            "Work capacity exhausted: private original Provider responsibility detail",
+            "Work capacity exhausted: private original Connector responsibility detail",
         );
         let original_fact = cause.failure_fact();
         assert_eq!(original_fact.class(), FailureClass::Resource);
@@ -1230,7 +1230,7 @@ mod product_failure_tests {
                     .message()
                     .contains("MV resource capacity is unavailable")
             );
-            assert!(!public.message().contains("private original Provider"));
+            assert!(!public.message().contains("private original Connector"));
             assert!(!public.message().contains("private original Product"));
             assert!(public.compile_control_error().is_none());
             assert!(public.publication_terminal().is_none());
@@ -1392,7 +1392,7 @@ mod publication_migration_tests {
 
     /// What a publication that declared `AbortWithoutExternalCommit` reports
     /// when its write produced nothing: the unchanged snapshot, and no
-    /// committed facts at all. This mirrors the provider's
+    /// committed facts at all. This mirrors the connector's
     /// `settle_empty_write_without_commit`.
     pub(super) fn skipped_publication_outcome() -> ExternalMutationOutcome<ConnectorWriteReceipt> {
         ExternalMutationOutcome::KnownCommitted {
@@ -1452,7 +1452,7 @@ mod publication_migration_tests {
         ordinal(0)
     }
 
-    pub(super) fn provider_resource_failure(
+    pub(super) fn connector_resource_failure(
         message: &'static str,
     ) -> (
         novarocks_connector_api::connector::ConnectorMutationFailure,
@@ -1509,12 +1509,12 @@ mod publication_migration_tests {
     }
 
     pub(super) fn assert_original_source_through_command(
-        provider: MvProviderFailure,
+        connector: MvConnectorFailure,
         original: &novarocks_failure_types::SharedFailureCause,
     ) {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        assert_eq!(provider.original_failure(), Some(original));
-        let product = provider.into_product_error();
+        assert_eq!(connector.original_failure(), Some(original));
+        let product = connector.into_product_error();
         assert_eq!(product.original_failure(), Some(original));
         assert_eq!(
             std::error::Error::source(&product)
@@ -1540,14 +1540,14 @@ mod publication_migration_tests {
         assert_eq!(
             user.compile_control_error(),
             None,
-            "a Provider cause is not compiler authority"
+            "a Connector cause is not compiler authority"
         );
     }
 
     #[test]
     fn actual_uncommitted_session_keeps_primary_source_when_cleanup_also_fails() {
-        let (failure, original) = provider_resource_failure("provider publication refused");
-        let (cleanup, cleanup_source) = provider_resource_failure("artifact cleanup refused");
+        let (failure, original) = connector_resource_failure("connector publication refused");
+        let (cleanup, cleanup_source) = connector_resource_failure("artifact cleanup refused");
         let (fixture, publication) = publication_after_actual_call(
             ExternalMutationOutcome::KnownUncommitted {
                 failure,
@@ -1570,8 +1570,8 @@ mod publication_migration_tests {
                 ),
             Some(&cleanup_source)
         );
-        let failure = provider_error(publication.select(None).unwrap_err(), Some(&publication));
-        assert_eq!(failure.kind(), MvProviderFailureKind::KnownUncommitted);
+        let failure = connector_error(publication.select(None).unwrap_err(), Some(&publication));
+        assert_eq!(failure.kind(), MvConnectorFailureKind::KnownUncommitted);
         assert_eq!(
             product_failure(failure.clone().into_product_error())
                 .domain
@@ -1600,18 +1600,18 @@ mod publication_migration_tests {
             MvApplicationErrorKind::Engine,
             connector,
         ));
-        let provider = provider_error(phase.service, None);
+        let connector = connector_error(phase.service, None);
         assert_eq!(
-            product_failure(provider.clone().into_product_error())
+            product_failure(connector.clone().into_product_error())
                 .domain
                 .unwrap()
                 .kind(),
             MvApplicationErrorKind::Engine
         );
-        assert_original_source_through_command(provider, &original);
+        assert_original_source_through_command(connector, &original);
         let failure = novarocks_connector_api::connector::ConnectorMutationFailure::new(
             novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
-            "ordinary provider failure without a domain wrapper",
+            "ordinary connector failure without a domain wrapper",
         );
         let fact = failure.failure_fact();
         let (_fixture, publication) = publication_after_actual_call(
@@ -1624,7 +1624,7 @@ mod publication_migration_tests {
             Vec::new(),
         );
         let application = product_failure(
-            provider_error(publication.select(None).unwrap_err(), Some(&publication))
+            connector_error(publication.select(None).unwrap_err(), Some(&publication))
                 .into_product_error(),
         )
         .domain
@@ -1662,20 +1662,20 @@ mod publication_migration_tests {
             };
             *actual_effect = effect;
             let (failure, original) =
-                provider_resource_failure("necessary provider finalization failed");
+                connector_resource_failure("necessary connector finalization failed");
             *finalization = ExternalMutationFinalization::Failed(failure);
             let (fixture, publication) = publication_after_actual_call(outcome, 1, 0, Vec::new());
             assert_eq!(publication.received_committed_effect(), Some(effect));
-            let provider =
-                provider_error(publication.select(None).unwrap_err(), Some(&publication));
-            let terminal = product_failure(provider.clone().into_product_error())
+            let connector =
+                connector_error(publication.select(None).unwrap_err(), Some(&publication));
+            let terminal = product_failure(connector.clone().into_product_error())
                 .domain
                 .unwrap();
             assert_eq!(terminal.kind(), expected);
             assert!(
                 terminal
                     .message()
-                    .contains("necessary provider finalization failed")
+                    .contains("necessary connector finalization failed")
             );
             let needed = publication.committed_needed().unwrap();
             let ExternalMutationFinalization::Failed(original_finalization) = needed.finalization()
@@ -1685,9 +1685,9 @@ mod publication_migration_tests {
             assert!(
                 original_finalization
                     .to_string()
-                    .contains("necessary provider finalization failed")
+                    .contains("necessary connector finalization failed")
             );
-            assert_original_source_through_command(provider, &original);
+            assert_original_source_through_command(connector, &original);
             assert_eq!(fixture.session.finish_invocations(), 1);
             assert_eq!(fixture.recorded.lock().unwrap().finish, 1);
         }
@@ -1695,7 +1695,7 @@ mod publication_migration_tests {
 
     #[test]
     fn actual_unknown_does_not_gain_a_committed_mv_fact() {
-        let (failure, original) = provider_resource_failure("provider outcome is unknown");
+        let (failure, original) = connector_resource_failure("connector outcome is unknown");
         let mut outcome = write_session_tests::commit_unknown();
         let ExternalMutationOutcome::CommitUnknown {
             failure: actual, ..
@@ -1715,12 +1715,12 @@ mod publication_migration_tests {
         assert!(matches!(outcome, Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. })));
         let selected =
             crate::query::write_action::select_publication(outcome, None, None).unwrap_err();
-        let provider = provider_error(selected, Some(&publication));
-        let terminal = product_failure(provider.clone().into_product_error())
+        let connector = connector_error(selected, Some(&publication));
+        let terminal = product_failure(connector.clone().into_product_error())
             .domain
             .unwrap();
         assert_eq!(terminal.kind(), MvApplicationErrorKind::CommitUnknown);
-        assert_original_source_through_command(provider, &original);
+        assert_original_source_through_command(connector, &original);
         assert_eq!(fixture.session.finish_invocations(), 1);
         assert_eq!(fixture.recorded.lock().unwrap().finish, 1);
     }
@@ -1754,7 +1754,7 @@ mod publication_migration_tests {
     }
 
     #[test]
-    fn refresh_activation_source_survives_provider_product_and_command_bridges() {
+    fn refresh_activation_source_survives_connector_product_and_command_bridges() {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use novarocks_scalar_types::CompileControlError;
         use novarocks_sql::compiler::SqlCompileError;
@@ -1773,17 +1773,17 @@ mod publication_migration_tests {
             assert_eq!(terminal.analyze_error(), None);
             let Some(CompileControlError::Source(carried)) = terminal.compile_control_error()
             else {
-                panic!("the provider/product bridge must retain the compile source");
+                panic!("the connector/product bridge must retain the compile source");
             };
             assert_eq!(carried, source);
             assert_eq!(carried.failure_fact(), fact);
             let (fixture, publication) =
                 publication_after_actual_call(published_outcome(0), 1, 0, Vec::new());
-            let provider = provider_error(
+            let connector = connector_error(
                 source::domain_error(terminal.clone()).service,
                 Some(&publication),
             );
-            let committed = product_failure(provider.into_product_error())
+            let committed = product_failure(connector.into_product_error())
                 .domain
                 .unwrap();
             assert_eq!(
@@ -1809,7 +1809,7 @@ mod publication_migration_tests {
     }
 
     #[test]
-    fn refresh_activation_refusal_survives_provider_product_and_coordinator_bridges() {
+    fn refresh_activation_refusal_survives_connector_product_and_coordinator_bridges() {
         use novarocks_functions::{FunctionBindingError, FunctionOverloadId};
         use novarocks_sql::{analyze_error::AnalyzeError, compiler::SqlCompileError};
         for compile in [

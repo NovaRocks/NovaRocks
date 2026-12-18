@@ -163,7 +163,7 @@ pub(crate) fn discover(
             };
             items.push(ConnectorDocumentDiscoveryItem::try_new(
                 ConnectorTableIdentity {
-                    instance_id: storage.descriptor().instance_id.clone(),
+                    catalog_name: storage.descriptor().catalog_name.clone(),
                     namespace: table_name.namespace,
                     table: table_name.name,
                 },
@@ -368,20 +368,20 @@ mod tests {
         ConnectorDocumentDiscoveryBudget, ConnectorRequestContext,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderBindingKey,
-        ProviderBindingEpoch,
+        CatalogHandle, CatalogName, CatalogVersion, LocalConnectorBindingEpoch,
+        LocalConnectorBindingKey,
     };
 
     use super::*;
 
     fn request(max_handle_bytes: usize, max_items: usize) -> ConnectorDocumentDiscoveryRequest {
-        let instance_id = ConnectorInstanceId::parse("catalog").unwrap();
+        let catalog_name = CatalogName::parse("catalog").unwrap();
         ConnectorDocumentDiscoveryRequest::try_new(
-            ConnectorProviderBindingKey {
-                instance_id: instance_id.clone(),
-                incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+            LocalConnectorBindingKey {
+                catalog_name: catalog_name.clone(),
+                incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
             },
-            CatalogHandle::new(instance_id, CatalogVersion::from_bytes([2; 32])),
+            CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([2; 32])),
             Some(Arc::from("db")),
             max_items,
             ConnectorDocumentDiscoveryBudget::try_new(max_items).unwrap(),

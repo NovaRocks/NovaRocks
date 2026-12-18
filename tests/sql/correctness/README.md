@@ -65,7 +65,7 @@ authoritative current list.
 | `mv-rewrite` | `mv.rewrite` | admission<br>private MV REST |
 | `mv-storage` | `mv.storage` | admission / full<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_mv<br>private MV REST<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs.<br>fixture: Coordinator crash after confirmed publication with a private REST Catalog and MinIO.<br>fixture: Coordinator restart with a private REST Catalog and MinIO.<br>fixture: Physical publication recovery after coordinator restart with a private REST Catalog and MinIO.<br>fixture: Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation.<br>fixture: Requires a private REST Catalog and MinIO with an external target writer. |
 | `optimizer` | `optimizer.plan` | admission<br>3 real BEs<br>catalogs: ice_rest |
-| `paimon` | `paimon` | full<br>catalogs: ice_rest<br>fixture: Requires external Spark/Paimon-authored append-only and primary-key fixtures; provider suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14.<br>DISABLED: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14 |
+| `paimon` | `paimon` | full<br>catalogs: ice_rest<br>fixture: Requires external Spark/Paimon-authored append-only and primary-key fixtures; connector suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14.<br>DISABLED: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14 |
 | `project` | `projection` | admission<br>catalogs: ice_rest |
 | `query-lifecycle` | `task.lifecycle` | admission<br>3 real BEs<br>catalogs: ice_rest |
 | `runtime-filter` | `runtime-filter` | admission<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest |
@@ -248,7 +248,7 @@ matches another case's row, fails instead of passing.
 | 聚合领域 | aggregate / array_agg_json_semantic_schema；opaque_result_domain_handoff | collection 子节点与 opaque 结果领域交接 |
 | 字典 | low-cardinality / null_roundtrip；agg_collection_string_dict_semantics | 编码适配后的值和 NULL，不使用字典编号充当值身份 |
 | NULL 保证 | join / join_left_outer_null_fill；join_full_outer_null_fill | 公开声明反映实际 NULL 扩展，root 精确校验 |
-| 外部字段 | iceberg-ddl / schema_evolution_nested；schema_evolution_reorder | provider 字段身份与演进，不把来源属性当执行类型 |
+| 外部字段 | iceberg-ddl / schema_evolution_nested；schema_evolution_reorder | connector 字段身份与演进，不把来源属性当执行类型 |
 | 写入边界与往返 | iceberg-dml / variant_insert；variant_mutations；write_adaptation_types | Variant 明确拒绝；非 Variant target/source 事实及领域读回 |
 
 涉及冻结 wire、跨 BE exchange 或真实退出时使用现有 `--cluster-mode cross-process --cluster-size 3` 路径；需要 REST/MinIO/Spark 的用例消费原 fixture publication。纯语义或 creator/refusal 的问题优先在所属 crate 验证。实际 case 发现数以 runner 当前发现为准，零命中不算通过；上述示例不代替所属变更冻结的完整必跑集合。

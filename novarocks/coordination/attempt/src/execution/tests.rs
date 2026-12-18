@@ -57,7 +57,7 @@ fn many_tasks_with_split_node(count: u32, node: Option<PlanNodeId>) -> QueryTask
             id,
             FrozenTask {
                 identity,
-                participation: seed.participation(),
+                node_execution: seed.node_execution(),
                 task_key: UniqueId::new(i64::from(n), 1),
                 fragment_id: n,
                 initial_splits: Box::new([]),
@@ -128,7 +128,7 @@ fn final_counters_before_a_required_task_terminal_keep_status_observation_live()
         if required {
             execution.require_all_task_terminals();
         }
-        let p = *execution.graph().participations().next().unwrap();
+        let p = *execution.graph().node_executions().next().unwrap();
         execution
             .begin_covered_subscription(p, NonZeroU64::MIN)
             .unwrap();
@@ -182,10 +182,10 @@ fn final_counters_before_a_required_task_terminal_keep_status_observation_live()
 #[test]
 fn resume_uses_only_the_current_generation_applied_bookmark() {
     let mut execution = many_tasks(1);
-    let participation = *execution.graph().participations().next().unwrap();
+    let node_execution = *execution.graph().node_executions().next().unwrap();
     let generation = |n| NonZeroU64::new(n).unwrap();
     let request = execution
-        .begin_covered_subscription(participation, generation(1))
+        .begin_covered_subscription(node_execution, generation(1))
         .unwrap();
     assert_eq!(request.resume, 0);
 
@@ -202,7 +202,7 @@ fn resume_uses_only_the_current_generation_applied_bookmark() {
         };
     let apply = |execution: &mut QueryTaskExecution, generation, fact| {
         execution.apply_covered_frame(
-            participation,
+            node_execution,
             generation,
             CoveredStatusStreamEvent {
                 source_revision: None,
@@ -213,12 +213,12 @@ fn resume_uses_only_the_current_generation_applied_bookmark() {
     };
     apply(&mut execution, 1, complete(1, 5)).unwrap();
     assert_eq!(
-        execution.covered_observation[&participation].applied_prefix,
+        execution.covered_observation[&node_execution].applied_prefix,
         0
     );
     apply(&mut execution, 1, bookmark(1, 1, 5, 7)).unwrap();
     let request = execution
-        .begin_covered_subscription(participation, generation(2))
+        .begin_covered_subscription(node_execution, generation(2))
         .unwrap();
     assert_eq!(request.resume, 5);
     apply(&mut execution, 1, bookmark(1, 2, 7, 7)).unwrap();
@@ -226,14 +226,14 @@ fn resume_uses_only_the_current_generation_applied_bookmark() {
     assert!(apply(&mut execution, 2, bookmark(2, 2, 6, 10)).is_err());
     apply(&mut execution, 2, complete(2, 8)).unwrap();
     assert_eq!(
-        execution.covered_observation[&participation].applied_prefix,
+        execution.covered_observation[&node_execution].applied_prefix,
         5
     );
     assert!(apply(&mut execution, 2, bookmark(2, 2, 8, 9)).is_err());
     apply(&mut execution, 2, bookmark(2, 2, 8, 10)).unwrap();
     assert_eq!(
         execution
-            .begin_covered_subscription(participation, generation(3))
+            .begin_covered_subscription(node_execution, generation(3))
             .unwrap()
             .resume,
         8,
@@ -243,13 +243,13 @@ fn resume_uses_only_the_current_generation_applied_bookmark() {
 #[test]
 fn bookmark_cannot_cover_rejected_entity_fact() {
     let mut execution = many_tasks(1);
-    let participation = *execution.graph().participations().next().unwrap();
+    let node_execution = *execution.graph().node_executions().next().unwrap();
     execution
-        .begin_covered_subscription(participation, NonZeroU64::MIN)
+        .begin_covered_subscription(node_execution, NonZeroU64::MIN)
         .unwrap();
     execution
         .apply_covered_frame(
-            participation,
+            node_execution,
             1,
             CoveredStatusStreamEvent {
                 source_revision: None,
@@ -271,7 +271,7 @@ fn bookmark_cannot_cover_rejected_entity_fact() {
         },
     };
     execution
-        .apply_covered_frame(participation, 1, bookmark(1), &mut StatusReport::default())
+        .apply_covered_frame(node_execution, 1, bookmark(1), &mut StatusReport::default())
         .unwrap();
 
     let original = identity(&execution, 1);
@@ -283,7 +283,7 @@ fn bookmark_cannot_cover_rejected_entity_fact() {
     );
     assert!(matches!(
         execution.apply_covered_frame(
-            participation,
+            node_execution,
             1,
             CoveredStatusStreamEvent {
                 source_revision: Some(2),
@@ -294,10 +294,10 @@ fn bookmark_cannot_cover_rejected_entity_fact() {
         Err(TaskExecutionError::UnknownOperation)
     ));
     execution
-        .apply_covered_frame(participation, 1, bookmark(2), &mut StatusReport::default())
+        .apply_covered_frame(node_execution, 1, bookmark(2), &mut StatusReport::default())
         .unwrap();
     let request = execution
-        .begin_covered_subscription(participation, NonZeroU64::new(2).unwrap())
+        .begin_covered_subscription(node_execution, NonZeroU64::new(2).unwrap())
         .unwrap();
     assert_eq!(request.resume, 1);
 }

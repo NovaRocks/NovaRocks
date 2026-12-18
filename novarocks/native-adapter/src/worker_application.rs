@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use novarocks_cluster_types::NodeVersion;
 use novarocks_cluster_types::{AdvertiseEndpoint, RpcEndpoint, WorkerProcessId};
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_connector_api::connector::ConnectorExecutionRoleBindingFactory;
 use novarocks_connector_types::CatalogProperties;
 use novarocks_execution::runtime::execution_runtime::{
@@ -62,18 +62,18 @@ use novarocks_execution_types::task_execution::creation::TaskCreationInput;
 #[cfg(test)]
 use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
 #[cfg(test)]
-use novarocks_execution_types::task_execution::identity::ParticipationRef;
+use novarocks_execution_types::task_execution::identity::NodeExecutionRef;
 #[cfg(test)]
 use novarocks_execution_types::task_execution::operation::{
-    ParticipationDomainUpdate, TaskDomainUpdate,
+    NodeExecutionDomainUpdate, TaskDomainUpdate,
 };
 #[cfg(test)]
 use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_http_access::{NodeInfo, NodeInfoLifecycle};
 #[cfg(test)]
-use novarocks_worker::FinalParticipationEvidence;
+use novarocks_worker::FinalNodeExecutionEvidence;
 #[cfg(test)]
-use novarocks_worker::ParticipationHost;
+use novarocks_worker::NodeExecutionHost;
 #[cfg(test)]
 use novarocks_worker::TaskStatusReporter;
 #[cfg(test)]
@@ -124,15 +124,15 @@ pub struct WorkerServerConfig {
     /// Server-validated structural limits for the exchange protocol.
     pub exchange_flow_limits: ExchangeFlowLimits,
     pub scan_preparation_config: novarocks_worker::ScanPreparationConfig,
-    /// The Server's scan I/O runtime. Typed scan streams are polled and
+    /// The Server's scan I/O runtime. Connector scan streams are polled and
     /// closed in its runtime context, where their I/O waits and timers live.
     pub scan_stream_runtime: tokio::runtime::Handle,
-    /// Server-frozen bounded failure and provider-bind policy for the BE
+    /// Server-frozen bounded failure and connector-bind policy for the BE
     /// catalog manager.
     pub catalog_manager_config: CatalogManagerConfig,
     pub catalog_deployment: Option<BackendCatalogDeployment>,
-    /// Provider-owned complete BE role factories. The backend seals exactly
-    /// one factory per provider kind before query lifecycle admission.
+    /// Connector-owned complete BE role factories. The backend seals exactly
+    /// one factory per connector kind before query lifecycle admission.
     pub execution_role_binding_factories: Vec<Arc<dyn ConnectorExecutionRoleBindingFactory>>,
     /// The one static plan interpreter Server composed for this process.
     pub static_plan_interpreter: CompiledStaticPlan,
@@ -164,7 +164,7 @@ impl CompiledStaticPlan {
         model: Arc<FragmentDecodeResourceModel>,
         decode_limits: PackageDecodeLimits,
         functions: Arc<PureEngineFunctionCatalog>,
-        providers: Arc<PureProviderProgramCatalog<E>>,
+        connectors: Arc<PureConnectorProgramCatalog<E>>,
     ) -> Self
     where
         E: std::error::Error
@@ -172,7 +172,7 @@ impl CompiledStaticPlan {
             + Send
             + Sync
             + 'static,
-        PureProviderProgramCatalog<E>: Send + Sync,
+        PureConnectorProgramCatalog<E>: Send + Sync,
     {
         let admission = Arc::new(StaticPackageAdmission::new(
             Arc::clone(&model),
@@ -182,7 +182,7 @@ impl CompiledStaticPlan {
             model,
             decode_limits,
             functions,
-            providers,
+            connectors,
         ));
         Self {
             compiler,
@@ -289,9 +289,9 @@ struct WorkerApplicationServices {
     /// task's inbound topology exists.
     task_inbound_capabilities: Arc<novarocks_worker::TaskInboundCapabilities>,
     /// The task substrate's runtime-filter participant owner. The RPC ingress
-    /// needs it directly, for the same reason: an `ParticipationCreationHeader`
+    /// needs it directly, for the same reason: an `NodeExecutionCreationHeader`
     /// install is the only place a task-protocol query's participant exists.
-    participation_host: Arc<crate::worker_task_execution::RpcParticipationHost>,
+    node_execution_host: Arc<crate::worker_task_execution::RpcNodeExecutionHost>,
 }
 
 /// What the two unrouted hosts below report.
@@ -320,7 +320,7 @@ impl novarocks_execution_types::failure::FailureProjection for UnroutedBinding {
     }
 }
 
-/// The participation half of the execution binding the task protocol owner
+/// The node execution half of the execution binding the task protocol owner
 /// does not have yet.
 ///
 /// The protocol is reachable over the wire, but the fragment-based lifecycle
@@ -333,10 +333,10 @@ impl novarocks_execution_types::failure::FailureProjection for UnroutedBinding {
 /// A host that installs nothing, for the one test that drives the deadline
 /// tick without binding a fragment.
 #[cfg(test)]
-struct UnroutedParticipationHost;
+struct UnroutedNodeExecutionHost;
 
 #[cfg(test)]
-impl ParticipationHost for UnroutedParticipationHost {
+impl NodeExecutionHost for UnroutedNodeExecutionHost {
     fn materialize(&self, _request: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
         Err(HostRejection::from_domain(
             TaskFailureCategory::Internal,
@@ -344,14 +344,14 @@ impl ParticipationHost for UnroutedParticipationHost {
         ))
     }
 
-    fn release(&self, _participation: ParticipationRef) -> FinalParticipationEvidence {
-        FinalParticipationEvidence::none()
+    fn release(&self, _node_execution: NodeExecutionRef) -> FinalNodeExecutionEvidence {
+        FinalNodeExecutionEvidence::none()
     }
 
     fn advance_shared_domain(
         &self,
-        _participation: ParticipationRef,
-        _domain: &ParticipationDomainUpdate,
+        _node_execution: NodeExecutionRef,
+        _domain: &NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
         Err(HostRejection::from_domain(
             TaskFailureCategory::Internal,
@@ -366,9 +366,9 @@ struct UnroutedTaskExecutionHost;
 
 #[cfg(test)]
 impl TaskExecutionHost for UnroutedTaskExecutionHost {
-    fn close_participation_admission(&self, _participation: ParticipationRef) {}
+    fn close_node_execution_admission(&self, _node_execution: NodeExecutionRef) {}
 
-    fn forget_participation_admission(&self, _participation: ParticipationRef) {}
+    fn forget_node_execution_admission(&self, _node_execution: NodeExecutionRef) {}
 
     fn install_receiver(
         &self,
@@ -595,7 +595,7 @@ fn compose_worker_application_services(
         Some(observation) => queries.with_observation_controls(Some(observation.clone())),
         None => queries,
     };
-    let rpc_participation_host = crate::worker_task_execution::RpcParticipationHost::new(
+    let rpc_node_execution_host = crate::worker_task_execution::RpcNodeExecutionHost::new(
         queries.clone(),
         Arc::clone(&catalog_manager),
         Arc::clone(&execution_role_binding_factories),
@@ -607,21 +607,21 @@ fn compose_worker_application_services(
     )
     .with_catalog_management_mode(catalog_manifest.as_ref().map(|(mode, _)| *mode));
     #[cfg(novarocks_dev_controls)]
-    let rpc_participation_host = match test_session {
+    let rpc_node_execution_host = match test_session {
         Some(session) => {
-            rpc_participation_host.with_test_controls(Some(session.rpc_controls.clone()))
+            rpc_node_execution_host.with_test_controls(Some(session.rpc_controls.clone()))
         }
-        None => rpc_participation_host,
+        None => rpc_node_execution_host,
     };
     #[cfg(novarocks_dev_controls)]
-    let rpc_participation_host = match test_session.and_then(|session| session.observation.as_ref())
-    {
-        Some(observation) => {
-            rpc_participation_host.with_observation_controls(Some(observation.clone()))
-        }
-        None => rpc_participation_host,
-    };
-    let rpc_participation_host = Arc::new(rpc_participation_host);
+    let rpc_node_execution_host =
+        match test_session.and_then(|session| session.observation.as_ref()) {
+            Some(observation) => {
+                rpc_node_execution_host.with_observation_controls(Some(observation.clone()))
+            }
+            None => rpc_node_execution_host,
+        };
+    let rpc_node_execution_host = Arc::new(rpc_node_execution_host);
     let inbound_capabilities = novarocks_worker::TaskInboundCapabilities::new();
     let root_producer_service = local_memory.create_service_observation();
     let termination =
@@ -632,7 +632,7 @@ fn compose_worker_application_services(
         #[cfg(novarocks_dev_controls)]
         test_session.and_then(|session| session.observation.clone()),
         #[cfg(novarocks_dev_controls)]
-        test_session.and_then(|session| session.participation_observer()),
+        test_session.and_then(|session| session.node_execution_observer()),
     );
     let root_producer_pool = RootProducerPool::start(
         execution_ports.local_activity(),
@@ -662,8 +662,8 @@ fn compose_worker_application_services(
     let execution_host = crate::worker_task_execution::RpcTaskExecutionHost::new(
         compiler,
         queries,
-        Arc::clone(&rpc_participation_host)
-            as Arc<dyn crate::worker_task_execution::TaskParticipationFacts>,
+        Arc::clone(&rpc_node_execution_host)
+            as Arc<dyn crate::worker_task_execution::TaskNodeExecutionFacts>,
         Arc::clone(&inbound_capabilities),
         novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(
             data_runtime.clone(),
@@ -708,8 +708,8 @@ fn compose_worker_application_services(
         preparation_limits,
         novarocks_worker::NodeWorkers {
             pollers: worker_count(1)?,
-            participation_materialization: worker_count(rpc_ingress.control_worker_threads)?,
-            participation_cleanup: worker_count(rpc_ingress.control_worker_threads)?,
+            node_execution_materialization: worker_count(rpc_ingress.control_worker_threads)?,
+            node_execution_cleanup: worker_count(rpc_ingress.control_worker_threads)?,
             establish_getters: worker_count(rpc_ingress.worker_threads)?,
             establish_cleanup: worker_count(rpc_ingress.control_worker_threads)?,
             loading: worker_count(preparation_limits.workers())?,
@@ -728,11 +728,11 @@ fn compose_worker_application_services(
         observation: crate::worker_node_projection::observation_projection(),
         backend: worker_process_id,
         clock: Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
-        participation_factory: rpc_participation_host.clone(),
+        node_execution_factory: rpc_node_execution_host.clone(),
         execution: execution_host,
         execution_ports,
         control: resolved.control,
-        participation: resolved.participation,
+        node_execution: resolved.node_execution,
         geometry: resolved.geometry,
         workers: resolved.workers,
     })
@@ -746,7 +746,7 @@ fn compose_worker_application_services(
         task_control.clone(),
         wait_caps,
         admission,
-        rpc_participation_host.clone(),
+        rpc_node_execution_host.clone(),
     );
     #[cfg(novarocks_dev_controls)]
     if let Some(session) = test_session {
@@ -781,7 +781,7 @@ fn compose_worker_application_services(
         task_completion_supervisor,
         task_execution_ingress,
         task_inbound_capabilities: inbound_capabilities,
-        participation_host: rpc_participation_host,
+        node_execution_host: rpc_node_execution_host,
     })
 }
 
@@ -1020,7 +1020,7 @@ impl WorkerApplicationHost {
             node_result,
             self.test_session
                 .as_mut()
-                .map_or(Ok(()), |session| session.join_participation_output()),
+                .map_or(Ok(()), |session| session.join_node_execution_output()),
         );
         let metrics_result = self.metrics_http_server.stop();
         Some(
@@ -1271,7 +1271,7 @@ impl WorkerApplicationHost {
                     })?
                     .with_exchange_flow(Arc::clone(&services.execution_runtime))
                     .with_rpc_query_resources({
-                        let host = Arc::clone(&services.participation_host);
+                        let host = Arc::clone(&services.node_execution_host);
                         Arc::new(move || host.query_resource_snapshot())
                     })
                     .with_worker_node(services.task_control.clone())
@@ -1329,10 +1329,10 @@ impl WorkerApplicationHost {
             );
             // The participant owner, because an attempt is reachable only
             // through the one that installed it, and every intent's participant is
-            // installed by the participation host.
+            // installed by the node execution host.
             let runtime_filter_authority: Arc<
                 dyn crate::runtime_filter_ingress::WorkerRuntimeFilterParticipantAuthority,
-            > = services.participation_host.clone();
+            > = services.node_execution_host.clone();
             let runtime_filter_ingress =
                 rpc_runtime_filter_envelope_ingress(runtime_filter_authority);
             #[cfg(novarocks_dev_controls)]
@@ -1350,7 +1350,7 @@ impl WorkerApplicationHost {
                 runtime_filter_ingress;
             let service = WorkerRpcService::new_observed(
                 Arc::clone(&services.task_execution_ingress),
-                Arc::clone(&services.participation_host)
+                Arc::clone(&services.node_execution_host)
                     as Arc<
                         dyn novarocks_native_adapter::catalog_prune_rpc::CatalogReachabilityAuthority,
                     >,
@@ -1520,7 +1520,7 @@ test_session.as_ref().and_then(|s|s.probe.as_ref()).map(|c|c.cancellation()),
                     workers,
                     test_session
                         .as_mut()
-                        .map_or(Ok(()), |session| session.join_participation_output()),
+                        .map_or(Ok(()), |session| session.join_node_execution_output()),
                 );
                 let metrics = metrics_http_server
                     .map_or(Ok(()), crate::management_http::PrimaryHttpServers::stop);

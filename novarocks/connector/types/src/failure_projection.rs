@@ -26,7 +26,7 @@ use std::num::NonZeroU16;
 #[repr(u16)]
 enum ContractReason {
     // Codes 100 and 104 were the retired execution codec revision checks.
-    CodecProvider = 101,
+    CodecConnector = 101,
     CodecCatalog = 102,
     CodecCategory = 103,
     RecipeBinding = 110,
@@ -69,7 +69,7 @@ fn overflow(reason: ContractReason) -> FailureFact {
 impl FailureProjection for ConnectorCodecContractError {
     fn failure_fact(&self) -> FailureFact {
         let reason = match self {
-            Self::ProviderMismatch => ContractReason::CodecProvider,
+            Self::ConnectorMismatch => ContractReason::CodecConnector,
             Self::CatalogMismatch => ContractReason::CodecCatalog,
             Self::CategoryMismatch => ContractReason::CodecCategory,
         };
@@ -108,11 +108,11 @@ impl FailureProjection for StaticConnectorScanError {
 }
 
 impl<E: std::error::Error + FailureProjection> FailureProjection
-    for crate::PureProviderCompileError<E>
+    for crate::PureConnectorCompileError<E>
 {
     fn failure_fact(&self) -> FailureFact {
         match self {
-            Self::Provider(source) => source.failure_fact(),
+            Self::Connector(source) => source.failure_fact(),
             Self::Control(source) => source.failure_fact(),
         }
     }

@@ -380,10 +380,10 @@ fn compile(
     functions: &PureEngineFunctionCatalog,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     compile_fragment(
-        validate_fragment_providers(package, &providers, &Control).unwrap(),
+        validate_fragment_connectors(package, &connectors, &Control).unwrap(),
         functions,
         options(),
         control,

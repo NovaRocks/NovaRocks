@@ -18,7 +18,7 @@
 //! A real source owns both input continuations. No side-polling in a unary
 //! Transform can prevent the independent writer source from being pulled.
 use super::*;
-use crate::exec::operators::UnionAllSourceFactory;
+use crate::exec::operators::UnionAllSourceOperatorFactory;
 use crate::exec::operators::logical_change_summary::{
     SourceBoundSummaryInput, SummaryCoverage, SummaryFailure, SummaryRead, summary_failure,
 };
@@ -33,7 +33,7 @@ use crate::runtime::observable::ObserverSubscription;
 use novarocks_result_types::{PerKind, SummaryKind, SummaryValue};
 use std::sync::Mutex;
 
-pub(crate) struct LogicalTableFinishFactory {
+pub(crate) struct LogicalTableFinishOperatorFactory {
     core: TableFinishOperatorFactory,
     writer: UnionAllSharedState,
     summaries: Mutex<Option<PerKind<SourceBoundSummaryInput>>>,
@@ -43,15 +43,15 @@ impl TableFinishOperatorFactory {
         self,
         writer: UnionAllSharedState,
         summaries: PerKind<SourceBoundSummaryInput>,
-    ) -> LogicalTableFinishFactory {
-        LogicalTableFinishFactory {
+    ) -> LogicalTableFinishOperatorFactory {
+        LogicalTableFinishOperatorFactory {
             core: self,
             writer,
             summaries: Mutex::new(Some(summaries)),
         }
     }
 }
-impl OperatorFactory for LogicalTableFinishFactory {
+impl OperatorFactory for LogicalTableFinishOperatorFactory {
     fn name(&self) -> &str {
         &self.core.name
     }
@@ -93,8 +93,8 @@ impl OperatorFactory for LogicalTableFinishFactory {
             .collect::<Vec<_>>();
         let remaining_summaries = services.len() - 2;
         let observable = Arc::new(Observable::new());
-        let writer = UnionAllSourceFactory::new(self.writer.clone(), -1).create(1, 0);
-        Box::new(Source::new(LogicalFinish {
+        let writer = UnionAllSourceOperatorFactory::new(self.writer.clone(), -1).create(1, 0);
+        Box::new(Source::new(LogicalTableFinishOperator {
             core: self.core.create_kernel(1, 0),
             core_next: NextStep::Runnable,
             writer: ChildStep::new(writer, observable.clone()),
@@ -157,7 +157,7 @@ fn earlier_deadline(
 }
 
 // Design: ADR-0222 (docs/adr/ADR-0222-typed-task-summaries-and-per-kind-completion.md)
-struct LogicalFinish {
+struct LogicalTableFinishOperator {
     core: TableFinishOperator,
     core_next: NextStep,
     writer: ChildStep,
@@ -188,7 +188,7 @@ fn runnable(next: &NextStep) -> bool {
         _ => false,
     }
 }
-impl LogicalFinish {
+impl LogicalTableFinishOperator {
     #[cfg(novarocks_dev_controls)]
     fn emit_diagnostic(&self, event: &str, service: Option<usize>) {
         if let Some(scope) = &self.diagnostics {
@@ -459,7 +459,7 @@ impl LogicalFinish {
         Ok(NextStep::Wait(wait))
     }
 }
-impl SourceKernel for LogicalFinish {
+impl SourceKernel for LogicalTableFinishOperator {
     fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
         let observed_generation = self.observable.generation();
         let mut deadline = None;
@@ -555,7 +555,7 @@ impl SourceKernel for LogicalFinish {
         Ok(StepResult::new(output, next, 0))
     }
 }
-impl OperatorLifecycle for LogicalFinish {
+impl OperatorLifecycle for LogicalTableFinishOperator {
     fn name(&self) -> &str {
         &self.core.name
     }

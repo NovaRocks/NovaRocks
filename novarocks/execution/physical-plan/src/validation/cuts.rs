@@ -360,7 +360,7 @@ fn edge_payload(
     use crate::ExchangePayloadContract as Payload;
     match edge.role {
         crate::OutputRole::Relational => Some(Payload::Relational),
-        crate::OutputRole::ProviderRoute { target } => {
+        crate::OutputRole::ConnectorRoute { target } => {
             let proof = derivation.change_stream_writer(edge.id)?;
             if proof.write_target_ordinal != target {
                 return None;
@@ -372,7 +372,7 @@ fn edge_payload(
                     group: spec.group,
                     route: proof,
                 }),
-                _ => Some(Payload::ProviderRoute(proof)),
+                _ => Some(Payload::ConnectorRoute(proof)),
             }
         }
         crate::OutputRole::PositionShards { group, target } => {
@@ -583,7 +583,7 @@ pub(crate) fn validate_fragment_cuts_into(
                 || !matches!(
                     cut.payload,
                     crate::ExchangePayloadContract::Relational
-                        | crate::ExchangePayloadContract::ProviderRoute(_)
+                        | crate::ExchangePayloadContract::ConnectorRoute(_)
                 )
                 || !matches!(
                     cut.kind,
@@ -742,7 +742,7 @@ pub(crate) fn validate_fragment_cuts_into(
                 || !matches!(
                     cut.payload,
                     crate::ExchangePayloadContract::Relational
-                        | crate::ExchangePayloadContract::ProviderRoute(_)
+                        | crate::ExchangePayloadContract::ConnectorRoute(_)
                 )
                 || !matches!(
                     cut.kind,

@@ -214,7 +214,7 @@ impl StepSource {
         let cpu = input
             .services
             .blocking
-            .provider_creator_cpu()
+            .connector_creator_cpu()
             .map_err(original_error)?;
         let runtime = input.services.blocking.runtime().clone();
         let context = context.with_io_admission(io.clone());
@@ -452,7 +452,7 @@ impl StepSource {
             .ok_or_else(|| service("MV activation lost its exact aggregate state target"))?;
         let table = state.identity();
         let target = ProductMvTarget::try_new(
-            Some(table.instance_id.as_str().to_owned()),
+            Some(table.catalog_name.as_str().to_owned()),
             table.namespace.to_string(),
             table.table.to_string(),
         )
@@ -829,8 +829,8 @@ impl Body {
         let planning = target.planning_pin().clone();
         let binding = planning.binding();
         if prepared.prepared.observed_binding
-            != (novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: binding.descriptor().instance_id.clone(),
+            != (novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: binding.descriptor().catalog_name.clone(),
                 incarnation: binding.incarnation(),
             })
         {
@@ -894,7 +894,7 @@ impl Body {
             .input
             .ports
             .connector_control()
-            .acquire_current(&planning.binding().descriptor().instance_id)
+            .acquire_current(&planning.binding().descriptor().catalog_name)
             .map_err(connector_error)?;
         if !Arc::ptr_eq(current.binding(), planning.binding()) {
             return Err(domain_error(MvApplicationError::new(
@@ -963,7 +963,7 @@ impl Body {
                 planning,
                 execution: self.execution.clone(),
                 options: crate::query::mv_write_query_options(
-                    self.execution.node_query_memory_limit_bytes(),
+                    self.execution.query_memory_limit_per_node_bytes(),
                 ),
                 context,
                 session,
@@ -1119,12 +1119,12 @@ impl Body {
             .input
             .ports
             .connector_control()
-            .acquire_current(&planning.binding().descriptor().instance_id)
+            .acquire_current(&planning.binding().descriptor().catalog_name)
             .map_err(connector_error)?;
         if !Arc::ptr_eq(current.binding(), planning.binding()) {
             return Err(domain_error(MvApplicationError::new(
                 MvApplicationErrorKind::BindingInvalidated,
-                "MV refresh connector generation changed before provider call",
+                "MV refresh connector generation changed before connector call",
             )));
         }
         match self.kind {
@@ -1152,7 +1152,7 @@ impl Body {
                 }
 
                 let query_options = crate::query::mv_write_query_options(
-                    self.execution.node_query_memory_limit_bytes(),
+                    self.execution.query_memory_limit_per_node_bytes(),
                 );
 
                 self.initial = Some(
@@ -1403,7 +1403,7 @@ impl Body {
     }
     async fn close(&mut self, source: &StepSource) -> Result<(), MvPhaseFailure> {
         // The outer Step waits for its publication Call first. These
-        // are only this Source's concrete CPU, Provider and registration tails.
+        // are only this Source's concrete CPU, Connector and registration tails.
         if let Some(write) = self.write.as_mut() {
             write
                 .close()
@@ -1536,15 +1536,15 @@ fn write_error(source: &StepSource, error: MvWritePreparationFailure) -> MvPhase
     match error {
         MvWritePreparationFailure::Domain(error) => domain_error(error),
         MvWritePreparationFailure::Turn(error) => turn_error(source, error),
-        MvWritePreparationFailure::Provider(error) => match error.into_original_cause() {
+        MvWritePreparationFailure::Connector(error) => match error.into_original_cause() {
             Ok(cause) => QueryServiceError::from_failure_cause(cause).into(),
-            Err(crate::query_execution::provider_read_facts::ProviderReadError::ActualExit(
+            Err(crate::query_execution::connector_read_facts::ConnectorReadError::ActualExit(
                 health,
             )) => health_error(source, health).into(),
-            Err(crate::query_execution::provider_read_facts::ProviderReadError::Contract(
+            Err(crate::query_execution::connector_read_facts::ConnectorReadError::Contract(
                 message,
             )) => phase_service(message),
-            Err(_) => unreachable!("typed Provider source was received above"),
+            Err(_) => unreachable!("typed Connector source was received above"),
         },
         MvWritePreparationFailure::Statistics(error) => connector_error(error.error),
         MvWritePreparationFailure::Health(health) => health_error(source, health).into(),
@@ -1781,7 +1781,7 @@ mod receipt_migration_tests {
     }
     #[test]
     fn actual_applied_receipt_validation_failure_keeps_committed_fact() {
-        // The original two valid generic Provider receipts reach their real
+        // The original two valid generic Connector receipts reach their real
         // MV-specific refusal cuts: interpretation and later verification.
         for (snapshot, rows) in [(Some(42), None), (None, Some(0))] {
             let receipt = ConnectorWriteReceipt::try_new_with_committed_facts(
@@ -1812,7 +1812,7 @@ mod receipt_migration_tests {
                     .expect_err("verification requires the exact snapshot"),
             };
             let terminal = super::super::product_failure(
-                super::super::provider_error(failure.service, Some(&publication))
+                super::super::connector_error(failure.service, Some(&publication))
                     .into_product_error(),
             )
             .domain
@@ -1836,8 +1836,8 @@ mod receipt_migration_tests {
         let failure = require_applied_receipt(needed).unwrap_err();
         assert!(failure.domain.is_none());
         assert_eq!(
-            super::super::provider_error(failure.service, Some(&publication)).kind(),
-            novarocks_mv::ports::MvProviderFailureKind::KnownUncommitted
+            super::super::connector_error(failure.service, Some(&publication)).kind(),
+            novarocks_mv::ports::MvConnectorFailureKind::KnownUncommitted
         );
         assert_eq!(
             publication.received_committed_effect(),

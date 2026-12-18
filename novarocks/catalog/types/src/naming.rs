@@ -26,7 +26,7 @@ pub const DEFAULT_DATABASE: &str = "default";
 ///
 /// A session may set a current catalog, and then an unqualified name is in
 /// that one. With none set, the name is in this catalog, which is the one
-/// NovaRocks itself keeps rather than one a provider owns.
+/// NovaRocks itself keeps rather than one a connector owns.
 pub const DEFAULT_CATALOG: &str = "default_catalog";
 
 /// The built-in, read-only system catalog, resolved before external catalogs.
@@ -94,7 +94,7 @@ pub fn normalize_identifier(raw: &str) -> Result<String, String> {
 /// Catalog components already decoded by the SQL or session adapter.
 pub fn normalize_catalog_name(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
-        return Err("invalid connector instance ID".to_string());
+        return Err("invalid catalog name".to_string());
     }
     Ok(raw.to_lowercase())
 }
@@ -301,7 +301,7 @@ mod tests {
     fn namespace_resolution_preserves_eager_error_precedence() {
         assert_eq!(
             resolve_catalog_namespace_name(&parts(&["bad-namespace"]), Some("")).unwrap_err(),
-            "invalid connector instance ID"
+            "invalid catalog name"
         );
         assert_eq!(
             resolve_catalog_namespace_name(&parts(&["bad-namespace"]), Some("valid_current"))
@@ -314,20 +314,20 @@ mod tests {
         );
         assert_eq!(
             resolve_catalog_namespace_name(&parts(&[]), Some("")).unwrap_err(),
-            "invalid connector instance ID"
+            "invalid catalog name"
         );
         assert_eq!(
             resolve_catalog_namespace_name(&parts(&["a", "b", "c"]), Some("")).unwrap_err(),
-            "invalid connector instance ID"
+            "invalid catalog name"
         );
         assert_eq!(
             resolve_catalog_namespace_name(&parts(&["", "bad-namespace"]), Some("")).unwrap_err(),
-            "invalid connector instance ID"
+            "invalid catalog name"
         );
         assert_eq!(
             resolve_catalog_namespace_name(&parts(&["", "bad-namespace"]), Some("valid_current"))
                 .unwrap_err(),
-            "invalid connector instance ID"
+            "invalid catalog name"
         );
         assert_eq!(
             resolve_catalog_namespace_name(
@@ -399,16 +399,16 @@ mod tests {
         );
         assert_eq!(
             resolve_catalog_table_name(&parts(&[]), Some(""), "bad-db"),
-            Err("invalid connector instance ID".to_string())
+            Err("invalid catalog name".to_string())
         );
         assert_eq!(
             resolve_catalog_table_name(&parts(&["a", "b", "c", "d"]), Some(""), "bad-db"),
-            Err("invalid connector instance ID".to_string())
+            Err("invalid catalog name".to_string())
         );
 
         assert_eq!(
             resolve_catalog_table_name(&parts(&["bad-table"]), Some(""), "bad-db"),
-            Err("invalid connector instance ID".to_string())
+            Err("invalid catalog name".to_string())
         );
         assert_eq!(
             resolve_catalog_table_name(&parts(&["bad-table"]), Some("valid_current"), "bad-db"),
@@ -421,7 +421,7 @@ mod tests {
 
         assert_eq!(
             resolve_catalog_table_name(&parts(&["bad-ns", "bad-table"]), Some(""), "ignored"),
-            Err("invalid connector instance ID".to_string())
+            Err("invalid catalog name".to_string())
         );
         assert_eq!(
             resolve_catalog_table_name(
@@ -442,7 +442,7 @@ mod tests {
 
         assert_eq!(
             resolve_catalog_table_name(&parts(&["", "bad-ns", "bad-table"]), Some(""), "ignored"),
-            Err("invalid connector instance ID".to_string())
+            Err("invalid catalog name".to_string())
         );
         assert_eq!(
             resolve_catalog_table_name(
@@ -450,7 +450,7 @@ mod tests {
                 Some("valid_current"),
                 "ignored"
             ),
-            Err("invalid connector instance ID".to_string())
+            Err("invalid catalog name".to_string())
         );
         assert_eq!(
             resolve_catalog_table_name(

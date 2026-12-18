@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Processors that evaluate compiled LocalProgram expression roots.
+//! Operators that evaluate compiled LocalProgram expression roots.
 //!
 //! Each driver owns one `CompiledExpressionInstance` per actual root. The
 //! input batch is the child's frozen output port. The output uses the node's
@@ -664,7 +664,7 @@ fn project_input_ordinal(program: &LocalProgram, site: ProgramRootRef) -> Option
 }
 
 /// Project one compiled node: each output column is one ProjectOutput root.
-pub struct CompiledProjectProcessorFactory {
+pub struct ProjectOperatorFactory {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
@@ -678,7 +678,7 @@ pub struct CompiledProjectProcessorFactory {
     preparation_site: crate::runtime::preparation_metadata::CompiledSchemaSite,
     error: Arc<RuntimeErrorState>,
 }
-impl CompiledProjectProcessorFactory {
+impl ProjectOperatorFactory {
     /// The actual bounded root boundary follows the original computing node.
     /// It borrows that node's published slots and does not author expressions,
     /// uses, bindings, or a second computation of any Project output.
@@ -804,12 +804,12 @@ impl CompiledProjectProcessorFactory {
         })
     }
 }
-impl OperatorFactory for CompiledProjectProcessorFactory {
+impl OperatorFactory for ProjectOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(CompiledProjectProcessor {
+        Box::new(Transform::hydrating(ProjectOperator {
             name: self.name.clone(),
             program: Arc::clone(&self.program),
             sites: self.sites.clone(),
@@ -825,7 +825,7 @@ impl OperatorFactory for CompiledProjectProcessorFactory {
         }))
     }
 }
-struct CompiledProjectProcessor {
+struct ProjectOperator {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
@@ -849,12 +849,12 @@ pub(crate) fn project_chunk_with_source_observer(
     chunk: Chunk,
     observer: Arc<InputAdapterObserver>,
 ) -> ExecutionResult<Chunk> {
-    let factory = CompiledProjectProcessorFactory::try_new(
+    let factory = ProjectOperatorFactory::try_new(
         program,
         ProgramNodeId::new(3),
         Arc::new(RuntimeErrorState::default()),
     )?;
-    let mut processor = CompiledProjectProcessor {
+    let mut operator = ProjectOperator {
         name: factory.name,
         program: factory.program,
         sites: factory.sites,
@@ -870,20 +870,20 @@ pub(crate) fn project_chunk_with_source_observer(
     let tracker =
         crate::runtime::layout_probe::LayoutProbe::new("slot source fixture construction");
     tracker.reject_above(64 * 1024 * 1024);
-    processor.control.observe_allocations(tracker.clone());
-    processor.set_construction_factory(crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
+    operator.control.observe_allocations(tracker.clone());
+    operator.set_construction_factory(crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker, Arc::new(RuntimeErrorState::default()),
     )?);
-    processor.prepare()?;
-    assert!(processor.final_identity_slots.is_none());
+    operator.prepare()?;
+    assert!(operator.final_identity_slots.is_none());
     instances(
-        &mut processor.instances,
-        &processor.program,
-        &processor.sites,
-        &processor.control,
+        &mut operator.instances,
+        &operator.program,
+        &operator.sites,
+        &operator.control,
     )?;
-    processor.control.observe_input_adapter(observer);
+    operator.control.observe_input_adapter(observer);
     let control = RuntimeErrorState::default();
     let mut turn = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
@@ -892,7 +892,7 @@ pub(crate) fn project_chunk_with_source_observer(
         &mut turn,
         &mut value_conversions,
     );
-    processor
+    operator
         .apply(
             &mut ctx,
             crate::exec::pipeline::input::PreparedInput::for_test(chunk),
@@ -905,7 +905,7 @@ pub(crate) fn project_chunk_with_source_observer(
             .into()
         })
 }
-impl OperatorLifecycle for CompiledProjectProcessor {
+impl OperatorLifecycle for ProjectOperator {
     fn begin_exit(&mut self) -> ExecutionResult<()> {
         self.discard_retained_rows();
         Ok(())
@@ -975,7 +975,7 @@ impl OperatorLifecycle for CompiledProjectProcessor {
         &self.name
     }
 }
-impl CompiledProjectProcessor {
+impl ProjectOperator {
     fn discard_retained_rows(&mut self) {
         self.root_rows = None;
         self.instances = None;
@@ -1127,7 +1127,7 @@ impl CompiledProjectProcessor {
         Ok(StepResult::new(Some(prefix), next, input_rows))
     }
 }
-impl InputEncodingPolicy for CompiledProjectProcessor {
+impl InputEncodingPolicy for ProjectOperator {
     fn retains_encoded_path(
         &self,
         occurrence: crate::exec::pipeline::operator::EncodedValueOccurrence<'_>,
@@ -1141,7 +1141,7 @@ impl InputEncodingPolicy for CompiledProjectProcessor {
         }
     }
 }
-impl TransformKernel for CompiledProjectProcessor {
+impl TransformKernel for ProjectOperator {
     fn end_input(
         &mut self,
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
@@ -1312,7 +1312,7 @@ impl TransformKernel for CompiledProjectProcessor {
 /// Both preserve the exact
 /// input port and keep only rows whose complete predicate is TRUE.
 #[derive(Clone)]
-pub struct CompiledFilterProcessorFactory {
+pub struct FilterOperatorFactory {
     name: String,
     roots: Vec<(
         Arc<novarocks_expression::CompiledExprSet>,
@@ -1321,7 +1321,7 @@ pub struct CompiledFilterProcessorFactory {
     node: ProgramNodeId,
     error: Arc<RuntimeErrorState>,
 }
-impl CompiledFilterProcessorFactory {
+impl FilterOperatorFactory {
     pub(crate) fn try_new(
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
@@ -1419,7 +1419,7 @@ impl CompiledFilterBody {
         Ok(truth.clone())
     }
 }
-impl CompiledFilterProcessorFactory {
+impl FilterOperatorFactory {
     pub(crate) fn create_body(&self) -> CompiledFilterBody {
         CompiledFilterBody {
             roots: self.roots.clone(),
@@ -1428,12 +1428,12 @@ impl CompiledFilterProcessorFactory {
         }
     }
 }
-impl OperatorFactory for CompiledFilterProcessorFactory {
+impl OperatorFactory for FilterOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(CompiledFilterProcessor {
+        Box::new(Transform::hydrating(FilterOperator {
             name: self.name.clone(),
             body: self.create_body(),
             control: RuntimeKernelControl::new(Arc::clone(&self.error))
@@ -1465,12 +1465,12 @@ impl novarocks_failure_types::FailureProjection for CompiledFilterArrowFailure {
     }
 }
 
-struct CompiledFilterProcessor {
+struct FilterOperator {
     name: String,
     body: CompiledFilterBody,
     control: RuntimeKernelControl,
 }
-impl OperatorLifecycle for CompiledFilterProcessor {
+impl OperatorLifecycle for FilterOperator {
     fn begin_exit(&mut self) -> ExecutionResult<()> {
         self.body.instance = None;
         Ok(())
@@ -1494,7 +1494,7 @@ impl OperatorLifecycle for CompiledFilterProcessor {
         &self.name
     }
 }
-impl crate::exec::pipeline::operator::InputEncodingPolicy for CompiledFilterProcessor {
+impl crate::exec::pipeline::operator::InputEncodingPolicy for FilterOperator {
     fn retains_encoded_path(
         &self,
         occurrence: crate::exec::pipeline::operator::EncodedValueOccurrence<'_>,
@@ -1509,7 +1509,7 @@ fn checked_string_dictionary_carrier(carrier: &arrow::datatypes::DataType) -> bo
         if key.as_ref() == &DataType::Int32
             && matches!(value.as_ref(), DataType::Utf8 | DataType::LargeUtf8))
 }
-impl crate::exec::pipeline::shape::TransformKernel for CompiledFilterProcessor {
+impl crate::exec::pipeline::shape::TransformKernel for FilterOperator {
     fn end_input(
         &mut self,
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
@@ -1543,10 +1543,10 @@ pub fn prepare_project_factory_for_test(
     program: Arc<LocalProgram>,
     node: Option<ProgramNodeId>,
     error: Arc<RuntimeErrorState>,
-) -> ExecutionResult<CompiledProjectProcessorFactory> {
+) -> ExecutionResult<ProjectOperatorFactory> {
     Ok(match node {
-        Some(node) => CompiledProjectProcessorFactory::try_new(program, node, error)?,
-        None => CompiledProjectProcessorFactory::try_new_final_result_boundary(program, error)?,
+        Some(node) => ProjectOperatorFactory::try_new(program, node, error)?,
+        None => ProjectOperatorFactory::try_new_final_result_boundary(program, error)?,
     })
 }
 

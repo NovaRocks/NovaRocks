@@ -17,9 +17,9 @@
 
 use super::*;
 use crate::{
-    CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldRef,
-    ConnectorWriteFieldToken, ConnectorWriteInputRef,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader,
+    ConnectorName, ConnectorWriteFieldBinding, ConnectorWriteFieldRef, ConnectorWriteFieldToken,
+    ConnectorWriteInputRef,
 };
 use arrow_schema::{DataType, Field, TimeUnit};
 use std::{collections::HashMap, sync::Mutex};
@@ -58,18 +58,21 @@ impl PureCompileControl for Control {
     }
 }
 fn envelope() -> (ConnectorWriteBinding, ConnectorEncodedPayload) {
-    let instance = ConnectorInstanceId::try_from_canonical("lake").unwrap();
-    let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([7; 32]));
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
+    let catalog = CatalogHandle::new(
+        selected_catalog_name.clone(),
+        CatalogVersion::from_bytes([7; 32]),
+    );
+    let connector = ConnectorName::parse("iceberg").unwrap();
     let binding = ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
+        CatalogConnectorBinding {
+            connector_name: connector.clone(),
+            catalog_name: selected_catalog_name,
         },
         catalog.clone(),
     );
     let payload = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
+        ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
         bytes::Bytes::from(vec![42; 777]),
     );
     (binding, payload)
@@ -82,10 +85,10 @@ fn run(
     control: &Control,
 ) -> Result<
     (ConnectorWriteRecipeDraft, WriterOwnedResourceFacts),
-    PureProviderCompileError<ConnectorError>,
+    PureConnectorCompileError<ConnectorError>,
 > {
     let (binding, payload) = envelope();
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
     let mut facts = WriterOwnedResourceFacts::default();
     let result = ConnectorWriteRecipeDraft::try_new_from_borrowed_input_observed(
         &binding,
@@ -98,7 +101,7 @@ fn run(
         },
         &mut work,
     );
-    if matches!(&result, Err(PureProviderCompileError::Control(_))) {
+    if matches!(&result, Err(PureConnectorCompileError::Control(_))) {
         return result.map(|output| (output, facts));
     }
     work.finish()?;
@@ -116,7 +119,7 @@ fn assert_prefixes(input: &ConnectorWriteInputRef<'_>) {
                 ..Default::default()
             };
             assert!(
-                matches!(run(input, &control), Err(PureProviderCompileError::Control(actual)) if actual == cause),
+                matches!(run(input, &control), Err(PureConnectorCompileError::Control(actual)) if actual == cause),
                 "stop={stop} cause={cause:?}"
             );
             assert_eq!(control.trace(), baseline[..=stop]);
@@ -325,7 +328,7 @@ fn borrowed_original_ordinary_priority_and_all_actual_callback_prefixes_are_pres
     ];
     let input = ConnectorWriteInputRef::Data { fields: &duplicate };
     let failure = run(&input, &Control::default()).unwrap_err();
-    let PureProviderCompileError::Provider(error) = failure else {
+    let PureConnectorCompileError::Connector(error) = failure else {
         panic!()
     };
     assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
@@ -349,7 +352,7 @@ fn borrowed_original_ordinary_priority_and_all_actual_callback_prefixes_are_pres
     assert_prefixes(&input);
     let empty = ConnectorWriteInputRef::Data { fields: &[] };
     let failure = run(&empty, &Control::default()).unwrap_err();
-    let PureProviderCompileError::Provider(error) = failure else {
+    let PureConnectorCompileError::Connector(error) = failure else {
         panic!()
     };
     assert_eq!(
@@ -411,7 +414,7 @@ fn borrowed_one_field_request_inventory_counts_actual_strings_once_and_rejects_b
     let baseline_control = Control::default();
     let (binding, payload) = envelope();
     let mut work =
-        CompileCheckpoints::try_new(&baseline_control, CompilePhase::ProviderValidation).unwrap();
+        CompileCheckpoints::try_new(&baseline_control, CompilePhase::ConnectorValidation).unwrap();
     let mut before_copy = None;
     ConnectorWriteRecipeDraft::try_new_from_borrowed_input_observed(
         &binding,
@@ -440,7 +443,7 @@ fn borrowed_one_field_request_inventory_counts_actual_strings_once_and_rejects_b
             ..Default::default()
         };
         let mut work =
-            CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+            CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
         let result = ConnectorWriteRecipeDraft::try_new_from_borrowed_input_observed(
             &binding,
             &payload,
@@ -459,7 +462,7 @@ fn borrowed_one_field_request_inventory_counts_actual_strings_once_and_rejects_b
         );
         assert!(matches!(
             result,
-            Err(PureProviderCompileError::Control(
+            Err(PureConnectorCompileError::Control(
                 CompileControlError::ResourceExhausted
             ))
         ));

@@ -272,7 +272,7 @@ pub(in crate::planner::distributed::build) fn lower_read_with_original_emission_
     plan: &PhysicalPlanNode,
     version: PlanVersionId,
     dop_domain: PipelineDopDomain,
-    reads: Option<FinalizedProviderReadSet>,
+    reads: Option<FinalizedConnectorReadSet>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     constant_policy: novarocks_constant_types::ConstantValidation,
     control: &'control dyn PureCompileControl,

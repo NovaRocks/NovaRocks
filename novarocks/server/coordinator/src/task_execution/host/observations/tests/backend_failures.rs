@@ -65,8 +65,8 @@ async fn original_backend_failure(case: Case) {
         Some(capture.clone()),
     );
     let mut peer = Loopback::start().await;
-    let participation = f.key.participation;
-    let descriptor = peer.descriptor(participation.worker_process_id());
+    let node_execution = f.key.node_execution;
+    let descriptor = peer.descriptor(node_execution.worker_process_id());
     let peer_closed = matches!(case, Case::ClosedEndpoint);
     if peer_closed {
         assert!(peer.settle().await);
@@ -85,16 +85,16 @@ async fn original_backend_failure(case: Case) {
     let grant = capacity
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
-    let source = SubscriptionSource::from_parent(participation, &scope, f.input.clone()).unwrap();
+    let source = SubscriptionSource::from_parent(node_execution, &scope, f.input.clone()).unwrap();
     let source_scope = source.scope().unwrap();
     let generation = NonZeroU64::new(3).unwrap();
     let request = Arc::new(SubscriptionRequest {
-        participation,
+        node_execution,
         generation,
         resume: 0,
     });
     let mut policy = CoveredSubscription::new(
-        participation,
+        node_execution,
         IdSeed::new(34, 1),
         if matches!(case, Case::Rejected) { 4 } else { 1 },
     )
@@ -128,7 +128,7 @@ async fn original_backend_failure(case: Case) {
     let [row] = observed.as_slice() else {
         panic!("one actual opening failure reaches one ordered original input");
     };
-    assert_eq!(row.participation, participation);
+    assert_eq!(row.node_execution, node_execution);
     assert_eq!(row.generation, generation);
     assert_eq!(row.opening.started_at, MonotonicInstant::ORIGIN);
     assert_eq!(row.opening.opened_at, None);

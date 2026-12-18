@@ -113,7 +113,7 @@ fn prepared(
         error.clone(),
     )
     .unwrap();
-    let factory = PositionShardFactory::new(output_layout(), error, dop);
+    let factory = PositionShardOperatorFactory::new(output_layout(), error, dop);
     factory.bind_pipeline_dop(dop).unwrap();
     let mut op = factory.create(dop, ordinal);
 
@@ -295,7 +295,7 @@ fn real_bitmap_allocator_refusal_exits_without_a_second_budget() {
 #[test]
 fn shared_exchange_keeps_one_file_author_across_routes_and_waits_for_every_producer() {
     use crate::exec::hash_table::partition_keys::exchange_v1_hashes_observed;
-    use crate::exec::operators::local_exchanger::{LocalExchangePartitionSpec, LocalExchanger};
+    use crate::exec::operators::local_exchange::{LocalExchange, LocalExchangePartitionSpec};
     use crate::exec::pipeline::driver_step::DriverTurn;
     use novarocks_scalar_types::PartitionHashDomain;
     use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
@@ -331,7 +331,7 @@ fn shared_exchange_keeps_one_file_author_across_routes_and_waits_for_every_produ
     for dop in [1, 4] {
         let mut authors = BTreeMap::new();
         for instance in 0..2 {
-            let routes = LocalExchanger::new_with_limits(
+            let routes = LocalExchange::new_with_limits(
                 dop,
                 3,
                 LocalExchangePartitionSpec::HierarchicalFileInput(file_type.clone()),

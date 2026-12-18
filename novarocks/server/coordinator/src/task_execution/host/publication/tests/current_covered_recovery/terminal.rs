@@ -29,8 +29,8 @@ use novarocks_execution_types::{
 fn close_pending(rig: &Rig, generation: NonZeroU64) -> bool {
     rig.trace.lock().unwrap().effects.iter().any(|effect| {
         matches!(&effect.body,
-        EffectBody::CloseSubscription {participation,generation:original}
-            if *participation==rig.participation&&*original==generation)
+        EffectBody::CloseSubscription {node_execution,generation:original}
+            if *node_execution==rig.node_execution&&*original==generation)
     })
 }
 fn apply_original_close(
@@ -45,21 +45,21 @@ fn apply_original_close(
             .iter()
             .position(|effect| {
                 matches!(&effect.body,
-            EffectBody::CloseSubscription {participation,generation:original}
-                if *participation==rig.participation&&*original==generation)
+            EffectBody::CloseSubscription {node_execution,generation:original}
+                if *node_execution==rig.node_execution&&*original==generation)
             })
             .expect("the same original Core actually requested this Close");
         trace.effects.remove(index).unwrap()
     };
     let EffectBody::CloseSubscription {
-        participation,
+        node_execution,
         generation: original,
     } = effect.body
     else {
         unreachable!()
     };
-    assert_eq!((participation, original), (rig.participation, generation));
-    assert!(source.matches(participation, rig.roots.as_ref().unwrap().binding()));
+    assert_eq!((node_execution, original), (rig.node_execution, generation));
+    assert!(source.matches(node_execution, rig.roots.as_ref().unwrap().binding()));
     source.close_generation(generation).unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -132,7 +132,7 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_final_counters() {
     );
     c.source = Some(
         SubscriptionSource::from_parent(
-            rig.participation,
+            rig.node_execution,
             &scope,
             rig.ingress.as_ref().unwrap().clone(),
         )
@@ -142,7 +142,7 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_final_counters() {
     let source_scope = source.scope().unwrap();
     c.data_runtime = Some(CoordinatorDataRuntime::new(Handle::current()));
     let client = Client::for_backend_in(
-        Arc::from([peer.descriptor(rig.participation.worker_process_id())]),
+        Arc::from([peer.descriptor(rig.node_execution.worker_process_id())]),
         0,
         c.data_runtime.as_ref().unwrap().clone(),
     );
@@ -208,7 +208,7 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_final_counters() {
             .unwrap()
             .effects
             .iter()
-            .any(|e| matches!(e.body, EffectBody::CollectParticipationInfo { .. }))
+            .any(|e| matches!(e.body, EffectBody::CollectNodeExecutionInfo { .. }))
     );
     peer.close_held_subscriptions();
     drive_until(rig, source, &[&first.phase], |rig| close_pending(rig, n(1))).await;
@@ -242,7 +242,7 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_final_counters() {
         FieldPath::root("same_stopped_core_original_reconnect"),
     )
     .unwrap();
-    assert_eq!(physical.participation, rig.participation);
+    assert_eq!(physical.node_execution, rig.node_execution);
     assert_eq!(physical.generation, n(2));
     assert_eq!(physical.resume_revision, 0);
     assert!(!close_pending(rig, n(2)));
@@ -275,7 +275,7 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_final_counters() {
             .unwrap()
             .observations
             .iter()
-            .filter(|row| row.participation == rig.participation
+            .filter(|row| row.node_execution == rig.node_execution
                 && row.generation == n(2)
                 && matches!(&row.event,
             ObservationEvent::Fact {fact:ObservationFact::FinalCounters(got),..}
@@ -299,20 +299,20 @@ async fn covered_terminal_cleanup_keeps_original_stream_until_final_counters() {
         .effects
         .iter()
         .filter_map(|effect| {
-            if let EffectBody::CollectParticipationInfo {
-                participation,
+            if let EffectBody::CollectNodeExecutionInfo {
+                node_execution,
                 deadline,
                 ..
             } = &effect.body
             {
-                Some((*participation, *deadline))
+                Some((*node_execution, *deadline))
             } else {
                 None
             }
         })
         .collect::<Vec<_>>();
     assert_eq!(selected.len(), 1);
-    assert_eq!(selected[0].0, rig.participation);
+    assert_eq!(selected[0].0, rig.node_execution);
     assert!(selected[0].1 <= end);
     // Act on THIS Core's actual Close, not a fixture timer/manual business cut.
     apply_original_close(rig, source, n(2));

@@ -20,8 +20,8 @@
 
 use crate::rpc_server::RpcIngressConfig;
 use novarocks_worker::{
-    METRIC_PUBLISH_MIN_INTERVAL, NodeControlConfig, NodeGeometry, NodeGeometryError,
-    NodeGeometryInputs, NodeParticipationCoreConfig, NodeWorkers, TaskPreparationLimits,
+    METRIC_PUBLISH_MIN_INTERVAL, NodeControlConfig, NodeExecutionConfig, NodeGeometry,
+    NodeGeometryError, NodeGeometryInputs, NodeWorkers, TaskPreparationLimits,
     control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits, PolicyError},
 };
 use std::{fmt, num::NonZeroUsize};
@@ -47,7 +47,7 @@ impl fmt::Display for WorkerNodeConfigError {
 /// No placeholder bootstrap or second production owner is manufactured here.
 pub(super) struct ResolvedWorkerNodeConfig {
     pub control: NodeControlConfig,
-    pub participation: NodeParticipationCoreConfig,
+    pub node_execution: NodeExecutionConfig,
     pub geometry: NodeGeometry,
     pub workers: NodeWorkers,
 }
@@ -89,14 +89,14 @@ impl ResolvedWorkerNodeConfig {
         })
         .map_err(WorkerNodeConfigError::Geometry)?;
         let control = NodeControlConfig { info_max_age };
-        let participation = NodeParticipationCoreConfig {
+        let node_execution = NodeExecutionConfig {
             client_timeout,
             info_max_age,
             metric_publish_interval: METRIC_PUBLISH_MIN_INTERVAL,
         };
         Ok(Self {
             control,
-            participation,
+            node_execution,
             geometry,
             workers,
         })

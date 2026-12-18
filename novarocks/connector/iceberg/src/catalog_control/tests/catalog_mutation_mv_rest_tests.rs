@@ -40,7 +40,7 @@ fn materialized_view_mutations_and_purge_on_real_rest() {
     control
         .begin_request_recording(&root.path().join("request-observations.jsonl"))
         .unwrap();
-    let (executor, provider) = rest_provider_observed(proxy.uri(), None, true);
+    let (executor, connector) = rest_connector_observed(proxy.uri(), None, true);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let send = |method, url: &str, body: Option<Value>| {
         executor.block_on(async {
@@ -120,15 +120,15 @@ fn materialized_view_mutations_and_purge_on_real_rest() {
     };
     let storage = create_table(STORAGE);
     let ordinary = create_table("ordinary");
-    let lease = document_control_planning_pin(&provider)
+    let lease = document_control_planning_pin(&connector)
         .derive_mutation_lease()
         .unwrap();
     let apply = |operation| {
         let request = ConnectorCatalogMutationRequest {
             operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            target: ConnectorProviderBindingKey {
-                instance_id: provider.descriptor().instance_id.clone(),
-                incarnation: provider.incarnation(),
+            target: LocalConnectorBindingKey {
+                catalog_name: connector.descriptor().catalog_name.clone(),
+                incarnation: connector.incarnation(),
             },
             operation,
             context: context(),
@@ -138,7 +138,7 @@ fn materialized_view_mutations_and_purge_on_real_rest() {
             .block_on(lease.execute_async_in(request, &receiving))
             .unwrap();
         let observed = receiving.observation();
-        assert!(observed.provider_exited());
+        assert!(observed.connector_call_exited());
         let Some(Ok(ExternalMutationOutcome::KnownCommitted {
             receipt,
             effect: ExternalMutationEffect::Applied,
@@ -157,7 +157,7 @@ fn materialized_view_mutations_and_purge_on_real_rest() {
     };
     let ConnectorCatalogMutationOperation::CreateView {
         view, definition, ..
-    } = view_request(&provider, "create").operation
+    } = view_request(&connector, "create").operation
     else {
         unreachable!()
     };
@@ -271,7 +271,7 @@ fn materialized_view_mutations_and_purge_on_real_rest() {
     assert_eq!(send(reqwest::Method::GET, &view_url, None).status(), 404);
 
     let table = |name: &str| ConnectorTableIdentity {
-        instance_id: provider.descriptor().instance_id.clone(),
+        catalog_name: connector.descriptor().catalog_name.clone(),
         namespace: NS.into(),
         table: name.into(),
     };

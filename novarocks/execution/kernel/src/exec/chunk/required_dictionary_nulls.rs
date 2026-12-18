@@ -280,7 +280,7 @@ mod tests {
             let field = Field::new(name, child.data_type().clone(), false);
             let field = if dirty {
                 field.with_metadata(std::collections::HashMap::<String, String>::from([(
-                    "provider.fact".to_owned(),
+                    "connector.fact".to_owned(),
                     "retained".to_owned(),
                 )]))
             } else {
@@ -305,7 +305,7 @@ mod tests {
             storage,
         )
         .unwrap();
-        for original in [make_list("item", false), make_list("provider_item", true)] {
+        for original in [make_list("item", false), make_list("connector_item", true)] {
             for input in [original.slice(0, 2), original.slice(1, 1)] {
                 let source = input.as_any().downcast_ref::<ListArray>().unwrap();
                 let key_pointer = source.values().to_data().buffers()[0].as_ptr();
@@ -333,7 +333,7 @@ mod tests {
                     unreachable!()
                 };
                 if source_field.metadata().as_arc().is_some() {
-                    assert_eq!(source_field.metadata()["provider.fact"], "retained");
+                    assert_eq!(source_field.metadata()["connector.fact"], "retained");
                     assert!(
                         !Arc::ptr_eq(source.values(), actual.values()),
                         "validated ArrayData reconstruction shares buffers, not child wrapper identity"
@@ -348,12 +348,12 @@ mod tests {
     }
 
     #[test]
-    fn map_offsets_parent_nulls_and_provider_roles_keep_required_value_law() {
+    fn map_offsets_parent_nulls_and_connector_roles_keep_required_value_law() {
         let values = dictionary(vec![1, 0, 1]);
         let fields = vec![
-            Arc::new(Field::new("provider_key", DataType::Int32, false)),
+            Arc::new(Field::new("connector_key", DataType::Int32, false)),
             Arc::new(Field::new(
-                "provider_value",
+                "connector_value",
                 values.data_type().clone(),
                 false,
             )),
@@ -369,7 +369,7 @@ mod tests {
             .unwrap();
         let offsets = OffsetBuffer::new(vec![0i32, 1, 2, 3].into());
         let data = ArrayData::builder(DataType::Map(
-            Arc::new(Field::new("provider_entries", entries_type, false)),
+            Arc::new(Field::new("connector_entries", entries_type, false)),
             false,
         ))
         .len(3)

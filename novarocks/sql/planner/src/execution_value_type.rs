@@ -18,7 +18,7 @@
 //! Explicit SQL declaration author for recursive execution value semantics.
 //!
 //! The declaration authors logical domains and named Struct children. Arrow
-//! contributes only exact layout parameters and child NULL contracts. Provider
+//! contributes only exact layout parameters and child NULL contracts. Connector
 //! annotations are neither a semantic source nor a fallback in this author.
 
 use std::fmt;
@@ -933,7 +933,7 @@ mod projection_observer_tests {
             vec![
                 Field::new(name.clone(), DataType::LargeBinary, false).with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "provider.attribute".into(),
+                        "connector.attribute".into(),
                         "original bytes".into(),
                     )]),
                 ),
@@ -967,7 +967,7 @@ mod projection_observer_tests {
         assert_eq!(
             fields[0]
                 .metadata()
-                .get("provider.attribute")
+                .get("connector.attribute")
                 .map(String::as_str),
             Some("original bytes")
         );

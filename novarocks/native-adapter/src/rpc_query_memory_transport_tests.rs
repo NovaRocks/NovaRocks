@@ -49,14 +49,14 @@ fn a_foreign_pool_cannot_grant_the_original_type_construction_or_task_memory() {
 #[test]
 fn original_query_freezes_the_effective_worker_limit_for_later_tasks() {
     let request = QueryMemoryRequest {
-        node_query_bytes: Some(96 << 20),
+        query_memory_limit_per_node_bytes: Some(96 << 20),
     };
     for (administrator, expected_limit) in [(64 << 20, 64 << 20), (128 << 20, 96 << 20)] {
         let manager =
             Arc::new(LocalMemoryManager::for_worker(256 << 20, 0, administrator).unwrap());
         let runtime = RpcQueryContextRuntime::new(manager.clone());
         let context = runtime
-            .establish_participation_query_resources(
+            .establish_node_execution_query_resources(
                 execution(39),
                 request,
                 &Arc::new(AttemptMemoryLimit::new()),
@@ -65,7 +65,7 @@ fn original_query_freezes_the_effective_worker_limit_for_later_tasks() {
         let query = context.memory_binding().memory_context().query();
         assert_eq!(query.limit_bytes(), expected_limit);
         let equivalent = QueryMemoryRequest {
-            node_query_bytes: Some(expected_limit as i64),
+            query_memory_limit_per_node_bytes: Some(expected_limit as i64),
         };
         let original = runtime
             .prepare_query_memory_typed(&context, equivalent)
@@ -83,10 +83,10 @@ fn original_query_freezes_the_effective_worker_limit_for_later_tasks() {
                 runtime.prepare_query_memory_typed(
                     &context,
                     QueryMemoryRequest {
-                        node_query_bytes: changed,
+                        query_memory_limit_per_node_bytes: changed,
                     },
                 ),
-                Err(RpcTaskAdmissionError::NodeQueryMemoryMismatch),
+                Err(RpcTaskAdmissionError::QueryMemoryLimitPerNodeMismatch),
             ));
         }
         assert_eq!(context.active_tasks(), 0);
@@ -99,16 +99,16 @@ fn zero_query_limit_rejects_allocations_and_negative_requests_fail_admission() {
     use std::alloc::{GlobalAlloc, Layout, System};
 
     let request = QueryMemoryRequest {
-        node_query_bytes: Some(0),
+        query_memory_limit_per_node_bytes: Some(0),
     };
     let manager = Arc::new(LocalMemoryManager::for_worker(128 << 20, 0, 64 << 20).unwrap());
     let runtime = RpcQueryContextRuntime::new(manager.clone());
     let attempt = Arc::new(AttemptMemoryLimit::new());
     assert!(matches!(
-        runtime.establish_participation_query_resources(
+        runtime.establish_node_execution_query_resources(
             execution(40),
             QueryMemoryRequest {
-                node_query_bytes: Some(-1),
+                query_memory_limit_per_node_bytes: Some(-1),
             },
             &attempt,
         ),
@@ -117,7 +117,7 @@ fn zero_query_limit_rejects_allocations_and_negative_requests_fail_admission() {
     assert_eq!(manager.live_queries(), 0);
     assert_eq!(manager.observation_metadata_bytes(), 0);
     let context = runtime
-        .establish_participation_query_resources(execution(40), request, &attempt)
+        .establish_node_execution_query_resources(execution(40), request, &attempt)
         .unwrap();
     assert!(manager.observation_metadata_bytes() > 0);
     let scope = context.memory_binding().memory_context();
@@ -148,9 +148,9 @@ fn zero_query_limit_rejects_allocations_and_negative_requests_fail_admission() {
         runtime.validate_type_construction(
             &context,
             QueryMemoryRequest {
-                node_query_bytes: None,
+                query_memory_limit_per_node_bytes: None,
             }
         ),
-        Err(RpcTaskAdmissionError::NodeQueryMemoryMismatch),
+        Err(RpcTaskAdmissionError::QueryMemoryLimitPerNodeMismatch),
     ));
 }

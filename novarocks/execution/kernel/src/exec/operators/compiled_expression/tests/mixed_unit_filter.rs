@@ -209,12 +209,9 @@ fn filter_factory_preserves_actual_roots_from_distinct_unit_table_entries() {
         };
         assert_eq!(actual.as_ref(), &predicates);
         let error = Arc::new(RuntimeErrorState::default());
-        let factory = CompiledFilterProcessorFactory::try_new(
-            program,
-            ProgramNodeId::new(1),
-            Arc::clone(&error),
-        )
-        .expect("the checked Filter roots may use distinct unit table entries");
+        let factory =
+            FilterOperatorFactory::try_new(program, ProgramNodeId::new(1), Arc::clone(&error))
+                .expect("the checked Filter roots may use distinct unit table entries");
         let mut body = factory.create_body();
         let truth = body
             .evaluate(

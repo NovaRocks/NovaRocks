@@ -74,7 +74,7 @@ mod tests {
         ConnectorExactSemanticRevision,
     ) {
         use novarocks_connector_types::{
-            ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId,
+            ConnectorName, ConnectorTableIdentity, ConnectorTableObjectId,
         };
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
@@ -87,7 +87,7 @@ mod tests {
         let object =
             ConnectorTableObjectId::try_new(bytes::Bytes::copy_from_slice(object)).unwrap();
         let revision = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             &object,
             snapshot,
         )
@@ -95,10 +95,8 @@ mod tests {
         let observation =
             crate::mv::domain::storage_observation::MvRefreshBaseObservation::try_new(
                 ConnectorTableIdentity {
-                    instance_id: novarocks_connector_types::ConnectorInstanceId::parse(
-                        "iceberg.rest",
-                    )
-                    .unwrap(),
+                    catalog_name: novarocks_connector_types::CatalogName::parse("iceberg.rest")
+                        .unwrap(),
                     namespace: "db".into(),
                     table: "base".into(),
                 },

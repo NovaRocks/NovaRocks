@@ -111,7 +111,7 @@ type Compilation = Pin<
             + Send,
     >,
 >;
-type ProviderClose =
+type ConnectorClose =
     Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteNeededReady, ConnectorWritePublicationCompletion,
@@ -169,9 +169,9 @@ pub(crate) fn prepare<P: WriteStatementFamily>(
         compilation: None,
         assembly: None,
         compilation_error: None,
-        provider: CoordinatorCompletionCustody::new(),
-        provider_close: None,
-        provider_closed: false,
+        connector: CoordinatorCompletionCustody::new(),
+        connector_close: None,
+        connector_closed: false,
         pre_stage_io_closed: false,
         computation,
         assembly_installed: false,
@@ -204,9 +204,9 @@ struct WriteStatementAction<P: WriteStatementFamily> {
     compilation: Option<Compilation>,
     assembly: Option<PreparedDmlWriteAssembly>,
     compilation_error: Option<crate::dml::error::DmlExecutionError>,
-    provider: Arc<CoordinatorCompletionCustody>,
-    provider_close: Option<ProviderClose>,
-    provider_closed: bool,
+    connector: Arc<CoordinatorCompletionCustody>,
+    connector_close: Option<ConnectorClose>,
+    connector_closed: bool,
     pre_stage_io_closed: bool,
     computation: StatementComputation<PreparedDmlWriteAssembly>,
     assembly_installed: bool,
@@ -362,12 +362,12 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
         if let Some(prepared) = self.prepared.as_ref()
             && self.assembly.is_none()
             && self.compilation.is_none()
-            && !self.provider_closed
+            && !self.connector_closed
             && self.selected.is_none()
         {
             self.compilation = Some(Box::pin(P::compile(
                 Arc::clone(prepared),
-                Arc::clone(&self.provider),
+                Arc::clone(&self.connector),
                 self.query_options.clone(),
             )));
         }
@@ -377,7 +377,7 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
                 Poll::Ready(Ok(value)) => self.assembly = Some(value),
                 Poll::Ready(Err(error)) => self.compilation_error = Some(error),
             }
-            if self.provider.local_health_failure().is_some() {
+            if self.connector.local_health_failure().is_some() {
                 return Poll::Pending;
             }
             drop(self.compilation.take());
@@ -387,17 +387,17 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
                 dml_result::<()>(Err(error.into_dml_error(Some(&self.sql)))).unwrap_err(),
             ));
         }
-        if self.preparation.is_none() && !self.provider_closed {
-            if self.provider_close.is_none() {
-                self.provider_close = Some(Box::pin(close_original(Arc::clone(&self.provider))));
+        if self.preparation.is_none() && !self.connector_closed {
+            if self.connector_close.is_none() {
+                self.connector_close = Some(Box::pin(close_original(Arc::clone(&self.connector))));
             }
-            let future = self.provider_close.as_mut().unwrap();
+            let future = self.connector_close.as_mut().unwrap();
             match future.as_mut().poll(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(_)) => return Poll::Pending,
-                Poll::Ready(Ok(())) => self.provider_closed = true,
+                Poll::Ready(Ok(())) => self.connector_closed = true,
             }
-            drop(self.provider_close.take());
+            drop(self.connector_close.take());
         }
         if !self.pre_stage_io_closed {
             // Metadata's old physical actions have actually exited before a
@@ -544,7 +544,7 @@ pub(super) fn disposition(outcome: &WriteOutcome) -> LakePublicationDisposition 
         }
     }
 }
-/// Keep the originating provider fact and same shared source. A Provider
+/// Keep the originating connector fact and same shared source. A Connector
 /// refusal is not a compiler-control result, even when its cause is control.
 pub(super) fn publication_failure<E>(error: &E) -> QueryServiceError
 where
@@ -618,7 +618,7 @@ impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P
         self.close_failure
             .clone()
             .or_else(|| self.begin_receiving.local_health_failure())
-            .or_else(|| self.provider.local_health_failure())
+            .or_else(|| self.connector.local_health_failure())
             .or_else(|| self.computation.local_health_failure())
             .or_else(|| {
                 self.backend_tail
@@ -689,7 +689,7 @@ fn health(detail: &'static str) -> StatementBackendHealthFailure {
 struct WriteCleanupResidual {
     local_pending: bool,
     // Original stage amount only; never a new grant. Consumed after actual
-    // Action destruction and Provider/MIO retirement, before unknown custody.
+    // Action destruction and Connector/MIO retirement, before unknown custody.
     publication: Option<StatementPublication>,
     backend_tail: Option<StatementTail>,
     continuation_error: Option<WorkError>,
@@ -853,7 +853,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn residual_keeps_the_actual_session_until_its_provider_disposal_observation() {
+    fn residual_keeps_the_actual_session_until_its_connector_disposal_observation() {
         let fixture = crate::query_execution::write_session::tests::fixture_with_outcome(
             1,
             16,
@@ -894,7 +894,7 @@ mod original_publication_failure_tests {
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
 
     #[test]
-    fn selected_publication_refusal_preserves_the_actual_provider_source() {
+    fn selected_publication_refusal_preserves_the_actual_connector_source() {
         let error = ConnectorError::from_domain(
             ConnectorErrorKind::ResourceExhausted,
             novarocks_workload_control::WorkError::Capacity("original publication resource"),

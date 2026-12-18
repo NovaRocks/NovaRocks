@@ -59,7 +59,7 @@ use novarocks_connector_api::connector::write_stack::{
 use novarocks_connector_types::ConnectorReadRelationKind;
 use novarocks_connector_types::ConnectorWriteLayoutRecipeDraft;
 use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_physical_plan::ProviderReadOccurrenceId;
+use novarocks_physical_plan::ConnectorReadOccurrenceId;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, OrderedComparisonAlgorithm,
     PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId, PureCompileControl,
@@ -72,20 +72,20 @@ use {
         AggregateBinding, AggregateCall as ContractAggregateCall, AggregateCallId,
         AggregateGrouping, AggregatePhase, AggregateSequenceId, BoundTableFunction,
         BucketOrdinalDomainProof, BuildError, ChangeEventSpec,
-        ChangeStreamRoute as ContractChangeStreamRoute, DataRelation, Distribution, Edge,
-        EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource, ExprId, Fragment,
-        FragmentBuilder, FragmentId, FragmentSink, FunctionArgumentType, GroupingOutput,
-        HashDefinition, HashPartitionScheme, JoinDistribution as ContractJoinDistribution, JoinKey,
-        JoinKind as ContractJoinKind, JoinSide as ContractJoinSide, LimitPhase, LimitSequenceId,
-        MetadataRelation, MetadataRelationKind, NestLoopJoinDistribution, NodeId, NodeKind,
-        NullOrdering, OrderingKey, OutputPort, PartitionCountDomain, PartitionCountParameter,
-        PartitionTopNType, PhysicalProperties, PipelineDopDomain, PlanAnnotation, PlanBuilder,
-        PlanVersionId, PositionShardAggregation, PositionShardInput, PositionShardOutput,
-        PredicateGuarantee, PredicateGuaranteeKind, ProviderReadReference,
-        ROOT_WRITE_RESULT_SCHEMA_REVISION, Relation, RelationField, RequiredInputs, ResultField,
-        ResultPort, RowCountAssertion, RowCountAssertionSpec, RowMultiplicity, RuntimeFilter,
-        RuntimeFilterArtifactCapability, RuntimeFilterCompletion, RuntimeFilterConsumer,
-        RuntimeFilterConsumerActivation, RuntimeFilterConsumerTarget,
+        ChangeStreamRoute as ContractChangeStreamRoute, ConnectorReadReference, DataRelation,
+        Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
+        ExprId, Fragment, FragmentBuilder, FragmentId, FragmentSink, FunctionArgumentType,
+        GroupingOutput, HashDefinition, HashPartitionScheme,
+        JoinDistribution as ContractJoinDistribution, JoinKey, JoinKind as ContractJoinKind,
+        JoinSide as ContractJoinSide, LimitPhase, LimitSequenceId, MetadataRelation,
+        MetadataRelationKind, NestLoopJoinDistribution, NodeId, NodeKind, NullOrdering,
+        OrderingKey, OutputPort, PartitionCountDomain, PartitionCountParameter, PartitionTopNType,
+        PhysicalProperties, PipelineDopDomain, PlanAnnotation, PlanBuilder, PlanVersionId,
+        PositionShardAggregation, PositionShardInput, PositionShardOutput, PredicateGuarantee,
+        PredicateGuaranteeKind, ROOT_WRITE_RESULT_SCHEMA_REVISION, Relation, RelationField,
+        RequiredInputs, ResultField, ResultPort, RowCountAssertion, RowCountAssertionSpec,
+        RowMultiplicity, RuntimeFilter, RuntimeFilterArtifactCapability, RuntimeFilterCompletion,
+        RuntimeFilterConsumer, RuntimeFilterConsumerActivation, RuntimeFilterConsumerTarget,
         RuntimeFilterContributionKind, RuntimeFilterCoverage, RuntimeFilterCoverageNode,
         RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterEqualityWitness,
         RuntimeFilterEqualityWitnessId, RuntimeFilterId, RuntimeFilterKind, RuntimeFilterLifecycle,
@@ -124,9 +124,9 @@ use crate::binding::{
 };
 use crate::column_id::ColumnId;
 use crate::compiler::{
-    FinalizedProviderRead, FinalizedProviderReadSet, ProviderBucketPartitionScheme,
-    ProviderHashPartitionScheme, ProviderReadDistribution, ProviderReadProperties,
-    ProviderReadRelationNeed,
+    ConnectorBucketPartitionScheme, ConnectorHashPartitionScheme, ConnectorReadRelationNeed,
+    FinalizedConnectorRead, FinalizedConnectorReadSet, ProjectedReadDistribution,
+    ProjectedReadProperties,
 };
 use crate::planner::distributed::write::auxiliary::WriterAuxiliaryPlan;
 use crate::planner::distributed::write::change_stream::ChangeStreamWriteDagSpec;
@@ -168,11 +168,11 @@ pub(crate) fn lower_final_physical_plan(
     )
 }
 
-pub(crate) fn lower_final_physical_plan_with_provider_reads(
+pub(crate) fn lower_final_physical_plan_with_connector_reads(
     plan: &PhysicalPlanNode,
     version: PlanVersionId,
     dop_domain: PipelineDopDomain,
-    reads: FinalizedProviderReadSet,
+    reads: FinalizedConnectorReadSet,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_constant_types::ConstantValidation,
@@ -191,11 +191,11 @@ pub(crate) fn lower_final_physical_plan_with_provider_reads(
 }
 
 /// Lower one admitted SQL write directly into the final physical-plan
-/// contract. The provider handle is consumed by exact target ordinal here;
+/// contract. The connector handle is consumed by exact target ordinal here;
 /// neither the logical tree nor the legacy distributed-plan carrier can own or
 /// reconstruct it.
 pub(crate) struct FinalWriteLowering<'a> {
-    pub(crate) reads: Option<FinalizedProviderReadSet>,
+    pub(crate) reads: Option<FinalizedConnectorReadSet>,
     pub(crate) write: SqlWritePlanInput,
     pub(crate) write_target_ordinal: WriteTargetOrdinal,
     pub(crate) auxiliary: &'a WriterAuxiliaryPlan,
@@ -289,7 +289,7 @@ fn drive_ordinary_write_emission(
 
 pub(crate) struct FinalChangeStreamWriteLowering<'a> {
     pub(crate) input_completion: novarocks_physical_plan::FragmentInputCompletion,
-    pub(crate) reads: Option<FinalizedProviderReadSet>,
+    pub(crate) reads: Option<FinalizedConnectorReadSet>,
     pub(crate) dag: ChangeStreamWriteDagSpec,
     pub(crate) auxiliary: &'a WriterAuxiliaryPlan,
     pub(crate) targets: FinalizedWriteTargetSet,
@@ -379,7 +379,7 @@ fn lower_final_physical_plan_inner(
     plan: &PhysicalPlanNode,
     version: PlanVersionId,
     dop_domain: PipelineDopDomain,
-    reads: Option<FinalizedProviderReadSet>,
+    reads: Option<FinalizedConnectorReadSet>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_constant_types::ConstantValidation,
@@ -402,7 +402,7 @@ pub(crate) fn lower_final_physical_plan_with_root_semantics(
     plan: &PhysicalPlanNode,
     version: PlanVersionId,
     dop_domain: PipelineDopDomain,
-    reads: Option<FinalizedProviderReadSet>,
+    reads: Option<FinalizedConnectorReadSet>,
     semantics: crate::compiler::root_output::RootOutputSemantics,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -426,7 +426,7 @@ fn lower_final_physical_plan_inner_with_domains(
     plan: &PhysicalPlanNode,
     version: PlanVersionId,
     dop_domain: PipelineDopDomain,
-    reads: Option<FinalizedProviderReadSet>,
+    reads: Option<FinalizedConnectorReadSet>,
     semantics: Option<crate::compiler::root_output::RootOutputSemantics>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -577,9 +577,9 @@ struct ContractLoweringVisitor<'a> {
     plan_version: PlanVersionId,
     plan_builder: PlanBuilder,
     call_sources: SqlLogicalSourceJournal,
-    provider_partition_definitions: BTreeMap<PartitionSpaceId, ProviderPartitionDefinition>,
+    connector_partition_definitions: BTreeMap<PartitionSpaceId, ConnectorPartitionDefinition>,
     dop_domain: PipelineDopDomain,
-    provider_reads: Option<FinalizedProviderReadSet>,
+    connector_reads: Option<FinalizedConnectorReadSet>,
     cte_producers: BTreeMap<CteId, CteProducer>,
     cte_estimates: BTreeMap<FragmentId, super::wait_graph::ProducerEstimate>,
     annotated_nodes: BTreeSet<(FragmentId, NodeId)>,
@@ -1744,7 +1744,7 @@ impl<'a> ContractLoweringVisitor<'a> {
     fn new(
         version: PlanVersionId,
         dop_domain: PipelineDopDomain,
-        provider_reads: Option<FinalizedProviderReadSet>,
+        connector_reads: Option<FinalizedConnectorReadSet>,
         functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         constant_policy: novarocks_constant_types::ConstantValidation,
@@ -1784,9 +1784,9 @@ impl<'a> ContractLoweringVisitor<'a> {
             plan_version: version,
             plan_builder: PlanBuilder::new(version),
             call_sources: SqlLogicalSourceJournal::new(),
-            provider_partition_definitions: BTreeMap::new(),
+            connector_partition_definitions: BTreeMap::new(),
             dop_domain,
-            provider_reads,
+            connector_reads,
             cte_producers: BTreeMap::new(),
             cte_estimates: BTreeMap::new(),
             annotated_nodes: BTreeSet::new(),
@@ -1861,10 +1861,10 @@ impl<'a> ContractLoweringVisitor<'a> {
         Ok(())
     }
 
-    fn lower_provider_properties(
+    fn lower_connector_properties(
         &mut self,
-        properties: &ProviderReadProperties,
-        read: &ProviderReadReference,
+        properties: &ProjectedReadProperties,
+        read: &ConnectorReadReference,
         values_by_request_ordinal: &BTreeMap<u32, ValueId>,
     ) -> Result<PhysicalProperties, ContractLoweringError> {
         let values = |ordinals: &[u32]| {
@@ -1872,9 +1872,9 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .iter()
                 .map(|ordinal| {
                     values_by_request_ordinal.get(ordinal).copied().ok_or(
-                        ContractLoweringError::ProviderRead {
+                        ContractLoweringError::ConnectorRead {
                             detail: format!(
-                                "provider property references unknown request ordinal {ordinal}"
+                                "connector property references unknown request ordinal {ordinal}"
                             ),
                         },
                     )
@@ -1883,17 +1883,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .map(Vec::into_boxed_slice)
         };
         let distribution = match &properties.distribution {
-            ProviderReadDistribution::Unconstrained => Distribution::Unconstrained,
-            ProviderReadDistribution::Singleton => Distribution::Singleton,
-            ProviderReadDistribution::RoundRobin => Distribution::RoundRobin,
-            ProviderReadDistribution::Hash { keys, scheme } => Distribution::Hash {
+            ProjectedReadDistribution::Unconstrained => Distribution::Unconstrained,
+            ProjectedReadDistribution::Singleton => Distribution::Singleton,
+            ProjectedReadDistribution::RoundRobin => Distribution::RoundRobin,
+            ProjectedReadDistribution::Hash { keys, scheme } => Distribution::Hash {
                 keys: values(keys)?,
-                scheme: self.lower_provider_hash_scheme(read, scheme)?,
+                scheme: self.lower_connector_hash_scheme(read, scheme)?,
             },
-            ProviderReadDistribution::BucketShuffle { keys, scheme } => {
+            ProjectedReadDistribution::BucketShuffle { keys, scheme } => {
                 Distribution::BucketShuffle {
                     keys: values(keys)?,
-                    scheme: self.lower_provider_bucket_scheme(read, scheme)?,
+                    scheme: self.lower_connector_bucket_scheme(read, scheme)?,
                 }
             }
         };
@@ -1905,9 +1905,9 @@ impl<'a> ContractLoweringVisitor<'a> {
                     value: values_by_request_ordinal
                         .get(&key.request_ordinal)
                         .copied()
-                        .ok_or(ContractLoweringError::ProviderRead {
+                        .ok_or(ContractLoweringError::ConnectorRead {
                             detail: format!(
-                                "provider ordering references unknown request ordinal {}",
+                                "connector ordering references unknown request ordinal {}",
                                 key.request_ordinal
                             ),
                         })?,
@@ -1924,12 +1924,12 @@ impl<'a> ContractLoweringVisitor<'a> {
         })
     }
 
-    fn lower_provider_hash_scheme(
+    fn lower_connector_hash_scheme(
         &mut self,
-        read: &ProviderReadReference,
-        scheme: &ProviderHashPartitionScheme,
+        read: &ConnectorReadReference,
+        scheme: &ConnectorHashPartitionScheme,
     ) -> Result<HashPartitionScheme, ContractLoweringError> {
-        let space = PartitionSpaceId::try_new(provider_partition_identity_digest(
+        let space = PartitionSpaceId::try_new(connector_partition_identity_digest(
             b"novarocks.uea5.partition-space.v1",
             self.plan_version,
             read,
@@ -1938,11 +1938,11 @@ impl<'a> ContractLoweringVisitor<'a> {
         .map_err(|error| ContractLoweringError::InvalidPlanIdentity {
             detail: error.to_string(),
         })?;
-        self.register_provider_partition_definition(
+        self.register_connector_partition_definition(
             space,
-            ProviderPartitionDefinition::Hash(scheme.clone()),
+            ConnectorPartitionDefinition::Hash(scheme.clone()),
         )?;
-        let count = PartitionCountParameterId::try_new(provider_partition_identity_digest(
+        let count = PartitionCountParameterId::try_new(connector_partition_identity_digest(
             b"novarocks.uea5.partition-count.v1",
             self.plan_version,
             read,
@@ -1967,12 +1967,12 @@ impl<'a> ContractLoweringVisitor<'a> {
         })
     }
 
-    fn lower_provider_bucket_scheme(
+    fn lower_connector_bucket_scheme(
         &mut self,
-        read: &ProviderReadReference,
-        scheme: &ProviderBucketPartitionScheme,
+        read: &ConnectorReadReference,
+        scheme: &ConnectorBucketPartitionScheme,
     ) -> Result<novarocks_physical_plan::BucketPartitionScheme, ContractLoweringError> {
-        let space = PartitionSpaceId::try_new(provider_partition_identity_digest(
+        let space = PartitionSpaceId::try_new(connector_partition_identity_digest(
             b"novarocks.uea5.partition-space.v1",
             self.plan_version,
             read,
@@ -1981,9 +1981,9 @@ impl<'a> ContractLoweringVisitor<'a> {
         .map_err(|error| ContractLoweringError::InvalidPlanIdentity {
             detail: error.to_string(),
         })?;
-        self.register_provider_partition_definition(
+        self.register_connector_partition_definition(
             space,
-            ProviderPartitionDefinition::Bucket(scheme.clone()),
+            ConnectorPartitionDefinition::Bucket(scheme.clone()),
         )?;
         Ok(novarocks_physical_plan::BucketPartitionScheme {
             space,
@@ -1998,23 +1998,23 @@ impl<'a> ContractLoweringVisitor<'a> {
         })
     }
 
-    fn register_provider_partition_definition(
+    fn register_connector_partition_definition(
         &mut self,
         space: PartitionSpaceId,
-        definition: ProviderPartitionDefinition,
+        definition: ConnectorPartitionDefinition,
     ) -> Result<(), ContractLoweringError> {
-        if let Some(existing) = self.provider_partition_definitions.get(&space) {
+        if let Some(existing) = self.connector_partition_definitions.get(&space) {
             if existing != &definition {
-                return Err(ContractLoweringError::ProviderRead {
+                return Err(ContractLoweringError::ConnectorRead {
                     detail: format!(
-                        "provider partition token changes definition within plan space {:?}",
+                        "connector partition token changes definition within plan space {:?}",
                         space
                     ),
                 });
             }
             return Ok(());
         }
-        self.provider_partition_definitions
+        self.connector_partition_definitions
             .insert(space, definition);
         Ok(())
     }
@@ -2416,10 +2416,10 @@ impl<'a> ContractLoweringVisitor<'a> {
             if let Some((&fragment, _)) = self.completions.first_key_value() {
                 return Err(ContractLoweringError::UnknownFragmentCompletion { fragment });
             }
-            if let Some(reads) = self.provider_reads.take() {
+            if let Some(reads) = self.connector_reads.take() {
                 reads
                     .ensure_consumed()
-                    .map_err(|error| ContractLoweringError::ProviderRead {
+                    .map_err(|error| ContractLoweringError::ConnectorRead {
                         detail: error.to_string(),
                     })?;
             }
@@ -3595,33 +3595,33 @@ impl<'a> ContractLoweringVisitor<'a> {
         expect_children(plan, 0)?;
         let crate::planner::table::ScanSource::Sql(source) = &scan.table.source;
         let scan_occurrence =
-            scan.provider_read_occurrence()
+            scan.connector_read_occurrence()
                 .ok_or(ContractLoweringError::MissingPlannerFact {
                     node: "Scan",
-                    fact: "provider read occurrence",
+                    fact: "connector read occurrence",
                 })?;
-        let FinalizedProviderRead { binding, contract } = self
-            .provider_reads
+        let FinalizedConnectorRead { binding, contract } = self
+            .connector_reads
             .as_mut()
             .ok_or(ContractLoweringError::MissingPlannerFact {
                 node: "Scan",
-                fact: "finalized provider read side table",
+                fact: "finalized connector read side table",
             })?
             .take(source.binding, scan_occurrence)
-            .map_err(|error| ContractLoweringError::ProviderRead {
+            .map_err(|error| ContractLoweringError::ConnectorRead {
                 detail: error.to_string(),
             })?;
         if binding != source.binding || contract.sql_binding != source.binding {
-            return Err(ContractLoweringError::ProviderRead {
+            return Err(ContractLoweringError::ConnectorRead {
                 detail: format!(
-                    "scan occurrence {} provider contract carries a different SQL binding",
+                    "scan occurrence {} connector contract carries a different SQL binding",
                     scan_occurrence.get()
                 ),
             });
         }
         if contract.schema.len() != plan.output_columns.len() {
             return Err(ContractLoweringError::ArityMismatch {
-                context: "Scan provider projection",
+                context: "Scan connector projection",
                 expected: plan.output_columns.len(),
                 actual: contract.schema.len(),
             });
@@ -3633,9 +3633,9 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
         let mut output = Vec::with_capacity(plan.output_columns.len());
         let mut columns = BTreeMap::new();
-        let mut provider_outputs = Vec::with_capacity(contract.schema.len());
+        let mut connector_outputs = Vec::with_capacity(contract.schema.len());
         let mut relation_schema = Vec::with_capacity(contract.schema.len());
-        let mut provider_values_by_request_ordinal = BTreeMap::new();
+        let mut connector_values_by_request_ordinal = BTreeMap::new();
         for (ordinal, (column, field)) in plan
             .output_columns
             .iter()
@@ -3644,19 +3644,19 @@ impl<'a> ContractLoweringVisitor<'a> {
         {
             let request_ordinal =
                 u32::try_from(ordinal).map_err(|_| ContractLoweringError::OrdinalOverflow {
-                    context: "Scan provider projection",
+                    context: "Scan connector projection",
                     ordinal,
                 })?;
             if field.request_ordinal() != request_ordinal {
-                return Err(ContractLoweringError::ProviderRead {
+                return Err(ContractLoweringError::ConnectorRead {
                     detail: format!(
-                        "scan provider field {} carries request ordinal {}",
+                        "scan connector field {} carries request ordinal {}",
                         ordinal,
                         field.request_ordinal()
                     ),
                 });
             }
-            // The provider names its own nested fields; the plan states the
+            // The connector names its own nested fields; the plan states the
             // type without that decoration, and this is where the two meet.
             let engine_type = full_source_type(field.engine_type());
             if engine_type != value_type(column) {
@@ -3664,47 +3664,47 @@ impl<'a> ContractLoweringVisitor<'a> {
                     node: "Scan",
                     ordinal,
                     detail: format!(
-                        "provider field {:?} differs from the published {:?}",
+                        "connector field {:?} differs from the published {:?}",
                         engine_type,
                         value_type(column)
                     ),
                 });
             }
-            let provider_column = field.column().clone();
+            let connector_column = field.column().clone();
             let execution_type = full_source_type(field.execution_type());
             if execution_type != engine_type {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Scan",
                     ordinal,
                     detail: format!(
-                        "provider execution type {:?} differs from its declared {:?}",
+                        "connector execution type {:?} differs from its declared {:?}",
                         execution_type, engine_type
                     ),
                 });
             }
             let value = self.fragment_mut().add_value(
                 execution_type.clone(),
-                ValueOrigin::ProviderField {
+                ValueOrigin::ConnectorField {
                     scan_node: node,
-                    field: provider_column.clone(),
+                    field: connector_column.clone(),
                 },
             )?;
-            if provider_values_by_request_ordinal
+            if connector_values_by_request_ordinal
                 .insert(field.request_ordinal(), value)
                 .is_some()
             {
-                return Err(ContractLoweringError::ProviderRead {
+                return Err(ContractLoweringError::ConnectorRead {
                     detail: format!(
-                        "scan provider contract repeats request ordinal {}",
+                        "scan connector contract repeats request ordinal {}",
                         field.request_ordinal()
                     ),
                 });
             }
             insert_output_column("Scan", ordinal, column, value, &mut columns)?;
             output.push(value);
-            provider_outputs.push((provider_column.clone(), value));
+            connector_outputs.push((connector_column.clone(), value));
             relation_schema.push(RelationField {
-                column: provider_column,
+                column: connector_column,
                 ty: execution_type,
             });
         }
@@ -3752,9 +3752,9 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .insert(occurrence, predicate.guarantee())
                 .is_some()
             {
-                return Err(ContractLoweringError::ProviderRead {
+                return Err(ContractLoweringError::ConnectorRead {
                     detail: format!(
-                        "scan provider contract repeats predicate occurrence {occurrence}"
+                        "scan connector contract repeats predicate occurrence {occurrence}"
                     ),
                 });
             }
@@ -3789,27 +3789,27 @@ impl<'a> ContractLoweringVisitor<'a> {
             }
         }
         if let Some((occurrence, _)) = guarantee_by_occurrence.first_key_value() {
-            return Err(ContractLoweringError::ProviderRead {
+            return Err(ContractLoweringError::ConnectorRead {
                 detail: format!(
-                    "scan provider contract references unknown predicate occurrence {occurrence}"
+                    "scan connector contract references unknown predicate occurrence {occurrence}"
                 ),
             });
         }
 
-        let properties = self.lower_provider_properties(
+        let properties = self.lower_connector_properties(
             &contract.provided_properties,
             &contract.read,
-            &provider_values_by_request_ordinal,
+            &connector_values_by_request_ordinal,
         )?;
         let relation = match contract.request.relation() {
-            ProviderReadRelationNeed::Metadata { .. } => {
+            ConnectorReadRelationNeed::Metadata { .. } => {
                 let kind = contract.metadata_kind.as_ref().ok_or_else(|| {
-                    ContractLoweringError::ProviderRead {
-                        detail: "metadata read has no provider-accepted metadata kind".to_string(),
+                    ContractLoweringError::ConnectorRead {
+                        detail: "metadata read has no connector-accepted metadata kind".to_string(),
                     }
                 })?;
                 let kind = MetadataRelationKind::try_new(kind.as_str()).map_err(|error| {
-                    ContractLoweringError::ProviderRead {
+                    ContractLoweringError::ConnectorRead {
                         detail: error.to_string(),
                     }
                 })?;
@@ -3836,7 +3836,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             NodeKind::Scan {
                 occurrence: scan_occurrence,
                 relation: Box::new(relation),
-                provider_outputs: provider_outputs.into_boxed_slice(),
+                connector_outputs: connector_outputs.into_boxed_slice(),
                 residuals: residuals.into_boxed_slice(),
             },
             output.clone().into_boxed_slice(),
@@ -4161,7 +4161,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     input: *value,
                     projected: projected_value,
                     // Stated in the plan's own vocabulary, like every other
-                    // type it carries: the provider's decoration belongs to
+                    // type it carries: the connector's decoration belongs to
                     // the contract the field was frozen from, not to the plan.
                     ty,
                     hidden: target.is_hidden,
@@ -4627,7 +4627,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             let ty = match auxiliary {
                 Some(schema) => writer_multiplex_value(schema, index, self.control)?,
                 // Root fields are authored by the fixed SPI purpose, not a
-                // provider/source field importer.
+                // connector/source field importer.
                 None => ValueType::new(field.data_type().clone(), field.is_nullable()),
             };
             let value = self.fragment_mut().add_value(
@@ -5128,7 +5128,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .clone();
             let edge_contract = Edge {
                 id: edge,
-                role: novarocks_physical_plan::OutputRole::ProviderRoute {
+                role: novarocks_physical_plan::OutputRole::ConnectorRoute {
                     target: route.write_target_ordinal,
                 },
                 delivery: novarocks_physical_plan::DeliveryRequirement::MustDrain,
@@ -6281,7 +6281,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         {
             // Both sides are read in the plan's own vocabulary, where a
             // list's element is `item` and a map's entries are `entries`/
-            // `key`/`value`. One side coming from a provider and the other
+            // `key`/`value`. One side coming from a connector and the other
             // from a projection would otherwise differ over decoration
             // neither of them compares by.
             let left_key_type = expression_type(&condition.left);
@@ -10110,7 +10110,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 });
             }
             // The binding's relation schema is derived from the arguments it
-            // was resolved against, so a nested column carries the provider's
+            // was resolved against, so a nested column carries the connector's
             // decoration into it while the plan reads every type in its own
             // vocabulary.
             let mut expected = full_source_type(result_type);
@@ -11934,9 +11934,9 @@ fn exchange_partitioning(
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum ProviderPartitionDefinition {
-    Hash(ProviderHashPartitionScheme),
-    Bucket(ProviderBucketPartitionScheme),
+enum ConnectorPartitionDefinition {
+    Hash(ConnectorHashPartitionScheme),
+    Bucket(ConnectorBucketPartitionScheme),
 }
 
 /// The fixed prefix is a closed SPI purpose. Every auxiliary column borrows
@@ -12169,7 +12169,7 @@ fn update_mv_semantic_fact_digest(
     digest: &mut Sha256,
     fact: &novarocks_connector_types::ConnectorSemanticFact,
 ) {
-    update_digest_part(digest, fact.provider().as_str().as_bytes());
+    update_digest_part(digest, fact.connector().as_str().as_bytes());
     update_digest_part(digest, fact.format().as_bytes());
     update_digest_part(digest, &fact.version().to_be_bytes());
     update_digest_part(digest, fact.value());
@@ -12190,10 +12190,10 @@ fn hex_bytes(bytes: &[u8]) -> String {
     encoded
 }
 
-fn provider_partition_identity_digest(
+fn connector_partition_identity_digest(
     label: &[u8],
     version: PlanVersionId,
-    read: &ProviderReadReference,
+    read: &ConnectorReadReference,
     tokens: &[&[u8]],
 ) -> [u8; 32] {
     let descriptor = read.binding.descriptor();
@@ -12207,8 +12207,8 @@ fn provider_partition_identity_digest(
     let catalog_version = read.binding.catalog_handle().version();
     let mut parts = vec![
         b"provider".as_slice(),
-        descriptor.provider_id.as_str().as_bytes(),
-        descriptor.instance_id.as_str().as_bytes(),
+        descriptor.connector_name.as_str().as_bytes(),
+        descriptor.catalog_name.as_str().as_bytes(),
         catalog_version.as_bytes(),
         relation_kind,
     ];
@@ -12928,8 +12928,8 @@ fn window_result_type(
         });
     };
     // The plan reads every type in its own vocabulary, where a list's element
-    // is named `item`; a binding resolved against a provider's column carries
-    // that provider's naming, and the two would differ over decoration the
+    // is named `item`; a binding resolved against a connector's column carries
+    // that connector's naming, and the two would differ over decoration the
     // window does not compute with.
     Ok(full_source_type(result))
 }
@@ -14021,7 +14021,7 @@ pub(crate) enum ContractLoweringError {
     InvalidFunctionBinding {
         detail: String,
     },
-    ProviderRead {
+    ConnectorRead {
         detail: String,
     },
     InvalidAssertion {
@@ -14214,8 +14214,8 @@ impl fmt::Display for ContractLoweringError {
             Self::InvalidFunctionBinding { detail } => {
                 write!(formatter, "invalid exact function binding: {detail}")
             }
-            Self::ProviderRead { detail } => {
-                write!(formatter, "invalid finalized provider read: {detail}")
+            Self::ConnectorRead { detail } => {
+                write!(formatter, "invalid finalized connector read: {detail}")
             }
             Self::InvalidAssertion { detail } => {
                 write!(formatter, "invalid row-count assertion: {detail}")

@@ -16,7 +16,7 @@
 // under the License.
 
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorWriteRecipeDraft, PureProviderCompileError,
+    ConnectorError, ConnectorErrorKind, ConnectorWriteRecipeDraft, PureConnectorCompileError,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
@@ -26,20 +26,20 @@ use std::{error::Error, fmt};
 /// The caller selects the exact installed pure definition. This interface
 /// cannot recover or return an execution handle or acquire I/O capabilities.
 /// Private decode, canonicalization and copying must observe bounded work;
-/// interruption returns Control unchanged, never a Provider diagnostic.
+/// interruption returns Control unchanged, never a Connector diagnostic.
 pub trait ConnectorWriteRecipeCompiler: Send + Sync {
     type Error: Error;
     fn compile_private(
         &self,
         draft: &ConnectorWriteRecipeDraft,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<Self::Error>>;
+    ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<Self::Error>>;
 }
 
 #[derive(Debug)]
 pub enum ConnectorWriteRecipeCompileError<E: Error> {
     Contract(ConnectorError),
-    Provider(E),
+    Connector(E),
     Control(CompileControlError),
 }
 
@@ -47,7 +47,7 @@ impl<E: Error> fmt::Display for ConnectorWriteRecipeCompileError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Contract(error) => fmt::Display::fmt(error, f),
-            Self::Provider(error) => fmt::Display::fmt(error, f),
+            Self::Connector(error) => fmt::Display::fmt(error, f),
             Self::Control(error) => fmt::Display::fmt(error, f),
         }
     }
@@ -56,7 +56,7 @@ impl<E: Error + 'static> Error for ConnectorWriteRecipeCompileError<E> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Contract(error) => Some(error),
-            Self::Provider(error) => Some(error),
+            Self::Connector(error) => Some(error),
             Self::Control(error) => Some(error),
         }
     }
@@ -66,12 +66,12 @@ impl<E: Error + 'static> Error for ConnectorWriteRecipeCompileError<E> {
 pub struct ConnectorWriteRecipe(ConnectorWriteRecipeDraft);
 
 impl ConnectorWriteRecipe {
-    pub fn try_compile_with_provider<C: ConnectorWriteRecipeCompiler + ?Sized>(
+    pub fn try_compile_with_connector<C: ConnectorWriteRecipeCompiler + ?Sized>(
         draft: &ConnectorWriteRecipeDraft,
         compiler: &C,
         control: &dyn PureCompileControl,
     ) -> Result<Self, ConnectorWriteRecipeCompileError<C::Error>> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)
             .map_err(ConnectorWriteRecipeCompileError::Control)?;
         let result = (|| {
             work.flush()
@@ -79,10 +79,10 @@ impl ConnectorWriteRecipe {
             let canonical = compiler
                 .compile_private(draft, work.control())
                 .map_err(|failure| match failure {
-                    PureProviderCompileError::Provider(error) => {
-                        ConnectorWriteRecipeCompileError::Provider(error)
+                    PureConnectorCompileError::Connector(error) => {
+                        ConnectorWriteRecipeCompileError::Connector(error)
                     }
-                    PureProviderCompileError::Control(error) => {
+                    PureConnectorCompileError::Control(error) => {
                         ConnectorWriteRecipeCompileError::Control(error)
                     }
                 })?;
@@ -92,7 +92,7 @@ impl ConnectorWriteRecipe {
                 .map_err(ConnectorWriteRecipeCompileError::Control)?;
             if !same_envelope {
                 return Err(ConnectorWriteRecipeCompileError::Contract(invalid(
-                    "writer recipe public facts changed during provider canonicalization",
+                    "writer recipe public facts changed during connector canonicalization",
                 )));
             }
             let same_backing = std::ptr::eq(canonical.input(), draft.input());
@@ -100,7 +100,7 @@ impl ConnectorWriteRecipe {
                 .map_err(ConnectorWriteRecipeCompileError::Control)?;
             // Both drafts own checked immutable input snapshots. Sharing this
             // exact backing proves identity without copying or rescanning all
-            // field trees. A new provider-authored snapshot still faces the
+            // field trees. A new connector-authored snapshot still faces the
             // complete role/token/field comparison.
             let same_input = same_backing
                 || canonical
@@ -109,7 +109,7 @@ impl ConnectorWriteRecipe {
                     .map_err(ConnectorWriteRecipeCompileError::Control)?;
             if !same_input {
                 return Err(ConnectorWriteRecipeCompileError::Contract(invalid(
-                    "writer recipe public facts changed during provider canonicalization",
+                    "writer recipe public facts changed during connector canonicalization",
                 )));
             }
             Ok(Self(canonical))
@@ -130,24 +130,27 @@ mod tests {
     use arrow_schema::{DataType, Field};
     use novarocks_connector_types::*;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-        ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldBinding,
+        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
+        ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteFieldBinding,
         ConnectorWriteFieldToken,
     };
 
     fn draft(input: ConnectorWriteInputShape) -> ConnectorWriteRecipeDraft {
-        let instance = ConnectorInstanceId::try_from_canonical("lake").unwrap();
-        let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([7; 32]));
-        let provider = ConnectorProviderId::parse("iceberg").unwrap();
+        let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
+        let catalog = CatalogHandle::new(
+            selected_catalog_name.clone(),
+            CatalogVersion::from_bytes([7; 32]),
+        );
+        let connector = ConnectorName::parse("iceberg").unwrap();
         let binding = ConnectorWriteBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: provider.clone(),
-                instance_id: instance,
+            CatalogConnectorBinding {
+                connector_name: connector.clone(),
+                catalog_name: selected_catalog_name,
             },
             catalog.clone(),
         );
         let payload = ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
+            ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
             bytes::Bytes::from_static(b"private writer"),
         );
         ConnectorWriteRecipeDraft::try_new(binding, payload, input).unwrap()
@@ -171,7 +174,7 @@ mod tests {
             &self,
             draft: &ConnectorWriteRecipeDraft,
             _: &dyn PureCompileControl,
-        ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<Self::Error>> {
+        ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<Self::Error>> {
             let mut input = draft.input().clone();
             let mut binding = draft.binding().clone();
             let mut payload = draft.payload().clone();
@@ -219,7 +222,7 @@ mod tests {
             if self.0 == 4 {
                 payload = ConnectorEncodedPayload::new(
                     ConnectorEnvelopeHeader::new(
-                        binding.descriptor().provider_id.clone(),
+                        binding.descriptor().connector_name.clone(),
                         binding.catalog_handle().clone(),
                         ConnectorCodecCategory::WriteHandle,
                     ),
@@ -232,7 +235,7 @@ mod tests {
                 );
             }
             ConnectorWriteRecipeDraft::try_new(binding, payload, input)
-                .map_err(PureProviderCompileError::Provider)
+                .map_err(PureConnectorCompileError::Connector)
         }
     }
     #[test]
@@ -241,7 +244,7 @@ mod tests {
             fields: vec![field(1), field(2)],
         });
         let recipe =
-            ConnectorWriteRecipe::try_compile_with_provider(&draft, &Compiler(0), &Control)
+            ConnectorWriteRecipe::try_compile_with_connector(&draft, &Compiler(0), &Control)
                 .unwrap();
         assert_eq!(recipe.draft().input(), draft.input());
         assert_eq!(
@@ -251,7 +254,7 @@ mod tests {
         for mutation in 1..=5 {
             assert!(
                 matches!(
-                    ConnectorWriteRecipe::try_compile_with_provider(
+                    ConnectorWriteRecipe::try_compile_with_connector(
                         &draft,
                         &Compiler(mutation),
                         &Control
@@ -280,10 +283,11 @@ mod tests {
             fields: vec![field],
         });
         assert!(
-            ConnectorWriteRecipe::try_compile_with_provider(&draft, &Compiler(0), &Control).is_ok()
+            ConnectorWriteRecipe::try_compile_with_connector(&draft, &Compiler(0), &Control)
+                .is_ok()
         );
         assert!(matches!(
-            ConnectorWriteRecipe::try_compile_with_provider(&draft, &Compiler(6), &Control),
+            ConnectorWriteRecipe::try_compile_with_connector(&draft, &Compiler(6), &Control),
             Err(ConnectorWriteRecipeCompileError::Contract(_)),
         ));
     }
@@ -312,7 +316,7 @@ mod tests {
         ] {
             let draft = draft(input.clone());
             assert_eq!(
-                ConnectorWriteRecipe::try_compile_with_provider(&draft, &Compiler(0), &Control)
+                ConnectorWriteRecipe::try_compile_with_connector(&draft, &Compiler(0), &Control)
                     .unwrap()
                     .draft()
                     .input(),
@@ -407,15 +411,15 @@ mod tests {
                 &self,
                 draft: &ConnectorWriteRecipeDraft,
                 _: &dyn PureCompileControl,
-            ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<Self::Error>>
+            ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<Self::Error>>
             {
                 Ok(draft.clone())
             }
         }
         // This fixture tests the neutral seal's immutable ownership only;
-        // it does not certify any provider-private bytes as meaningful.
+        // it does not certify any connector-private bytes as meaningful.
         let sealed =
-            ConnectorWriteRecipe::try_compile_with_provider(&original, &ValidatedCopy, &Control)
+            ConnectorWriteRecipe::try_compile_with_connector(&original, &ValidatedCopy, &Control)
                 .unwrap();
         assert!(std::ptr::eq(original.input(), sealed.draft().input()));
         drop(original);
@@ -435,7 +439,7 @@ mod tests {
                 phase: CompilePhase,
                 units: u32,
             ) -> Result<(), CompileControlError> {
-                assert_eq!(phase, CompilePhase::ProviderValidation);
+                assert_eq!(phase, CompilePhase::ConnectorValidation);
                 let mut trace = self.units.lock().unwrap();
                 trace.push(units);
                 match &self.refusal {
@@ -451,11 +455,11 @@ mod tests {
                 &self,
                 _: &ConnectorWriteRecipeDraft,
                 _: &dyn PureCompileControl,
-            ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<Self::Error>>
+            ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<Self::Error>>
             {
                 match &self.0 {
-                    Some(cause) => Err(PureProviderCompileError::Control(cause.clone())),
-                    None => Err(PureProviderCompileError::Provider(invalid(
+                    Some(cause) => Err(PureConnectorCompileError::Control(cause.clone())),
+                    None => Err(PureConnectorCompileError::Connector(invalid(
                         "private refusal",
                     ))),
                 }
@@ -468,7 +472,8 @@ mod tests {
             units: Mutex::default(),
             refusal: None,
         };
-        ConnectorWriteRecipe::try_compile_with_provider(&original, &Compiler(0), &success).unwrap();
+        ConnectorWriteRecipe::try_compile_with_connector(&original, &Compiler(0), &success)
+            .unwrap();
         let successful_trace = success.units.lock().unwrap().clone();
         assert!(*successful_trace.last().unwrap() > 0);
         for cause in [
@@ -481,10 +486,10 @@ mod tests {
                 refusal: Some((3, cause.clone())),
             };
             let error =
-                ConnectorWriteRecipe::try_compile_with_provider(&original, &Refusal(None), &late)
+                ConnectorWriteRecipe::try_compile_with_connector(&original, &Refusal(None), &late)
                     .unwrap_err();
-            let ConnectorWriteRecipeCompileError::Provider(source) = &error else {
-                panic!("late callback replaced provider refusal");
+            let ConnectorWriteRecipeCompileError::Connector(source) = &error else {
+                panic!("late callback replaced connector refusal");
             };
             assert_eq!(source, &invalid("private refusal"));
             assert_eq!(
@@ -498,7 +503,7 @@ mod tests {
                     refusal: Some((at, cause.clone())),
                 };
                 assert!(
-                    matches!(ConnectorWriteRecipe::try_compile_with_provider(&original, &Refusal(None), &early), Err(ConnectorWriteRecipeCompileError::Control(actual)) if actual == cause)
+                    matches!(ConnectorWriteRecipe::try_compile_with_connector(&original, &Refusal(None), &early), Err(ConnectorWriteRecipeCompileError::Control(actual)) if actual == cause)
                 );
                 assert_eq!(*early.units.lock().unwrap(), vec![0; at]);
             }
@@ -506,7 +511,7 @@ mod tests {
                 units: Mutex::default(),
                 refusal: Some((3, cause.clone())),
             };
-            let error = ConnectorWriteRecipe::try_compile_with_provider(
+            let error = ConnectorWriteRecipe::try_compile_with_connector(
                 &original,
                 &Refusal(Some(cause.clone())),
                 &primary,
@@ -528,7 +533,7 @@ mod tests {
                 refusal: Some((successful_trace.len(), cause.clone())),
             };
             assert!(
-                matches!(ConnectorWriteRecipe::try_compile_with_provider(&original, &Compiler(0), &tail), Err(ConnectorWriteRecipeCompileError::Control(actual)) if actual == cause)
+                matches!(ConnectorWriteRecipe::try_compile_with_connector(&original, &Compiler(0), &tail), Err(ConnectorWriteRecipeCompileError::Control(actual)) if actual == cause)
             );
             assert_eq!(*tail.units.lock().unwrap(), successful_trace);
         }

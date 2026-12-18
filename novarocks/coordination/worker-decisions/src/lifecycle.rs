@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_execution_types::{ParticipationState, TaskState, TerminationDetail};
+use novarocks_execution_types::{NodeExecutionState, TaskState, TerminationDetail};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum TaskTransition {
@@ -131,7 +131,7 @@ impl TerminationLatch {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum ParticipationEvent {
+pub enum NodeExecutionEvent {
     Header,
     HeaderCompleted,
     Release,
@@ -142,54 +142,54 @@ pub enum ParticipationEvent {
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum ParticipationTransition {
-    Apply(ParticipationState),
+pub enum NodeExecutionTransition {
+    Apply(NodeExecutionState),
     Idempotent,
     LostToRelease,
     AlreadyTerminal,
     Illegal,
 }
 
-pub fn classify_participation_transition(
-    state: ParticipationState,
-    event: ParticipationEvent,
-) -> ParticipationTransition {
-    use ParticipationEvent as Event;
-    use ParticipationState as State;
+pub fn classify_node_execution_transition(
+    state: NodeExecutionState,
+    event: NodeExecutionEvent,
+) -> NodeExecutionTransition {
+    use NodeExecutionEvent as Event;
+    use NodeExecutionState as State;
 
     match (state, event) {
-        (State::Absent, Event::Header) => ParticipationTransition::Apply(State::Establishing),
-        (State::Absent, Event::Abort) => ParticipationTransition::Apply(State::TerminalRetained),
+        (State::Absent, Event::Header) => NodeExecutionTransition::Apply(State::Establishing),
+        (State::Absent, Event::Abort) => NodeExecutionTransition::Apply(State::TerminalRetained),
         (State::Establishing, Event::HeaderCompleted) => {
-            ParticipationTransition::Apply(State::Active)
+            NodeExecutionTransition::Apply(State::Active)
         }
-        (State::Establishing, Event::Release) => ParticipationTransition::Apply(State::Releasing),
-        (State::Establishing, Event::Abort) => ParticipationTransition::Apply(State::Aborting),
-        (State::Establishing, Event::Header) => ParticipationTransition::Idempotent,
-        (State::Active, Event::Release) => ParticipationTransition::Apply(State::Releasing),
-        (State::Active, Event::Abort) => ParticipationTransition::Apply(State::Aborting),
+        (State::Establishing, Event::Release) => NodeExecutionTransition::Apply(State::Releasing),
+        (State::Establishing, Event::Abort) => NodeExecutionTransition::Apply(State::Aborting),
+        (State::Establishing, Event::Header) => NodeExecutionTransition::Idempotent,
+        (State::Active, Event::Release) => NodeExecutionTransition::Apply(State::Releasing),
+        (State::Active, Event::Abort) => NodeExecutionTransition::Apply(State::Aborting),
         (State::Active, Event::Header | Event::HeaderCompleted) => {
-            ParticipationTransition::Idempotent
+            NodeExecutionTransition::Idempotent
         }
         (State::Releasing, Event::ReleaseCompleted) => {
-            ParticipationTransition::Apply(State::TerminalRetained)
+            NodeExecutionTransition::Apply(State::TerminalRetained)
         }
-        (State::Releasing, Event::Release) => ParticipationTransition::Idempotent,
-        (State::Releasing, Event::Abort) => ParticipationTransition::LostToRelease,
+        (State::Releasing, Event::Release) => NodeExecutionTransition::Idempotent,
+        (State::Releasing, Event::Abort) => NodeExecutionTransition::LostToRelease,
         (State::Aborting, Event::AbortCompleted) => {
-            ParticipationTransition::Apply(State::TerminalRetained)
+            NodeExecutionTransition::Apply(State::TerminalRetained)
         }
-        (State::Aborting, Event::Abort) => ParticipationTransition::Idempotent,
+        (State::Aborting, Event::Abort) => NodeExecutionTransition::Idempotent,
         (State::Releasing | State::Aborting | State::TerminalRetained, Event::Reap) => {
-            ParticipationTransition::Apply(State::Gone)
+            NodeExecutionTransition::Apply(State::Gone)
         }
-        (State::TerminalRetained, _) | (State::Gone, _) => ParticipationTransition::AlreadyTerminal,
-        _ => ParticipationTransition::Illegal,
+        (State::TerminalRetained, _) | (State::Gone, _) => NodeExecutionTransition::AlreadyTerminal,
+        _ => NodeExecutionTransition::Illegal,
     }
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum ParticipationOperationKind {
+pub enum NodeExecutionOperationKind {
     CreateTask,
     AdvanceDomain,
 }
@@ -203,31 +203,31 @@ pub enum OperationAdmission {
 }
 
 pub fn classify_operation_admission(
-    state: ParticipationState,
-    _kind: ParticipationOperationKind,
+    state: NodeExecutionState,
+    _kind: NodeExecutionOperationKind,
 ) -> OperationAdmission {
     match state {
-        ParticipationState::Absent | ParticipationState::Establishing => {
+        NodeExecutionState::Absent | NodeExecutionState::Establishing => {
             OperationAdmission::NotEstablished
         }
-        ParticipationState::Active => OperationAdmission::Admit,
-        ParticipationState::Releasing
-        | ParticipationState::Aborting
-        | ParticipationState::TerminalRetained => OperationAdmission::TerminalReceipt,
-        ParticipationState::Gone => OperationAdmission::Gone,
+        NodeExecutionState::Active => OperationAdmission::Admit,
+        NodeExecutionState::Releasing
+        | NodeExecutionState::Aborting
+        | NodeExecutionState::TerminalRetained => OperationAdmission::TerminalReceipt,
+        NodeExecutionState::Gone => OperationAdmission::Gone,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        LatchOutcome, OperationAdmission, ParticipationEvent, ParticipationOperationKind,
-        ParticipationTransition, RootDrainAction, TaskTransition, TerminationLatch,
-        classify_operation_admission, classify_participation_transition, classify_root_drain,
+        LatchOutcome, NodeExecutionEvent, NodeExecutionOperationKind, NodeExecutionTransition,
+        OperationAdmission, RootDrainAction, TaskTransition, TerminationLatch,
+        classify_node_execution_transition, classify_operation_admission, classify_root_drain,
         classify_task_transition,
     };
     use novarocks_execution_types::{
-        AbortCause, ParticipationState, SafeDetail, TaskFailure, TaskState, TerminationDetail,
+        AbortCause, NodeExecutionState, SafeDetail, TaskFailure, TaskState, TerminationDetail,
     };
 
     #[test]
@@ -299,25 +299,25 @@ mod tests {
     }
 
     #[test]
-    fn participation_creation_gate_and_retirement_are_worker_decisions() {
+    fn node_execution_creation_gate_and_retirement_are_worker_decisions() {
         assert_eq!(
-            classify_participation_transition(
-                ParticipationState::Absent,
-                ParticipationEvent::Header
+            classify_node_execution_transition(
+                NodeExecutionState::Absent,
+                NodeExecutionEvent::Header
             ),
-            ParticipationTransition::Apply(ParticipationState::Establishing)
+            NodeExecutionTransition::Apply(NodeExecutionState::Establishing)
         );
         assert_eq!(
             classify_operation_admission(
-                ParticipationState::Establishing,
-                ParticipationOperationKind::CreateTask
+                NodeExecutionState::Establishing,
+                NodeExecutionOperationKind::CreateTask
             ),
             OperationAdmission::NotEstablished
         );
         assert_eq!(
             classify_operation_admission(
-                ParticipationState::TerminalRetained,
-                ParticipationOperationKind::AdvanceDomain
+                NodeExecutionState::TerminalRetained,
+                NodeExecutionOperationKind::AdvanceDomain
             ),
             OperationAdmission::TerminalReceipt
         );

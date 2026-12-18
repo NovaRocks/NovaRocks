@@ -23,8 +23,8 @@ use novarocks_control_runtime::{
     effect_dispatch::{self, EffectLanePolicy, EffectRelease},
 };
 use novarocks_control_runtime_core::identity::ActorId;
-use novarocks_execution_types::{ParticipationRef, TaskIdentity};
-use novarocks_worker_decisions::{control::ControlEffect, participation::ParticipationEffect};
+use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
+use novarocks_worker_decisions::{control::ControlEffect, node_execution::NodeExecutionEffect};
 
 pub(crate) use effect_dispatch::{EffectRef, IndexedBatches};
 
@@ -34,9 +34,9 @@ mod tests;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum LaneKey {
     Task(TaskIdentity),
-    Route(ParticipationRef),
+    Route(NodeExecutionRef),
     ControlMetadata,
-    ParticipationMetadata,
+    NodeExecutionMetadata,
 }
 
 struct WorkerLanePolicy {
@@ -67,36 +67,36 @@ impl EffectLanePolicy<WorkerActor> for WorkerLanePolicy {
             return Some((LaneKey::ControlMetadata, release));
         }
         match action {
-            WorkerAction::Participation(
-                ParticipationEffect::HeaderProbed { .. }
-                | ParticipationEffect::HeaderDecided { .. }
-                | ParticipationEffect::RetainParticipation { .. },
-            ) => Some((LaneKey::ParticipationMetadata, EffectRelease::Completed)),
-            WorkerAction::Participation(ParticipationEffect::PublishFinalCounters(counters)) => {
+            WorkerAction::NodeExecution(
+                NodeExecutionEffect::HeaderProbed { .. }
+                | NodeExecutionEffect::HeaderDecided { .. }
+                | NodeExecutionEffect::RetainNodeExecution { .. },
+            ) => Some((LaneKey::NodeExecutionMetadata, EffectRelease::Completed)),
+            WorkerAction::NodeExecution(NodeExecutionEffect::PublishFinalCounters(counters)) => {
                 Some((LaneKey::Task(counters.identity()), EffectRelease::Completed))
             }
-            WorkerAction::Participation(
-                ParticipationEffect::PublishTask { task, .. }
-                | ParticipationEffect::PublishMetrics { task, .. }
-                | ParticipationEffect::LocalTaskProgress { task, .. }
-                | ParticipationEffect::SummaryConsumed { task, .. }
-                | ParticipationEffect::PublishConclusion { task, .. }
-                | ParticipationEffect::RetireTask { task, .. }
-                | ParticipationEffect::FinalizeTaskExecution { task, .. }
-                | ParticipationEffect::SettlementBarrier { task, .. },
+            WorkerAction::NodeExecution(
+                NodeExecutionEffect::PublishTask { task, .. }
+                | NodeExecutionEffect::PublishMetrics { task, .. }
+                | NodeExecutionEffect::LocalTaskProgress { task, .. }
+                | NodeExecutionEffect::SummaryConsumed { task, .. }
+                | NodeExecutionEffect::PublishConclusion { task, .. }
+                | NodeExecutionEffect::RetireTask { task, .. }
+                | NodeExecutionEffect::FinalizeTaskExecution { task, .. }
+                | NodeExecutionEffect::SettlementBarrier { task, .. },
             ) => Some((LaneKey::Task(*task), EffectRelease::Published)),
-            WorkerAction::Participation(ParticipationEffect::PrepareReadPayload {
+            WorkerAction::NodeExecution(NodeExecutionEffect::PrepareReadPayload {
                 task, ..
             }) => Some((LaneKey::Task(*task), EffectRelease::Completed)),
             // Only the preceding publications gate dispatch. The original
             // started stop job retains its own actual exit/capture liability.
-            WorkerAction::Participation(
-                ParticipationEffect::StopTask { task, .. }
-                | ParticipationEffect::DisposeSource { task, .. }
-                | ParticipationEffect::EnqueuePreparation { task, .. }
-                | ParticipationEffect::DisposeLoadedInput { task, .. }
-                | ParticipationEffect::InitialPreparationReady { task, .. }
-                | ParticipationEffect::ApplyTaskClose { task, .. },
+            WorkerAction::NodeExecution(
+                NodeExecutionEffect::StopTask { task, .. }
+                | NodeExecutionEffect::DisposeSource { task, .. }
+                | NodeExecutionEffect::EnqueuePreparation { task, .. }
+                | NodeExecutionEffect::DisposeLoadedInput { task, .. }
+                | NodeExecutionEffect::InitialPreparationReady { task, .. }
+                | NodeExecutionEffect::ApplyTaskClose { task, .. },
             ) => Some((LaneKey::Task(*task), EffectRelease::Started)),
             // A later RPC reply observes the same Task publication order.
             // Starting its original delivery releases only this ordering
@@ -105,9 +105,9 @@ impl EffectLanePolicy<WorkerActor> for WorkerLanePolicy {
                 .task
                 .map(|task| (LaneKey::Task(task), EffectRelease::Started)),
             WorkerAction::Control {
-                effect: ControlEffect::Route { participation, .. },
+                effect: ControlEffect::Route { node_execution, .. },
                 ..
-            } => Some((LaneKey::Route(*participation), EffectRelease::Published)),
+            } => Some((LaneKey::Route(*node_execution), EffectRelease::Published)),
             _ => None,
         }
     }
@@ -186,7 +186,7 @@ impl EffectDispatch {
         }
     }
     #[cfg(test)]
-    pub(crate) fn participation(
+    pub(crate) fn node_execution(
         runtime: ActorRuntime<WorkerActor>,
         actor: ActorId,
         limit: usize,
@@ -202,7 +202,7 @@ impl EffectDispatch {
         }
     }
 
-    pub(crate) fn runtime_owned_participation(
+    pub(crate) fn runtime_owned_node_execution(
         runtime: ActorRuntime<WorkerActor>,
         actor: ActorId,
     ) -> Self {
@@ -219,7 +219,7 @@ impl EffectDispatch {
         if self.control {
             LaneKey::ControlMetadata
         } else {
-            LaneKey::ParticipationMetadata
+            LaneKey::NodeExecutionMetadata
         }
     }
     pub(crate) fn index_committed(

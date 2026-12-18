@@ -18,11 +18,11 @@
 //! Runtime split-assignment values owned by the coordinator.
 //!
 //! The connector owns everything inside a split variant. Nothing here
-//! interprets provider-specific data, so the coordinator never links a provider
+//! interprets connector-specific data, so the coordinator never links a connector
 //! crate.
 
 mod handle;
 mod scheduling;
 
 pub(crate) use handle::Split;
-pub(crate) use scheduling::{PlanNodeAssignmentState, SplitAssignmentError, TaskUpdateRequest};
+pub(crate) use scheduling::{PlanNodeAssignmentState, SplitAssignmentError, TaskSplitAssignments};

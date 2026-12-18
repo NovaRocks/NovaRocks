@@ -16,20 +16,20 @@
 // under the License.
 
 //! Fixed Worker host composition on the common actor pollers. The same
-//! original Root and per-Participation owners consume their committed effects;
+//! original Root and per-NodeExecution owners consume their committed effects;
 //! foreign calls remain in the admitted physical host executors.
 
 use super::{
     actors::{WorkerAction, WorkerActor},
     control_request::{ControlRequestHandle, ControlRequestReady},
     establish_executors::EstablishExecutorHandles,
-    participation_executors::ParticipationExecutorHandles,
-    participation_host::{ParticipationHostBinding, ParticipationHostRecord, TaskIoPorts},
+    node_execution_executors::NodeExecutionExecutorHandles,
+    node_execution_host::{NodeExecutionHostBinding, NodeExecutionHostRecord, TaskIoPorts},
     process_control::{ControlHostCell, ProcessControlOwner},
-    service::ParticipationDirectory,
+    service::NodeExecutionDirectory,
 };
 use crate::{
-    ParticipationHostFactory, WorkerDrainState, WorkerServingState,
+    NodeExecutionHostFactory, WorkerDrainState, WorkerServingState,
     control_admission::AdmissionStorage, control_runtime_policy::ControlRuntimePolicy,
 };
 use novarocks_control_runtime::{
@@ -39,10 +39,10 @@ use novarocks_control_runtime::{
     publication::PublishedSnapshot,
 };
 use novarocks_control_runtime_core::identity::{ActorId, Generation, ReservationId, Tick};
-use novarocks_execution_types::{ParticipationRef, ParticipationState, TaskOperationId};
+use novarocks_execution_types::{NodeExecutionRef, NodeExecutionState, TaskOperationId};
 use novarocks_worker_decisions::{
     control::{ControlEffect, ControlInput},
-    participation::{ParticipationConfig, ParticipationCore},
+    node_execution::{NodeExecutionConfig, NodeExecutionCore},
     retention::MonotonicInstant,
 };
 use std::{
@@ -70,54 +70,54 @@ impl NodeActorIds {
         ActorId::new(id).expect("nonzero explicit actor identity")
     }
 }
-struct NodeTaskNotice(super::participation_ready::ParticipationReadyNotice);
+struct NodeTaskNotice(super::node_execution_ready::NodeExecutionReadyNotice);
 impl crate::task_port::TaskPendingNotice for NodeTaskNotice {
-    fn participation_failed(&self) {
+    fn node_execution_failed(&self) {
         self.0.work_failed();
     }
     fn pending(&self) {
         self.0.notify();
     }
 }
-pub(crate) struct NodeParticipationConfig {
-    pub core: ParticipationConfig,
+pub(crate) struct NodeExecutionHostConfig {
+    pub core: NodeExecutionConfig,
     pub policy: ControlRuntimePolicy,
     pub storage: AdmissionStorage,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ParticipationRoute {
-    pub state: ParticipationState,
+pub(crate) struct NodeExecutionRoute {
+    pub state: NodeExecutionState,
     pub generation: Generation,
 }
 /// The actual neutral route cell and, after physical child removal, its
-/// original remaining parent owner. There is one row per elected Participation.
-struct ParticipationRow {
+/// original remaining parent owner. There is one row per elected NodeExecution.
+struct NodeExecutionRow {
     reservation: ReservationId,
-    route: PublishedSnapshot<ParticipationRoute>,
-    removed: Option<ParticipationHostRecord>,
+    route: PublishedSnapshot<NodeExecutionRoute>,
+    removed: Option<NodeExecutionHostRecord>,
     retire_requested: bool,
 }
 #[derive(Default)]
-struct ParticipationRows {
-    participations: BTreeMap<ParticipationRef, ParticipationRow>,
-    reservations: BTreeMap<ReservationId, ParticipationRef>,
-    removed_ready: VecDeque<ParticipationRef>,
+struct NodeExecutionRows {
+    node_executions: BTreeMap<NodeExecutionRef, NodeExecutionRow>,
+    reservations: BTreeMap<ReservationId, NodeExecutionRef>,
+    removed_ready: VecDeque<NodeExecutionRef>,
 }
 pub(crate) enum NodeTaskReadHandle {
     Live(
-        super::participation_host::TaskRequestHandle,
+        super::node_execution_host::TaskRequestHandle,
         Option<Arc<super::task_read_payload::TaskReadPayloadShared>>,
     ),
-    Sealed(super::participation_host::ParticipationRequestHandle),
+    Sealed(super::node_execution_host::NodeExecutionRequestHandle),
 }
 pub(crate) enum NodeCancelHandle {
-    Task(super::participation_host::TaskRequestHandle),
-    Participation(super::participation_host::ParticipationRequestHandle),
-    Refused(novarocks_worker_decisions::participation::TaskControlRefusal),
+    Task(super::node_execution_host::TaskRequestHandle),
+    NodeExecution(super::node_execution_host::NodeExecutionRequestHandle),
+    Refused(novarocks_worker_decisions::node_execution::TaskControlRefusal),
 }
 pub(crate) enum NodeCreateHandle {
-    Participation(super::participation_host::ParticipationRequestHandle),
-    BeforeParticipation(ControlRequestHandle),
+    NodeExecution(super::node_execution_host::NodeExecutionRequestHandle),
+    BeforeNodeExecution(ControlRequestHandle),
     MissingCatalogMetadata,
 }
 
@@ -164,7 +164,7 @@ impl std::fmt::Debug for NodeHostRefusal {
             debug.field("error", error);
         }
         if let Some((refusal, ticket)) = self.original.downcast_ref::<(
-            super::participation_removal::ParticipationRemovalRefusal,
+            super::node_execution_removal::NodeExecutionRemovalRefusal,
             novarocks_control_runtime::actor_turn::EffectTicket<WorkerAction>,
         )>() {
             debug
@@ -174,7 +174,7 @@ impl std::fmt::Debug for NodeHostRefusal {
                 .field("input", &ticket.input);
         }
         if let Some((error, turn)) = self.original.downcast_ref::<(
-            super::participation_host::ParticipationIoHandoffError,
+            super::node_execution_host::NodeExecutionIoHandoffError,
             ActorHostTurn<WorkerActor>,
         )>() {
             // This enum contains only typed runtime/owner error metadata.
@@ -194,7 +194,7 @@ impl NodeHostRefusal {
         self.original
             .downcast_ref::<(
                 ControlRequestAdmissionRefusal,
-                novarocks_execution_types::ParticipationCreationHeader,
+                novarocks_execution_types::NodeExecutionCreationHeader,
             )>()
             .is_some_and(|(admission, _)| {
                 admission.partial.is_none()
@@ -221,7 +221,7 @@ impl NodeHostRefusal {
 #[derive(Debug)]
 pub(crate) struct NeutralNodeRequestRefusal {
     operation: &'static str,
-    _original_error: super::participation_host::requests::ParticipationRequestError,
+    _original_error: super::node_execution_host::requests::NodeExecutionRequestError,
 }
 impl NeutralNodeRequestRefusal {
     pub(crate) fn stage(&self) -> &'static str {
@@ -231,7 +231,7 @@ impl NeutralNodeRequestRefusal {
     pub(crate) fn into_original_for_test(self) -> NodeHostRefusal {
         NodeHostRefusal::new(
             self.operation,
-            super::participation_host::requests::ParticipationRequestAdmissionRefusal {
+            super::node_execution_host::requests::NodeExecutionRequestAdmissionRefusal {
                 error: self._original_error,
                 partial: None,
             },
@@ -258,7 +258,7 @@ pub(crate) struct NodeHostProgress {
 }
 
 /// There is no user callback table and no second host scheduler. Root's cell
-/// is released before any per-Participation lock or actual host submission is taken.
+/// is released before any per-NodeExecution lock or actual host submission is taken.
 pub(crate) struct WorkerNodeHost {
     clock: Arc<dyn Clock>,
     runtime: ActorRuntime<WorkerActor>,
@@ -271,27 +271,27 @@ pub(crate) struct WorkerNodeHost {
     pub(super) panic_requested: std::sync::atomic::AtomicBool,
     root_ready_scan: AtomicUsize,
     serving: Arc<WorkerDrainState>,
-    directory: ParticipationDirectory,
+    directory: NodeExecutionDirectory,
     requests: ControlRequestReady,
-    participations: ParticipationExecutorHandles,
+    node_executions: NodeExecutionExecutorHandles,
     tasks: TaskIoPorts,
     establish: EstablishExecutorHandles,
-    factory: Arc<dyn ParticipationHostFactory>,
-    config: NodeParticipationConfig,
+    factory: Arc<dyn NodeExecutionHostFactory>,
+    config: NodeExecutionHostConfig,
     actor_ids: NodeActorIds,
-    rows: Mutex<ParticipationRows>,
+    rows: Mutex<NodeExecutionRows>,
 }
 impl WorkerNodeHost {
     #[cfg(test)]
     pub(crate) fn set_status_handoff_hold_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: Option<novarocks_execution_types::TaskIdentity>,
     ) -> Option<()> {
         if let Some(task) = task {
-            task.verify_participation(participation).ok()?;
+            task.verify_node_execution(node_execution).ok()?;
         }
-        let address = self.directory.participation(participation)?;
+        let address = self.directory.node_execution(node_execution)?;
         address.lock()?.set_status_handoff_hold_for_test(task);
         Some(())
     }
@@ -299,22 +299,22 @@ impl WorkerNodeHost {
     #[cfg(test)]
     pub(crate) fn status_publication_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Option<(bool, Option<u64>)> {
-        let address = self.directory.participation(participation)?;
+        let address = self.directory.node_execution(node_execution)?;
         let host = address.lock()?;
         Some(host.status_publication_for_test())
     }
     #[cfg(test)]
     pub(crate) fn hold_normal_retire_handoff_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: novarocks_execution_types::TaskIdentity,
     ) -> bool {
-        if task.verify_participation(participation).is_err() {
+        if task.verify_node_execution(node_execution).is_err() {
             return false;
         }
-        let Some(address) = self.directory.participation(participation) else {
+        let Some(address) = self.directory.node_execution(node_execution) else {
             return false;
         };
         let Some(mut host) = address.lock() else {
@@ -325,13 +325,13 @@ impl WorkerNodeHost {
     #[cfg(test)]
     pub(crate) fn release_normal_retire_handoff_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: novarocks_execution_types::TaskIdentity,
     ) -> bool {
-        if task.verify_participation(participation).is_err() {
+        if task.verify_node_execution(node_execution).is_err() {
             return false;
         }
-        let Some(address) = self.directory.participation(participation) else {
+        let Some(address) = self.directory.node_execution(node_execution) else {
             return false;
         };
         let Some(mut host) = address.lock() else {
@@ -342,18 +342,18 @@ impl WorkerNodeHost {
     #[cfg(test)]
     pub(crate) fn finalized_task_closing_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: novarocks_execution_types::TaskIdentity,
-    ) -> Option<super::participation_host::task_io::FinalizedTaskClosingForTest> {
-        task.verify_participation(participation).ok()?;
-        let address = self.directory.participation(participation)?;
+    ) -> Option<super::node_execution_host::task_io::FinalizedTaskClosingForTest> {
+        task.verify_node_execution(node_execution).ok()?;
+        let address = self.directory.node_execution(node_execution)?;
         let mut host = address.lock()?;
         host.finalized_task_closing_for_test(task)
     }
     #[cfg(test)]
     pub(crate) fn closing_task_retirement_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: novarocks_execution_types::TaskIdentity,
     ) -> Option<(
         novarocks_worker_decisions::creation::PayloadId,
@@ -363,8 +363,8 @@ impl WorkerNodeHost {
         bool,
         bool,
     )> {
-        task.verify_participation(participation).ok()?;
-        let address = self.directory.participation(participation)?;
+        task.verify_node_execution(node_execution).ok()?;
+        let address = self.directory.node_execution(node_execution)?;
         let mut host = address.lock()?;
         host.closing_task_retirement_for_test(task)
     }
@@ -374,11 +374,11 @@ impl WorkerNodeHost {
         task: novarocks_execution_types::TaskIdentity,
         refusal: &NodeHostRefusal,
     ) -> bool {
-        use super::participation_host::requests::{
-            ParticipationRequestAdmissionRefusal, ParticipationRequestError,
+        use super::node_execution_host::requests::{
+            NodeExecutionRequestAdmissionRefusal, NodeExecutionRequestError,
         };
         let Some((admission, request, _)) = refusal.original.downcast_ref::<(
-            ParticipationRequestAdmissionRefusal,
+            NodeExecutionRequestAdmissionRefusal,
             novarocks_execution_types::UpdateTask,
             super::node_api::WorkerIngressResponsibility,
         )>() else {
@@ -389,7 +389,7 @@ impl WorkerNodeHost {
             && admission.partial.is_none()
             && matches!(
                 admission.error,
-                ParticipationRequestError::Causal(
+                NodeExecutionRequestError::Causal(
                     super::causal::CausalError::RequestAdmissionClosed
                 )
             )
@@ -397,19 +397,19 @@ impl WorkerNodeHost {
     #[cfg(test)]
     pub(crate) fn retired_task_contract_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: novarocks_execution_types::TaskIdentity,
     ) -> Option<(bool, bool)> {
-        let address = self.directory.participation(participation)?;
+        let address = self.directory.node_execution(node_execution)?;
         let mut host = address.lock()?;
         Some((host.task(task).is_some(), host.has_retired_task_read(task)))
     }
     #[cfg(test)]
-    pub(crate) fn ordinary_participation_admission_closed_for_test(
+    pub(crate) fn ordinary_node_execution_admission_closed_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> bool {
-        let Some(address) = self.directory.participation(participation) else {
+        let Some(address) = self.directory.node_execution(node_execution) else {
             return false;
         };
         let Some(host) = address.lock() else {
@@ -420,49 +420,49 @@ impl WorkerNodeHost {
             .is_ok_and(|snapshot| !snapshot.failed && !snapshot.external_open)
     }
     #[cfg(test)]
-    pub(crate) fn closed_participation_domain_refusal_for_test(
+    pub(crate) fn closed_node_execution_domain_refusal_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation: novarocks_execution_types::TaskOperationId,
         refusal: &NodeHostRefusal,
     ) -> Option<bool> {
-        use super::participation_host::requests::{
-            ParticipationRequestAdmissionRefusal, ParticipationRequestError,
+        use super::node_execution_host::requests::{
+            NodeExecutionRequestAdmissionRefusal, NodeExecutionRequestError,
         };
-        if refusal.operation != "Participation domain original R admission" {
+        if refusal.operation != "NodeExecution domain original R admission" {
             return None;
         }
-        let closed = |admission: &ParticipationRequestAdmissionRefusal| {
+        let closed = |admission: &NodeExecutionRequestAdmissionRefusal| {
             admission.partial.is_none()
-                && matches!(admission.error, ParticipationRequestError::AdmissionClosed)
+                && matches!(admission.error, NodeExecutionRequestError::AdmissionClosed)
         };
         if let Some((admission, request, _)) = refusal.original.downcast_ref::<(
-            ParticipationRequestAdmissionRefusal,
-            novarocks_execution_types::AdvanceParticipationDomain,
+            NodeExecutionRequestAdmissionRefusal,
+            novarocks_execution_types::AdvanceNodeExecutionDomain,
             super::node_api::WorkerIngressResponsibility,
         )>() {
             return (closed(admission)
-                && request.participation() == participation
+                && request.node_execution() == node_execution
                 && request.envelope().operation_id() == operation)
                 .then_some(true);
         }
         refusal
             .original
-            .downcast_ref::<ParticipationRequestAdmissionRefusal>()
+            .downcast_ref::<NodeExecutionRequestAdmissionRefusal>()
             .filter(|admission| closed(admission))
             .map(|_| false)
     }
     #[cfg(test)]
-    pub(crate) fn dispose_closed_participation_domain_refusal_for_test(
+    pub(crate) fn dispose_closed_node_execution_domain_refusal_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation: novarocks_execution_types::TaskOperationId,
         refusal: NodeHostRefusal,
     ) -> Result<(), NodeHostRefusal> {
-        use super::participation_host::requests::ParticipationRequestAdmissionRefusal;
+        use super::node_execution_host::requests::NodeExecutionRequestAdmissionRefusal;
         use super::process_control::rejected_ingress::RejectedIngressPayload;
         let Some(has_original) =
-            self.closed_participation_domain_refusal_for_test(participation, operation, &refusal)
+            self.closed_node_execution_domain_refusal_for_test(node_execution, operation, &refusal)
         else {
             return Err(refusal);
         };
@@ -472,21 +472,21 @@ impl WorkerNodeHost {
         } = refusal;
         if !has_original {
             let neutral = original
-                .downcast::<ParticipationRequestAdmissionRefusal>()
+                .downcast::<NodeExecutionRequestAdmissionRefusal>()
                 .unwrap_or_else(|_| unreachable!("the inspected original neutral refusal"));
             drop(neutral);
             return Ok(());
         }
         let (admission, request, ingress) = *original
             .downcast::<(
-                ParticipationRequestAdmissionRefusal,
-                novarocks_execution_types::AdvanceParticipationDomain,
+                NodeExecutionRequestAdmissionRefusal,
+                novarocks_execution_types::AdvanceNodeExecutionDomain,
                 super::node_api::WorkerIngressResponsibility,
             )>()
             .unwrap_or_else(|_| unreachable!("the inspected original rich refusal"));
         match self.control.lock().adopt_rejected_ingress(
-            participation,
-            RejectedIngressPayload::ParticipationDomain(request),
+            node_execution,
+            RejectedIngressPayload::NodeExecutionDomain(request),
             ingress,
         ) {
             Ok(()) => Ok(()),
@@ -498,11 +498,11 @@ impl WorkerNodeHost {
     #[cfg(test)]
     pub(crate) fn dispose_task_domain_refusal_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         refusal: NodeHostRefusal,
     ) -> Result<(), NodeHostRefusal> {
         use super::node_api::WorkerIngressResponsibility;
-        use super::participation_host::requests::ParticipationRequestAdmissionRefusal;
+        use super::node_execution_host::requests::NodeExecutionRequestAdmissionRefusal;
         use super::process_control::rejected_ingress::RejectedIngressPayload;
         use novarocks_execution_types::UpdateTask;
         if refusal.operation != "Task domain original R admission" {
@@ -513,7 +513,7 @@ impl WorkerNodeHost {
             original,
         } = refusal;
         let original = match original.downcast::<(
-            ParticipationRequestAdmissionRefusal,
+            NodeExecutionRequestAdmissionRefusal,
             UpdateTask,
             WorkerIngressResponsibility,
         )>() {
@@ -529,7 +529,7 @@ impl WorkerNodeHost {
         if admission.partial.is_some()
             || request
                 .identity()
-                .verify_participation(participation)
+                .verify_node_execution(node_execution)
                 .is_err()
         {
             return Err(NodeHostRefusal::new(
@@ -538,7 +538,7 @@ impl WorkerNodeHost {
             ));
         }
         match self.control.lock().adopt_rejected_ingress(
-            participation,
+            node_execution,
             RejectedIngressPayload::TaskDomain(request),
             ingress,
         ) {
@@ -553,16 +553,16 @@ impl WorkerNodeHost {
     #[cfg(test)]
     pub(crate) fn original_request_inventory_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Option<Vec<String>> {
-        let address = self.directory.participation(participation)?;
+        let address = self.directory.node_execution(node_execution)?;
         let host = address.lock()?;
         Some(host.original_request_inventory_for_test())
     }
     #[cfg(test)]
     pub(crate) fn original_task_request_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         work: novarocks_control_runtime_core::identity::ScopedWorkRef,
     ) -> Option<(
         crate::control_runtime::request_endpoint::RequestBinding,
@@ -570,7 +570,7 @@ impl WorkerNodeHost {
         bool,
         bool,
     )> {
-        let address = self.directory.participation(participation)?;
+        let address = self.directory.node_execution(node_execution)?;
         let host = address.lock()?;
         host.original_task_request_for_test(work)
     }
@@ -584,21 +584,21 @@ impl WorkerNodeHost {
         novarocks_worker_decisions::creation::PayloadId(self.actor_ids.next().get())
     }
 
-    pub(crate) fn task_participation(
+    pub(crate) fn task_node_execution(
         &self,
         task: novarocks_execution_types::TaskIdentity,
-    ) -> Option<ParticipationRef> {
-        self.directory.task_participation(task)
+    ) -> Option<NodeExecutionRef> {
+        self.directory.task_node_execution(task)
     }
 
-    pub(crate) fn final_participation_read(
+    pub(crate) fn final_node_execution_read(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Option<(
-        super::lifecycle_read::FinalParticipationRead,
+        super::lifecycle_read::FinalNodeExecutionRead,
         super::lifecycle_read::FinalInfoExpiry,
     )> {
-        let address = self.directory.participation(participation)?;
+        let address = self.directory.node_execution(node_execution)?;
         let host = address.lock()?;
         Some((host.final_info.subscribe(), host.final_info_expiry.clone()))
     }
@@ -608,8 +608,8 @@ impl WorkerNodeHost {
         &self,
         identity: novarocks_execution_types::TaskIdentity,
     ) -> Option<Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>> {
-        let participation = self.directory.task_participation(identity)?;
-        let address = self.directory.participation(participation)?;
+        let node_execution = self.directory.task_node_execution(identity)?;
+        let address = self.directory.node_execution(node_execution)?;
         let mut host = address.lock()?;
         let owner = host.task(identity)?;
         if !owner.request_admission_open() {
@@ -627,35 +627,35 @@ impl WorkerNodeHost {
 
     pub(crate) fn submit_task_read(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        command: novarocks_worker_decisions::participation::ParticipationCommand,
+        command: novarocks_worker_decisions::node_execution::NodeExecutionCommand,
     ) -> Result<NodeTaskReadHandle, NodeHostRefusal> {
-        use novarocks_worker_decisions::participation::ParticipationCommand;
+        use novarocks_worker_decisions::node_execution::NodeExecutionCommand;
         if !matches!(
             &command,
-            ParticipationCommand::GetFinalInfo { .. }
-                | ParticipationCommand::GetDynamicFilters { .. }
+            NodeExecutionCommand::GetFinalInfo { .. }
+                | NodeExecutionCommand::GetDynamicFilters { .. }
         ) {
             return Err(NodeHostRefusal::new("Task read command identity", command));
         }
         let task = command.task().expect("actual read command Task");
-        if task.verify_participation(participation).is_err() {
+        if task.verify_node_execution(node_execution).is_err() {
             return Err(NodeHostRefusal::new(
-                "Task read Participation identity",
+                "Task read NodeExecution identity",
                 command,
             ));
         }
-        let Some(address) = self.directory.participation(participation) else {
+        let Some(address) = self.directory.node_execution(node_execution) else {
             return Err(NodeHostRefusal::new(
-                "Task read Participation address",
+                "Task read NodeExecution address",
                 command,
             ));
         };
         let Some(mut host) = address.lock() else {
             return Err(NodeHostRefusal::new(
-                "Task read Participation owner",
+                "Task read NodeExecution owner",
                 command,
             ));
         };
@@ -698,7 +698,7 @@ impl WorkerNodeHost {
                 .map_err(|original| {
                     NodeHostRefusal::new("Task causal read R admission", original)
                 })?;
-            let read_payload = if matches!(&command, ParticipationCommand::GetDynamicFilters { .. })
+            let read_payload = if matches!(&command, NodeExecutionCommand::GetDynamicFilters { .. })
             {
                 Some(
                     host.attach_dynamic_filter_read(work, task)
@@ -721,17 +721,17 @@ impl WorkerNodeHost {
 
     fn reject_failed_ingress(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         payload: super::process_control::rejected_ingress::RejectedIngressPayload,
         ingress: super::node_api::WorkerIngressResponsibility,
     ) -> NodeRequestRefusal {
-        // The caller releases its Participation guard before this Root handoff.
+        // The caller releases its NodeExecution guard before this Root handoff.
         // Only the admitted original payload and runtime responsibility move;
         // no Root RPC, reply cell, or second R is created.
         match self
             .control
             .lock()
-            .adopt_rejected_ingress(participation, payload, ingress)
+            .adopt_rejected_ingress(node_execution, payload, ingress)
         {
             Ok(()) => NodeRequestRefusal::OwnerFailed,
             Err(original) => {
@@ -741,26 +741,26 @@ impl WorkerNodeHost {
     }
     fn refuse_closed_ingress(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         stage: &'static str,
-        admission: super::participation_host::requests::ParticipationRequestAdmissionRefusal,
+        admission: super::node_execution_host::requests::NodeExecutionRequestAdmissionRefusal,
         payload: super::process_control::rejected_ingress::RejectedIngressPayload,
         ingress: super::node_api::WorkerIngressResponsibility,
     ) -> NodeRequestRefusal {
-        use super::participation_host::requests::ParticipationRequestError;
-        // No Participation R exists on this exact permission refusal. Do not revive
+        use super::node_execution_host::requests::NodeExecutionRequestError;
+        // No NodeExecution R exists on this exact permission refusal. Do not revive
         // admission or project OwnerFailed: only the paid process cleanup
         // adopts the original rich input and runtime arrival responsibility.
         if admission.partial.is_some()
-            || !matches!(admission.error, ParticipationRequestError::AdmissionClosed)
+            || !matches!(admission.error, NodeExecutionRequestError::AdmissionClosed)
         {
             return NodeHostRefusal::new(stage, (admission, payload, ingress)).into();
         }
-        // Every caller has released its Participation guard before the Root handoff.
+        // Every caller has released its NodeExecution guard before the Root handoff.
         let handoff = self
             .control
             .lock()
-            .adopt_rejected_ingress(participation, payload, ingress);
+            .adopt_rejected_ingress(node_execution, payload, ingress);
         match handoff {
             Ok(()) => NodeRequestRefusal::Neutral(NeutralNodeRequestRefusal {
                 operation: stage,
@@ -770,8 +770,8 @@ impl WorkerNodeHost {
         }
     }
     fn reject_failed_admission_partial(
-        host: &mut super::participation_host::ParticipationHostRecord,
-        admission: super::participation_host::requests::ParticipationRequestAdmissionRefusal,
+        host: &mut super::node_execution_host::NodeExecutionHostRecord,
+        admission: super::node_execution_host::requests::NodeExecutionRequestAdmissionRefusal,
         payload: super::process_control::rejected_ingress::RejectedIngressPayload,
         ingress: super::node_api::WorkerIngressResponsibility,
     ) -> NodeRequestRefusal {
@@ -794,22 +794,22 @@ impl WorkerNodeHost {
     #[cfg(test)]
     pub(crate) fn task_update_retirement_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: novarocks_execution_types::TaskIdentity,
     ) -> Option<(bool, bool)> {
-        task.verify_participation(participation).ok()?;
-        let address = self.directory.participation(participation)?;
+        task.verify_node_execution(node_execution).ok()?;
+        let address = self.directory.node_execution(node_execution)?;
         let mut host = address.lock()?;
         Some((host.task(task).is_some(), host.has_retired_task_read(task)))
     }
     pub(crate) fn submit_task_domain(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         original: novarocks_execution_types::UpdateTask,
         deadline: MonotonicInstant,
         ingress: super::node_api::WorkerIngressResponsibility,
-    ) -> Result<super::participation_host::TaskRequestHandle, NodeRequestRefusal> {
-        use super::participation_host::requests::ParticipationRequestError;
+    ) -> Result<super::node_execution_host::TaskRequestHandle, NodeRequestRefusal> {
+        use super::node_execution_host::requests::NodeExecutionRequestError;
         use super::process_control::rejected_ingress::RejectedIngressPayload;
         if self.serving.is_draining() || !self.tasks.intake_open() {
             return Err(
@@ -818,25 +818,25 @@ impl WorkerNodeHost {
         }
         if original
             .identity()
-            .verify_participation(participation)
+            .verify_node_execution(node_execution)
             .is_err()
         {
             return Err(NodeHostRefusal::new(
-                "Task domain Participation identity",
+                "Task domain NodeExecution identity",
                 (original, ingress),
             )
             .into());
         }
-        let Some(address) = self.directory.participation(participation) else {
+        let Some(address) = self.directory.node_execution(node_execution) else {
             return Err(NodeHostRefusal::new(
-                "Task domain Participation address",
+                "Task domain NodeExecution address",
                 (original, ingress),
             )
             .into());
         };
         let Some(mut host) = address.lock() else {
             return Err(NodeHostRefusal::new(
-                "Task domain Participation owner",
+                "Task domain NodeExecution owner",
                 (original, ingress),
             )
             .into());
@@ -854,17 +854,17 @@ impl WorkerNodeHost {
         if snapshot.failed {
             drop(host);
             return Err(self.reject_failed_ingress(
-                participation,
+                node_execution,
                 RejectedIngressPayload::TaskDomain(original),
                 ingress,
             ));
         }
         let live = match host.task_domain_uses_live_route(original.identity()) {
             Ok(live) => live,
-            Err(ParticipationRequestError::OwnerFailed) => {
+            Err(NodeExecutionRequestError::OwnerFailed) => {
                 drop(host);
                 return Err(self.reject_failed_ingress(
-                    participation,
+                    node_execution,
                     RejectedIngressPayload::TaskDomain(original),
                     ingress,
                 ));
@@ -888,11 +888,11 @@ impl WorkerNodeHost {
                 Ok(admitted) => admitted,
                 Err(error)
                     if error.partial.is_none()
-                        && matches!(error.error, ParticipationRequestError::OwnerFailed) =>
+                        && matches!(error.error, NodeExecutionRequestError::OwnerFailed) =>
                 {
                     drop(host);
                     return Err(self.reject_failed_ingress(
-                        participation,
+                        node_execution,
                         RejectedIngressPayload::TaskDomain(original),
                         ingress,
                     ));
@@ -907,11 +907,11 @@ impl WorkerNodeHost {
                 }
                 Err(error)
                     if error.partial.is_none()
-                        && matches!(error.error, ParticipationRequestError::AdmissionClosed) =>
+                        && matches!(error.error, NodeExecutionRequestError::AdmissionClosed) =>
                 {
                     drop(host);
                     return Err(self.refuse_closed_ingress(
-                        participation,
+                        node_execution,
                         "Task domain original inspection R admission",
                         error,
                         RejectedIngressPayload::TaskDomain(original),
@@ -949,11 +949,11 @@ impl WorkerNodeHost {
                 Ok(admitted) => admitted,
                 Err(error)
                     if error.partial.is_none()
-                        && matches!(error.error, ParticipationRequestError::OwnerFailed) =>
+                        && matches!(error.error, NodeExecutionRequestError::OwnerFailed) =>
                 {
                     drop(host);
                     return Err(self.reject_failed_ingress(
-                        participation,
+                        node_execution,
                         RejectedIngressPayload::TaskDomain(original),
                         ingress,
                     ));
@@ -968,11 +968,11 @@ impl WorkerNodeHost {
                 }
                 Err(error)
                     if error.partial.is_none()
-                        && matches!(error.error, ParticipationRequestError::AdmissionClosed) =>
+                        && matches!(error.error, NodeExecutionRequestError::AdmissionClosed) =>
                 {
                     drop(host);
                     return Err(self.refuse_closed_ingress(
-                        participation,
+                        node_execution,
                         "Task domain original R admission",
                         error,
                         RejectedIngressPayload::TaskDomain(original),
@@ -1010,38 +1010,38 @@ impl WorkerNodeHost {
             }
         }
     }
-    pub(crate) fn submit_participation_domain(
+    pub(crate) fn submit_node_execution_domain(
         &self,
-        original: novarocks_execution_types::AdvanceParticipationDomain,
+        original: novarocks_execution_types::AdvanceNodeExecutionDomain,
         deadline: MonotonicInstant,
         ingress: super::node_api::WorkerIngressResponsibility,
         #[cfg(novarocks_dev_controls)] panic_on_advance: bool,
-    ) -> Result<super::participation_host::ParticipationRequestHandle, NodeRequestRefusal> {
-        use super::participation_host::requests::ParticipationRequestError;
+    ) -> Result<super::node_execution_host::NodeExecutionRequestHandle, NodeRequestRefusal> {
+        use super::node_execution_host::requests::NodeExecutionRequestError;
         use super::process_control::rejected_ingress::RejectedIngressPayload;
         if self.serving.is_draining() || !self.tasks.intake_open() {
             return Err(NodeHostRefusal::new(
-                "Participation domain intake is closed",
+                "NodeExecution domain intake is closed",
                 (original, ingress),
             )
             .into());
         }
-        let participation = original.participation();
-        let Some(address) = self.directory.participation(participation) else {
+        let node_execution = original.node_execution();
+        let Some(address) = self.directory.node_execution(node_execution) else {
             return Err(
-                NodeHostRefusal::new("Participation domain address", (original, ingress)).into(),
+                NodeHostRefusal::new("NodeExecution domain address", (original, ingress)).into(),
             );
         };
         let Some(mut host) = address.lock() else {
             return Err(
-                NodeHostRefusal::new("Participation domain owner", (original, ingress)).into(),
+                NodeHostRefusal::new("NodeExecution domain owner", (original, ingress)).into(),
             );
         };
         let snapshot = match self.runtime.snapshot(host.actor()) {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 return Err(NodeHostRefusal::new(
-                    "Participation domain original owner gate",
+                    "NodeExecution domain original owner gate",
                     (error, original, ingress),
                 )
                 .into());
@@ -1050,8 +1050,8 @@ impl WorkerNodeHost {
         if snapshot.failed {
             drop(host);
             return Err(self.reject_failed_ingress(
-                participation,
-                RejectedIngressPayload::ParticipationDomain(original),
+                node_execution,
+                RejectedIngressPayload::NodeExecutionDomain(original),
                 ingress,
             ));
         }
@@ -1065,12 +1065,12 @@ impl WorkerNodeHost {
             Ok(admitted) => admitted,
             Err(error)
                 if error.partial.is_none()
-                    && matches!(error.error, ParticipationRequestError::OwnerFailed) =>
+                    && matches!(error.error, NodeExecutionRequestError::OwnerFailed) =>
             {
                 drop(host);
                 return Err(self.reject_failed_ingress(
-                    participation,
-                    RejectedIngressPayload::ParticipationDomain(original),
+                    node_execution,
+                    RejectedIngressPayload::NodeExecutionDomain(original),
                     ingress,
                 ));
             }
@@ -1078,32 +1078,32 @@ impl WorkerNodeHost {
                 return Err(Self::reject_failed_admission_partial(
                     &mut host,
                     error,
-                    RejectedIngressPayload::ParticipationDomain(original),
+                    RejectedIngressPayload::NodeExecutionDomain(original),
                     ingress,
                 ));
             }
             Err(error)
                 if error.partial.is_none()
-                    && matches!(error.error, ParticipationRequestError::AdmissionClosed) =>
+                    && matches!(error.error, NodeExecutionRequestError::AdmissionClosed) =>
             {
                 drop(host);
                 return Err(self.refuse_closed_ingress(
-                    participation,
-                    "Participation domain original R admission",
+                    node_execution,
+                    "NodeExecution domain original R admission",
                     error,
-                    RejectedIngressPayload::ParticipationDomain(original),
+                    RejectedIngressPayload::NodeExecutionDomain(original),
                     ingress,
                 ));
             }
             Err(error) => {
                 return Err(NodeHostRefusal::new(
-                    "Participation domain original R admission",
+                    "NodeExecution domain original R admission",
                     (error, original, ingress),
                 )
                 .into());
             }
         };
-        match host.capture_participation_domain(work, original, self.next_payload()) {
+        match host.capture_node_execution_domain(work, original, self.next_payload()) {
             Ok(()) => {
                 #[cfg(novarocks_dev_controls)]
                 if panic_on_advance {
@@ -1112,10 +1112,10 @@ impl WorkerNodeHost {
                 Ok(handle)
             }
             Err((error, original)) => {
-                match host.capture_refused_participation_domain(work, original, ingress) {
+                match host.capture_refused_node_execution_domain(work, original, ingress) {
                     Ok(()) => Ok(handle),
                     Err(original) => Err(NodeHostRefusal::new(
-                        "Participation domain original source capture",
+                        "NodeExecution domain original source capture",
                         (error, original, handle),
                     )
                     .into()),
@@ -1131,13 +1131,15 @@ impl WorkerNodeHost {
         request: novarocks_execution_types::CancelTask,
         deadline: MonotonicInstant,
     ) -> Result<NodeCancelHandle, NodeRequestRefusal> {
-        use super::participation_host::requests::ParticipationRequestError;
-        use novarocks_worker_decisions::participation::{ParticipationCommand, TaskControlRefusal};
+        use super::node_execution_host::requests::NodeExecutionRequestError;
+        use novarocks_worker_decisions::node_execution::{
+            NodeExecutionCommand, TaskControlRefusal,
+        };
         let task = request.identity();
-        let Some(participation) = self.directory.task_participation(task) else {
+        let Some(node_execution) = self.directory.task_node_execution(task) else {
             return Ok(NodeCancelHandle::Refused(TaskControlRefusal::NotOwned));
         };
-        let Some(address) = self.directory.participation(participation) else {
+        let Some(address) = self.directory.node_execution(node_execution) else {
             return Ok(NodeCancelHandle::Refused(TaskControlRefusal::NotOwned));
         };
         let Some(mut host) = address.lock() else {
@@ -1145,7 +1147,7 @@ impl WorkerNodeHost {
             return Ok(NodeCancelHandle::Refused(TaskControlRefusal::NotOwned));
         };
         let operation = request.envelope().operation_id();
-        let command = ParticipationCommand::Cancel {
+        let command = NodeExecutionCommand::Cancel {
             task,
             reason: request.reason(),
         };
@@ -1164,7 +1166,7 @@ impl WorkerNodeHost {
                 Ok(original) => original,
                 Err(original)
                     if original.partial.is_none()
-                        && matches!(original.error, ParticipationRequestError::OwnerFailed) =>
+                        && matches!(original.error, NodeExecutionRequestError::OwnerFailed) =>
                 {
                     return Err(NodeRequestRefusal::OwnerFailed);
                 }
@@ -1182,7 +1184,7 @@ impl WorkerNodeHost {
                 host.submit_retired_task_command(work, command)
             };
             return match submission {
-                Ok(()) => Ok(NodeCancelHandle::Participation(handle)),
+                Ok(()) => Ok(NodeCancelHandle::NodeExecution(handle)),
                 Err(original) => Err(NodeHostRefusal::new(
                     "Cancel retained Task original handoff",
                     (original, handle),
@@ -1200,13 +1202,13 @@ impl WorkerNodeHost {
             Ok(original) => original,
             Err(original)
                 if original.partial.is_none()
-                    && matches!(original.error, ParticipationRequestError::UnknownTask) =>
+                    && matches!(original.error, NodeExecutionRequestError::UnknownTask) =>
             {
                 return Ok(NodeCancelHandle::Refused(TaskControlRefusal::NotOwned));
             }
             Err(original)
                 if original.partial.is_none()
-                    && matches!(original.error, ParticipationRequestError::OwnerFailed) =>
+                    && matches!(original.error, NodeExecutionRequestError::OwnerFailed) =>
             {
                 return Err(NodeRequestRefusal::OwnerFailed);
             }
@@ -1231,17 +1233,17 @@ impl WorkerNodeHost {
     #[cfg(test)]
     pub(crate) fn submit_task_command(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        command: novarocks_worker_decisions::participation::ParticipationCommand,
-    ) -> Result<super::participation_host::TaskRequestHandle, NodeHostRefusal> {
-        use novarocks_worker_decisions::participation::ParticipationCommand;
+        command: novarocks_worker_decisions::node_execution::NodeExecutionCommand,
+    ) -> Result<super::node_execution_host::TaskRequestHandle, NodeHostRefusal> {
+        use novarocks_worker_decisions::node_execution::NodeExecutionCommand;
         if !matches!(
             &command,
-            ParticipationCommand::Cancel { .. }
-                | ParticipationCommand::GetFinalInfo { .. }
-                | ParticipationCommand::GetDynamicFilters { .. }
+            NodeExecutionCommand::Cancel { .. }
+                | NodeExecutionCommand::GetFinalInfo { .. }
+                | NodeExecutionCommand::GetDynamicFilters { .. }
         ) {
             return Err(NodeHostRefusal::new(
                 "Task command requires its original source",
@@ -1249,21 +1251,21 @@ impl WorkerNodeHost {
             ));
         }
         let task = command.task().expect("qualified Task command");
-        if task.verify_participation(participation).is_err() {
+        if task.verify_node_execution(node_execution).is_err() {
             return Err(NodeHostRefusal::new(
-                "Task command participation identity",
+                "Task command node execution identity",
                 command,
             ));
         }
-        let Some(address) = self.directory.participation(participation) else {
+        let Some(address) = self.directory.node_execution(node_execution) else {
             return Err(NodeHostRefusal::new(
-                "Task command Participation address",
+                "Task command NodeExecution address",
                 command,
             ));
         };
         let Some(mut host) = address.lock() else {
             return Err(NodeHostRefusal::new(
-                "Task command Participation owner",
+                "Task command NodeExecution owner",
                 command,
             ));
         };
@@ -1294,10 +1296,10 @@ impl WorkerNodeHost {
     #[cfg(test)]
     pub(crate) fn print_neutral_task_inventory(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: novarocks_execution_types::TaskIdentity,
     ) {
-        if let Some(address) = self.directory.participation(participation)
+        if let Some(address) = self.directory.node_execution(node_execution)
             && let Some(mut host) = address.lock()
         {
             host.print_original_execution_inventory();
@@ -1311,11 +1313,11 @@ impl WorkerNodeHost {
     /// original producers drain. Handles alone confer no new admission.
     pub(crate) fn from_started(
         mut root: ProcessControlOwner,
-        participations: ParticipationExecutorHandles,
+        node_executions: NodeExecutionExecutorHandles,
         mut tasks: TaskIoPorts,
         establish: EstablishExecutorHandles,
-        factory: Arc<dyn ParticipationHostFactory>,
-        config: NodeParticipationConfig,
+        factory: Arc<dyn NodeExecutionHostFactory>,
+        config: NodeExecutionHostConfig,
         actor_ids: NodeActorIds,
         clock: Arc<dyn Clock>,
         initial_serving: WorkerServingState,
@@ -1329,7 +1331,7 @@ impl WorkerNodeHost {
                 "node geometry",
                 (
                     root,
-                    participations,
+                    node_executions,
                     tasks,
                     establish,
                     factory,
@@ -1348,7 +1350,7 @@ impl WorkerNodeHost {
                         (
                             error,
                             root,
-                            participations,
+                            node_executions,
                             tasks,
                             establish,
                             factory,
@@ -1360,13 +1362,13 @@ impl WorkerNodeHost {
                 }
             };
             if !original.same_signal(signal)
-                || !original.same_signal(participations.capacity_signal())
+                || !original.same_signal(node_executions.capacity_signal())
             {
                 return Err(NodeHostRefusal::new(
                     "Task capacity source origin",
                     (
                         root,
-                        participations,
+                        node_executions,
                         tasks,
                         establish,
                         factory,
@@ -1383,7 +1385,7 @@ impl WorkerNodeHost {
                 (
                     error,
                     root,
-                    participations,
+                    node_executions,
                     tasks,
                     establish,
                     factory,
@@ -1393,9 +1395,9 @@ impl WorkerNodeHost {
                 ),
             ));
         }
-        // The original Participation cleanup workers share the validated
+        // The original NodeExecution cleanup workers share the validated
         // capacity signal, independently of the Task disposal pool.
-        tasks.control = Some(participations.clone());
+        tasks.control = Some(node_executions.clone());
         let runtime = root.runtime().clone();
         tasks
             .protocol_events
@@ -1421,24 +1423,24 @@ impl WorkerNodeHost {
             panic_requested: std::sync::atomic::AtomicBool::new(false),
             root_ready_scan: AtomicUsize::new(0),
             serving: Arc::new(WorkerDrainState::with_state(initial_serving)),
-            participations,
+            node_executions,
             tasks,
             establish,
             factory,
             config,
             actor_ids,
-            rows: Mutex::new(ParticipationRows::default()),
+            rows: Mutex::new(NodeExecutionRows::default()),
         })
     }
     pub(crate) fn route(
         &self,
-        participation: ParticipationRef,
-    ) -> Option<PublishedSnapshot<ParticipationRoute>> {
+        node_execution: NodeExecutionRef,
+    ) -> Option<PublishedSnapshot<NodeExecutionRoute>> {
         self.rows
             .lock()
-            .expect("original Participation route rows")
-            .participations
-            .get(&participation)
+            .expect("original NodeExecution route rows")
+            .node_executions
+            .get(&node_execution)
             .map(|row| row.route.clone())
     }
     pub(crate) fn serving(&self) -> &Arc<WorkerDrainState> {
@@ -1491,25 +1493,25 @@ impl WorkerNodeHost {
     }
     pub(crate) fn begin_status_subscription(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         source: ActorId,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
         generation: u64,
         resume_revision: u64,
     ) -> Result<
-        super::participation_host::requests::observation::ParticipationObservationStream,
+        super::node_execution_host::requests::observation::NodeExecutionObservationStream,
         NodeHostRefusal,
     > {
-        let Some(address) = self.directory.participation(participation) else {
+        let Some(address) = self.directory.node_execution(node_execution) else {
             return Err(NodeHostRefusal::new(
-                "status subscription Participation address",
+                "status subscription NodeExecution address",
                 resume_revision,
             ));
         };
         let Some(mut host) = address.lock() else {
             return Err(NodeHostRefusal::new(
-                "status subscription Participation owner",
+                "status subscription NodeExecution owner",
                 resume_revision,
             ));
         };
@@ -1527,7 +1529,7 @@ impl WorkerNodeHost {
             })?;
         drop(host);
         Ok(
-            super::participation_host::requests::observation::ParticipationObservationStream::from_request(
+            super::node_execution_host::requests::observation::NodeExecutionObservationStream::from_request(
                 address, work, handle,
             ),
         )
@@ -1536,29 +1538,29 @@ impl WorkerNodeHost {
     #[cfg(novarocks_dev_controls)]
     pub(super) fn report_selected_work_failure(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Result<(), &'static str> {
         let address = self
             .directory
-            .participation(participation)
-            .ok_or("selected Participation missing")?;
-        let host = address.lock().ok_or("selected Participation retired")?;
+            .node_execution(node_execution)
+            .ok_or("selected NodeExecution missing")?;
+        let host = address.lock().ok_or("selected NodeExecution retired")?;
         let notice = host.ready_notice().clone();
         drop(host);
         notice.work_failed();
         Ok(())
     }
     #[cfg(test)]
-    pub(crate) fn submit_participation(
+    pub(crate) fn submit_node_execution(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         source: ActorId,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        command: novarocks_worker_decisions::participation::ParticipationCommand,
-    ) -> Result<super::participation_host::ParticipationRequestHandle, NodeRequestRefusal> {
-        self.submit_participation_control(
-            participation,
+        command: novarocks_worker_decisions::node_execution::NodeExecutionCommand,
+    ) -> Result<super::node_execution_host::NodeExecutionRequestHandle, NodeRequestRefusal> {
+        self.submit_node_execution_control(
+            node_execution,
             source,
             operation,
             deadline,
@@ -1567,33 +1569,33 @@ impl WorkerNodeHost {
             false,
         )
     }
-    pub(crate) fn submit_participation_control(
+    pub(crate) fn submit_node_execution_control(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         source: ActorId,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        command: novarocks_worker_decisions::participation::ParticipationCommand,
+        command: novarocks_worker_decisions::node_execution::NodeExecutionCommand,
         #[cfg(novarocks_dev_controls)] panic_on_release: bool,
-    ) -> Result<super::participation_host::ParticipationRequestHandle, NodeRequestRefusal> {
-        use novarocks_worker_decisions::participation::ParticipationCommand;
+    ) -> Result<super::node_execution_host::NodeExecutionRequestHandle, NodeRequestRefusal> {
+        use novarocks_worker_decisions::node_execution::NodeExecutionCommand;
         if !matches!(
             &command,
-            ParticipationCommand::Abort { .. } | ParticipationCommand::Release
+            NodeExecutionCommand::Abort { .. } | NodeExecutionCommand::Release
         ) {
             // Task-causal commands and rich updates enter through their
             // original paid source/cut owners, not this neutral control port.
             return Err(NodeHostRefusal::new(
-                "Participation control command requires its original source",
+                "NodeExecution control command requires its original source",
                 command,
             )
             .into());
         }
-        let Some(address) = self.directory.participation(participation) else {
-            return Err(NodeHostRefusal::new("Participation request address", command).into());
+        let Some(address) = self.directory.node_execution(node_execution) else {
+            return Err(NodeHostRefusal::new("NodeExecution request address", command).into());
         };
         let Some(mut host) = address.lock() else {
-            return Err(NodeHostRefusal::new("Participation request owner", command).into());
+            return Err(NodeHostRefusal::new("NodeExecution request owner", command).into());
         };
         let (work, handle) = match host.admit_request(
             &self.requests,
@@ -1606,7 +1608,7 @@ impl WorkerNodeHost {
             Err(error) => {
                 if matches!(
                     error.error,
-                    super::participation_host::ParticipationRequestError::OwnerFailed
+                    super::node_execution_host::NodeExecutionRequestError::OwnerFailed
                 ) && error.partial.is_none()
                 {
                     // Only these plain control commands enter this port.
@@ -1616,7 +1618,7 @@ impl WorkerNodeHost {
                     return Err(NodeRequestRefusal::OwnerFailed);
                 }
                 return Err(NodeHostRefusal::new(
-                    "Participation request admission",
+                    "NodeExecution request admission",
                     (error, command),
                 )
                 .into());
@@ -1638,10 +1640,10 @@ impl WorkerNodeHost {
                 // its failure supervisor publishes and drains the same cell.
                 if error.command.is_none()
                     && host
-                        .retains_refused_participation_control(work)
+                        .retains_refused_node_execution_control(work)
                         .map_err(|error| {
                             NodeHostRefusal::new(
-                                "Participation original refused control input",
+                                "NodeExecution original refused control input",
                                 error,
                             )
                         })?
@@ -1649,7 +1651,7 @@ impl WorkerNodeHost {
                     return Ok(handle);
                 }
                 Err(
-                    NodeHostRefusal::new("Participation request submission", (error, handle))
+                    NodeHostRefusal::new("NodeExecution request submission", (error, handle))
                         .into(),
                 )
             }
@@ -1664,30 +1666,30 @@ impl WorkerNodeHost {
         payload: super::loading::TaskCreatePayload,
         ingress: super::node_api::WorkerIngressResponsibility,
     ) -> Result<NodeCreateHandle, NodeRequestRefusal> {
-        use super::participation_host::requests::{
-            ParticipationCreationInspectionRefusal, ParticipationRequestError,
+        use super::node_execution_host::requests::{
+            NodeExecutionCreationInspectionRefusal, NodeExecutionRequestError,
         };
         use super::process_control::rejected_ingress::RejectedIngressPayload;
         if self.serving.is_draining() || !self.tasks.intake_open() {
             return Err(NodeHostRefusal::new("Task intake is not open", (payload, ingress)).into());
         }
-        let participation = payload.request.participation();
+        let node_execution = payload.request.node_execution();
         let operation = payload.request.envelope().operation_id();
-        let Some(address) = self.directory.participation(participation) else {
+        let Some(address) = self.directory.node_execution(node_execution) else {
             return self
-                .create_before_participation(source, deadline, payload)
+                .create_before_node_execution(source, deadline, payload)
                 .map_err(Into::into);
         };
         let Some(mut host) = address.lock() else {
             return self
-                .create_before_participation(source, deadline, payload)
+                .create_before_node_execution(source, deadline, payload)
                 .map_err(Into::into);
         };
         let admission = match self.runtime.snapshot(host.actor()) {
             Ok(snapshot) => snapshot,
             Err(original) => {
                 return Err(NodeHostRefusal::new(
-                    "Create original Participation gate",
+                    "Create original NodeExecution gate",
                     (original, payload, ingress),
                 )
                 .into());
@@ -1696,7 +1698,7 @@ impl WorkerNodeHost {
         if admission.failed {
             drop(host);
             return Err(self.reject_failed_ingress(
-                participation,
+                node_execution,
                 RejectedIngressPayload::Create {
                     payload,
                     binding: None,
@@ -1727,15 +1729,15 @@ impl WorkerNodeHost {
                     // carrier. Its foreign Drop runs after the owner unlocks.
                     drop(host);
                     drop(payload);
-                    Ok(NodeCreateHandle::Participation(handle))
+                    Ok(NodeCreateHandle::NodeExecution(handle))
                 }
-                Err(ParticipationCreationInspectionRefusal::Admission(error))
+                Err(NodeExecutionCreationInspectionRefusal::Admission(error))
                     if error.partial.is_none()
-                        && matches!(error.error, ParticipationRequestError::OwnerFailed) =>
+                        && matches!(error.error, NodeExecutionRequestError::OwnerFailed) =>
                 {
                     drop(host);
                     Err(self.reject_failed_ingress(
-                        participation,
+                        node_execution,
                         RejectedIngressPayload::Create {
                             payload,
                             binding: None,
@@ -1743,7 +1745,7 @@ impl WorkerNodeHost {
                         ingress,
                     ))
                 }
-                Err(ParticipationCreationInspectionRefusal::Admission(error))
+                Err(NodeExecutionCreationInspectionRefusal::Admission(error))
                     if error.partial.is_some() =>
                 {
                     Err(Self::reject_failed_admission_partial(
@@ -1774,7 +1776,7 @@ impl WorkerNodeHost {
             }
         };
         let binding = super::task::TaskHostBinding {
-            participation,
+            node_execution,
             registration: host.registration().clone(),
             task_source: self.actor_ids.next(),
             protocol_generation,
@@ -1796,11 +1798,11 @@ impl WorkerNodeHost {
             Ok(original) => original,
             Err(error)
                 if error.partial.is_none()
-                    && matches!(error.error, ParticipationRequestError::OwnerFailed) =>
+                    && matches!(error.error, NodeExecutionRequestError::OwnerFailed) =>
             {
                 drop(host);
                 return Err(self.reject_failed_ingress(
-                    participation,
+                    node_execution,
                     RejectedIngressPayload::Create {
                         payload,
                         binding: Some(binding),
@@ -1831,14 +1833,14 @@ impl WorkerNodeHost {
         match host.submit_task_create(work, payload, binding) {
             Ok(()) => {
                 host.retain_pending_create_ingress(work, ingress);
-                Ok(NodeCreateHandle::Participation(handle))
+                Ok(NodeCreateHandle::NodeExecution(handle))
             }
             Err(original) => {
                 if original.originals.is_none() {
                     match host.retains_refused_create_input(work) {
                         Ok(true) => {
                             return match host.capture_refused_create_ingress(work, ingress) {
-                                Ok(()) => Ok(NodeCreateHandle::Participation(handle)),
+                                Ok(()) => Ok(NodeCreateHandle::NodeExecution(handle)),
                                 Err((error, ingress)) => Err(NodeHostRefusal::new(
                                     "Create original refused ingress capture",
                                     (error, original, handle, ingress),
@@ -1865,16 +1867,16 @@ impl WorkerNodeHost {
             }
         }
     }
-    fn create_before_participation(
+    fn create_before_node_execution(
         &self,
         source: ActorId,
         deadline: MonotonicInstant,
         payload: super::loading::TaskCreatePayload,
     ) -> Result<NodeCreateHandle, NodeHostRefusal> {
-        let participation = payload.request.participation();
+        let node_execution = payload.request.node_execution();
         let task = payload.request.identity();
         let operation = payload.request.envelope().operation_id();
-        tracing::debug!(participation = ?participation, "Create awaits its original Participation address");
+        tracing::debug!(node_execution = ?node_execution, "Create awaits its original NodeExecution address");
         // No Task has accepted this decoded input. The original caller owns
         // its physical disposal, outside all owner locks. Only the actual
         // Root R decides whether the request can retry or the owner is closed.
@@ -1883,30 +1885,30 @@ impl WorkerNodeHost {
             source,
             operation,
             deadline,
-            ControlInput::CreateWithoutParticipationAddress {
-                participation,
+            ControlInput::CreateWithoutNodeExecutionAddress {
+                node_execution,
                 task,
             },
         )
-        .map(NodeCreateHandle::BeforeParticipation)
+        .map(NodeCreateHandle::BeforeNodeExecution)
     }
-    /// Resolve the exact original Participation, then admit the data holder and R
+    /// Resolve the exact original NodeExecution, then admit the data holder and R
     /// before lending the channel. The returned read executes outside this
     /// metadata guard; Root's channel lock orders it against real sealing.
     pub(crate) fn begin_root_read(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         source: ActorId,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
         request: &novarocks_execution_types::root_result::RootResultRead,
-    ) -> Result<super::participation_host::NodeRootRead, super::participation_host::RootReadError>
+    ) -> Result<super::node_execution_host::NodeRootRead, super::node_execution_host::RootReadError>
     {
-        let Some(address) = self.directory.participation(participation) else {
-            return Err(super::participation_host::RootReadError::UnknownParticipation);
+        let Some(address) = self.directory.node_execution(node_execution) else {
+            return Err(super::node_execution_host::RootReadError::UnknownNodeExecution);
         };
         let Some(mut host) = address.lock() else {
-            return Err(super::participation_host::RootReadError::ParticipationRemoved);
+            return Err(super::node_execution_host::RootReadError::NodeExecutionRemoved);
         };
         host.begin_root_read(&self.requests, source, operation, deadline, request)
     }
@@ -1917,7 +1919,7 @@ impl WorkerNodeHost {
         source: ActorId,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        raw: novarocks_execution_types::ParticipationCreationHeader,
+        raw: novarocks_execution_types::NodeExecutionCreationHeader,
         payload: novarocks_worker_decisions::creation::PayloadId,
     ) -> Result<ControlRequestHandle, NodeHostRefusal> {
         let mut root = self.control.lock();
@@ -2008,8 +2010,8 @@ impl WorkerNodeHost {
                     let rows_empty = self
                         .rows
                         .lock()
-                        .expect("original Participation route rows")
-                        .participations
+                        .expect("original NodeExecution route rows")
+                        .node_executions
                         .is_empty();
                     if self.serving.is_draining() && rows_empty {
                         let drain = self.control.lock().advance_drain().map_err(|original| {
@@ -2040,7 +2042,7 @@ impl WorkerNodeHost {
                 Err(original) => Err(NodeHostRefusal::new("Root host turn", (turn, original))),
             }
         } else {
-            self.advance_participation(turn, budget)
+            self.advance_node_execution(turn, budget)
         }
     }
     fn advance_root(
@@ -2200,15 +2202,15 @@ impl WorkerNodeHost {
             WorkerAction::Control {
                 effect:
                     ControlEffect::Materialize {
-                        participation,
+                        node_execution,
                         header: establishment,
                         generation,
                         reservation,
                     },
                 ..
             } => {
-                let core = match ParticipationCore::new(
-                    participation,
+                let core = match NodeExecutionCore::new(
+                    node_execution,
                     generation,
                     establishment,
                     self.config.core,
@@ -2216,32 +2218,32 @@ impl WorkerNodeHost {
                     Ok(core) => core,
                     Err(error) => {
                         return Err(NodeHostRefusal::new(
-                            "Participation configuration",
+                            "NodeExecution configuration",
                             (error, ticket),
                         ));
                     }
                 };
                 let initial_route = PublishedSnapshot::new(
                     &self.control.lock().resources().scope,
-                    Arc::new(ParticipationRoute {
-                        state: ParticipationState::Establishing,
+                    Arc::new(NodeExecutionRoute {
+                        state: NodeExecutionState::Establishing,
                         generation: runtime_generation(generation),
                     }),
                 );
                 {
-                    let mut rows = self.rows.lock().expect("original Participation route rows");
-                    if rows.participations.contains_key(&participation)
+                    let mut rows = self.rows.lock().expect("original NodeExecution route rows");
+                    if rows.node_executions.contains_key(&node_execution)
                         || rows
                             .reservations
                             .contains_key(&runtime_reservation(reservation))
                     {
-                        return Err(NodeHostRefusal::new("Participation row geometry", ticket));
+                        return Err(NodeHostRefusal::new("NodeExecution row geometry", ticket));
                     }
                     // Materialize is the core's original Establishing election.
                     // Subsequent state changes require actual Route publication.
-                    rows.participations.insert(
-                        participation,
-                        ParticipationRow {
+                    rows.node_executions.insert(
+                        node_execution,
+                        NodeExecutionRow {
                             reservation: runtime_reservation(reservation),
                             removed: None,
                             retire_requested: false,
@@ -2249,11 +2251,11 @@ impl WorkerNodeHost {
                         },
                     );
                     rows.reservations
-                        .insert(runtime_reservation(reservation), participation);
+                        .insert(runtime_reservation(reservation), node_execution);
                 }
-                if let Err(error) = self.control.lock().adopt_participation(
+                if let Err(error) = self.control.lock().adopt_node_execution(
                     &ticket,
-                    ParticipationHostBinding {
+                    NodeExecutionHostBinding {
                         info_max_age: self.config.core.info_max_age,
                         actor: self.actor_ids.next(),
                         health: self
@@ -2268,53 +2270,53 @@ impl WorkerNodeHost {
                     },
                 ) {
                     return Err(NodeHostRefusal::new(
-                        "Participation bootstrap",
+                        "NodeExecution bootstrap",
                         (error, ticket),
                     ));
                 }
                 let target = self
                     .directory
-                    .participation(participation)
-                    .expect("same adopted Participation address");
+                    .node_execution(node_execution)
+                    .expect("same adopted NodeExecution address");
                 target
                     .lock()
-                    .expect("original Participation host")
+                    .expect("original NodeExecution host")
                     .bind_local_activity(self.local_activity());
-                tracing::debug!(participation = ?participation, "Worker Node adopted original Participation address");
+                tracing::debug!(node_execution = ?node_execution, "Worker Node adopted original NodeExecution address");
                 self.control
                     .handoff_materialization(ticket, target, self.factory.clone())
                     .map_err(|original| {
-                        NodeHostRefusal::new("Participation materialization handoff", original)
+                        NodeHostRefusal::new("NodeExecution materialization handoff", original)
                     })
             }
             WorkerAction::Control {
                 effect:
                     ControlEffect::Route {
-                        participation,
+                        node_execution,
                         state,
                         generation,
                     },
                 ..
             } => {
                 let route = self
-                    .route(participation)
+                    .route(node_execution)
                     .expect("Route retains its original paid row");
                 if let Err(original) = self.runtime.commit_snapshot(
                     &ticket,
                     &route,
-                    Arc::new(ParticipationRoute {
+                    Arc::new(NodeExecutionRoute {
                         state,
                         generation: runtime_generation(generation),
                     }),
                 ) {
                     return Err(NodeHostRefusal::new(
-                        "Participation route publication",
+                        "NodeExecution route publication",
                         (original, ticket),
                     ));
                 }
                 if let Err(error) = self.control.lock().control_publication_committed(&ticket) {
                     return Err(NodeHostRefusal::new(
-                        "Participation route ordering",
+                        "NodeExecution route ordering",
                         (error, ticket),
                     ));
                 }
@@ -2337,47 +2339,47 @@ impl WorkerNodeHost {
                 .handoff_establish_route_cancel(ticket)
                 .map_err(|original| NodeHostRefusal::new("Establish route cancellation", original)),
             WorkerAction::Control {
-                effect: ControlEffect::AbortParticipation { .. },
+                effect: ControlEffect::AbortNodeExecution { .. },
                 ..
             } => {
                 if let Err(error) = self.directory.handoff_owner_fence(&ticket) {
                     return Err(NodeHostRefusal::new(
-                        "Participation owner fence",
+                        "NodeExecution owner fence",
                         (error, ticket),
                     ));
                 }
                 self.complete_root(ticket)
             }
             WorkerAction::Control {
-                effect: ControlEffect::RemoveHost { participation },
+                effect: ControlEffect::RemoveHost { node_execution },
                 ..
             } => {
-                let Some(target) = self.directory.participation(participation) else {
+                let Some(target) = self.directory.node_execution(node_execution) else {
                     return Err(NodeHostRefusal::new(
-                        "Participation removal address",
+                        "NodeExecution removal address",
                         ticket,
                     ));
                 };
                 let notice = {
                     let host = target.lock().ok_or_else(|| {
-                        NodeHostRefusal::new("Participation removal original owner", participation)
+                        NodeHostRefusal::new("NodeExecution removal original owner", node_execution)
                     })?;
                     host.ready_notice().clone()
                 };
                 let Some(execution) = self.tasks.execution.as_ref().cloned() else {
                     return Err(NodeHostRefusal::new(
-                        "Participation removal execution host",
+                        "NodeExecution removal execution host",
                         ticket,
                     ));
                 };
                 let original = {
                     let root = self.control.lock();
-                    super::participation_removal::ParticipationRemovalOwner::from_actual_effect(
+                    super::node_execution_removal::NodeExecutionRemovalOwner::from_actual_effect(
                         self.runtime.clone(),
                         self.root_registration.clone(),
                         &root.resources().metadata_resources[0].work,
                         &ticket,
-                        participation,
+                        node_execution,
                         notice,
                         execution,
                     )
@@ -2386,32 +2388,32 @@ impl WorkerNodeHost {
                     Ok(original) => original,
                     Err(refusal) => {
                         return Err(NodeHostRefusal::new(
-                            "Participation removal original admission",
+                            "NodeExecution removal original admission",
                             (refusal, ticket),
                         ));
                     }
                 };
                 let mut host = target.lock().ok_or_else(|| {
-                    NodeHostRefusal::new("Participation removal owner disappeared", participation)
+                    NodeHostRefusal::new("NodeExecution removal owner disappeared", node_execution)
                 })?;
                 if let Err(error) = host.authorize_owner_control_removal(&ticket) {
                     return Err(NodeHostRefusal::new(
-                        "Participation removal intake fence",
+                        "NodeExecution removal intake fence",
                         (error, owner, job, ticket),
                     ));
                 }
                 if let Err(original) = host.stage_removal(owner, job) {
                     return Err(NodeHostRefusal::new(
-                        "Participation removal custody handoff",
+                        "NodeExecution removal custody handoff",
                         (original, ticket),
                     ));
                 }
                 self.runtime
                     .close_actor_admission(target.registration().actor())
-                    .map_err(|e| NodeHostRefusal::new("Participation removal mailbox fence", e))?;
+                    .map_err(|e| NodeHostRefusal::new("NodeExecution removal mailbox fence", e))?;
                 self.runtime
                     .close_timer_source(target.registration().actor())
-                    .map_err(|e| NodeHostRefusal::new("Participation removal timer closure", e))?;
+                    .map_err(|e| NodeHostRefusal::new("NodeExecution removal timer closure", e))?;
                 drop(host);
                 self.complete_root(ticket)
             }
@@ -2419,37 +2421,37 @@ impl WorkerNodeHost {
                 effect: ControlEffect::RetireReservation(reservation),
                 ..
             } => {
-                let participation = self
+                let node_execution = self
                     .rows
                     .lock()
-                    .expect("original Participation route rows")
+                    .expect("original NodeExecution route rows")
                     .reservations
                     .get(&runtime_reservation(reservation))
                     .copied();
-                if let Some(participation) = participation {
-                    // Never wait for a Participation while holding the route rows.
+                if let Some(node_execution) = node_execution {
+                    // Never wait for a NodeExecution while holding the route rows.
                     // The actual child-to-parent transfer holds its cell
                     // through insertion, so None here implies the original
                     // has already reached that row rather than vanished.
                     let live = self
                         .directory
-                        .participation(participation)
+                        .node_execution(node_execution)
                         .and_then(|target| {
                             target
                                 .lock()
                                 .map(|mut host| host.authorize_parent_retirement(&ticket))
                         });
-                    let mut rows = self.rows.lock().expect("original Participation route rows");
+                    let mut rows = self.rows.lock().expect("original NodeExecution route rows");
                     let row = rows
-                        .participations
-                        .get_mut(&participation)
+                        .node_executions
+                        .get_mut(&node_execution)
                         .expect("original reservation row");
                     let result = match live {
                         Some(result) => result,
                         None => {
                             let Some(host) = row.removed.as_mut() else {
                                 return Err(NodeHostRefusal::new(
-                                    "Participation parent retirement owner",
+                                    "NodeExecution parent retirement owner",
                                     ticket,
                                 ));
                             };
@@ -2458,44 +2460,44 @@ impl WorkerNodeHost {
                     };
                     if let Err(error) = result {
                         return Err(NodeHostRefusal::new(
-                            "Participation active charge retirement",
+                            "NodeExecution active charge retirement",
                             (error, ticket),
                         ));
                     }
                     row.retire_requested = true;
                 } else {
                     return Err(NodeHostRefusal::new(
-                        "Participation reservation retirement owner missing",
+                        "NodeExecution reservation retirement owner missing",
                         ticket,
                     ));
                 }
                 self.complete_root(ticket)
             }
             // Continuation hints are consumed by the pure actor projection.
-            // A Participation action or Root failure is never a default host ACK.
+            // A NodeExecution action or Root failure is never a default host ACK.
             _ => Err(NodeHostRefusal::new("unexpected Root action", ticket)),
         }
     }
     fn advance_parent_rows(&self, budget: usize) -> Result<bool, NodeHostRefusal> {
         // This finite Root turn acquires its owner before the routing rows.
-        // Removed Participation tails contain no live Participation lock or foreign call.
+        // Removed NodeExecution tails contain no live NodeExecution lock or foreign call.
         let mut root = self.control.lock();
-        let mut rows = self.rows.lock().expect("original Participation route rows");
+        let mut rows = self.rows.lock().expect("original NodeExecution route rows");
         let mut runnable = false;
         // Freeze this pass's actual length; a not-yet-decided Root input
         // cannot keep a poller spinning around the same metadata address.
         let visits = rows.removed_ready.len().min(budget);
         for _ in 0..visits {
-            let participation = rows
+            let node_execution = rows
                 .removed_ready
                 .pop_front()
                 .expect("actual removed owner");
             let row = rows
-                .participations
-                .get_mut(&participation)
-                .expect("same removed Participation row");
+                .node_executions
+                .get_mut(&node_execution)
+                .expect("same removed NodeExecution row");
             if !row.retire_requested {
-                rows.removed_ready.push_back(participation);
+                rows.removed_ready.push_back(node_execution);
                 continue;
             }
             let retired = row
@@ -2504,40 +2506,40 @@ impl WorkerNodeHost {
                 .expect("original parent owner")
                 .advance_removed_root_tail(&mut root)
                 .map_err(|original| {
-                    NodeHostRefusal::new("Participation original removal tail", original)
+                    NodeHostRefusal::new("NodeExecution original removal tail", original)
                 })?;
             if retired {
                 let row = rows
-                    .participations
-                    .remove(&participation)
+                    .node_executions
+                    .remove(&node_execution)
                     .expect("same completed parent");
                 assert_eq!(
                     rows.reservations.remove(&row.reservation),
-                    Some(participation)
+                    Some(node_execution)
                 );
                 // Its rich holder and original children have already exited.
                 drop(row);
             } else {
-                rows.removed_ready.push_back(participation);
+                rows.removed_ready.push_back(node_execution);
                 runnable = true;
             }
         }
         Ok(runnable || rows.removed_ready.len() > visits)
     }
-    fn advance_participation(
+    fn advance_node_execution(
         &self,
         mut turn: ActorHostTurn<WorkerActor>,
         budget: usize,
     ) -> Result<NodeHostProgress, NodeHostRefusal> {
         let Some(address) = self.directory.host_turn(&turn) else {
             return Err(NodeHostRefusal::new(
-                "original Participation host turn",
+                "original NodeExecution host turn",
                 turn,
             ));
         };
         let Some(mut host) = address.lock() else {
             return Err(NodeHostRefusal::new(
-                "removed Participation host turn",
+                "removed NodeExecution host turn",
                 turn,
             ));
         };
@@ -2545,13 +2547,13 @@ impl WorkerNodeHost {
             host.notify_header_readiness(&notice);
         }
         let cold_proof = host.cold_failure_admission_needed().map_err(|original| {
-            NodeHostRefusal::new("Participation actual cold failure proof", original)
+            NodeHostRefusal::new("NodeExecution actual cold failure proof", original)
         })?;
         if let Some(proof) = cold_proof {
             drop(host);
             let admission = {
                 let root = self.control.lock();
-                super::participation_host::failure::cold::ColdFailureAdmission::admit(
+                super::node_execution_host::failure::cold::ColdFailureAdmission::admit(
                     &self.runtime,
                     &self.root_registration,
                     root.lifetime_author(),
@@ -2559,13 +2561,13 @@ impl WorkerNodeHost {
                 )
             }
             .map_err(|original| {
-                NodeHostRefusal::new("Participation original cold failure Cleanup", original)
+                NodeHostRefusal::new("NodeExecution original cold failure Cleanup", original)
             })?;
             host = match address.lock() {
                 Some(host) => host,
                 None => {
                     return Err(NodeHostRefusal::new(
-                        "Participation cold failure install disappeared",
+                        "NodeExecution cold failure install disappeared",
                         admission,
                     ));
                 }
@@ -2573,7 +2575,7 @@ impl WorkerNodeHost {
             host.bind_local_activity(self.local_activity());
             if let Err(original) = host.install_cold_failure(admission) {
                 return Err(NodeHostRefusal::new(
-                    "Participation original cold failure install",
+                    "NodeExecution original cold failure install",
                     original,
                 ));
             }
@@ -2581,13 +2583,13 @@ impl WorkerNodeHost {
         let metadata_runnable =
             host.advance_lifecycle_metadata(&mut turn, budget)
                 .map_err(|original| {
-                    NodeHostRefusal::new("Participation original lifecycle metadata", original)
+                    NodeHostRefusal::new("NodeExecution original lifecycle metadata", original)
                 })?;
         let removal_runnable = host.advance_removal(&self.tasks).map_err(|original| {
-            NodeHostRefusal::new("Participation actual forget progress", original)
+            NodeHostRefusal::new("NodeExecution actual forget progress", original)
         })?;
         let advanced = match host.advance_io_handoff(
-            &self.participations,
+            &self.node_executions,
             &self.requests,
             &self.tasks,
             budget,
@@ -2595,7 +2597,7 @@ impl WorkerNodeHost {
             Ok(advanced) => advanced,
             Err(original) => {
                 return Err(NodeHostRefusal::new(
-                    "Participation production turn",
+                    "NodeExecution production turn",
                     (original, turn),
                 ));
             }
@@ -2604,15 +2606,15 @@ impl WorkerNodeHost {
         let detached = host
             .try_detach_execution(&mut turn, self.clock.as_ref())
             .map_err(|original| {
-                NodeHostRefusal::new("Participation actual execution detachment", original)
+                NodeHostRefusal::new("NodeExecution actual execution detachment", original)
             })?;
-        // Only neutral proof/fact/notice leave this Participation borrow. Root's
+        // Only neutral proof/fact/notice leave this NodeExecution borrow. Root's
         // original internal Source serializes delivery without a second R.
         let intent = if self
             .runtime
             .snapshot(address.registration().actor())
             .map_err(|original| {
-                NodeHostRefusal::new("Participation custodian failure state", original)
+                NodeHostRefusal::new("NodeExecution custodian failure state", original)
             })?
             .failed
         {
@@ -2620,7 +2622,7 @@ impl WorkerNodeHost {
                 .runtime
                 .failure_proof_for(address.registration())
                 .map_err(|original| {
-                    NodeHostRefusal::new("Participation custodian original proof", original)
+                    NodeHostRefusal::new("NodeExecution custodian original proof", original)
                 })?;
             let notice = host.ready_notice().clone();
             let now =
@@ -2628,7 +2630,7 @@ impl WorkerNodeHost {
             let fact = host
                 .failed_lifecycle_intent(&proof, now)
                 .map_err(|original| {
-                    NodeHostRefusal::new("Participation custodian lifecycle intent", original)
+                    NodeHostRefusal::new("NodeExecution custodian lifecycle intent", original)
                 })?;
             fact.map(|fact| (proof, fact, notice))
         } else {
@@ -2647,7 +2649,7 @@ impl WorkerNodeHost {
                 Some(host) => host,
                 None => {
                     return Err(NodeHostRefusal::new(
-                        "Participation failed lifecycle receipt disappeared",
+                        "NodeExecution failed lifecycle receipt disappeared",
                         receipt,
                     ));
                 }
@@ -2655,14 +2657,14 @@ impl WorkerNodeHost {
             host.install_failed_lifecycle_receipt(&proof, fact, receipt)
                 .map_err(|original| {
                     NodeHostRefusal::new(
-                        "Participation original failed lifecycle receipt",
+                        "NodeExecution original failed lifecycle receipt",
                         original,
                     )
                 })?;
         }
         let parent_runnable = if host.parent_retirement_ready() {
             !host.advance_parent_teardown().map_err(|original| {
-                NodeHostRefusal::new("Participation hot parent retirement", original)
+                NodeHostRefusal::new("NodeExecution hot parent retirement", original)
             })?
         } else {
             false
@@ -2677,13 +2679,13 @@ impl WorkerNodeHost {
         };
         if advanced.metadata_teardown_ready {
             let pure = host.finish_metadata_teardown(turn).map_err(|original| {
-                NodeHostRefusal::new("Participation physical metadata teardown", original)
+                NodeHostRefusal::new("NodeExecution physical metadata teardown", original)
             })?;
-            let mut rows = self.rows.lock().expect("original Participation route rows");
+            let mut rows = self.rows.lock().expect("original NodeExecution route rows");
             let row = rows
-                .participations
-                .get_mut(&address.participation())
-                .expect("same original Participation row");
+                .node_executions
+                .get_mut(&address.node_execution())
+                .expect("same original NodeExecution row");
             assert!(row.removed.replace(host.take_for_parent()).is_none());
             drop(rows);
             drop(host);
@@ -2691,9 +2693,9 @@ impl WorkerNodeHost {
             self.directory.remove_original(&address);
             self.rows
                 .lock()
-                .expect("original Participation route rows")
+                .expect("original NodeExecution route rows")
                 .removed_ready
-                .push_back(address.participation());
+                .push_back(address.node_execution());
             self.runtime
                 .notify_host_actor(&self.root_registration)
                 .map_err(|original| {
@@ -2702,7 +2704,7 @@ impl WorkerNodeHost {
         } else {
             drop(host);
             turn.release(progress.runnable).map_err(|original| {
-                NodeHostRefusal::new("Participation host turn release", original)
+                NodeHostRefusal::new("NodeExecution host turn release", original)
             })?;
         }
         Ok(progress)
@@ -2711,22 +2713,22 @@ impl WorkerNodeHost {
 
 impl WorkerNodeHost {
     #[cfg(test)]
-    pub(crate) fn original_participation_scope_for_test(
+    pub(crate) fn original_node_execution_scope_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Option<novarocks_control_runtime::transaction::ScopeHandle> {
-        let address = self.directory.participation(participation)?;
+        let address = self.directory.node_execution(node_execution)?;
         let host = address.lock()?;
         Some(host.scope().clone())
     }
-    pub(crate) fn participation_detachment_blockers(
+    pub(crate) fn node_execution_detachment_blockers(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Result<
         Option<super::node_metrics::WorkerDetachmentBlockers>,
         novarocks_control_runtime::transaction::RuntimeError,
     > {
-        let Some(address) = self.directory.participation(participation) else {
+        let Some(address) = self.directory.node_execution(node_execution) else {
             return Ok(None);
         };
         let Some(host) = address.try_lock() else {
@@ -2738,15 +2740,15 @@ impl WorkerNodeHost {
         if !tracing::enabled!(tracing::Level::DEBUG) {
             return;
         }
-        let participation = self
+        let node_execution = self
             .rows
             .lock()
-            .expect("original Participation route rows")
-            .participations
+            .expect("original NodeExecution route rows")
+            .node_executions
             .first_key_value()
-            .map(|(&participation, _)| participation);
+            .map(|(&node_execution, _)| node_execution);
         if let Some(address) =
-            participation.and_then(|participation| self.directory.participation(participation))
+            node_execution.and_then(|node_execution| self.directory.node_execution(node_execution))
             && let Some(host) = address.lock()
         {
             // A bounded diagnostic prefix, never an exit predicate or a
@@ -2835,17 +2837,17 @@ impl WorkerNodeHost {
     ) -> Option<super::node_metrics::WorkerExecutionQuiescenceSnapshot> {
         let addresses = self.directory.try_census_addresses()?;
         let mut roots = crate::root_result_channel::RootOwnershipSnapshot::default();
-        let mut active_participations = 0u64;
+        let mut active_node_executions = 0u64;
         for address in &addresses {
             let host = address.try_lock()?;
             let (idle, root) = host.try_execution_observation()?;
-            active_participations = active_participations.checked_add(u64::from(!idle))?;
+            active_node_executions = active_node_executions.checked_add(u64::from(!idle))?;
             roots.try_add(root)?;
         }
         let sample = super::node_metrics::WorkerExecutionQuiescenceSnapshot::sample(
             &self.preparation_usage,
             self.requests.try_registered()?,
-            active_participations,
+            active_node_executions,
             addresses.len(),
             self.directory.live_tasks(),
             roots,
@@ -2888,10 +2890,10 @@ pub(crate) struct PreparationFixtureInventory {
 impl WorkerNodeHost {
     pub(crate) fn preparation_fixture_inventory(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: novarocks_execution_types::TaskIdentity,
     ) -> Option<PreparationFixtureInventory> {
-        let address = self.directory.participation(participation)?;
+        let address = self.directory.node_execution(node_execution)?;
         let mut host = address.lock()?;
         let scope = host.scope().snapshot().ok()?;
         let budget = self.runtime.snapshot(host.actor()).ok()?.standing_inputs;
@@ -2933,15 +2935,15 @@ impl WorkerNodeHost {
         })
     }
 
-    /// This fixture holds the original Participation projection after the actual
+    /// This fixture holds the original NodeExecution projection after the actual
     /// opaque host has consumed its roles. No status/exit fact is injected.
     pub(crate) fn with_original_task_projection_locked_for_test<T>(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: novarocks_execution_types::TaskIdentity,
         observe: impl FnOnce(bool) -> T,
     ) -> T {
-        let address = self.directory.participation(participation).unwrap();
+        let address = self.directory.node_execution(node_execution).unwrap();
         let mut host = address.lock().unwrap();
         let installed = host
             .task(task)
@@ -2957,11 +2959,11 @@ impl WorkerNodeHost {
     /// role, identity, factory or Core fact is made; callbacks run unlocked.
     pub(crate) fn resume_original_uninvoked_activation_for_test(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: novarocks_execution_types::TaskIdentity,
     ) -> bool {
         let original = {
-            let address = self.directory.participation(participation).unwrap();
+            let address = self.directory.node_execution(node_execution).unwrap();
             let mut host = address.lock().unwrap();
             host.task(task)
                 .unwrap()
@@ -2982,14 +2984,15 @@ impl WorkerNodeHost {
             *snapshot
         };
         let addresses = self.directory.try_census_addresses()?;
-        let mut participations = super::node_metrics::WorkerParticipationRetentionSnapshot::empty();
+        let mut node_executions =
+            super::node_metrics::WorkerNodeExecutionRetentionSnapshot::empty();
         for address in &addresses {
-            participations.try_add(address.try_lock()?.retention_snapshot()?)?;
+            node_executions.try_add(address.try_lock()?.retention_snapshot()?)?;
         }
         self.directory
             .census_addresses_unchanged(&addresses)
             .then_some(super::node_metrics::WorkerProtocolRetentionSnapshot {
-                participations,
+                node_executions,
                 control: projection.control_retention,
             })
     }
@@ -3001,7 +3004,7 @@ mod process_memory {
     use crate::{
         ProcessMemoryAttempt, ProcessMemoryCandidate, ProcessMemoryOutcome,
         ProcessMemoryProtection, ProcessMemoryTarget,
-        control_runtime::service::ParticipationHostAddress, task_port::TaskRuntimePort,
+        control_runtime::service::NodeExecutionHostAddress, task_port::TaskRuntimePort,
     };
     use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution::runtime::task::ExecutionFailure;
@@ -3032,12 +3035,12 @@ mod process_memory {
             let mut attempts = Vec::new();
             for (address, mut attempt) in visit(query) {
                 attempt.target = attempt.target.filter(|target| {
-                    target.participation == attempt.participation
-                        && target.participation.worker_process_id() == process
-                        && target.participation.query_execution_id().query_id() == query
+                    target.node_execution == attempt.node_execution
+                        && target.node_execution.worker_process_id() == process
+                        && target.node_execution.query_execution_id().query_id() == query
                         && target
                             .task
-                            .verify_participation(target.participation)
+                            .verify_node_execution(target.node_execution)
                             .is_ok()
                 });
                 if let Some(target) = attempt.target
@@ -3062,18 +3065,18 @@ mod process_memory {
 
     fn active_port(
         process: WorkerProcessId,
-        address: &ParticipationHostAddress,
+        address: &NodeExecutionHostAddress,
         expected: Option<ProcessMemoryTarget>,
     ) -> Option<(ProcessMemoryTarget, Arc<TaskRuntimePort>)> {
-        let participation = address.participation();
-        if participation.worker_process_id() != process {
+        let node_execution = address.node_execution();
+        if node_execution.worker_process_id() != process {
             return None;
         }
         let ports = address.lock()?.process_memory_ports(expected);
-        // Neither a directory guard nor a Participation guard reaches a
+        // Neither a directory guard nor a NodeExecution guard reaches a
         // Task publication, the source handoff, or a possible last drop.
         ports.into_iter().find_map(|(target, weak)| {
-            if target.participation != participation {
+            if target.node_execution != node_execution {
                 return None;
             }
             let port = weak.upgrade()?;
@@ -3111,12 +3114,12 @@ mod process_memory {
                     .query_addresses(query)
                     .into_iter()
                     .map(|address| {
-                        let participation = address.participation();
+                        let node_execution = address.node_execution();
                         let target = active_port(process, &address, None).map(|(target, _)| target);
                         (
                             address,
                             ProcessMemoryAttempt {
-                                participation,
+                                node_execution,
                                 target,
                             },
                         )
@@ -3148,17 +3151,18 @@ mod process_memory {
         use super::*;
         use novarocks_cluster_types::testkit::{coordinator_process_id, worker_process_id};
         use novarocks_execution_types::{
-            AttemptId, ParticipationRef, QueryExecutionId, StageId, TaskId, TaskIdentity,
+            AttemptId, NodeExecutionRef, QueryExecutionId, StageId, TaskId, TaskIdentity,
         };
         use novarocks_worker_decisions::creation::PayloadId;
 
         fn attempt(process: WorkerProcessId, query: QueryId, n: u64) -> ProcessMemoryAttempt {
             let execution = QueryExecutionId::new(query, AttemptId::new(n).unwrap()).unwrap();
-            let participation = ParticipationRef::new(execution, coordinator_process_id(), process);
+            let node_execution =
+                NodeExecutionRef::new(execution, coordinator_process_id(), process);
             ProcessMemoryAttempt {
-                participation,
+                node_execution,
                 target: Some(ProcessMemoryTarget {
-                    participation,
+                    node_execution,
                     task: TaskIdentity::new(
                         execution,
                         StageId::new(1).unwrap(),

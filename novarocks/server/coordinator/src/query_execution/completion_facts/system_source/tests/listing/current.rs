@@ -17,21 +17,21 @@
 
 //! The statement Source borrows the original Current capture and its actual
 //! metadata CPU exit. Generation selection is explicit test input; no second
-//! Root, metadata runtime, result window or provider creator is installed.
+//! Root, metadata runtime, result window or connector creator is installed.
 use super::*;
 use crate::mv::domain::staged_create::admitted_current_tests::CurrentCaptureFixture;
 
-fn occurrence(provider: &CurrentCaptureFixture) -> [BindingOccurrence; 1] {
-    let table = provider.table();
+fn occurrence(connector: &CurrentCaptureFixture) -> [BindingOccurrence; 1] {
+    let table = connector.table();
     let mut source = novarocks_mv::persistence::test_support::relation(1, 1, "source");
-    source.catalog_at_binding = table.instance_id.as_str().into();
+    source.catalog_at_binding = table.catalog_name.as_str().into();
     source.namespace_at_binding = table.namespace.to_string();
     source.relation_at_binding = table.table.to_string();
     [source]
 }
-async fn fixture(provider: &CurrentCaptureFixture, class: ResultWindowClass) -> Fixture {
+async fn fixture(connector: &CurrentCaptureFixture, class: ResultWindowClass) -> Fixture {
     Fixture::new_with_pin(
-        provider.pin(),
+        connector.pin(),
         class,
         Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
         Duration::from_secs(5),
@@ -39,21 +39,21 @@ async fn fixture(provider: &CurrentCaptureFixture, class: ResultWindowClass) -> 
     .await
 }
 #[tokio::test]
-async fn cancelled_current_borrow_keeps_capture_and_original_provider_cause() {
+async fn cancelled_current_borrow_keeps_capture_and_original_connector_cause() {
     for class in [ResultWindowClass::Client, ResultWindowClass::Local] {
-        let provider = CurrentCaptureFixture::new();
+        let connector = CurrentCaptureFixture::new();
         let original = ConnectorError::new(
             ConnectorErrorKind::CorruptData,
             "original Current capture refusal",
         );
-        let release = provider.hold_capture(original.clone());
-        let fixture = fixture(&provider, class).await;
+        let release = connector.hold_capture(original.clone());
+        let fixture = fixture(&connector, class).await;
         let source = fixture.source();
-        let occurrences = occurrence(&provider);
+        let occurrences = occurrence(&connector);
         let mut borrowed =
             Box::pin(source.current_sources(&occurrences, &source.scope.connector_context));
         assert!(futures::poll!(borrowed.as_mut()).is_pending());
-        assert_eq!(provider.events(), ["async-capture"]);
+        assert_eq!(connector.events(), ["async-capture"]);
         drop(borrowed);
         fixture.root.owner.cancel(CancellationReason::ExplicitKill {
             requester_session: 31,
@@ -67,12 +67,12 @@ async fn cancelled_current_borrow_keeps_capture_and_original_provider_cause() {
         assert!(!source.io.lock().unwrap().joined);
         assert!(source.local_health_failure().is_none());
         release.send(()).unwrap();
-        let Response::Current(Err(SystemTableError::Provider(error))) = source.receive().await
+        let Response::Current(Err(SystemTableError::Connector(error))) = source.receive().await
         else {
             panic!("original Current error response");
         };
         assert_eq!(error, original);
-        assert_eq!(provider.events(), ["async-capture"]);
+        assert_eq!(connector.events(), ["async-capture"]);
         drop(source);
         fixture.finish(true).await;
     }
@@ -80,11 +80,11 @@ async fn cancelled_current_borrow_keeps_capture_and_original_provider_cause() {
 #[tokio::test]
 async fn current_result_waits_for_actual_cpu_tail_before_source_close_and_window_retirement() {
     for class in [ResultWindowClass::Client, ResultWindowClass::Local] {
-        let provider = CurrentCaptureFixture::new();
-        let (tail, entered) = provider.hold_cpu_tail();
-        let fixture = fixture(&provider, class).await;
+        let connector = CurrentCaptureFixture::new();
+        let (tail, entered) = connector.hold_cpu_tail();
+        let fixture = fixture(&connector, class).await;
         let source = fixture.source();
-        let occurrences = occurrence(&provider);
+        let occurrences = occurrence(&connector);
         let mut borrowed =
             Box::pin(source.current_sources(&occurrences, &source.scope.connector_context));
         tokio::time::timeout(Duration::from_secs(5), async {

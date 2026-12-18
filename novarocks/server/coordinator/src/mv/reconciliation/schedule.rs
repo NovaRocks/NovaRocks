@@ -23,9 +23,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use novarocks_connector_api::connector::{ConnectorStopOwner, ConnectorStopView};
-use novarocks_connector_types::{
-    ConnectorControlRuntimeId as Runtime, ConnectorInstanceId as Catalog,
-};
+use novarocks_connector_types::{CatalogName as Catalog, ConnectorControlRuntimeId as Runtime};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
@@ -41,8 +39,8 @@ pub(crate) struct AdmissionWake {
 }
 
 impl CatalogAdmissionObserver for AdmissionWake {
-    fn catalog_admitted(&self, instance_id: &Catalog) {
-        self.request(instance_id.clone());
+    fn catalog_admitted(&self, catalog_name: &Catalog) {
+        self.request(catalog_name.clone());
     }
 }
 

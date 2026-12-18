@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Execution-domain projection applied to a typed connector page.
+//! Execution-domain projection applied to a connector page.
 
-/// Worker-owned projection applied after a typed connector reader yields a
+/// Worker-owned projection applied after a connector reader yields a
 /// batch and before execution materializes its output Chunk.
 ///
-/// This deliberately exposes no connector registry, provider identity, or
-/// query lifecycle capability. Typed scan decoding resolves those exclusively
+/// This deliberately exposes no connector registry, connector identity, or
+/// query lifecycle capability. Connector scan decoding resolves those exclusively
 /// through its query-leased `CatalogHandle` runtime.
 pub trait ConnectorBatchTransform: Send + Sync {
     /// Actual frozen page-channel order, independently held from final output.

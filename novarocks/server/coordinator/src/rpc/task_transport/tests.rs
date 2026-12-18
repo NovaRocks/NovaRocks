@@ -35,9 +35,9 @@ use std::{
 use std::collections::VecDeque;
 
 use novarocks_execution::task_execution::{
-    AbortCause, AbortParticipation, CancelReason, CancelTask, CreateTaskReceipt,
+    AbortCause, AbortNodeExecution, CancelReason, CancelTask, CreateTaskReceipt,
     CredentialDomainId, CredentialEpoch, CredentialUpdate, DomainVersion, FetchTaskDynamicFilters,
-    ParticipationReceipt, ParticipationState, TaskDomainUpdate, TaskFinalCounters, TaskOutputFacts,
+    NodeExecutionReceipt, NodeExecutionState, TaskDomainUpdate, TaskFinalCounters, TaskOutputFacts,
     TaskState, TaskStatus, TaskStatusVersion, TaskStopVersion, UpdateTask,
 };
 use novarocks_execution_types::{AttemptId, QueryId};
@@ -50,7 +50,7 @@ use novarocks_rpc_codec::operation::{
 };
 use novarocks_rpc_codec::operation::{
     CoveredCatchUpComplete, CoveredObservationBookmark, decode_revision_status_subscription,
-    encode_operation_outcome, encode_participation_ack, encode_revision_status_event,
+    encode_node_execution_ack, encode_operation_outcome, encode_revision_status_event,
 };
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
@@ -93,8 +93,8 @@ fn status_at(identity: TaskIdentity, version: TaskStatusVersion) -> TaskStatus {
     .expect("a running task status")
 }
 
-fn participation(backend: WorkerProcessId) -> ParticipationRef {
-    ParticipationRef::new(
+fn node_execution(backend: WorkerProcessId) -> NodeExecutionRef {
+    NodeExecutionRef::new(
         execution_id(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         backend,
@@ -109,10 +109,10 @@ fn cancel_intent(task: u32, backend: WorkerProcessId) -> OperationIntent {
     ))
 }
 
-fn abort_intent(participation: ParticipationRef) -> OperationIntent {
-    OperationIntent::AbortParticipation(AbortParticipation::new(
+fn abort_intent(node_execution: NodeExecutionRef) -> OperationIntent {
+    OperationIntent::AbortNodeExecution(AbortNodeExecution::new(
         novarocks_execution_types::testkit::task_operation_id(),
-        participation,
+        node_execution,
         AbortCause::QueryFailed,
     ))
 }
@@ -143,16 +143,16 @@ fn released_batch(backend: WorkerProcessId, intents: Vec<OperationIntent>) -> Ve
 fn a_creation_header_encodes_the_query_options_owned_by_its_intent() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let expected = proto::QueryOptions {
-        node_query_memory_limit_bytes: Some(4096),
+        query_memory_limit_per_node_bytes: Some(4096),
         pipeline_dop: 3,
         ..proto::QueryOptions::default()
     };
-    let request = ParticipationCreationHeader::new(
+    let request = NodeExecutionCreationHeader::new(
         novarocks_execution_types::testkit::task_operation_id(),
-        participation(backend),
+        node_execution(backend),
         Arc::new(WireContent::new(
             novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
-            novarocks_rpc_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new())
+            novarocks_rpc_codec::catalog::NodeExecutionCatalogAssignment::Static(Vec::new())
                 .into_proto(),
         )),
         Arc::new(WireContent::new(
@@ -186,7 +186,7 @@ fn a_creation_header_encodes_the_query_options_owned_by_its_intent() {
 
 #[test]
 fn both_managed_catalog_assignments_survive_header_encoding() {
-    use catalog::participation_catalog_assignment::Mode;
+    use catalog::node_execution_catalog_assignment::Mode;
     use novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG;
 
     let handles = catalog::CatalogHandles {
@@ -204,11 +204,11 @@ fn both_managed_catalog_assignments_survive_header_encoding() {
     ] {
         let binding = Arc::new(WireContent::new(
             MANAGED_CATALOG_DOMAIN_TAG,
-            catalog::ParticipationCatalogAssignment { mode: Some(mode) },
+            catalog::NodeExecutionCatalogAssignment { mode: Some(mode) },
         ));
-        let request = ParticipationCreationHeader::new(
+        let request = NodeExecutionCreationHeader::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            participation(novarocks_cluster_types::testkit::worker_process_id()),
+            node_execution(novarocks_cluster_types::testkit::worker_process_id()),
             binding,
             Arc::new(WireContent::new(
                 CREATION_HEADER_FILTER_DOMAIN_TAG,
@@ -357,7 +357,7 @@ enum SingleRootTerminal {
     Failed(Box<novarocks_execution_types::TaskFailure>),
 }
 struct SingleRootFinalInfo {
-    operators: Vec<novarocks_execution_types::OperatorStatistics>,
+    operators: Vec<novarocks_execution_types::OperatorStats>,
     truncated: bool,
     requested: bool,
 }
@@ -376,7 +376,7 @@ struct SingleRootLifecycle {
     result: SingleRootResult,
     terminal: Option<SingleRootTerminal>,
     failing_revision: Option<u64>,
-    participation: Option<ParticipationRef>,
+    node_execution: Option<NodeExecutionRef>,
     revision: u64,
     generation: Option<NonZeroU64>,
     running_revision: Option<u64>,
@@ -394,17 +394,17 @@ struct SingleRootLifecycle {
 }
 
 impl SingleRootLifecycle {
-    fn bind_participation(&mut self, participation: ParticipationRef) -> Result<(), Status> {
-        if self.root.verify_participation(participation).is_err()
+    fn bind_node_execution(&mut self, node_execution: NodeExecutionRef) -> Result<(), Status> {
+        if self.root.verify_node_execution(node_execution).is_err()
             || self
-                .participation
-                .is_some_and(|original| original != participation)
+                .node_execution
+                .is_some_and(|original| original != node_execution)
         {
             return Err(Status::failed_precondition(
-                "single-root peer participation mismatch",
+                "single-root peer node execution mismatch",
             ));
         }
-        self.participation = Some(participation);
+        self.node_execution = Some(node_execution);
         Ok(())
     }
 
@@ -416,12 +416,12 @@ impl SingleRootLifecycle {
         self.revision
     }
 
-    fn require_participation(&self, participation: ParticipationRef) -> Result<(), Status> {
-        if self.participation != Some(participation)
-            || self.root.verify_participation(participation).is_err()
+    fn require_node_execution(&self, node_execution: NodeExecutionRef) -> Result<(), Status> {
+        if self.node_execution != Some(node_execution)
+            || self.root.verify_node_execution(node_execution).is_err()
         {
             return Err(Status::failed_precondition(
-                "single-root peer participation mismatch",
+                "single-root peer node execution mismatch",
             ));
         }
         Ok(())
@@ -538,7 +538,7 @@ struct HeartbeatFixture {
 struct PeerState {
     original_root_socket: Option<std::net::SocketAddr>,
     single_root: Option<SingleRootLifecycle>,
-    participation_only: Option<participation_recipe::ParticipationOnly>,
+    node_execution_only: Option<node_execution_recipe::NodeExecutionOnly>,
     applied: Vec<proto::ApplyTaskOperationsRequest>,
     single_root_abort_refusals: Vec<(TaskOperationId, tonic::Code)>,
     control_requests: usize,
@@ -568,7 +568,7 @@ impl Default for TaskWirePeer {
 // Decode the actual header before admitting any Task in this RPC.
 fn accept_header(
     request: &proto::ApplyTaskOperationsRequest,
-    bind: impl FnOnce(ParticipationRef) -> Result<bool, Status>,
+    bind: impl FnOnce(NodeExecutionRef) -> Result<bool, Status>,
 ) -> Result<Option<proto::TaskOperationReceipt>, Status> {
     let Some(wire) = &request.creation_header else {
         return Ok(None);
@@ -576,8 +576,8 @@ fn accept_header(
     let header =
         codec::decode_creation_header(wire, FieldPath::root("header"), std::time::Instant::now())
             .map_err(|_| Status::invalid_argument("invalid creation header"))?;
-    let participation = header.participation();
-    let replay = bind(participation)?;
+    let node_execution = header.node_execution();
+    let replay = bind(node_execution)?;
     Ok(Some(proto::TaskOperationReceipt {
         operation_id: wire.envelope.as_ref().and_then(|e| e.operation_id.clone()),
         result: Some(proto::task_operation_receipt::Result::Verdict(
@@ -587,9 +587,9 @@ fn accept_header(
                 } else {
                     OperationOutcome::Accepted
                 }),
-                ack: Some(proto::task_operation_verdict::Ack::Participation(
-                    encode_participation_ack(
-                        &ParticipationReceipt::new(participation, ParticipationState::Active),
+                ack: Some(proto::task_operation_verdict::Ack::NodeExecution(
+                    encode_node_execution_ack(
+                        &NodeExecutionReceipt::new(node_execution, NodeExecutionState::Active),
                         None,
                     )
                     .unwrap(),
@@ -610,10 +610,10 @@ impl TaskWirePeer {
             .state
             .lock()
             .expect("peer state")
-            .participation_only
+            .node_execution_only
             .is_some()
         {
-            return self.apply_participation_only(request);
+            return self.apply_node_execution_only(request);
         }
         let scripted = self.state.lock().expect("peer state").single_root.is_some();
         if scripted {
@@ -731,8 +731,8 @@ impl TaskWirePeer {
                     decoded.iter().any(|operation| {
                         matches!(
                             operation,
-                            D::ReleaseParticipation(original)
-                                if script.require_participation(original.participation()).is_ok()
+                            D::ReleaseNodeExecution(original)
+                                if script.require_node_execution(original.node_execution()).is_ok()
                         )
                     })
                 })
@@ -755,9 +755,9 @@ impl TaskWirePeer {
             .as_mut()
             .expect("enabled fixed single-root script");
         let header_receipt = accept_header(&request, |p| {
-            script.bind_participation(p)?;
+            script.bind_node_execution(p)?;
             if script.released || script.abort_cause.is_some() {
-                return Err(Status::failed_precondition("closed participation"));
+                return Err(Status::failed_precondition("closed node execution"));
             }
             Ok(std::mem::replace(&mut script.established, true))
         })?;
@@ -769,7 +769,7 @@ impl TaskWirePeer {
             let mut outcome = OperationOutcome::Accepted;
             let ack = match operation {
                 D::CreateTask(create) => {
-                    script.require_participation(create.request().participation())?;
+                    script.require_node_execution(create.request().node_execution())?;
                     let task = create.request().identity();
                     if !script.declares_task(task)
                         || script.released
@@ -824,28 +824,28 @@ impl TaskWirePeer {
                         })?,
                     ))
                 }
-                D::ReleaseParticipation(original) => {
-                    script.require_participation(original.participation())?;
+                D::ReleaseNodeExecution(original) => {
+                    script.require_node_execution(original.node_execution())?;
                     if script.defer_release_until_abort && script.abort_cause.is_none() {
                         return Err(Status::unavailable("original Release reply is unavailable"));
                     } else {
                         release = !script.released;
                         script.released = true;
                         let mut receipt = codec::encode_release_ack(
-                            original.participation(),
+                            original.node_execution(),
                             ReleaseOutcome::Released,
-                            ParticipationState::TerminalRetained,
+                            NodeExecutionState::TerminalRetained,
                         )
                         .expect("the original single-root release encodes");
                         receipt.termination_cause =
                             script.abort_cause.map(codec::encode_abort_cause_field);
-                        Some(proto::task_operation_verdict::Ack::ReleaseParticipation(
+                        Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(
                             receipt,
                         ))
                     }
                 }
-                D::AbortParticipation(abort) => {
-                    if let Err(error) = script.require_participation(abort.participation()) {
+                D::AbortNodeExecution(abort) => {
+                    if let Err(error) = script.require_node_execution(abort.node_execution()) {
                         // Preserve the actual refusal code of this same RPC;
                         // this is not a Worker acknowledgement or close fact.
                         single_root_abort_refusals
@@ -857,10 +857,10 @@ impl TaskWirePeer {
                     } else {
                         outcome = OperationOutcome::Idempotent;
                     }
-                    Some(proto::task_operation_verdict::Ack::Participation(
-                        encode_participation_ack(
-                            &ParticipationReceipt::new(
-                                abort.participation(),
+                    Some(proto::task_operation_verdict::Ack::NodeExecution(
+                        encode_node_execution_ack(
+                            &NodeExecutionReceipt::new(
+                                abort.node_execution(),
                                 if script.released
                                     || (script.close_finished_tasks_on_abort
                                         && script.created
@@ -874,9 +874,9 @@ impl TaskWirePeer {
                                     // This original Abort supplies the fence. The same peer
                                     // already authored actual_stopped for EVERY declared Task.
                                     // No FE local exit or Release is claimed by this receipt.
-                                    ParticipationState::TerminalRetained
+                                    NodeExecutionState::TerminalRetained
                                 } else {
-                                    ParticipationState::Aborting
+                                    NodeExecutionState::Aborting
                                 },
                             ),
                             script.abort_cause,
@@ -998,7 +998,7 @@ impl TaskWirePeer {
         let script = single_root
             .as_mut()
             .expect("enabled fixed single-root script");
-        script.bind_participation(decoded.participation)?;
+        script.bind_node_execution(decoded.node_execution)?;
         let resume = decoded.resume_revision;
         if resume > script.revision || held.iter().any(|sender| !sender.is_closed()) {
             return Err(Status::failed_precondition(
@@ -1218,11 +1218,11 @@ impl NovaRocksGrpc for TaskWirePeer {
                     proto::task_control_operation::Control::CancelTask(cancel) => {
                         proto::task_operation::Operation::CancelTask(cancel)
                     }
-                    proto::task_control_operation::Control::AbortParticipation(abort) => {
-                        proto::task_operation::Operation::AbortParticipation(abort)
+                    proto::task_control_operation::Control::AbortNodeExecution(abort) => {
+                        proto::task_operation::Operation::AbortNodeExecution(abort)
                     }
-                    proto::task_control_operation::Control::ReleaseParticipation(release) => {
-                        proto::task_operation::Operation::ReleaseParticipation(release)
+                    proto::task_control_operation::Control::ReleaseNodeExecution(release) => {
+                        proto::task_operation::Operation::ReleaseNodeExecution(release)
                     }
                 };
                 proto::TaskOperation {
@@ -1250,10 +1250,10 @@ impl NovaRocksGrpc for TaskWirePeer {
             .state
             .lock()
             .expect("peer state")
-            .participation_only
+            .node_execution_only
             .is_some()
         {
-            return self.subscribe_participation_only(request.into_inner());
+            return self.subscribe_node_execution_only(request.into_inner());
         }
         let (scripted, first_response) = {
             let mut state = self.state.lock().expect("peer state");
@@ -1319,24 +1319,24 @@ impl NovaRocksGrpc for TaskWirePeer {
         Err(Self::rejected("FetchTaskDynamicFilters"))
     }
 
-    async fn get_final_participation_info(
+    async fn get_final_node_execution_info(
         &self,
-        request: Request<proto::GetFinalParticipationInfoRequest>,
-    ) -> Result<Response<proto::GetFinalParticipationInfoResponse>, Status> {
-        let read = codec::decode_final_participation_read(
+        request: Request<proto::GetFinalNodeExecutionInfoRequest>,
+    ) -> Result<Response<proto::GetFinalNodeExecutionInfoResponse>, Status> {
+        let read = codec::decode_final_node_execution_read(
             request.get_ref(),
-            FieldPath::root("get_final_participation_info"),
+            FieldPath::root("get_final_node_execution_info"),
         )
         .map_err(|_| Status::invalid_argument("invalid original diagnostic read"))?;
         let state = self.state.lock().expect("peer state");
         let closed = state.single_root.as_ref().is_some_and(|s| {
-            s.participation == Some(read.participation) && (s.released || s.abort_cause.is_some())
+            s.node_execution == Some(read.node_execution) && (s.released || s.abort_cause.is_some())
         }) || state
-            .participation_only
+            .node_execution_only
             .as_ref()
-            .is_some_and(|s| s.released(read.participation));
+            .is_some_and(|s| s.released(read.node_execution));
         if !closed {
-            return Err(Status::failed_precondition("participation has not closed"));
+            return Err(Status::failed_precondition("node execution has not closed"));
         }
         use novarocks_rpc_codec::lifecycle::terminal::{
             QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1,
@@ -1355,8 +1355,8 @@ impl NovaRocksGrpc for TaskWirePeer {
             },
         )
         .unwrap();
-        Ok(Response::new(codec::encode_final_participation_info(
-            read.participation,
+        Ok(Response::new(codec::encode_final_node_execution_info(
+            read.node_execution,
             Ok(&empty),
         )))
     }
@@ -1366,7 +1366,7 @@ impl NovaRocksGrpc for TaskWirePeer {
         request: Request<proto::GetFinalTaskInfoRequest>,
     ) -> Result<Response<proto::GetFinalTaskInfoResponse>, Status> {
         let mut state = self.state.lock().expect("peer state");
-        if let Some(original) = state.participation_only.as_mut() {
+        if let Some(original) = state.node_execution_only.as_mut() {
             return original.final_info(request.into_inner());
         }
         let Some(script) = state
@@ -1845,7 +1845,7 @@ impl Loopback {
         let mut state = self.peer.state.lock().expect("peer state");
         assert!(
             state.single_root.is_none()
-                && state.participation_only.is_none()
+                && state.node_execution_only.is_none()
                 && state.applied.is_empty()
                 && state.subscribed.is_empty()
                 && state.apply_answers.is_empty()
@@ -1866,7 +1866,7 @@ impl Loopback {
             result,
             terminal: Some(SingleRootTerminal::Finished),
             failing_revision: None,
-            participation: None,
+            node_execution: None,
             revision: 0,
             generation: None,
             running_revision: None,
@@ -1890,7 +1890,7 @@ impl Loopback {
     pub(crate) fn enable_original_final_task_info(
         &self,
         task: TaskIdentity,
-        operators: Vec<novarocks_execution_types::OperatorStatistics>,
+        operators: Vec<novarocks_execution_types::OperatorStats>,
         truncated: bool,
     ) -> Result<(), Status> {
         if operators.len() > novarocks_execution_types::status::FINAL_TASK_INFO_MAX_OPERATORS {
@@ -1899,7 +1899,7 @@ impl Loopback {
             ));
         }
         let mut state = self.peer.state.lock().expect("peer state");
-        if let Some(original) = state.participation_only.as_mut() {
+        if let Some(original) = state.node_execution_only.as_mut() {
             return original.declare_final_info(task, operators, truncated);
         }
         let script = state.single_root.as_mut().ok_or_else(|| {
@@ -1927,7 +1927,7 @@ impl Loopback {
     /// Actual successful codec/RPC reads, without exposing any Source or owner.
     pub(crate) fn original_final_task_info_reads(&self) -> Vec<TaskIdentity> {
         let state = self.peer.state.lock().expect("peer state");
-        if let Some(original) = state.participation_only.as_ref() {
+        if let Some(original) = state.node_execution_only.as_ref() {
             return original.final_info_reads();
         }
         state.single_root.as_ref().map_or_else(Vec::new, |script| {
@@ -2285,25 +2285,25 @@ impl Loopback {
         )]));
     }
 
-    pub(in crate::rpc) fn accept_release(&self, participation: ParticipationRef) {
+    pub(in crate::rpc) fn accept_release(&self, node_execution: NodeExecutionRef) {
         self.peer.expect_apply(ApplyAnswer::WithAck(vec![(
             OperationOutcome::Accepted,
-            Some(proto::task_operation_verdict::Ack::ReleaseParticipation(
+            Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(
                 codec::encode_release_ack(
-                    participation,
+                    node_execution,
                     novarocks_execution_types::ReleaseOutcome::Released,
-                    ParticipationState::Releasing,
+                    NodeExecutionState::Releasing,
                 )
                 .unwrap(),
             )),
         )]));
     }
-    pub(in crate::rpc) fn accept_abort(&self, participation: ParticipationRef) {
+    pub(in crate::rpc) fn accept_abort(&self, node_execution: NodeExecutionRef) {
         self.peer.expect_apply(ApplyAnswer::WithAck(vec![(
             OperationOutcome::Accepted,
-            Some(proto::task_operation_verdict::Ack::Participation(
-                encode_participation_ack(
-                    &ParticipationReceipt::new(participation, ParticipationState::Aborting),
+            Some(proto::task_operation_verdict::Ack::NodeExecution(
+                encode_node_execution_ack(
+                    &NodeExecutionReceipt::new(node_execution, NodeExecutionState::Aborting),
                     Some(AbortCause::QueryFailed),
                 )
                 .unwrap(),
@@ -3646,9 +3646,9 @@ fn revision_bookmark(generation: NonZeroU64, revision: u64) -> proto::TaskStatus
     .unwrap()
 }
 
-fn covered_validation_request(participation: ParticipationRef) -> RevisionStatusSubscription {
+fn covered_validation_request(node_execution: NodeExecutionRef) -> RevisionStatusSubscription {
     RevisionStatusSubscription {
-        participation,
+        node_execution,
         generation: NonZeroU64::new(3).unwrap(),
         resume_revision: 0,
     }
@@ -3656,16 +3656,16 @@ fn covered_validation_request(participation: ParticipationRef) -> RevisionStatus
 
 #[test]
 fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
-    use super::wire::{CoveredEventValidationError, validate_covered_event_participation};
+    use super::wire::{CoveredEventValidationError, validate_covered_event_node_execution};
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let exact_participation = participation(backend);
+    let exact_node_execution = node_execution(backend);
     let exact_task = identity(1, backend);
-    let request = covered_validation_request(exact_participation);
+    let request = covered_validation_request(exact_node_execution);
     let other_query =
         QueryExecutionId::new(QueryId::new(91, 92), AttemptId::new(1).unwrap()).unwrap();
     for (query, process, expected) in [
         (
-            exact_participation.query_execution_id(),
+            exact_node_execution.query_execution_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
             CoveredEventValidationError::ProcessMismatch,
         ),
@@ -3690,7 +3690,7 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
                 fact,
                 source_revision: None,
             };
-            let error = validate_covered_event_participation(&request, &event)
+            let error = validate_covered_event_node_execution(&request, &event)
                 .expect_err("foreign identity must be rejected");
             assert_eq!(error, expected, "{event:?}");
         }
@@ -3699,9 +3699,9 @@ fn covered_identity_violations_retain_their_typed_failure_for_every_carrier() {
 
 #[test]
 fn covered_generation_violations_are_protocol_rejections() {
-    use super::wire::{CoveredEventValidationError, validate_covered_event_participation};
+    use super::wire::{CoveredEventValidationError, validate_covered_event_node_execution};
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let request = covered_validation_request(participation(backend));
+    let request = covered_validation_request(node_execution(backend));
     for fact in [
         CoveredStatusStreamFact::CatchUpComplete(CoveredCatchUpComplete {
             generation: 4,
@@ -3720,7 +3720,7 @@ fn covered_generation_violations_are_protocol_rejections() {
         };
         assert!(
             matches!(
-                validate_covered_event_participation(&request, &event).unwrap_err(),
+                validate_covered_event_node_execution(&request, &event).unwrap_err(),
                 CoveredEventValidationError::Protocol(_)
             ),
             "{event:?}"
@@ -3742,7 +3742,7 @@ fn covered_generation_violations_are_protocol_rejections() {
             fact,
             source_revision: None,
         };
-        validate_covered_event_participation(&request, &event)
+        validate_covered_event_node_execution(&request, &event)
             .expect("exact version and generation remain valid");
     }
 }
@@ -3864,11 +3864,11 @@ fn an_applied_create_acknowledgement_carries_the_task_status() {
 
 #[tokio::test]
 async fn an_applied_operation_whose_body_cannot_be_read_settles_as_a_refusal() {
-    // An applied Abort requires a receipt identifying the original participation.
+    // An applied Abort requires a receipt identifying the original node execution.
     // A Create body cannot settle its closure.
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let fixture = wire_fixture(Loopback::start().await, backend);
-    let batch = released_batch(backend, vec![abort_intent(participation(backend))]);
+    let batch = released_batch(backend, vec![abort_intent(node_execution(backend))]);
     let task = identity(1, backend);
     fixture
         .loopback
@@ -3900,9 +3900,9 @@ fn owner_failure_never_consumes_a_success_or_closure_acknowledgement() {
         OperationKind::CreationHeader,
         OperationKind::CreateTask,
         OperationKind::UpdateTask,
-        OperationKind::UpdateParticipation,
-        OperationKind::AbortParticipation,
-        OperationKind::ReleaseParticipation,
+        OperationKind::UpdateNodeExecution,
+        OperationKind::AbortNodeExecution,
+        OperationKind::ReleaseNodeExecution,
     ] {
         assert!(!consumes_ack_body_for_outcome(
             kind,
@@ -3914,7 +3914,7 @@ fn owner_failure_never_consumes_a_success_or_closure_acknowledgement() {
 #[test]
 fn owner_failed_subscription_rejection_is_fatal_but_network_loss_can_resubscribe() {
     assert!(subscription_rejection_is_fatal(
-        &tonic::Status::failed_precondition("the participation protocol owner failed",)
+        &tonic::Status::failed_precondition("the node execution protocol owner failed",)
     ));
     assert!(!subscription_rejection_is_fatal(
         &tonic::Status::unavailable("connection closed",)
@@ -3934,7 +3934,7 @@ async fn owner_failed_abort_keeps_its_exact_verdict_without_a_closure_body() {
         )]));
     let acks = submit_batch(
         &fixture,
-        released_batch(backend, vec![abort_intent(participation(backend))]),
+        released_batch(backend, vec![abort_intent(node_execution(backend))]),
     )
     .await;
     assert_eq!(
@@ -3947,14 +3947,14 @@ async fn owner_failed_abort_keeps_its_exact_verdict_without_a_closure_body() {
 
 #[tokio::test]
 async fn repeated_release_requires_the_original_terminal_receipt() {
-    use novarocks_execution_types::{ReleaseOutcome, ReleaseParticipation};
+    use novarocks_execution_types::{ReleaseNodeExecution, ReleaseOutcome};
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let participation = participation(backend);
+    let node_execution = node_execution(backend);
     let fixture = wire_fixture(Loopback::start().await, backend);
-    let state = ParticipationState::TerminalRetained;
-    let outcome = OperationOutcome::ParticipationTerminalReceipt;
-    let ack = proto::task_operation_verdict::Ack::ReleaseParticipation(
-        codec::encode_release_ack(participation, ReleaseOutcome::AlreadyTerminal, state).unwrap(),
+    let state = NodeExecutionState::TerminalRetained;
+    let outcome = OperationOutcome::NodeExecutionTerminalReceipt;
+    let ack = proto::task_operation_verdict::Ack::ReleaseNodeExecution(
+        codec::encode_release_ack(node_execution, ReleaseOutcome::AlreadyTerminal, state).unwrap(),
     );
     for body in [Some(ack), None] {
         let missing = body.is_none();
@@ -3962,9 +3962,9 @@ async fn repeated_release_requires_the_original_terminal_receipt() {
             .loopback
             .peer
             .expect_apply(ApplyAnswer::WithAck(vec![(outcome, body)]));
-        let intent = OperationIntent::ReleaseParticipation(ReleaseParticipation::new(
+        let intent = OperationIntent::ReleaseNodeExecution(ReleaseNodeExecution::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            participation,
+            node_execution,
         ));
         let acks = submit_batch(&fixture, released_batch(backend, vec![intent])).await;
         if missing {
@@ -3977,7 +3977,7 @@ async fn repeated_release_requires_the_original_terminal_receipt() {
             assert!(matches!(
                 acks[0].payload(),
                 AckPayload::Release { receipt, outcome: ReleaseOutcome::AlreadyTerminal }
-                    if receipt.participation() == participation && receipt.state() == state
+                    if receipt.node_execution() == node_execution && receipt.state() == state
             ));
         }
     }
@@ -3985,42 +3985,42 @@ async fn repeated_release_requires_the_original_terminal_receipt() {
 }
 
 #[tokio::test]
-async fn every_legal_abort_closing_outcome_keeps_its_participation_receipt() {
+async fn every_legal_abort_closing_outcome_keeps_its_node_execution_receipt() {
     for (outcome, state) in [
-        (OperationOutcome::Accepted, ParticipationState::Aborting),
-        (OperationOutcome::Idempotent, ParticipationState::Aborting),
+        (OperationOutcome::Accepted, NodeExecutionState::Aborting),
+        (OperationOutcome::Idempotent, NodeExecutionState::Aborting),
         (
-            OperationOutcome::ParticipationTerminalReceipt,
-            ParticipationState::Releasing,
+            OperationOutcome::NodeExecutionTerminalReceipt,
+            NodeExecutionState::Releasing,
         ),
-        (OperationOutcome::Gone, ParticipationState::Gone),
+        (OperationOutcome::Gone, NodeExecutionState::Gone),
     ] {
         let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let participation = participation(backend);
+        let node_execution = node_execution(backend);
         let fixture = wire_fixture(Loopback::start().await, backend);
         fixture
             .loopback
             .peer
             .expect_apply(ApplyAnswer::WithAck(vec![(
                 outcome,
-                Some(proto::task_operation_verdict::Ack::Participation(
-                    encode_participation_ack(
-                        &ParticipationReceipt::new(participation, state),
+                Some(proto::task_operation_verdict::Ack::NodeExecution(
+                    encode_node_execution_ack(
+                        &NodeExecutionReceipt::new(node_execution, state),
                         Some(AbortCause::QueryFailed),
                     )
-                    .expect("a closing participation receipt encodes"),
+                    .expect("a closing node execution receipt encodes"),
                 )),
             )]));
         let acks = submit_batch(
             &fixture,
-            released_batch(backend, vec![abort_intent(participation)]),
+            released_batch(backend, vec![abort_intent(node_execution)]),
         )
         .await;
         assert_eq!(acks[0].worker_outcome(), Some(outcome));
         assert!(matches!(
             acks[0].payload(),
-            AckPayload::Participation(receipt)
-                if receipt.participation() == participation && receipt.state() == state
+            AckPayload::NodeExecution(receipt)
+                if receipt.node_execution() == node_execution && receipt.state() == state
         ));
         message_limits::close(fixture).await;
     }
@@ -4034,12 +4034,12 @@ async fn a_legal_abort_closing_outcome_without_its_body_fails_closed() {
         .loopback
         .peer
         .expect_apply(ApplyAnswer::WithAck(vec![(
-            OperationOutcome::ParticipationTerminalReceipt,
+            OperationOutcome::NodeExecutionTerminalReceipt,
             None,
         )]));
     let acks = submit_batch(
         &fixture,
-        released_batch(backend, vec![abort_intent(participation(backend))]),
+        released_batch(backend, vec![abort_intent(node_execution(backend))]),
     )
     .await;
     assert_eq!(
@@ -4076,8 +4076,8 @@ async fn a_cancel_settles_on_its_outcome_and_ignores_its_status_body() {
     message_limits::close(fixture).await;
 }
 
+mod node_execution_recipe;
 mod original_root_connection;
-mod participation_recipe;
 mod three_task_recipe;
 
 // Only the sender has the original slot identities and can distinguish a bad
@@ -4091,7 +4091,7 @@ fn a_missing_or_rejected_header_cannot_erase_an_accepted_sibling() {
     let header = SentOperation {
         operation_id: task_operation_id(),
         kind: OperationKind::CreationHeader,
-        address: AckAddress::Participation(participation(backend)),
+        address: AckAddress::NodeExecution(node_execution(backend)),
     };
     let create = SentOperation {
         operation_id: task_operation_id(),

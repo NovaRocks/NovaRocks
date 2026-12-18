@@ -17,7 +17,7 @@
 
 //! Compiled hash aggregation.
 //!
-//! One driver owns one processor: an instance per group and argument root, one
+//! One driver owns one operator: an instance per group and argument root, one
 //! group-key table and one owned state column per call. Every arriving row's
 //! group keys and arguments are evaluated once by the driver's compiled roots;
 //! a row data error of any root is a required error. Each call runs through
@@ -224,7 +224,7 @@ struct CallPlan {
     /// the call's state column is mutably borrowed.
     contract: Arc<AggregateCallContract>,
     merge: bool,
-    /// Offset of this call's roots in the processor's root list.
+    /// Offset of this call's roots in the operator's root list.
     first_root: usize,
     roots: usize,
     filter_column: Option<usize>,
@@ -276,7 +276,7 @@ fn prepare_aggregate_schema(
     .map_err(Into::into)
 }
 
-pub struct CompiledAggregateProcessorFactory {
+pub struct AggregationOperatorFactory {
     name: String,
     node: ProgramNodeId,
     owns_ordered_endpoint: bool,
@@ -293,7 +293,7 @@ pub struct CompiledAggregateProcessorFactory {
     error: Arc<RuntimeErrorState>,
 }
 
-impl CompiledAggregateProcessorFactory {
+impl AggregationOperatorFactory {
     pub(crate) fn try_new(
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
@@ -634,7 +634,7 @@ impl CompiledAggregateProcessorFactory {
     }
 }
 
-impl OperatorFactory for CompiledAggregateProcessorFactory {
+impl OperatorFactory for AggregationOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -647,7 +647,7 @@ impl OperatorFactory for CompiledAggregateProcessorFactory {
         )
     }
 }
-impl CompiledAggregateProcessorFactory {
+impl AggregationOperatorFactory {
     #[cfg(test)]
     pub(crate) fn observed(&self, probe: Arc<LayoutProbe>) -> Box<dyn Operator> {
         let mut control = RuntimeKernelControl::new(self.error.clone());
@@ -670,7 +670,7 @@ impl CompiledAggregateProcessorFactory {
             Ok(topn) => (topn, None),
             Err(error) => (None, Some(error)),
         };
-        Box::new(Transform::hydrating(CompiledAggregateProcessor {
+        Box::new(Transform::hydrating(AggregationOperator {
             name: self.name.clone(),
             program: Arc::clone(&self.program),
             sites: self.sites.clone(),
@@ -698,7 +698,7 @@ impl CompiledAggregateProcessorFactory {
     }
 }
 
-struct CompiledAggregateProcessor {
+struct AggregationOperator {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
@@ -757,7 +757,7 @@ struct AggregateOutputCursor {
     offset: usize,
 }
 
-impl CompiledAggregateProcessor {
+impl AggregationOperator {
     fn prepared_output(&self) -> ExecutionResult<&ChunkSchemaRef> {
         self.output
             .as_ref()
@@ -1263,13 +1263,13 @@ impl CompiledAggregateProcessor {
     }
 }
 
-impl Drop for CompiledAggregateProcessor {
+impl Drop for AggregationOperator {
     fn drop(&mut self) {
         self.release_owned();
     }
 }
 
-impl OperatorLifecycle for CompiledAggregateProcessor {
+impl OperatorLifecycle for AggregationOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -1354,7 +1354,7 @@ impl OperatorLifecycle for CompiledAggregateProcessor {
     }
 }
 
-impl CompiledAggregateProcessor {
+impl AggregationOperator {
     fn advance(
         &mut self,
         ctx: &mut DriverStep<'_>,
@@ -1402,8 +1402,8 @@ impl CompiledAggregateProcessor {
     }
 }
 
-impl InputEncodingPolicy for CompiledAggregateProcessor {}
-impl TransformKernel for CompiledAggregateProcessor {
+impl InputEncodingPolicy for AggregationOperator {}
+impl TransformKernel for AggregationOperator {
     fn apply(
         &mut self,
         ctx: &mut DriverStep<'_>,
@@ -1632,8 +1632,8 @@ mod schema_prepare_tests {
         compile(package, &catalogue, 2, true)
     }
 
-    fn factory(program: &Arc<LocalProgram>) -> CompiledAggregateProcessorFactory {
-        CompiledAggregateProcessorFactory::try_new(
+    fn factory(program: &Arc<LocalProgram>) -> AggregationOperatorFactory {
+        AggregationOperatorFactory::try_new(
             program.clone(),
             program.graph().root(),
             Arc::new(RuntimeErrorState::default()),

@@ -15,18 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A compiled provider-scan fragment and a fake Task scan for it.
+//! A compiled connector-scan fragment and a fake Task scan for it.
 //!
-//! The fragment is `SELECT v1 AS b, v0 AS a FROM t [WHERE v0 > 7]`: a provider
+//! The fragment is `SELECT v1 AS b, v0 AS a FROM t [WHERE v0 > 7]`: a connector
 //! Scan with an optional pruning-only residual, a Project and a Result sink.
 //! It is authored with the real physical builders, extracted as a checked
-//! package, provider-validated and compiled by local-compiler. The provider
+//! package, connector-validated and compiled by local-compiler. The connector
 //! compiler is a pure contract fixture, not an installed Iceberg or Paimon
 //! port, and the Task scan is a scripted stream of public-schema chunks.
 
 use novarocks_connector_api::{
-    ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition,
+    ConnectorReadProgramCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+    PureConnectorProgramDefinition,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::num::NonZeroUsize;
@@ -45,7 +45,7 @@ use novarocks_connector_api::connector::read_stack::ConnectorTurn;
 use novarocks_connector_types::*;
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::*;
@@ -77,13 +77,13 @@ fn int64() -> ValueType {
 }
 
 fn binding() -> ConnectorReadBinding {
-    let instance = ConnectorInstanceId::parse("lake").unwrap();
+    let selected_catalog_name = CatalogName::parse("lake").unwrap();
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("alpha").unwrap(),
-            instance_id: instance.clone(),
+        CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("alpha").unwrap(),
+            catalog_name: selected_catalog_name.clone(),
         },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
     )
 }
 
@@ -94,7 +94,7 @@ fn payload(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.descriptor().connector_name.clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -110,15 +110,15 @@ fn public_schema_with_types(types: &[ValueType]) -> Schema {
             .enumerate()
             .map(|(id, (name, ty))| {
                 Field::new(name, ty.data_type().clone(), ty.nullable()).with_metadata(
-                    HashMap::from([("provider.field-id".into(), (id + 1).to_string())]),
+                    HashMap::from([("connector.field-id".into(), (id + 1).to_string())]),
                 )
             })
             .collect::<Vec<_>>(),
-        HashMap::from([("provider.schema".into(), "generation-1".into())]),
+        HashMap::from([("connector.schema".into(), "generation-1".into())]),
     )
 }
 
-/// The same two-column frozen provider author, with explicit complete types
+/// The same two-column frozen connector author, with explicit complete types
 /// and the exact dynamic-filter assignments of its physical source.
 pub(crate) fn typed_frozen_read(
     types: &[ValueType],
@@ -139,7 +139,7 @@ fn typed_frozen_read_with_distribution(
         payload(&binding, ConnectorCodecCategory::ReadTable, b"table"),
         payload(&binding, ConnectorCodecCategory::ReadView, b"view"),
     );
-    let columns = [b"c0" as &'static [u8], b"c1"].map(|bytes| ProviderColumnReference {
+    let columns = [b"c0" as &'static [u8], b"c1"].map(|bytes| ConnectorColumnReference {
         column_payload: payload(&binding, ConnectorCodecCategory::ReadColumn, bytes),
     });
     let draft = ConnectorReadRelationRecipeDraft::try_new(
@@ -193,7 +193,7 @@ fn typed_frozen_read_with_distribution(
         vec![],
     )
     .unwrap();
-    // Independent provider facts keep their original attributes; only complete
+    // Independent connector facts keep their original attributes; only complete
     // declarations author the metadata-free execution schema.
     let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
     let schema = Arc::new(Schema::new(
@@ -218,7 +218,7 @@ fn typed_frozen_read_with_distribution(
                 vec![ordinal].into_boxed_slice(),
                 Some((ordinal + 1) as i32),
                 None,
-                HashMap::from([("provider.field-id".into(), (ordinal + 1).to_string())]),
+                HashMap::from([("connector.field-id".into(), (ordinal + 1).to_string())]),
                 &[],
                 storage.clone(),
             )
@@ -239,17 +239,17 @@ fn typed_frozen_read_with_distribution(
     FrozenConnectorRead::try_new(scan, public).unwrap()
 }
 
-/// A real physical Scan under exactly the same frozen fixture provider facts.
-pub(crate) fn add_typed_scan(
+/// A real physical Scan under exactly the same frozen fixture connector facts.
+pub(crate) fn add_connector_scan(
     builder: &mut crate::exec::operators::family_fixture::constant_sources::FragmentBuilder,
     node: NodeId,
     types: &[ValueType],
     dynamic_filters: Vec<StaticScanDynamicFilter>,
 ) -> (Vec<ValueId>, FrozenConnectorRead) {
-    add_typed_scan_with_residual(builder, node, types, dynamic_filters, |_, _| Box::default())
+    add_connector_scan_with_residual(builder, node, types, dynamic_filters, |_, _| Box::default())
 }
 
-pub(crate) fn add_typed_scan_with_residual(
+pub(crate) fn add_connector_scan_with_residual(
     builder: &mut crate::exec::operators::family_fixture::constant_sources::FragmentBuilder,
     node: NodeId,
     types: &[ValueType],
@@ -267,7 +267,7 @@ pub(crate) fn add_typed_scan_with_residual(
         .columns()
         .iter()
         .cloned()
-        .map(|column_payload| ProviderColumnReference { column_payload })
+        .map(|column_payload| ConnectorColumnReference { column_payload })
         .collect::<Vec<_>>();
     let values = types
         .iter()
@@ -276,7 +276,7 @@ pub(crate) fn add_typed_scan_with_residual(
             builder
                 .add_value(
                     ty.clone(),
-                    ValueOrigin::ProviderField {
+                    ValueOrigin::ConnectorField {
                         scan_node: node,
                         field: field.clone(),
                     },
@@ -294,9 +294,9 @@ pub(crate) fn add_typed_scan_with_residual(
         .add_scan(
             node,
             NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(Relation::Data(DataRelation {
-                    read: ProviderReadReference {
+                    read: ConnectorReadReference {
                         binding: recipe.binding().clone(),
                         input_version: ExactInputVersion::try_new([9]).unwrap(),
                         relation: recipe.relation().clone(),
@@ -315,7 +315,7 @@ pub(crate) fn add_typed_scan_with_residual(
                     predicate_guarantees: Box::default(),
                     provided_properties: properties,
                 })),
-                provider_outputs: columns.into_iter().zip(values.iter().copied()).collect(),
+                connector_outputs: columns.into_iter().zip(values.iter().copied()).collect(),
                 residuals,
             },
             values.clone().into_boxed_slice(),
@@ -335,7 +335,7 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
         payload(&binding, ConnectorCodecCategory::ReadTable, b"table"),
         payload(&binding, ConnectorCodecCategory::ReadView, b"view"),
     );
-    let columns = [b"c0" as &'static [u8], b"c1"].map(|bytes| ProviderColumnReference {
+    let columns = [b"c0" as &'static [u8], b"c1"].map(|bytes| ConnectorColumnReference {
         column_payload: payload(&binding, ConnectorCodecCategory::ReadColumn, bytes),
     });
     let mut builder =
@@ -343,13 +343,13 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
             FRAGMENT,
             &fixture_sources,
         );
-    let provider = columns
+    let connector = columns
         .iter()
         .map(|column| {
             builder
                 .add_value(
                     int64(),
-                    ValueOrigin::ProviderField {
+                    ValueOrigin::ConnectorField {
                         scan_node: SCAN,
                         field: column.clone(),
                     },
@@ -362,7 +362,7 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
         let column = builder
             .unit(SCAN)
             .unwrap()
-            .add(None, int64(), ExprKind::input(provider[0]))
+            .add(None, int64(), ExprKind::input(connector[0]))
             .unwrap();
         let literal = builder.constant(
             SCAN,
@@ -382,7 +382,7 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
                 .unwrap(),
         );
     }
-    // The provider answers the residual for pruning only; the residual still
+    // The connector answers the residual for pruning only; the residual still
     // decides every row.
     let predicate_guarantees = residuals
         .iter()
@@ -391,7 +391,7 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
             kind: PredicateGuaranteeKind::PruningOnly,
         })
         .collect::<Box<[_]>>();
-    let read = ProviderReadReference {
+    let read = ConnectorReadReference {
         binding: binding.clone(),
         input_version: ExactInputVersion::try_new([9]).unwrap(),
         relation: relation_payload.clone(),
@@ -418,23 +418,23 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
         .add_scan(
             SCAN,
             NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(relation),
-                provider_outputs: columns
+                connector_outputs: columns
                     .iter()
                     .cloned()
-                    .zip(provider.iter().copied())
+                    .zip(connector.iter().copied())
                     .collect(),
                 residuals: residuals.into_boxed_slice(),
             },
-            provider.clone().into_boxed_slice(),
+            connector.clone().into_boxed_slice(),
         )
         .unwrap();
-    // `b = v1, a = v0`: the projection reorders the provider columns under
-    // SQL names, so the result is no longer the provider layout.
+    // `b = v1, a = v0`: the projection reorders the connector columns under
+    // SQL names, so the result is no longer the connector layout.
     let mut assignments = Vec::new();
     let mut projected = Vec::new();
-    for &input in [provider[1], provider[0]].iter() {
+    for &input in [connector[1], connector[0]].iter() {
         let expr = builder
             .unit(PROJECT)
             .unwrap()
@@ -526,7 +526,7 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
         .unwrap();
 
     let scans = BTreeMap::from([(
-        ProviderReadOccurrenceId::new(0),
+        ConnectorReadOccurrenceId::new(0),
         typed_frozen_read(&[int64(), int64()], vec![]),
     )]);
 
@@ -549,7 +549,7 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
     )
     .unwrap();
     let package = Arc::new(packages.remove(&FRAGMENT).unwrap());
-    let validated = validate_fragment_providers(package, &providers(), &FixtureControl).unwrap();
+    let validated = validate_fragment_connectors(package, &connectors(), &FixtureControl).unwrap();
     let functions = crate::test_catalogue::operators();
     Arc::new(
         compile_fragment(validated, functions, options(dop), &FixtureControl)
@@ -580,24 +580,24 @@ impl ConnectorReadProgramCompiler for Port {
         &self,
         input: &FrozenConnectorRead,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<ConnectorError>> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+    ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<ConnectorError>> {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         work.step()?;
         work.finish()?;
         Ok(input.scan().recipe().clone())
     }
 }
 
-pub(crate) fn providers() -> PureProviderProgramCatalog<ConnectorError> {
-    let provider = ConnectorProviderId::parse("alpha").unwrap();
-    PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+pub(crate) fn connectors() -> PureConnectorProgramCatalog<ConnectorError> {
+    let connector = ConnectorName::parse("alpha").unwrap();
+    PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             true,
             false,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             Some(Arc::new(Port)
                 as Arc<
                     dyn ConnectorReadProgramCompiler<Error = ConnectorError>,
@@ -634,7 +634,7 @@ fn options(dop: usize) -> LocalCompileOptions {
 }
 
 /// One chunk of `(v0, v1)` rows under the complete compiled execution layout.
-/// Provider attributes remain independent source facts, outside this batch.
+/// Connector attributes remain independent source facts, outside this batch.
 pub(crate) fn scan_chunk(program: &LocalProgram, v0: &[i64], v1: &[i64]) -> Chunk {
     let scan = program
         .scan_inputs()

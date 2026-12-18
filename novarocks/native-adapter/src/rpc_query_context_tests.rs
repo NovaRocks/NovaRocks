@@ -4,7 +4,7 @@ mod tests {
         QueryMemoryRequest, RpcQueryContextRuntime, RpcTaskAdmissionResources,
     };
     use novarocks_cluster_types::UniqueId;
-    use novarocks_execution::runtime::participation_resources::ParticipationResources;
+    use novarocks_execution::runtime::node_execution_resources::NodeExecutionResources;
     use novarocks_execution::runtime::query_options::QueryOptions;
 
     use novarocks_execution_types::QueryId;
@@ -17,7 +17,7 @@ mod tests {
     }
     fn admit(
         runtime: &RpcQueryContextRuntime,
-        context: &Arc<ParticipationResources>,
+        context: &Arc<NodeExecutionResources>,
         _task: UniqueId,
         limit: Option<i64>,
     ) -> Result<RpcTaskAdmissionResources, String> {
@@ -32,17 +32,17 @@ mod tests {
 
     fn request(limit: Option<i64>) -> QueryMemoryRequest {
         QueryMemoryRequest::from(&QueryOptions {
-            node_query_memory_limit_bytes: limit,
+            query_memory_limit_per_node_bytes: limit,
             ..Default::default()
         })
     }
 
-    fn memory(context: &ParticipationResources) -> &MemoryTrackingContext {
+    fn memory(context: &NodeExecutionResources) -> &MemoryTrackingContext {
         context.memory_binding().memory_context()
     }
 
     #[test]
-    fn participation_freezes_the_node_or_narrower_session_limit() {
+    fn node_execution_freezes_the_node_or_narrower_session_limit() {
         let runtime = RpcQueryContextRuntime::new(manager(4096));
         for (index, session, expected) in [
             (1, None, 4096),
@@ -77,7 +77,7 @@ mod tests {
     }
 
     #[test]
-    fn preparation_rollback_releases_only_its_task_reference_and_keeps_the_participation_owner() {
+    fn preparation_rollback_releases_only_its_task_reference_and_keeps_the_node_execution_owner() {
         let runtime = RpcQueryContextRuntime::new(manager(16 << 20));
         let context = runtime
             .establish_query_resources(execution(QueryId::new(91411, 91412), 1), request(None))
@@ -99,14 +99,14 @@ mod tests {
         let weak = Arc::downgrade(&context);
         assert!(
             weak.upgrade().is_some(),
-            "the original Participation still owns its resources"
+            "the original NodeExecution still owns its resources"
         );
         drop(context);
         assert!(weak.upgrade().is_none());
     }
 
     #[test]
-    fn releasing_the_participation_keeps_the_query_limit_until_its_last_task_exits() {
+    fn releasing_the_node_execution_keeps_the_query_limit_until_its_last_task_exits() {
         let manager = manager(16 << 20);
         let runtime = RpcQueryContextRuntime::new(manager.clone());
         let id = QueryId::new(91111, 91112);
@@ -148,7 +148,7 @@ mod tests {
     }
 
     #[test]
-    fn equal_execution_keys_do_not_replace_the_original_participation_resource_reference() {
+    fn equal_execution_keys_do_not_replace_the_original_node_execution_resource_reference() {
         let runtime = RpcQueryContextRuntime::new(manager(16 << 20));
         let execution = execution(QueryId::new(91421, 91422), 1);
         let request = request(Some(1024));

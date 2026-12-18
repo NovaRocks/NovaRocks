@@ -836,7 +836,7 @@ mod tests {
         )
         .expect("valid temporary legacy value projection");
         let field = arrow::datatypes::Field::new("selected", ty.data_type().clone(), nullable)
-            .with_metadata(HashMap::from([("provider".into(), metadata.into())]));
+            .with_metadata(HashMap::from([("connector".into(), metadata.into())]));
         let value = novarocks_functions::ConstantPool::try_new(
             std::sync::Arc::new(field),
             ty.clone(),

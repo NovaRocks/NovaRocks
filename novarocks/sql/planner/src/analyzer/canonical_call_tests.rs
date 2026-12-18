@@ -390,12 +390,15 @@ fn canonical_cardinality_keeps_original_nested_source_metadata() {
     };
     assert_eq!(item.name(), "item");
     assert!(item.metadata().as_arc().is_none());
-    let DataType::List(provider_item) = &source.carrier else {
+    let DataType::List(connector_item) = &source.carrier else {
         panic!("original provider ARRAY")
     };
-    assert_eq!(provider_item.name(), "source_element");
+    assert_eq!(connector_item.name(), "source_element");
     assert_eq!(
-        provider_item.metadata().get("provider").map(String::as_str),
+        connector_item
+            .metadata()
+            .get("provider")
+            .map(String::as_str),
         Some("exact original field")
     );
 }

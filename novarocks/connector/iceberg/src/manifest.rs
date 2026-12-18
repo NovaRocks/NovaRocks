@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned manifest facts used by statistics and mutation planning.
+//! Connector-owned manifest facts used by statistics and mutation planning.
 
 use std::collections::HashMap;
 
@@ -107,7 +107,7 @@ pub(crate) fn decode_manifest_list(
 }
 
 /// Read physical entries and inherit their snapshot and sequence facts from
-/// the manifest-list descriptor. Row-ID assignment remains with the provider's
+/// the manifest-list descriptor. Row-ID assignment remains with the connector's
 /// existing row-lineage owner; this read never assigns first_row_id or decrypts.
 pub async fn load_manifest(
     descriptor: &ManifestFile,
@@ -117,7 +117,7 @@ pub async fn load_manifest(
     decode_manifest(&bytes, descriptor)
 }
 
-/// Parse the original SDK representation after the provider capability check.
+/// Parse the original SDK representation after the connector capability check.
 /// Consumers that do not apply descriptor inheritance use this same entry.
 pub(crate) fn parse_manifest_checked(bytes: &[u8]) -> crate::iceberg::Result<Manifest> {
     crate::schema_capability::preflight_manifest(bytes)?;
@@ -468,7 +468,7 @@ pub async fn extract_data_files_with_stats_at(
 }
 
 /// Original statistics and the original typed facts they do not expose.
-/// This value is provider-private and never crosses a generic/Provider boundary.
+/// This value is connector-private and never crosses a generic/Connector boundary.
 pub(crate) struct FrozenReadFileWithStats {
     pub stats: DataFileWithStats,
     // Retain the original typed facts through the shared rewrite capture's

@@ -102,7 +102,7 @@ fn execution_quiescence_observation(rows: &[Value]) -> Result<ExecutionQuiescenc
             "preparing_tasks",
             "preparing_bytes",
             "requests",
-            "participations_with_execution_custody",
+            "node_executions_with_execution_custody",
             "root_producers_running",
             "root_data_positions",
             "root_payload_bytes",
@@ -110,7 +110,7 @@ fn execution_quiescence_observation(rows: &[Value]) -> Result<ExecutionQuiescenc
             "root_deliveries",
             "root_retained_reservations",
             "root_metadata_holders",
-            "participation_records",
+            "node_execution_records",
             "root_channels",
             "root_metadata_bytes",
         ] {
@@ -121,7 +121,7 @@ fn execution_quiescence_observation(rows: &[Value]) -> Result<ExecutionQuiescenc
             )?;
             if !matches!(
                 resource,
-                "participation_records" | "root_channels" | "root_metadata_bytes"
+                "node_execution_records" | "root_channels" | "root_metadata_bytes"
             ) {
                 idle &= used == 0;
             }

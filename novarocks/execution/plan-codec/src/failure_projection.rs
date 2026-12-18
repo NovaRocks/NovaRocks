@@ -53,8 +53,8 @@ enum CodecReason {
     ControlShape = 19,
     SemanticsShape = 20,
     SemanticsModel = 21,
-    ProviderBindingShape = 22,
-    ProviderReadShape = 23,
+    ConnectorBindingShape = 22,
+    ConnectorReadShape = 23,
     ConnectorPayloadShape = 24,
     WriterShape = 25,
     WriterModel = 26,
@@ -281,18 +281,18 @@ impl FailureProjection for crate::physical_semantics_v2::SemanticsCodecError {
         }
     }
 }
-impl FailureProjection for crate::physical_provider_binding_v2::ProviderBindingCodecError {
+impl FailureProjection for crate::physical_connector_binding_v2::ConnectorBindingCodecError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::Identity(source) => source.failure_fact(),
             Self::Index(source) => source.failure_fact(),
             Self::ArcLayout(source) => source.failure_fact(),
-            Self::InvalidShape(_) => CodecReason::ProviderBindingShape.fact(FailureClass::Data),
+            Self::InvalidShape(_) => CodecReason::ConnectorBindingShape.fact(FailureClass::Data),
         }
     }
 }
-impl FailureProjection for crate::physical_provider_read_v2::ProviderReadCodecError {
+impl FailureProjection for crate::physical_connector_read_v2::PlanConnectorReadCodecError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
@@ -300,7 +300,7 @@ impl FailureProjection for crate::physical_provider_read_v2::ProviderReadCodecEr
             Self::Payload(source) => source.failure_fact(),
             Self::Index(source) => source.failure_fact(),
             Self::Contract(source) => source.failure_fact(),
-            Self::InvalidShape(_) => CodecReason::ProviderReadShape.fact(FailureClass::Data),
+            Self::InvalidShape(_) => CodecReason::ConnectorReadShape.fact(FailureClass::Data),
         }
     }
 }
@@ -318,7 +318,7 @@ impl FailureProjection for crate::physical_writer_recipe_v2::WriterRecipeCodecEr
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::ConstructionResource(source) => source.failure_fact(),
-            Self::Provider(source) => source.failure_fact(),
+            Self::Connector(source) => source.failure_fact(),
             Self::Binding(source) => source.failure_fact(),
             Self::Payload(source) => source.failure_fact(),
             Self::Type(source) => source.failure_fact(),
@@ -332,7 +332,7 @@ impl FailureProjection for crate::physical_read_scan_v2::ReadScanCodecError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
-            Self::Provider(source) => source.failure_fact(),
+            Self::Connector(source) => source.failure_fact(),
             Self::Scan(source) => source.failure_fact(),
             Self::Recipe(source) => source.failure_fact(),
             Self::Protocol(source) => source.failure_fact(),
@@ -425,7 +425,7 @@ impl FailureProjection for crate::physical_package_v2::PackageDecodeError {
             Self::PublicSourceSchema(source) => source.failure_fact(),
             Self::Constant(source) => source.failure_fact(),
             Self::Binding(source) => source.failure_fact(),
-            Self::ProviderBinding(source) => source.failure_fact(),
+            Self::ConnectorBinding(source) => source.failure_fact(),
             Self::Payload(source) => source.failure_fact(),
             Self::Read(source) => source.failure_fact(),
             Self::Relation(source) => source.failure_fact(),
@@ -681,7 +681,7 @@ impl FailureProjection for crate::physical_package_v2::TypeViewError {
         }
     }
 }
-impl FailureProjection for crate::physical_package_v2::ProviderSourceError {
+impl FailureProjection for crate::physical_package_v2::ConnectorSourceError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
@@ -696,11 +696,11 @@ impl FailureProjection for crate::physical_package_v2::PackageEncodeError {
             Self::Control(source) => source.failure_fact(),
             Self::SystemRelation(source) => source.failure_fact(),
             Self::Source(source) => source.failure_fact(),
-            Self::Provider(source) => source.failure_fact(),
+            Self::Connector(source) => source.failure_fact(),
             Self::Metadata(source) => source.failure_fact(),
             Self::Type(source) => source.failure_fact(),
             Self::Binding(source) => source.failure_fact(),
-            Self::ProviderBinding(source) => source.failure_fact(),
+            Self::ConnectorBinding(source) => source.failure_fact(),
             Self::Payload(source) => source.failure_fact(),
             Self::Read(source) => source.failure_fact(),
             Self::Relation(source) => source.failure_fact(),

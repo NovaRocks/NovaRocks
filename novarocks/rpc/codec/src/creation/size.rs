@@ -68,7 +68,7 @@ pub fn task(value: TaskIdentity) -> Result<usize, CreationSizeOverflow> {
         add(uint(3, value.task_id().get() as u64), message(4, process)?)?,
     )
 }
-pub fn participation(value: ParticipationRef) -> Result<usize, CreationSizeOverflow> {
+pub fn node_execution(value: NodeExecutionRef) -> Result<usize, CreationSizeOverflow> {
     let query = crate::lifecycle::identity::encode_query_execution_id(value.query_execution_id())
         .encoded_len();
     let process = message(1, 16)?;
@@ -167,13 +167,13 @@ pub fn descriptor(
     Ok(size)
 }
 pub fn metadata(
-    participation_ref: ParticipationRef,
+    node_execution_ref: NodeExecutionRef,
     descriptor: usize,
     assignment: usize,
 ) -> Result<usize, CreationSizeOverflow> {
     add(
         add(
-            message(1, participation(participation_ref)?)?,
+            message(1, node_execution(node_execution_ref)?)?,
             message(2, descriptor)?,
         )?,
         message(5, assignment)?,

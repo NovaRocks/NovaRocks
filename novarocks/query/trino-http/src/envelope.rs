@@ -112,7 +112,7 @@ fn encoded_uri(uri: String) -> Bytes {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Envelope<'a> {
+pub(crate) struct QueryResultsMetadata<'a> {
     id: &'a str,
     #[serde(skip)]
     info_uri: &'a Bytes,
@@ -127,11 +127,11 @@ pub(crate) struct Envelope<'a> {
     pub(crate) update_count: Option<u64>,
     // Keep this last so the separately admitted immutable tree can be
     // appended inside stats without copying any of the tree backing.
-    pub(crate) stats: Stats<'a>,
+    pub(crate) stats: StatementStats<'a>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Stats<'a> {
+pub(crate) struct StatementStats<'a> {
     state: &'a str,
     queued: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -186,7 +186,7 @@ impl From<TaskExecutionCounters> for ProcessedStats {
     }
 }
 
-impl Stats<'_> {
+impl StatementStats<'_> {
     pub(crate) fn apply_execution(&mut self, snapshot: &StatementExecutionSnapshot) {
         self.scheduled = snapshot.scheduled;
         self.nodes = snapshot.nodes;
@@ -199,7 +199,7 @@ impl Stats<'_> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct StageFields<'a> {
+struct StageStatsFields<'a> {
     stage_id: &'a str,
     state: &'static str,
     done: bool,
@@ -213,14 +213,14 @@ struct StageFields<'a> {
 }
 
 struct ProjectedStage<'a> {
-    fields: StageFields<'a>,
+    fields: StageStatsFields<'a>,
     upstream: &'a [usize],
 }
 
 impl<'a> From<&'a StatementStageSnapshot> for ProjectedStage<'a> {
     fn from(stage: &'a StatementStageSnapshot) -> Self {
         Self {
-            fields: StageFields {
+            fields: StageStatsFields {
                 stage_id: &stage.stage_id,
                 state: stage.state.as_str(),
                 done: stage.done,
@@ -235,7 +235,7 @@ impl<'a> From<&'a StatementStageSnapshot> for ProjectedStage<'a> {
 }
 
 impl<'a> StageTreeNode for ProjectedStage<'a> {
-    type Fields = StageFields<'a>;
+    type Fields = StageStatsFields<'a>;
 
     fn fields(&self) -> &Self::Fields {
         &self.fields
@@ -268,12 +268,12 @@ pub(crate) fn envelope<'a>(
     state: &'a str,
     error: Option<&'a TrinoQueryError>,
     update_type: Option<&'a str>,
-) -> Envelope<'a> {
-    Envelope {
+) -> QueryResultsMetadata<'a> {
+    QueryResultsMetadata {
         id,
         info_uri,
         next_uri,
-        stats: Stats {
+        stats: StatementStats {
             state,
             queued: state == "QUEUED",
             scheduled: None,
@@ -300,7 +300,7 @@ pub(crate) enum PageEnvelopeStorage {
 }
 
 pub(crate) fn page_chunks(
-    envelope: Envelope<'_>,
+    envelope: QueryResultsMetadata<'_>,
     columns: Option<&Bytes>,
     rows: Option<Bytes>,
     stage_tree: Option<Bytes>,

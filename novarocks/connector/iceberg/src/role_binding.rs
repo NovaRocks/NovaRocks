@@ -17,7 +17,7 @@
 
 //! Iceberg's complete FE and BE role-binding factories.
 //!
-//! The control factory is the only provider entry point allowed to construct
+//! The control factory is the only connector entry point allowed to construct
 //! the catalog runtime.  The execution factory accepts only a frozen catalog
 //! definition and builds local, lazy reader and writer factories; it does not
 //! create a catalog client or contact REST, HMS, or object storage.
@@ -40,7 +40,7 @@ use novarocks_connector_api::connector::{
     ConnectorMaterializationRetryDisposition, MaterializationContext, NormalizedCatalogProperties,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorProviderId,
+    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorName,
 };
 
 use crate::commit::write_stack::codec::{
@@ -51,8 +51,8 @@ use crate::commit::write_stack::control::IcebergWriteSessionControl;
 use crate::commit::write_stack::execution::IcebergWriteStackExecutionFactory;
 use crate::commit::write_stack::runtime::build_write_adapter;
 use crate::connector_factory::IcebergConnectorFactory;
+use crate::page_source_provider_factory::{IcebergPageSourceProviderFactory, iceberg_descriptor};
 use crate::resources::{IcebergExecutionResources, IcebergMetadataResources};
-use crate::typed_provider_factory::{IcebergTypedProviderFactory, iceberg_descriptor};
 use crate::typed_read::page_source_provider::IcebergPageSourceProviderOptions;
 
 /// FE-only factory for one exact Iceberg control generation.
@@ -114,8 +114,8 @@ impl IcebergControlRoleBindingFactory {
 }
 
 impl ConnectorControlRoleBindingFactory for IcebergControlRoleBindingFactory {
-    fn provider_id(&self) -> ConnectorProviderId {
-        ConnectorProviderId::parse("iceberg").expect("static provider ID")
+    fn connector_name(&self) -> ConnectorName {
+        ConnectorName::parse("iceberg").expect("static connector name")
     }
 
     fn normalize_and_validate(
@@ -130,7 +130,7 @@ impl ConnectorControlRoleBindingFactory for IcebergControlRoleBindingFactory {
     fn open_catalog(
         &self,
         identity: novarocks_connector_api::connector::CatalogScopeIdentity,
-    ) -> Arc<dyn novarocks_connector_api::connector::ProviderCatalogControlFactory> {
+    ) -> Arc<dyn novarocks_connector_api::connector::ConnectorCatalogControlFactory> {
         Arc::new(IcebergCatalogControlFactory {
             factory: self.clone(),
             activity: crate::activity::CatalogActivity::new(identity.clone()),
@@ -145,7 +145,7 @@ struct IcebergCatalogControlFactory {
     activity: Arc<crate::activity::CatalogActivity>,
 }
 
-impl novarocks_connector_api::connector::ProviderCatalogControlFactory
+impl novarocks_connector_api::connector::ConnectorCatalogControlFactory
     for IcebergCatalogControlFactory
 {
     fn activity_reader(
@@ -156,7 +156,7 @@ impl novarocks_connector_api::connector::ProviderCatalogControlFactory
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "FE catalog-control work uses this shared provider service carrier; see ADR-0218."
+        reason = "FE catalog-control work uses this shared connector service carrier; see ADR-0218."
     )]
     fn materialize(
         &self,
@@ -182,8 +182,8 @@ impl novarocks_connector_api::connector::ProviderCatalogControlFactory
                 novarocks_connector_api::connector::CatalogActivityPhase::MaterializationWaiting,
             );
             context.check_active()?;
-            if properties.as_catalog_properties().provider_id() != identity.provider_id()
-                || properties.handle().catalog_name() != identity.instance_id()
+            if properties.as_catalog_properties().connector_name() != identity.connector_name()
+                || properties.handle().catalog_name() != identity.catalog_name()
             {
                 return Err(invalid_definition(
                     "Iceberg catalog materializer received another logical catalog".to_string(),
@@ -236,7 +236,7 @@ fn materialize_control_blocking(
     let catalog_properties = properties.as_catalog_properties().clone();
     ensure_iceberg(&catalog_properties)?;
 
-    // The existing provider factory owns the catalog runtime and all
+    // The existing connector factory owns the catalog runtime and all
     // control capabilities. Its read installer is redirected into the
     // complete role group rather than a parallel FE registry.
     let captured_read = Arc::new(Mutex::new(None));
@@ -269,7 +269,7 @@ fn materialize_control_blocking(
             },
         ));
     let request = ConnectorControlFactoryRequest::try_new(
-        factory.provider_id().clone(),
+        factory.connector_name().clone(),
         catalog_properties.handle().catalog_name().clone(),
         catalog_properties
             .execution_properties()
@@ -442,8 +442,8 @@ impl IcebergExecutionRoleBindingFactory {
 }
 
 impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory {
-    fn provider_id(&self) -> ConnectorProviderId {
-        ConnectorProviderId::parse("iceberg").expect("static provider ID")
+    fn connector_name(&self) -> ConnectorName {
+        ConnectorName::parse("iceberg").expect("static connector name")
     }
 
     fn bind(
@@ -503,7 +503,7 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
                 }
             };
         let read_binding = bind_resources(self.resources.read_binding())?;
-        let typed_read = IcebergTypedProviderFactory::new(read_binding, read_options)
+        let typed_read = IcebergPageSourceProviderFactory::new(read_binding, read_options)
             .build(catalog_properties)
             .map_err(ConnectorMaterializationError::from)?;
         // The write-stack execution and both codec facets are minted from the
@@ -519,7 +519,7 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
                 .map_err(ConnectorMaterializationError::from)?;
         let adapter = build_write_adapter(descriptor, catalog_handle);
         let read = ConnectorExecutionReadBinding::new(
-            typed_read.admitted_provider_factory(),
+            typed_read.page_source_provider_factory(),
             typed_read.decoder(),
         );
         let write = ConnectorExecutionWriteBinding::new(
@@ -541,19 +541,19 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
 }
 
 /// Marker retained by the control generation while the named read group is
-/// alive. The role host, rather than this provider, owns registry retirement.
+/// alive. The role host, rather than this connector, owns registry retirement.
 struct RoleReadRegistrationPin;
 
 impl ConnectorReadRegistrationPin for RoleReadRegistrationPin {}
 
 fn ensure_iceberg(properties: &CatalogProperties) -> Result<(), ConnectorMaterializationError> {
-    if properties.provider_id().as_str() == "iceberg" {
+    if properties.connector_name().as_str() == "iceberg" {
         return Ok(());
     }
     Err(ConnectorMaterializationError::new(
         ConnectorMaterializationErrorClass::InvalidDefinition,
         ConnectorMaterializationRetryDisposition::UntilDefinitionChanges,
-        "Iceberg role binding factory received another provider kind",
+        "Iceberg role binding factory received another connector kind",
     ))
 }
 
@@ -570,9 +570,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use novarocks_connector_types::{
-        CatalogHandle, CatalogProperty, CatalogVersion, ConnectorInstanceId,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogProperty, CatalogVersion};
     use novarocks_fs::{
         FileCancellation, FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
     };
@@ -624,10 +622,10 @@ mod tests {
     fn properties() -> CatalogProperties {
         CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse("catalog.iceberg").expect("catalog"),
+                CatalogName::parse("catalog.iceberg").expect("catalog"),
                 CatalogVersion::from_bytes([9; 32]),
             ),
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             Vec::new(),
             Vec::new(),
@@ -794,11 +792,14 @@ mod tests {
             IcebergMetadataResources::new(access, handle),
             NonZeroUsize::new(1).unwrap(),
         );
-        let instance = ConnectorInstanceId::parse("catalog.blocked").unwrap();
-        let provider = ConnectorProviderId::parse("iceberg").unwrap();
+        let selected_catalog_name = CatalogName::parse("catalog.blocked").unwrap();
+        let connector = ConnectorName::parse("iceberg").unwrap();
         let properties = CatalogProperties::new(
-            CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([7; 32])),
-            provider.clone(),
+            CatalogHandle::new(
+                selected_catalog_name.clone(),
+                CatalogVersion::from_bytes([7; 32]),
+            ),
+            connector.clone(),
             1,
             vec![
                 CatalogProperty::new("iceberg.catalog.type", "rest").unwrap(),
@@ -818,8 +819,8 @@ mod tests {
         .unwrap();
         let scoped = factory.open_catalog(
             novarocks_connector_api::connector::CatalogScopeIdentity::new(
-                provider,
-                instance,
+                connector,
+                selected_catalog_name,
                 uuid::Uuid::now_v7(),
             ),
         );
@@ -887,10 +888,10 @@ mod tests {
         );
         let catalog_properties = CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse("catalog.iceberg").expect("catalog"),
+                CatalogName::parse("catalog.iceberg").expect("catalog"),
                 CatalogVersion::from_bytes([8; 32]),
             ),
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             warehouse
                 .catalog_properties()
@@ -909,7 +910,7 @@ mod tests {
         let binding = factory
             .open_catalog(
                 novarocks_connector_api::connector::CatalogScopeIdentity::new(
-                    ConnectorProviderId::parse("iceberg").expect("provider"),
+                    ConnectorName::parse("iceberg").expect("connector"),
                     normalized.handle().catalog_name().clone(),
                     uuid::Uuid::now_v7(),
                 ),
@@ -940,14 +941,14 @@ mod tests {
 
         // The write group is present exactly because generic control advertises
         // write, and it is built from the same generation as the read group:
-        // the session's binding key is this control binding's own instance and
+        // the session's binding key is this control binding's own catalog and
         // incarnation, not a second one materialized on the side.
         let write = binding.write().expect("one complete typed write group");
         let catalog_name = normalized.handle().catalog_name();
         assert_eq!(write.write().binding_key(), write.session().binding_key());
         assert_eq!(write.handle_encoder().owner(), catalog_name.as_str());
         assert_eq!(write.fragment_decoder().owner(), catalog_name.as_str());
-        assert_eq!(&write.session().binding_key().instance_id, catalog_name);
+        assert_eq!(&write.session().binding_key().catalog_name, catalog_name);
         assert_eq!(
             write.session().binding_key().incarnation,
             binding.control().incarnation()

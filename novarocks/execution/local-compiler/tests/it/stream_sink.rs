@@ -20,18 +20,17 @@ use std::{collections::BTreeMap, sync::Arc};
 use arrow_schema::{DataType, Field};
 use bytes::Bytes;
 use novarocks_connector_api::{
-    ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition,
+    ConnectorWriteRecipeCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+    PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorMutationContributionGroupId, ConnectorProviderId, ConnectorWriteBinding,
-    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-    ConnectorWriteRecipeDraft, PureProviderCompileError,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorMutationContributionGroupId,
+    ConnectorName, ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    ConnectorWriteInputShape, ConnectorWriteRecipeDraft, PureConnectorCompileError,
 };
 use novarocks_expression::testkit::HarnessControl;
-use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
+use novarocks_local_compiler::{compile_fragment, validate_fragment_connectors};
 use novarocks_local_program::{ExchangeInputOrder, LocalProgram, ProgramOutputRole};
 use novarocks_physical_plan::{
     ChangeStreamWriterCut, ChangeStreamWriterCutField, ConnectorWriteRouteId, CutImport, CutValue,
@@ -404,7 +403,7 @@ impl ConnectorWriteRecipeCompiler for IdentityWriteCompiler {
         &self,
         draft: &ConnectorWriteRecipeDraft,
         _: &dyn PureCompileControl,
-    ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<Self::Error>> {
+    ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<Self::Error>> {
         Ok(draft.clone())
     }
 }
@@ -416,19 +415,22 @@ fn compiled_shard_writer(
     ordinal: WriteTargetOrdinal,
 ) -> LocalProgram {
     let writer = consumer.reserve_node_id().unwrap();
-    let provider = ConnectorProviderId::parse("fixture").unwrap();
-    let instance = ConnectorInstanceId::parse("lake").unwrap();
-    let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([2; 32]));
+    let connector = ConnectorName::parse("fixture").unwrap();
+    let selected_catalog_name = CatalogName::parse("lake").unwrap();
+    let catalog = CatalogHandle::new(
+        selected_catalog_name.clone(),
+        CatalogVersion::from_bytes([2; 32]),
+    );
     let binding = ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
+        CatalogConnectorBinding {
+            connector_name: connector.clone(),
+            catalog_name: selected_catalog_name,
         },
         catalog.clone(),
     );
     let handle = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            provider.clone(),
+            connector.clone(),
             catalog,
             ConnectorCodecCategory::WriteHandle,
         ),
@@ -602,21 +604,21 @@ fn compiled_shard_writer(
         None,
         BTreeMap::from([(writer, draft)]),
     );
-    let providers = PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+    let connectors = PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             false,
             true,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             None,
             Some(Arc::new(IdentityWriteCompiler)),
         )],
         &HarnessControl,
     )
     .unwrap();
-    let validated = validate_fragment_providers(writer, &providers, &HarnessControl).unwrap();
+    let validated = validate_fragment_connectors(writer, &connectors, &HarnessControl).unwrap();
     compile_fragment(validated, &numeric_catalogue(), options(), &HarnessControl).unwrap()
 }
 

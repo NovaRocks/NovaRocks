@@ -35,7 +35,7 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::MonotonicInstant;
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_proto::novarocks::TaskStatusStreamEvent;
 use novarocks_rpc_codec::operation::{
     CoveredStatusStreamEvent, CoveredStatusStreamFact, RevisionStatusSubscription,
@@ -113,9 +113,9 @@ impl<A: Actor> Merge for PhaseUpdate<A> {
             }
             Some(old) => {
                 assert_eq!(
-                    (old.participation, old.generation, old.opening_started_at),
+                    (old.node_execution, old.generation, old.opening_started_at),
                     (
-                        newer_snapshot.participation,
+                        newer_snapshot.node_execution,
                         newer_snapshot.generation,
                         newer_snapshot.opening_started_at
                     ),
@@ -178,7 +178,7 @@ impl<A: Actor> SubscriptionPhasePublisher<A> {
         self.input
             .notify(PhaseUpdate {
                 snapshot: Some(SubscriptionPhaseSnapshot {
-                    participation: self.key.participation,
+                    node_execution: self.key.node_execution,
                     generation: self.key.generation,
                     opening_started_at: started,
                     opened_at: opened,
@@ -298,11 +298,11 @@ struct SourceState {
     max_generation: Option<NonZeroU64>,
     jobs: BTreeMap<NonZeroU64, GenerationRecord>,
 }
-/// One logical Participation consumes ONE child of the original WC Source
+/// One logical NodeExecution consumes ONE child of the original WC Source
 /// cohort. Generations borrow this stable Source; closing one immutable RPC
 /// cannot complete the parent child or consume another cohort position.
 pub(crate) struct SubscriptionSource<A: Actor> {
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     ingress: OrderedObservationInput<A>,
     state: Mutex<SourceState>,
 }
@@ -315,7 +315,7 @@ pub(crate) enum SubscriptionSourceError {
     Work(WorkError),
     Ingress(ObservationError),
     Closed,
-    WrongParticipation,
+    WrongNodeExecution,
     ReusedGeneration,
     UnknownGeneration,
     JobsStillLive,
@@ -323,23 +323,23 @@ pub(crate) enum SubscriptionSourceError {
 impl<A: Actor> SubscriptionSource<A> {
     #[cfg(test)]
     pub(crate) fn from_parent(
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         parent: &WorkScope,
         ingress: OrderedObservationInput<A>,
     ) -> Result<Arc<Self>, SubscriptionSourceError> {
         let owner = parent
             .child_inherited()
             .map_err(SubscriptionSourceError::Work)?;
-        Ok(Self::from_owner(participation, owner, ingress))
+        Ok(Self::from_owner(node_execution, owner, ingress))
     }
 
     pub(crate) fn from_owner(
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         owner: WorkOwner,
         ingress: OrderedObservationInput<A>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            participation,
+            node_execution,
             ingress,
             state: Mutex::new(SourceState {
                 owner: Some(owner),
@@ -361,10 +361,10 @@ impl<A: Actor> SubscriptionSource<A> {
     }
     pub(crate) fn matches(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         root: &super::observations::RootControlBinding,
     ) -> bool {
-        self.participation == participation && self.ingress.root_binding().same_original(root)
+        self.node_execution == node_execution && self.ingress.root_binding().same_original(root)
     }
 
     pub(crate) fn stream_limit(&self) -> usize {
@@ -398,15 +398,15 @@ impl<A: Actor> SubscriptionSource<A> {
         request: Arc<SubscriptionRequest>,
         phase: &Arc<SubscriptionPhasePublisher<A>>,
     ) -> Result<SubscriptionGeneration<A>, SubscriptionSourceError> {
-        if request.participation != self.participation {
-            return Err(SubscriptionSourceError::WrongParticipation);
+        if request.node_execution != self.node_execution {
+            return Err(SubscriptionSourceError::WrongNodeExecution);
         }
         let key = StreamKey {
-            participation: request.participation,
+            node_execution: request.node_execution,
             generation: request.generation,
         };
         if phase.key != key {
-            return Err(SubscriptionSourceError::WrongParticipation);
+            return Err(SubscriptionSourceError::WrongNodeExecution);
         }
         let mut state = self.state.lock().expect("covered original Source");
         if !state.open || state.owner.is_none() {
@@ -509,7 +509,7 @@ impl<A: Actor> SubscriptionSource<A> {
             .map_err(SubscriptionSourceError::Ingress)?;
         self.ingress
             .retire_stream(StreamKey {
-                participation: self.participation,
+                node_execution: self.node_execution,
                 generation,
             })
             .map_err(SubscriptionSourceError::Ingress)?;
@@ -725,7 +725,7 @@ impl<A: Actor> SubscriptionGeneration<A> {
                     }
                 };
                 drop(wire);
-                if let Err(original) = wire::validate_covered_event_participation(&request, &event)
+                if let Err(original) = wire::validate_covered_event_node_execution(&request, &event)
                 {
                     drop(event);
                     let failure = failures.conflicting(key, original);
@@ -818,7 +818,7 @@ async fn stopped(receiver: &mut watch::Receiver<bool>) {
 }
 fn decode_request(request: &SubscriptionRequest) -> RevisionStatusSubscription {
     RevisionStatusSubscription {
-        participation: request.participation,
+        node_execution: request.node_execution,
         generation: request.generation,
         resume_revision: request.resume,
     }

@@ -63,7 +63,7 @@ fn build_graph(
             id,
             FrozenTask {
                 identity,
-                participation: sample.participation(),
+                node_execution: sample.node_execution(),
                 task_key: UniqueId::new(i64::from(n), 1),
                 fragment_id: n,
                 initial_splits: Box::new([]),

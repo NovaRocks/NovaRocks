@@ -619,7 +619,7 @@ impl Fixture {
                                 }
                                 Some(FollowupMetadataChange::ReplaceUuid) => {
                                     // A deterministic foreign incarnation, never computed
-                                    // from the provider's expected UUID or protection set.
+                                    // from the connector's expected UUID or protection set.
                                     reply["metadata"]["table-uuid"] = serde_json::json!("00000000-0000-4000-8000-000000000003");
                                 }
                                 Some(FollowupMetadataChange::UnreadableRoot) => {

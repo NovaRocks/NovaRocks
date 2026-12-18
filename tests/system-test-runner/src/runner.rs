@@ -860,7 +860,7 @@ mod tests {
                     kind: novarocks_test_functional_catalog::InputKind::Container,
                 }],
                 paused_reason: match self.name {
-                    "connector/paimon-read-data" => Some("provider disabled"),
+                    "connector/paimon-read-data" => Some("connector disabled"),
                     _ => None,
                 },
                 ..Default::default()

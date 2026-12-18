@@ -198,7 +198,7 @@ fn write_namespace_rejects_wrong_full_types_fields_ids_count_and_order() {
                 original
                     .field()
                     .clone()
-                    .with_metadata(HashMap::from([("provider".into(), "different".into())])),
+                    .with_metadata(HashMap::from([("connector".into(), "different".into())])),
             ),
         ),
     ];

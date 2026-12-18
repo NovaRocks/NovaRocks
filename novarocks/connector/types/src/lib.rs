@@ -18,7 +18,7 @@
 //! Neutral, immutable connector vocabulary embedded in physical plans.
 //!
 //! This crate owns pure read values, predicates, identities, errors, and
-//! bounded recipes. Provider services and Arrow runtime values remain outside
+//! bounded recipes. Connector services and Arrow runtime values remain outside
 //! this boundary.
 
 mod catalog;
@@ -56,9 +56,7 @@ pub use error::{
     ConnectorError, ConnectorErrorKind, ConnectorTableFormatVersionUnsupported,
     ConnectorTableObjectBindingFailure,
 };
-pub use identity::{
-    ConnectorIdentityError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-};
+pub use identity::{CatalogConnectorBinding, CatalogName, ConnectorIdentityError, ConnectorName};
 pub use mutation::{
     ConnectorMutationContributionGroupId, ConnectorRowMutationEffect, ConnectorWriteRouteId,
     PositionShardWindow,
@@ -110,7 +108,7 @@ pub use scan::{
     StaticConnectorScanError, StaticScanAssignment, StaticScanDynamicFilter,
 };
 
-pub use pure_compile::PureProviderCompileError;
+pub use pure_compile::PureConnectorCompileError;
 
 mod catalog_properties;
 pub use catalog_properties::*;
@@ -130,8 +128,8 @@ pub use static_predicate::*;
 mod static_scalar;
 pub use static_scalar::*;
 
-mod provider_binding;
-pub use provider_binding::*;
+mod local_connector_binding;
+pub use local_connector_binding::*;
 
 mod semantic_revision;
 pub use semantic_revision::*;

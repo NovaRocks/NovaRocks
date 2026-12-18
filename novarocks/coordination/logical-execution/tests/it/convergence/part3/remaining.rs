@@ -21,7 +21,7 @@ use novarocks_coordination_types::{
     AttemptIssueSettlement, ExecutionFailureInput, ExecutionFailureSite, QueryExecutionError,
     QueryFailureReason,
 };
-use novarocks_execution_types::{ParticipationRef, SafeDetail, failure::FailureProjection};
+use novarocks_execution_types::{NodeExecutionRef, SafeDetail, failure::FailureProjection};
 use novarocks_logical_execution::facts::AttemptFacts;
 use std::num::NonZeroU64;
 fn attempt(f: &Fixture, activation: AttemptActivationIdentity) -> AttemptFacts<'_> {
@@ -46,7 +46,7 @@ fn no_resolve_or_finish(f: &Fixture, activation: AttemptActivationIdentity) {
 fn take_aborts(
     f: &mut Fixture,
     activation: AttemptActivationIdentity,
-) -> Vec<(AttemptActionId, AbortParticipation)> {
+) -> Vec<(AttemptActionId, AbortNodeExecution)> {
     let mut held = Vec::new();
     while let Some(index) = f.effects.iter().position(|e| matches!(&e.body, LogicalEffectBody::AttemptPort(p) if p.activation == activation && matches!(p.body, LogicalToAttemptBody::Abort { .. }))) {
         let LogicalEffectBody::AttemptPort(p) = f.effects.remove(index).body else { unreachable!() };
@@ -58,7 +58,7 @@ fn take_aborts(
 fn worker_ack(
     f: &mut Fixture,
     activation: AttemptActivationIdentity,
-    held: &[(AttemptActionId, AbortParticipation)],
+    held: &[(AttemptActionId, AbortNodeExecution)],
     closure: AbortWorkerClosure,
 ) {
     for &(action, request) in held {
@@ -67,7 +67,7 @@ fn worker_ack(
             activation,
             AttemptToLogicalBody::AbortSettlement {
                 abort_action: action,
-                participation: request.participation(),
+                node_execution: request.node_execution(),
                 operation_id: request.envelope().operation_id(),
                 settlement: AbortIssueSettlement::Worker {
                     outcome: if closure == AbortWorkerClosure::Gone {
@@ -82,44 +82,44 @@ fn worker_ack(
         assert_eq!(
             f.core
                 .facts()
-                .participation(activation, request.participation())
+                .node_execution(activation, request.node_execution())
                 .unwrap()
                 .abort_issue_state,
-            Some(AbortParticipationIssueState::WorkerSettled)
+            Some(AbortNodeExecutionIssueState::WorkerSettled)
         );
     }
 }
 fn positive(
     f: &mut Fixture,
     activation: AttemptActivationIdentity,
-    participants: &[ParticipationRef],
+    participants: &[NodeExecutionRef],
 ) {
-    for (i, &participation) in participants.iter().enumerate() {
-        f.send(LogicalInput::RegistryParticipation {
+    for (i, &node_execution) in participants.iter().enumerate() {
+        f.send(LogicalInput::RegistryNodeExecution {
             activation,
-            participation,
+            node_execution,
             convergence: if i == 0 {
-                RegistryParticipationConvergence::ClosureAcknowledged
+                RegistryNodeExecutionConvergence::ClosureAcknowledged
             } else {
-                RegistryParticipationConvergence::WorkerProcessReplaced
+                RegistryNodeExecutionConvergence::WorkerProcessReplaced
             },
         });
     }
-    assert!(attempt(f, activation).all_participations_closed);
+    assert!(attempt(f, activation).all_node_executions_closed);
     // This inherited name means tracking is complete: either positive proof
     // for every member or finite observation ended with Unknown responsibility.
     assert!(attempt(f, activation).remote_tracking_ended);
-    for (i, &participation) in participants.iter().enumerate() {
+    for (i, &node_execution) in participants.iter().enumerate() {
         assert_eq!(
             f.core
                 .facts()
-                .participation(activation, participation)
+                .node_execution(activation, node_execution)
                 .unwrap()
                 .closure,
             if i == 0 {
-                ParticipationClosureState::ClosureAcknowledged
+                NodeExecutionClosureState::ClosureAcknowledged
             } else {
-                ParticipationClosureState::WorkerProcessReplaced
+                NodeExecutionClosureState::WorkerProcessReplaced
             }
         );
     }
@@ -181,7 +181,7 @@ fn finish_positive(
         "the original backend Run action is still held"
     );
 }
-fn established_completion() -> (Fixture, Vec<ParticipationRef>) {
+fn established_completion() -> (Fixture, Vec<NodeExecutionRef>) {
     let (mut f, participants) = with_roster(2);
     for (i, p) in participants.iter().copied().enumerate() {
         header(
@@ -212,21 +212,21 @@ fn nonempty_normal_success_never_stops_or_aborts_and_waits_positive_and_original
     assert!(f.core.facts().failure().is_none());
     no_stop_or_abort(&f, activation(1));
     assert!(f.effects.iter().any(|e| matches!(&e.body, LogicalEffectBody::AttemptPort(p) if p.activation == activation(1) && matches!(p.body, LogicalToAttemptBody::BeginConvergence { mode: novarocks_coordination_types::AttemptConvergenceMode::Normal, .. }))));
-    assert!(!attempt(&f, activation(1)).all_participations_closed);
+    assert!(!attempt(&f, activation(1)).all_node_executions_closed);
     no_resolve_or_finish(&f, activation(1));
-    f.send(LogicalInput::RegistryParticipation {
+    f.send(LogicalInput::RegistryNodeExecution {
         activation: activation(1),
-        participation: participants[0],
-        convergence: RegistryParticipationConvergence::ClosureAcknowledged,
+        node_execution: participants[0],
+        convergence: RegistryNodeExecutionConvergence::ClosureAcknowledged,
     });
-    assert!(!attempt(&f, activation(1)).all_participations_closed);
+    assert!(!attempt(&f, activation(1)).all_node_executions_closed);
     no_resolve_or_finish(&f, activation(1));
-    f.send(LogicalInput::RegistryParticipation {
+    f.send(LogicalInput::RegistryNodeExecution {
         activation: activation(1),
-        participation: participants[1],
-        convergence: RegistryParticipationConvergence::WorkerProcessReplaced,
+        node_execution: participants[1],
+        convergence: RegistryNodeExecutionConvergence::WorkerProcessReplaced,
     });
-    assert!(attempt(&f, activation(1)).all_participations_closed);
+    assert!(attempt(&f, activation(1)).all_node_executions_closed);
     assert!(!attempt(&f, activation(1)).cleanup_complete);
     finish_positive(&mut f, activation(1), false);
     no_stop_or_abort(&f, activation(1));
@@ -240,7 +240,7 @@ fn nonempty_normal_success_never_stops_or_aborts_and_waits_positive_and_original
 
 fn initial_worker_closure_still_requires_local_exit(
     closure: AbortWorkerClosure,
-    expected: ParticipationClosureState,
+    expected: NodeExecutionClosureState,
 ) {
     for local_first in [false, true] {
         let (mut f, participants) = established_completion();
@@ -255,7 +255,7 @@ fn initial_worker_closure_still_requires_local_exit(
             assert_eq!(
                 f.core
                     .facts()
-                    .participation(activation(1), p)
+                    .node_execution(activation(1), p)
                     .unwrap()
                     .closure,
                 expected
@@ -263,11 +263,11 @@ fn initial_worker_closure_still_requires_local_exit(
         }
         assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
         assert_eq!(f.core.facts().failure(), Some(original.error()));
-        assert!(attempt(&f, activation(1)).all_participations_closed);
+        assert!(attempt(&f, activation(1)).all_node_executions_closed);
         assert!(!attempt(&f, activation(1)).cleanup_complete);
         if local_first {
             local_exit(&mut f, activation(1));
-            assert!(attempt(&f, activation(1)).all_participations_closed);
+            assert!(attempt(&f, activation(1)).all_node_executions_closed);
             assert!(!attempt(&f, activation(1)).cleanup_complete);
         }
         finish_positive(&mut f, activation(1), local_first);
@@ -282,14 +282,14 @@ fn initial_worker_closure_still_requires_local_exit(
 fn initial_terminal_retained_worker_receipt_acknowledges_closure_and_requires_local_exit() {
     initial_worker_closure_still_requires_local_exit(
         AbortWorkerClosure::TerminalRetained,
-        ParticipationClosureState::TerminalRetained,
+        NodeExecutionClosureState::TerminalRetained,
     );
 }
 #[test]
 fn initial_gone_worker_receipt_acknowledges_closure_and_requires_local_exit() {
     initial_worker_closure_still_requires_local_exit(
         AbortWorkerClosure::Gone,
-        ParticipationClosureState::Gone,
+        NodeExecutionClosureState::Gone,
     );
 }
 

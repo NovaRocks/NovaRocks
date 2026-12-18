@@ -24,14 +24,14 @@ use super::{
 use crate::{
     control::HeaderFacts,
     creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal, PayloadId, RequestReplyTag},
-    participation::HeaderDecision,
+    node_execution::HeaderDecision,
     retention::MonotonicInstant,
 };
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_execution_types::{
-    ContentFingerprint, CredentialDomainId, CredentialEpoch, OperationOutcome, ParticipationRef,
-    ParticipationState, TaskOperationId,
+    ContentFingerprint, CredentialDomainId, CredentialEpoch, NodeExecutionRef, NodeExecutionState,
+    OperationOutcome, TaskOperationId,
 };
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -46,8 +46,8 @@ fn bytes(value: u64) -> [u8; 16] {
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     bytes
 }
-fn participation(coordinator: u64, query: u64) -> ParticipationRef {
-    ParticipationRef::new(
+fn node_execution(coordinator: u64, query: u64) -> NodeExecutionRef {
+    NodeExecutionRef::new(
         QueryExecutionId::new(
             QueryId::new(
                 i64::try_from(7000 + query).unwrap(),
@@ -95,7 +95,7 @@ impl Fixture {
     fn new() -> Self {
         Self {
             core: ControlCore::new(
-                participation(1, 1).worker_process_id(),
+                node_execution(1, 1).worker_process_id(),
                 ControlConfig {
                     info_max_age: Duration::from_secs(120),
                 },
@@ -121,7 +121,7 @@ impl Fixture {
             .handle(at(self.now), input, &mut self.capacity)
             .unwrap()
     }
-    fn activate(&mut self, participation: ParticipationRef) {
+    fn activate(&mut self, node_execution: NodeExecutionRef) {
         let request = self.request();
         let step = self
             .core
@@ -130,7 +130,7 @@ impl Fixture {
                 request,
                 ControlInput::CreationHeader {
                     request: request.operation,
-                    participation,
+                    node_execution,
 
                     payload: PayloadId(request.token.get()),
                     semantics: semantics(),
@@ -140,23 +140,23 @@ impl Fixture {
             )
             .unwrap();
         assert!(step.effects.iter().any(|effect| matches!(
-            effect, ControlEffect::Materialize { participation: original, .. } if *original == participation
+            effect, ControlEffect::Materialize { node_execution: original, .. } if *original == node_execution
         )));
         assert_eq!(
-            self.core.route(participation),
-            ParticipationState::Establishing
+            self.core.route(node_execution),
+            NodeExecutionState::Establishing
         );
         let decided = self.event(ControlInput::HeaderDecided {
-            participation,
+            node_execution,
             decision: HeaderDecision {
-                state: ParticipationState::Active,
+                state: NodeExecutionState::Active,
                 outcome: Ok(OperationOutcome::Accepted),
-                acknowledgement: Some(crate::participation::ParticipationAcknowledgement {
+                acknowledgement: Some(crate::node_execution::NodeExecutionAcknowledgement {
                     outcome: OperationOutcome::Accepted,
                     receipt: std::sync::Arc::new(
-                        novarocks_execution_types::ParticipationReceipt::new(
-                            participation,
-                            ParticipationState::Active,
+                        novarocks_execution_types::NodeExecutionReceipt::new(
+                            node_execution,
+                            NodeExecutionState::Active,
                         ),
                     ),
                     termination_cause: None,
@@ -166,12 +166,12 @@ impl Fixture {
         });
         assert_eq!(decided.requests.len(), 1);
         assert_eq!(decided.requests[0].request, request);
-        assert_eq!(self.core.route(participation), ParticipationState::Active);
+        assert_eq!(self.core.route(node_execution), NodeExecutionState::Active);
     }
-    fn remove(&mut self, participation: ParticipationRef) {
+    fn remove(&mut self, node_execution: NodeExecutionRef) {
         let close_epoch = NonZeroU64::new(3).unwrap();
         let retired = self.event(ControlInput::ExecutionRetired {
-            participation,
+            node_execution,
             retirement: close_epoch,
         });
         assert_eq!(
@@ -183,33 +183,33 @@ impl Fixture {
             1
         );
         assert_eq!(
-            self.core.route(participation),
-            ParticipationState::TerminalRetained
+            self.core.route(node_execution),
+            NodeExecutionState::TerminalRetained
         );
-        // The explicit fact models the original Participation timer; Root does not
+        // The explicit fact models the original NodeExecution timer; Root does not
         // manufacture H from a second TTL. No Backend exit is claimed here.
         self.now += 120;
-        let due = self.event(ControlInput::ParticipationExpired {
-            participation,
+        let due = self.event(ControlInput::NodeExecutionExpired {
+            node_execution,
             retirement: close_epoch,
         });
         assert!(due.effects.iter().any(|effect| matches!(
-            effect, ControlEffect::RemoveHost { participation: original } if *original == participation
+            effect, ControlEffect::RemoveHost { node_execution: original } if *original == node_execution
         )));
-        let removed = self.event(ControlInput::HostRemoved { participation });
+        let removed = self.event(ControlInput::HostRemoved { node_execution });
         let [
             ControlEffect::Route {
-                participation: original,
-                state: ParticipationState::Gone,
+                node_execution: original,
+                state: NodeExecutionState::Gone,
                 generation,
             },
         ] = removed.effects.as_slice()
         else {
             panic!("removal closes the original host route exactly once");
         };
-        assert_eq!(*original, participation);
+        assert_eq!(*original, node_execution);
         assert!(
-            matches!(retired.effects.first(),Some(ControlEffect::Route { participation:old,state:ParticipationState::TerminalRetained,generation:old_generation }) if old==original && old_generation==generation)
+            matches!(retired.effects.first(),Some(ControlEffect::Route { node_execution:old,state:NodeExecutionState::TerminalRetained,generation:old_generation }) if old==original && old_generation==generation)
         );
 
         assert!(
@@ -218,19 +218,19 @@ impl Fixture {
                 .iter()
                 .any(|effect| matches!(effect, ControlEffect::RetireReservation(_)))
         );
-        assert_eq!(self.core.route(participation), ParticipationState::Absent);
+        assert_eq!(self.core.route(node_execution), NodeExecutionState::Absent);
     }
 }
 
 #[test]
-fn sequential_coordinator_churn_reclaims_actual_member_rows_after_participation_expiry() {
+fn sequential_coordinator_churn_reclaims_actual_member_rows_after_node_execution_expiry() {
     let mut f = Fixture::new();
     for query in 1..=64 {
-        let participation = participation(10 + query, query);
-        f.activate(participation);
+        let node_execution = node_execution(10 + query, query);
+        f.activate(node_execution);
         assert_eq!(f.core.coordinator_members.len(), 1);
         assert_eq!(f.core.directory.len(), 1);
-        f.remove(participation);
+        f.remove(node_execution);
         assert!(f.core.coordinator_members.is_empty());
         assert!(f.core.directory.is_empty());
         assert!(f.core.owners.is_empty());
@@ -242,8 +242,8 @@ fn sequential_coordinator_churn_reclaims_actual_member_rows_after_participation_
 #[test]
 fn removing_one_member_preserves_its_live_sibling_and_last_removal_keeps_the_permanent_fence() {
     let mut f = Fixture::new();
-    let first = participation(3, 1);
-    let second = participation(3, 2);
+    let first = node_execution(3, 1);
+    let second = node_execution(3, 2);
     f.activate(first);
     f.activate(second);
     assert_eq!(f.core.coordinator_members.len(), 1);
@@ -266,12 +266,12 @@ fn removing_one_member_preserves_its_live_sibling_and_last_removal_keeps_the_per
         effects
             .iter()
             .filter(|effect| matches!(effect,
-                ControlEffect::AbortParticipation { participation, .. } if *participation == second
+                ControlEffect::AbortNodeExecution { node_execution, .. } if *node_execution == second
             ))
             .count(),
         1
     );
-    assert_eq!(f.core.route(second), ParticipationState::Aborting);
+    assert_eq!(f.core.route(second), NodeExecutionState::Aborting);
     f.remove(second);
     assert!(f.core.coordinator_members.is_empty());
     assert!(f.core.fenced.contains(&first.coordinator_process_id()));
@@ -284,7 +284,7 @@ fn removing_one_member_preserves_its_live_sibling_and_last_removal_keeps_the_per
             req,
             ControlInput::CreationHeader {
                 request: req.operation,
-                participation: participation(3, 3),
+                node_execution: node_execution(3, 3),
                 payload: PayloadId(1),
                 generation: NonZeroU64::MIN,
                 semantics: semantics(),
@@ -294,7 +294,7 @@ fn removing_one_member_preserves_its_live_sibling_and_last_removal_keeps_the_per
         .unwrap();
     assert!(matches!(
         &refused.requests[0].body,
-        ControlReplyBody::Verdict(crate::participation::RequestResult::Outcome(
+        ControlReplyBody::Verdict(crate::node_execution::RequestResult::Outcome(
             OperationOutcome::Gone
         ))
     ));

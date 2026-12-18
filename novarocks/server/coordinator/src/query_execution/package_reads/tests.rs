@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral contract tests for the join between physical scans and
+//! Connector-neutral contract tests for the join between physical scans and
 //! their frozen encodings. The fixture authors a complete read through existing
 //! public constructors; each refusal changes only the fact under examination.
 
@@ -24,34 +24,34 @@ use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_connector_api::connector::read_stack::adapter::{
-    ProviderReadRuntime, ReadRuntimeAdapter,
+    ReadRuntimeAdapter, TypedConnectorReadRuntime,
 };
 use novarocks_connector_api::connector::read_stack::{
     Assignment, ColumnHandle, ConnectorReadConstraint, ConnectorReadPublicSchema, ConnectorSplit,
 };
 use novarocks_connector_types::ConnectorValueType;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadArtifactCoverage, ConnectorReadBinding, ConnectorReadDistribution,
-    ConnectorReadExecutionSchema, ConnectorReadInputVersion, ConnectorReadProperties,
-    ConnectorReadRelationKind, ConnectorReadRelationPayload, ConnectorReadStaticFacts,
-    ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape, TupleDomain,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadArtifactCoverage,
+    ConnectorReadBinding, ConnectorReadDistribution, ConnectorReadExecutionSchema,
+    ConnectorReadInputVersion, ConnectorReadProperties, ConnectorReadRelationKind,
+    ConnectorReadRelationPayload, ConnectorReadStaticFacts, ConnectorSourceSchemaFacts,
+    ConnectorSourceSchemaShape, TupleDomain,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_physical_plan::{
-    DataRelation, Distribution, FragmentBuilder, FragmentId, FragmentSink, NodeKind, PhysicalPlan,
-    PhysicalProperties, PipelineDopDomain, PlanBuilder, PlanVersionId, ProviderColumnReference,
-    ProviderReadOccurrenceId, ProviderReadReference, Relation, RelationField, RowMultiplicity,
-    StagePlacementPolicy, ValueOrigin, ValueType,
+    ConnectorColumnReference, ConnectorReadOccurrenceId, ConnectorReadReference, DataRelation,
+    Distribution, FragmentBuilder, FragmentId, FragmentSink, NodeKind, PhysicalPlan,
+    PhysicalProperties, PipelineDopDomain, PlanBuilder, PlanVersionId, Relation, RelationField,
+    RowMultiplicity, StagePlacementPolicy, ValueOrigin, ValueType,
 };
 use novarocks_query::api::RuntimeSplitPlacement;
 use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_sql::compiler::SqlCompileControl;
 
 use super::author_frozen_reads;
+use crate::query_execution::connector_read_facts::FrozenReadEncoding;
 use crate::query_execution::package_freeze::PackageFreezeError;
-use crate::query_execution::provider_read_facts::FrozenReadEncoding;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct FixtureColumn;
@@ -66,18 +66,18 @@ impl ConnectorSplit for FixtureSplit {
 }
 
 struct FixtureRuntime {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     catalog: CatalogHandle,
 }
 
-impl ProviderReadRuntime for FixtureRuntime {
+impl TypedConnectorReadRuntime for FixtureRuntime {
     type Table = ();
     type Execution = ();
     type Column = FixtureColumn;
     type Transaction = ();
     type Split = FixtureSplit;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
@@ -95,7 +95,7 @@ fn encoded(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.descriptor().connector_name.clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -112,23 +112,23 @@ pub(crate) fn runtime_filter_test_column()
 
 fn fixture() -> (
     PhysicalPlan,
-    BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
 ) {
-    let instance = ConnectorInstanceId::parse("fixture_catalog").unwrap();
+    let selected_catalog_name = CatalogName::parse("fixture_catalog").unwrap();
     let adapter = ReadRuntimeAdapter::new(Arc::new(FixtureRuntime {
-        descriptor: ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("fixture_provider").unwrap(),
-            instance_id: instance.clone(),
+        descriptor: CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("fixture_connector").unwrap(),
+            catalog_name: selected_catalog_name.clone(),
         },
-        catalog: CatalogHandle::new(instance, CatalogVersion::from_bytes([5; 32])),
+        catalog: CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([5; 32])),
     }));
     let binding = adapter.binding();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(binding, ConnectorCodecCategory::ReadColumn, 3),
     };
     let input_version = ConnectorReadInputVersion::try_new(vec![9]).unwrap();
     let relation = Relation::Data(DataRelation {
-        read: ProviderReadReference {
+        read: ConnectorReadReference {
             binding: binding.clone(),
             input_version: input_version.clone(),
             relation: ConnectorReadRelationPayload::new(
@@ -149,13 +149,13 @@ fn fixture() -> (
             ordering: Box::default(),
         },
     });
-    let occurrence = ProviderReadOccurrenceId::new(1);
+    let occurrence = ConnectorReadOccurrenceId::new(1);
     let mut fragment = FragmentBuilder::new(FragmentId::new(1));
     let scan = fragment.reserve_node_id().unwrap();
     let value = fragment
         .add_value(
             ValueType::new(DataType::Int32, true),
-            ValueOrigin::ProviderField {
+            ValueOrigin::ConnectorField {
                 scan_node: scan,
                 field: column.clone(),
             },
@@ -167,7 +167,7 @@ fn fixture() -> (
             NodeKind::Scan {
                 occurrence,
                 relation: Box::new(relation),
-                provider_outputs: Box::from([(column.clone(), value)]),
+                connector_outputs: Box::from([(column.clone(), value)]),
                 residuals: Box::default(),
             },
             Box::from([value]),
@@ -189,7 +189,7 @@ fn fixture() -> (
     plan.add_fragment(fragment).unwrap();
     let plan = plan.finish().unwrap();
 
-    // These declarations come from the fixture provider, independently of the
+    // These declarations come from the fixture connector, independently of the
     // plan's relation fields. No SDK or production I/O is needed for this join.
     let schema = Arc::new(Schema::new(vec![Field::new("c", DataType::Int32, true)]));
     let storage = ValueTypeStorageLifetime::pure();
@@ -207,7 +207,7 @@ fn fixture() -> (
         detail_relation: None,
         columns: Box::from([(
             column,
-            novarocks_sql::compiler::fixtures::provider_read_column_need(
+            novarocks_sql::compiler::fixtures::connector_read_column_need(
                 0,
                 "c",
                 ValueType::new(DataType::Int32, true),
@@ -342,13 +342,13 @@ fn a_frozen_read_without_public_schema_is_refused() {
     let encoding = encodings.values_mut().next().unwrap();
     encoding.public_schema = Err(ConnectorError::new(
         ConnectorErrorKind::Unsupported,
-        "fixture provider publishes no schema",
+        "fixture connector publishes no schema",
     ));
     assert!(matches!(
         author_frozen_reads(&plan, &encodings, &SqlCompileControl::unbounded()),
         Err(PackageFreezeError::Read(reason))
             if reason.contains("published no public read schema")
-                && reason.contains("fixture provider publishes no schema")
+                && reason.contains("fixture connector publishes no schema")
     ));
 }
 
@@ -367,7 +367,7 @@ fn a_frozen_assignment_without_a_relation_column_is_refused() {
 fn a_frozen_read_without_a_scan_is_refused() {
     let (plan, mut encodings) = fixture();
     let spare = encodings.values().next().unwrap().clone();
-    encodings.insert(ProviderReadOccurrenceId::new(u32::MAX), spare);
+    encodings.insert(ConnectorReadOccurrenceId::new(u32::MAX), spare);
     assert!(matches!(
         author_frozen_reads(&plan, &encodings, &SqlCompileControl::unbounded()),
         Err(PackageFreezeError::Facts(reason)) if reason.contains("scanned by no node")

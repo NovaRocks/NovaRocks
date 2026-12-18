@@ -42,9 +42,9 @@ use super::family_fixture::{
     values,
 };
 use crate::exec::chunk::Chunk;
-use crate::exec::operators::compiled_change_events::CompiledChangeEventProcessorFactory;
-use crate::exec::operators::compiled_repeat::CompiledRepeatProcessorFactory;
-use crate::exec::operators::compiled_unpivot::CompiledUnpivotProcessorFactory;
+use crate::exec::operators::compiled_change_events::ChangeEventOperatorFactory;
+use crate::exec::operators::compiled_repeat::RepeatOperatorFactory;
+use crate::exec::operators::compiled_unpivot::UnpivotOperatorFactory;
 use crate::runtime::runtime_state::RuntimeErrorState;
 
 fn node_output(
@@ -194,7 +194,7 @@ fn compiled_repeat_steps_drain_one_accepted_input_before_eos_without_replaying_s
     };
     use crate::runtime::runtime_state::RuntimeState;
     let program = repeat_program();
-    let factory = CompiledRepeatProcessorFactory::try_new(&program, ProgramNodeId::new(1)).unwrap();
+    let factory = RepeatOperatorFactory::try_new(&program, ProgramNodeId::new(1)).unwrap();
     let runtime = RuntimeState::default();
     let control = runtime.error_state();
     let tracker = LayoutProbe::new("repeat cursor steps");
@@ -269,7 +269,7 @@ fn compiled_repeat_steps_drain_one_accepted_input_before_eos_without_replaying_s
 #[test]
 fn compiled_repeat_factory_refuses_a_node_that_is_not_a_repeat() {
     let program = repeat_program();
-    let error = match CompiledRepeatProcessorFactory::try_new(&program, ProgramNodeId::new(0)) {
+    let error = match RepeatOperatorFactory::try_new(&program, ProgramNodeId::new(0)) {
         Ok(_) => panic!("a Values node is not a Repeat"),
         Err(error) => error,
     };
@@ -282,7 +282,7 @@ fn compiled_repeat_prepare_requires_actual_creator_and_releases_schema_at_last_r
     use crate::exec::pipeline::operator_factory::OperatorFactory;
     use crate::runtime::task::ExecutionFailureCause;
     let program = repeat_program();
-    let factory = CompiledRepeatProcessorFactory::try_new(&program, ProgramNodeId::new(1)).unwrap();
+    let factory = RepeatOperatorFactory::try_new(&program, ProgramNodeId::new(1)).unwrap();
     let mut missing = factory.create(1, 0);
     assert!(matches!(
         missing.prepare().unwrap_err().cause(),
@@ -606,7 +606,7 @@ fn compiled_unpivot_expands_every_mapping_within_the_frozen_row_budget() {
 #[test]
 fn compiled_unpivot_factory_refuses_a_node_that_is_not_an_unpivot() {
     let program = unpivot_program();
-    let error = match CompiledUnpivotProcessorFactory::try_new(
+    let error = match UnpivotOperatorFactory::try_new(
         Arc::clone(&program),
         ProgramNodeId::new(0),
         Arc::new(RuntimeErrorState::default()),
@@ -628,7 +628,7 @@ fn compiled_unpivot_retains_original_column_metadata_through_actual_input_exit()
         let charged = tracker.current();
         assert!(charged > 0, "the actual input owns tracked column metadata");
         let state = RuntimeState::default();
-        let factory = CompiledUnpivotProcessorFactory::try_new(
+        let factory = UnpivotOperatorFactory::try_new(
             Arc::clone(&program),
             ProgramNodeId::new(1),
             state.error_state(),
@@ -889,12 +889,9 @@ fn compiled_change_event_steps_keep_one_input_until_each_event_is_delivered() {
     let input = super::family_fixture::paid_input(&program, &tracker);
     let duplicate = input.clone();
     let original = duplicate.columns()[0].clone();
-    let factory = CompiledChangeEventProcessorFactory::try_new(
-        program,
-        ProgramNodeId::new(1),
-        control.clone(),
-    )
-    .unwrap();
+    let factory =
+        ChangeEventOperatorFactory::try_new(program, ProgramNodeId::new(1), control.clone())
+            .unwrap();
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
@@ -1097,11 +1094,8 @@ fn run_nested_change(program: Arc<LocalProgram>) -> crate::runtime::task::Execut
     let tracker = LayoutProbe::new("nested change-event target obligation");
     tracker.reject_above(64 * 1024 * 1024);
     let input = super::family_fixture::paid_input(&program, &tracker);
-    let factory = CompiledChangeEventProcessorFactory::try_new(
-        program,
-        ProgramNodeId::new(1),
-        control.clone(),
-    )?;
+    let factory =
+        ChangeEventOperatorFactory::try_new(program, ProgramNodeId::new(1), control.clone())?;
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker,
@@ -1399,7 +1393,7 @@ fn licensed_change_strict_assignment_root_is_independent_of_nullable_global_outp
 #[test]
 fn compiled_change_event_factory_refuses_a_node_that_is_not_an_expansion() {
     let program = change_program();
-    let error = match CompiledChangeEventProcessorFactory::try_new(
+    let error = match ChangeEventOperatorFactory::try_new(
         Arc::clone(&program),
         ProgramNodeId::new(0),
         Arc::new(RuntimeErrorState::default()),
@@ -1419,7 +1413,7 @@ fn compiled_change_prepare_refuses_missing_owner_and_first_real_memory_limit() {
     use crate::exec::pipeline::operator_factory::OperatorFactory;
     use crate::runtime::task::ExecutionFailureCause;
     let program = change_program();
-    let factory = CompiledChangeEventProcessorFactory::try_new(
+    let factory = ChangeEventOperatorFactory::try_new(
         program.clone(),
         program.graph().root(),
         Arc::new(RuntimeErrorState::default()),

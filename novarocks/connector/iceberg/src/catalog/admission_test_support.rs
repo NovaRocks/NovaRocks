@@ -17,9 +17,7 @@
 
 //! Explicitly permissive owner for publication protocol tests only.
 use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
-use novarocks_connector_types::{
-    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-};
+use novarocks_connector_types::{CatalogConnectorBinding, CatalogName, ConnectorName};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -227,7 +225,7 @@ impl super::publication_send::PreparedCatalogSend for RecordedSend {
 impl NovaRocksCatalog for AdmittedCatalog {
     fn bind_publication_generation(
         &self,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     ) -> Result<(), ConnectorError> {
         self.inner.bind_publication_generation(generation)
     }
@@ -252,7 +250,7 @@ impl NovaRocksCatalog for AdmittedCatalog {
         &self,
         request: crate::catalog::catalog_request::FrozenCatalogPublication,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
         document: crate::catalog::catalog_request::CatalogResponseDocument,
         read_binding: crate::access_binding::IcebergReadBinding,
@@ -285,7 +283,7 @@ impl NovaRocksCatalog for AdmittedCatalog {
         operation: crate::catalog::admission::CatalogOperation,
         staged_expectation: Option<crate::catalog::StagedPublicationExpectation>,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> crate::catalog::publication_send::PreparationResult<
         crate::catalog::publication_send::PreparedPublication,
@@ -501,11 +499,11 @@ pub(crate) async fn publish_ref_change(
     use bytes::Bytes;
     use novarocks_connector_api::connector::*;
     use novarocks_connector_types::{
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch,
+        CatalogConnectorBinding, CatalogName, ConnectorName, LocalConnectorBindingEpoch,
     };
     let id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let token = OperationToken::from_mutation(id);
-    let generation = ProviderBindingEpoch::from_bytes([0x66; 16]);
+    let generation = LocalConnectorBindingEpoch::from_bytes([0x66; 16]);
     owner.bind_publication_generation(generation).unwrap();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
@@ -530,9 +528,9 @@ pub(crate) async fn publish_ref_change(
     .unwrap();
     let evidence = ExternalMutationEvidence::try_new(
         2,
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("frozen-fixture").unwrap(),
+        CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("frozen-fixture").unwrap(),
         },
         generation,
         id,
@@ -566,11 +564,11 @@ pub(crate) async fn publish_ref_change(
 }
 
 /// Publish a fully frozen fixture through the real owner. Tests supply the
-/// original provider identity; the journal owns the only send verdict.
+/// original connector identity; the journal owns the only send verdict.
 pub(crate) async fn publish_frozen(
     owner: Arc<dyn NovaRocksCatalog>,
-    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
-    generation: novarocks_connector_types::ProviderBindingEpoch,
+    descriptor: novarocks_connector_types::CatalogConnectorBinding,
+    generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     request: crate::commit::model::FrozenRequest,
     operation: CatalogOperation,
     context: novarocks_connector_api::connector::ConnectorRequestContext,
@@ -620,7 +618,7 @@ pub(crate) async fn publish_catalog(
     owner: Arc<dyn NovaRocksCatalog>,
     request: super::catalog_request::FrozenCatalogPublication,
     operation_id: novarocks_connector_types::ConnectorMutationOperationId,
-    generation: novarocks_connector_types::ProviderBindingEpoch,
+    generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     context: novarocks_connector_api::connector::ConnectorRequestContext,
     read_binding: crate::access_binding::IcebergReadBinding,
 ) -> super::error::CatalogOutcome<super::transaction::CommitProof> {
@@ -642,7 +640,7 @@ pub(crate) async fn publish_catalog_with_document(
     owner: Arc<dyn NovaRocksCatalog>,
     request: super::catalog_request::FrozenCatalogPublication,
     operation_id: novarocks_connector_types::ConnectorMutationOperationId,
-    generation: novarocks_connector_types::ProviderBindingEpoch,
+    generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     context: novarocks_connector_api::connector::ConnectorRequestContext,
     read_binding: crate::access_binding::IcebergReadBinding,
 ) -> (
@@ -653,9 +651,9 @@ pub(crate) async fn publish_catalog_with_document(
     owner.bind_publication_generation(generation).unwrap();
     let evidence = ExternalMutationEvidence::try_new(
         2,
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("catalog-fixture").unwrap(),
+        CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("catalog-fixture").unwrap(),
         },
         generation,
         operation_id,
@@ -702,10 +700,10 @@ pub(crate) async fn publish_catalog_with_document(
 }
 
 /// Ordinary local fixture setup uses the same frozen publication mechanisms
-/// as a catalog request. The explicit epoch belongs to the fixture's provider.
+/// as a catalog request. The explicit epoch belongs to the fixture's connector.
 pub(crate) async fn publish_catalog_fixture(
     runtime: &crate::metadata_context::IcebergMetadataContext,
-    generation: novarocks_connector_types::ProviderBindingEpoch,
+    generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     request: super::catalog_request::CatalogPublicationRequest,
 ) -> super::error::CatalogOutcome<super::transaction::CommitProof> {
     publish_catalog_fixture_with_owner(
@@ -721,7 +719,7 @@ pub(crate) async fn publish_catalog_fixture(
 pub(crate) async fn publish_catalog_fixture_with_owner(
     owner: Arc<dyn NovaRocksCatalog>,
     binding: crate::access_binding::IcebergReadBinding,
-    generation: novarocks_connector_types::ProviderBindingEpoch,
+    generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     request: super::catalog_request::CatalogPublicationRequest,
 ) -> super::error::CatalogOutcome<super::transaction::CommitProof> {
     let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
@@ -800,7 +798,7 @@ pub(crate) async fn load_static_fixture_table_with_owner(
 /// The caller supplies the exact creation and generation; no schema is inferred.
 pub(crate) async fn create_static_fixture_table(
     runtime: &crate::metadata_context::IcebergMetadataContext,
-    generation: novarocks_connector_types::ProviderBindingEpoch,
+    generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     namespace: super::CatalogNamespaceName,
     creation: crate::iceberg::TableCreation,
 ) -> crate::iceberg::table::Table {
@@ -818,7 +816,7 @@ pub(crate) async fn create_static_fixture_table(
 pub(crate) async fn create_static_fixture_table_with_owner(
     owner: Arc<dyn NovaRocksCatalog>,
     binding: crate::access_binding::IcebergReadBinding,
-    generation: novarocks_connector_types::ProviderBindingEpoch,
+    generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     namespace: super::CatalogNamespaceName,
     creation: crate::iceberg::TableCreation,
 ) -> crate::iceberg::table::Table {

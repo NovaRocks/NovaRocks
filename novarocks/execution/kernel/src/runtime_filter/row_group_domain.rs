@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral row-group pruning against a live dynamic filter.
+//! Connector-neutral row-group pruning against a live dynamic filter.
 //!
 //! The decision is deliberately one-sided: a row group is dropped only when the
 //! statistics *prove* it cannot satisfy the predicate. Missing, incomplete, or

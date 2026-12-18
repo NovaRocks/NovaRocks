@@ -203,7 +203,7 @@ fn structure_signature_correspondence_ignores_only_legacy_effects_and_keeps_full
             ]));
         assert!(
             nested.signature_matches(&changed),
-            "runtime encoding/provider metadata do not change semantic signature {change}"
+            "runtime encoding/connector metadata do not change semantic signature {change}"
         );
     }
 }

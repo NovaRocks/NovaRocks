@@ -656,7 +656,7 @@ fn table_occurrences_static_request_keeps_literal_cv_ordinal_and_materialized_va
 fn table_occurrences_installed_unnest_keeps_nested_metadata_relation_and_left_host_layout() {
     let child = Arc::new(
         Field::new("decorated", DataType::Int64, true).with_metadata(
-            std::collections::HashMap::from([("provider.key".into(), "value".into())]),
+            std::collections::HashMap::from([("connector.key".into(), "value".into())]),
         ),
     );
     let t = ty(
@@ -970,7 +970,7 @@ fn table_occurrences_wide_source_fields_observe_actual_quantum_without_rebinding
         .map(|at| {
             Arc::new(
                 Field::new(format!("source-{at}"), DataType::Int64, true).with_metadata(
-                    std::collections::HashMap::from([("provider.id".into(), at.to_string())]),
+                    std::collections::HashMap::from([("connector.id".into(), at.to_string())]),
                 ),
             )
         })

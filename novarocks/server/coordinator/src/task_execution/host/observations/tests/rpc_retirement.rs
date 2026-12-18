@@ -110,7 +110,7 @@ async fn actual_covered_rpc_abort_keeps_original_publisher_until_future_destruct
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
     let source =
-        SubscriptionSource::from_parent(f.key.participation, &scope, f.input.clone()).unwrap();
+        SubscriptionSource::from_parent(f.key.node_execution, &scope, f.input.clone()).unwrap();
     let source_scope = source.scope().unwrap();
     let key = StreamKey {
         generation: NonZeroU64::new(3).unwrap(),
@@ -118,7 +118,7 @@ async fn actual_covered_rpc_abort_keeps_original_publisher_until_future_destruct
     };
     let phase = f.phase(3);
     let request = Arc::new(SubscriptionRequest {
-        participation: key.participation,
+        node_execution: key.node_execution,
         generation: key.generation,
         resume: 0,
     });
@@ -131,7 +131,7 @@ async fn actual_covered_rpc_abort_keeps_original_publisher_until_future_destruct
     assert!(!source.can_register_generation());
     let mut data_runtime = CoordinatorDataRuntime::new(Handle::current());
     let client = Client::for_backend_in(
-        Arc::from([peer.descriptor(key.participation.worker_process_id())]),
+        Arc::from([peer.descriptor(key.node_execution.worker_process_id())]),
         0,
         data_runtime.clone(),
     );
@@ -238,7 +238,7 @@ async fn actual_covered_rpc_abort_keeps_original_publisher_until_future_destruct
         FieldPath::root("same_original_backend_request"),
     )
     .unwrap();
-    assert_eq!(decoded.participation, request.participation);
+    assert_eq!(decoded.node_execution, request.node_execution);
     assert_eq!(decoded.generation, request.generation);
     assert_eq!(decoded.resume_revision, request.resume);
     source.close_generation(key.generation).unwrap();

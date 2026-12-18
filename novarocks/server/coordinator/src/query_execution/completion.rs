@@ -329,7 +329,7 @@ fn render_profile_result(
             "ProfileCounters",
         ),
         (CONNECTOR_FILE_COUNTER_NAMES, "ConnectorFileMetrics"),
-        (TYPED_CONNECTOR_COUNTER_NAMES, "TypedConnectorMetrics"),
+        (CONNECTOR_COUNTER_NAMES, "ConnectorMetrics"),
         (
             COORDINATOR_SPLIT_ASSIGNMENT_COUNTER_NAMES,
             "CoordinatorSplitAssignmentMetrics",
@@ -415,11 +415,11 @@ impl PreparedQueryCompletion {
                     apply_profile_task(*task, fragment, fact, &mut profiles, &mut diagnostics)?;
                 }
                 if !snapshot.runtime_filters.is_complete() {
-                    diagnostics.push("RuntimeFilter diagnostics unavailable: context release incomplete".to_string());
+                    diagnostics.push("RuntimeFilter diagnostics unavailable: node execution contributions incomplete".to_string());
                 }
                 for (process, telemetry) in snapshot.runtime_filters.contributions() {
                     if matches!(telemetry.as_proto().telemetry, Some(novarocks_proto::novarocks::query_terminal_profile_contribution_telemetry::Telemetry::Unavailable(_))) {
-                        diagnostics.push(format!("RuntimeFilter diagnostics unavailable: backend={process}"));
+                        diagnostics.push(format!("RuntimeFilter diagnostics unavailable: worker={process}"));
                     }
                     profiles.apply_runtime_filter_contribution(ready.ready_token().root().query_execution_id(), *process, telemetry)
                         .map_err(|error| error.to_string())?;
@@ -457,9 +457,9 @@ fn apply_profile_task(
                 return Err("EXPLAIN ANALYZE final info has a foreign Task identity".to_string());
             }
             profiles
-                .apply_task_operator_statistics(info, fragment)
+                .apply_task_operator_stats(info, fragment)
                 .map_err(|error| error.to_string())?;
-            if info.operator_statistics_truncated() {
+            if info.operator_stats_truncated() {
                 diagnostics.push(format!(
                     "Operator statistics truncated: stage={} task={}",
                     task.stage_id(),
@@ -603,10 +603,7 @@ const CONNECTOR_FILE_COUNTER_NAMES: &[&str] = &[
     "ConnectorFilePageIndexRowsConsidered",
     "ConnectorFilePageIndexRowsPruned",
 ];
-const TYPED_CONNECTOR_COUNTER_NAMES: &[&str] = &[
-    "TypedConnectorPageSourcesOpened",
-    "TypedConnectorSplitsRead",
-];
+const CONNECTOR_COUNTER_NAMES: &[&str] = &["ConnectorPageSourcesOpened", "ConnectorSplitsRead"];
 const COORDINATOR_SPLIT_ASSIGNMENT_COUNTER_NAMES: &[&str] = &[
     "ConnectorFilesConsidered",
     "ConnectorWholeFilesPruned",
@@ -661,8 +658,8 @@ mod tests {
         use crate::query_execution::profile::ProfileTerminalBuilder;
         use crate::task_execution::profile_diagnostics::ProfileTaskDiagnostic;
         use novarocks_execution_types::{
-            AttemptId, FinalTaskInfo, FinalTaskInfoKey, OperatorStatistics, QueryExecutionId,
-            QueryId, SafeDetail, StageId, TaskId, TaskIdentity, TaskStopVersion,
+            AttemptId, FinalTaskInfo, FinalTaskInfoKey, OperatorStats, QueryExecutionId, QueryId,
+            SafeDetail, StageId, TaskId, TaskIdentity, TaskStopVersion,
         };
         use std::sync::Arc;
 
@@ -674,7 +671,7 @@ mod tests {
         let mut profiles = ProfileTerminalBuilder::new();
         let mut diagnostics = Vec::new();
         // A clipped counter set is distinct from loss of a whole operator.
-        let measured = OperatorStatistics::new(node, SafeDetail::truncating("source"))
+        let measured = OperatorStats::new(node, SafeDetail::truncating("source"))
             .with_output_rows(2)
             .with_peak_memory_bytes(32)
             .with_counters_truncated();
@@ -740,13 +737,10 @@ mod tests {
     }
 
     #[test]
-    fn typed_connector_summary_includes_carrier_counters() {
+    fn connector_summary_includes_carrier_counters() {
         assert_eq!(
-            super::TYPED_CONNECTOR_COUNTER_NAMES,
-            [
-                "TypedConnectorPageSourcesOpened",
-                "TypedConnectorSplitsRead"
-            ]
+            super::CONNECTOR_COUNTER_NAMES,
+            ["ConnectorPageSourcesOpened", "ConnectorSplitsRead"]
         );
     }
 

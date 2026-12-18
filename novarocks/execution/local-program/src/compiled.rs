@@ -16,14 +16,14 @@
 // under the License.
 
 //! Final pure compilation product. It directly owns one immutable graph and
-//! its compiled unit table. Relation calls, typed channels, provider recipes and
+//! its compiled unit table. Relation calls, typed channels, connector recipes and
 //! provenance are validated against those exact inputs before publication.
 
 use crate::SlotId;
 use crate::{
-    BindingRequirement, CompiledOriginsError, DiagnosticSourceNodeId, LocalOperatorProvenance,
-    LocalProgramGraph, ProgramCallSite, ProgramNodeId, ProgramNodeKind, ProgramProvenance,
-    ProgramResolvedCalls, ProgramStateTemplate, ProgramTypedChannels, ProviderLinkError,
+    BindingRequirement, CompiledOriginsError, ConnectorLinkError, DiagnosticSourceNodeId,
+    LocalOperatorProvenance, LocalProgramGraph, ProgramCallSite, ProgramNodeId, ProgramNodeKind,
+    ProgramProvenance, ProgramResolvedCalls, ProgramStateTemplate, ProgramTypedChannels,
 };
 use novarocks_connector_api::ConnectorWriteRecipe;
 use novarocks_scalar_types::{
@@ -73,7 +73,7 @@ pub struct CompiledExchangeInput {
     pub hash_partition_slots: Box<[SlotId]>,
 }
 
-/// Physical address of a provider `Scan`. It keys the task-local work-unit
+/// Physical address of a connector `Scan`. It keys the task-local work-unit
 /// queue, range scope and scan assignment independently of the local ID.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompiledScanInput {
@@ -156,7 +156,7 @@ pub enum LocalProgramCompileError {
     /// A finalizing aggregate declares only a partial grouping guarantee.
     PartialFinalization(ProgramNodeId),
     Origins(CompiledOriginsError),
-    Provider(ProviderLinkError),
+    Connector(ConnectorLinkError),
     Calls(crate::ProgramResolvedCallsError),
     Channels(crate::ProgramChannelTypeError),
     Sink(crate::StaticSinkError),
@@ -197,11 +197,11 @@ impl From<CompiledOriginsError> for LocalProgramCompileError {
         }
     }
 }
-impl From<ProviderLinkError> for LocalProgramCompileError {
-    fn from(error: ProviderLinkError) -> Self {
+impl From<ConnectorLinkError> for LocalProgramCompileError {
+    fn from(error: ConnectorLinkError) -> Self {
         match error {
-            ProviderLinkError::Control(cause) => Self::Control(cause),
-            other => Self::Provider(other),
+            ConnectorLinkError::Control(cause) => Self::Control(cause),
+            other => Self::Connector(other),
         }
     }
 }
@@ -210,7 +210,7 @@ impl fmt::Display for LocalProgramCompileError {
         match self {
             Self::Control(error) => error.fmt(f),
             Self::Origins(error) => error.fmt(f),
-            Self::Provider(error) => error.fmt(f),
+            Self::Connector(error) => error.fmt(f),
             Self::Calls(error) => error.fmt(f),
             Self::Channels(error) => error.fmt(f),
             Self::Sink(error) => error.fmt(f),
@@ -256,7 +256,7 @@ impl std::error::Error for LocalProgramCompileError {
         match self {
             Self::Control(error) => Some(error),
             Self::Origins(error) => Some(error),
-            Self::Provider(error) => Some(error),
+            Self::Connector(error) => Some(error),
             Self::Calls(error) => Some(error),
             Self::Channels(error) => Some(error),
             Self::Sink(error) => Some(error),
@@ -466,8 +466,10 @@ impl LocalProgram {
         let provenance =
             crate::compiled_origins::compile_origins(&graph, operators, allowed_sources, control)
                 .map_err(LocalProgramCompileError::from)?;
-        crate::provider_links::validate_provider_links(&graph, &channels, &writes, control)
-            .map_err(LocalProgramCompileError::from)?;
+        crate::connector_column_links::validate_connector_column_links(
+            &graph, &channels, &writes, control,
+        )
+        .map_err(LocalProgramCompileError::from)?;
         validate_exchange_inputs(&graph, &exchange_inputs, control)?;
         validate_scan_inputs(&graph, &scan_inputs, control)?;
         validate_aggregates(&graph, &aggregates, control)?;

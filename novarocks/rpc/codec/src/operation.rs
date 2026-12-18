@@ -41,28 +41,28 @@ use novarocks_execution_types::task_execution::domain::{
     EdgeOpenVersion, ExchangeEdgeId,
 };
 use novarocks_execution_types::task_execution::identity::{
-    ParticipationRef, TaskIdentity, TaskOperationId,
+    NodeExecutionRef, TaskIdentity, TaskOperationId,
 };
 use novarocks_execution_types::task_execution::operation::{
-    AbortParticipation, AdvanceParticipationDomain, CancelTask, CreateTask, CreateTaskReceipt,
-    FetchTaskDynamicFilters, GetFinalTaskInfo, MaxWait, OperationEnvelope, OperationKind,
-    OperationOutcome, ParticipationCreationHeader, ParticipationDomainReceipt,
-    ParticipationReceipt, ReleaseOutcome, ReleaseParticipation, TaskDomainReceipt, UpdateTask,
+    AbortNodeExecution, AdvanceNodeExecutionDomain, CancelTask, CreateTask, CreateTaskReceipt,
+    FetchTaskDynamicFilters, GetFinalTaskInfo, MaxWait, NodeExecutionCreationHeader,
+    NodeExecutionDomainReceipt, NodeExecutionReceipt, OperationEnvelope, OperationKind,
+    OperationOutcome, ReleaseNodeExecution, ReleaseOutcome, TaskDomainReceipt, UpdateTask,
     UpdateTaskReceipt,
 };
 use novarocks_execution_types::task_execution::status::TaskStatus;
 use novarocks_execution_types::task_execution::task_stop::{
     FinalTaskInfoKey, TaskFinalCounters, TaskStopVersion,
 };
-use novarocks_execution_types::task_execution::transition::ParticipationState;
+use novarocks_execution_types::task_execution::transition::NodeExecutionState;
 use novarocks_proto::{catalog, novarocks};
 use prost::Message;
 
 use crate::creation::decode_task_assignment;
 use crate::descriptor::decode_task_descriptor;
 use crate::domain::{
-    DecodedParticipationDomain, DecodedTaskDomain, MAX_DOMAIN_UPDATES, WireContent,
-    decode_catalog_assignment, decode_credential_domain, decode_participation_domain,
+    DecodedNodeExecutionDomain, DecodedTaskDomain, MAX_DOMAIN_UPDATES, WireContent,
+    decode_catalog_assignment, decode_credential_domain, decode_node_execution_domain,
     decode_plan_node_split_receipt, decode_task_domain,
 };
 use crate::resource_preflight::check_creation_metadata;
@@ -78,8 +78,8 @@ pub const CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG: &[u8] =
 pub use novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
 
 use crate::identity::{
-    decode_participation_ref, decode_task_identity, decode_task_operation_id,
-    encode_participation_ref, encode_task_identity, encode_task_operation_id,
+    decode_node_execution_ref, decode_task_identity, decode_task_operation_id,
+    encode_node_execution_ref, encode_task_identity, encode_task_operation_id,
 };
 use std::time::Duration;
 /// Durations, never absolute deadlines, cross this boundary: the receiver
@@ -142,7 +142,7 @@ pub fn encode_envelope(value: OperationEnvelope) -> novarocks::TaskOperationEnve
 /// A decoded create request.
 ///
 /// The neutral request carries everything the lifecycle owner decides on:
-/// the exact participation, the descriptor and the initial domains. The creation
+/// the exact node execution, the descriptor and the initial domains. The creation
 /// input is the short-lived remainder, moved to whichever backend owner wins
 /// this identity's creation and otherwise dropped unread.
 pub struct DecodedCreateTask {
@@ -205,19 +205,19 @@ impl DecodedUpdateTask {
 /// Shared facts validated before admission of any Task in this batch.
 pub struct DecodedCreationHeader {
     identity: OperationIdentity,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     envelope: OperationEnvelope,
     catalog_binding: Arc<dyn CodecOwnedContent>,
     catalog_assignment_mode: CatalogManagementMode,
     initial_runtime_filter: Arc<WireContent<novarocks::RuntimeFilterContribution>>,
     query_options: Arc<WireContent<novarocks::QueryOptions>>,
-    initial_credential: DecodedParticipationDomain,
+    initial_credential: DecodedNodeExecutionDomain,
     query_deadline: Option<std::time::Instant>,
 }
 
 impl DecodedCreationHeader {
-    pub const fn participation(&self) -> ParticipationRef {
-        self.participation
+    pub const fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
 
     pub const fn envelope(&self) -> OperationEnvelope {
@@ -233,24 +233,24 @@ impl DecodedCreationHeader {
         self.initial_runtime_filter.wire()
     }
 
-    /// The exact query options frozen for this participation.
+    /// The exact query options frozen for this node execution.
     pub fn query_options(&self) -> &novarocks::QueryOptions {
         self.query_options.wire()
     }
 
     /// The credential rotation, whose material stays behind its confidential
     /// handle.
-    pub const fn credential(&self) -> &DecodedParticipationDomain {
+    pub const fn credential(&self) -> &DecodedNodeExecutionDomain {
         &self.initial_credential
     }
 
-    pub const fn initial_credential(&self) -> &DecodedParticipationDomain {
+    pub const fn initial_credential(&self) -> &DecodedNodeExecutionDomain {
         &self.initial_credential
     }
 
-    pub fn as_neutral(&self) -> Option<ParticipationCreationHeader> {
+    pub fn as_neutral(&self) -> Option<NodeExecutionCreationHeader> {
         let request = self;
-        let DecodedParticipationDomain::Credential { update, .. } = &request.initial_credential
+        let DecodedNodeExecutionDomain::Credential { update, .. } = &request.initial_credential
         else {
             // The decoder only ever builds this variant from a
             // credential domain, so anything else is a codec bug
@@ -258,9 +258,9 @@ impl DecodedCreationHeader {
             return None;
         };
         Some(
-            ParticipationCreationHeader::new(
+            NodeExecutionCreationHeader::new(
                 request.envelope().operation_id(),
-                request.participation(),
+                request.node_execution(),
                 Arc::clone(&request.catalog_binding),
                 Arc::clone(&request.initial_runtime_filter) as Arc<dyn CodecOwnedContent>,
                 Arc::clone(&request.query_options) as Arc<dyn CodecOwnedContent>,
@@ -274,16 +274,16 @@ impl DecodedCreationHeader {
     }
 }
 
-pub struct DecodedUpdateParticipation {
-    pub participation: ParticipationRef,
+pub struct DecodedUpdateNodeExecution {
+    pub node_execution: NodeExecutionRef,
     pub envelope: OperationEnvelope,
-    pub domain: DecodedParticipationDomain,
+    pub domain: DecodedNodeExecutionDomain,
 }
-impl DecodedUpdateParticipation {
-    pub fn as_neutral(&self) -> AdvanceParticipationDomain {
-        AdvanceParticipationDomain::new(
+impl DecodedUpdateNodeExecution {
+    pub fn as_neutral(&self) -> AdvanceNodeExecutionDomain {
+        AdvanceNodeExecutionDomain::new(
             self.envelope.operation_id(),
-            self.participation,
+            self.node_execution,
             self.domain.as_neutral(),
         )
         .with_max_wait(self.envelope.max_wait())
@@ -291,8 +291,8 @@ impl DecodedUpdateParticipation {
     pub const fn envelope(&self) -> OperationEnvelope {
         self.envelope
     }
-    pub const fn participation(&self) -> ParticipationRef {
-        self.participation
+    pub const fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
 }
 
@@ -300,10 +300,10 @@ impl DecodedUpdateParticipation {
 pub enum DecodedOperation {
     CreateTask(DecodedCreateTask),
     UpdateTask(DecodedUpdateTask),
-    UpdateParticipation(DecodedUpdateParticipation),
+    UpdateNodeExecution(DecodedUpdateNodeExecution),
     CancelTask(CancelTask),
-    AbortParticipation(AbortParticipation),
-    ReleaseParticipation(ReleaseParticipation),
+    AbortNodeExecution(AbortNodeExecution),
+    ReleaseNodeExecution(ReleaseNodeExecution),
 }
 
 /// Renders only the operation kind and its envelope.
@@ -325,10 +325,10 @@ impl DecodedOperation {
         match self {
             Self::CreateTask(request) => request.request.envelope(),
             Self::UpdateTask(request) => request.request.envelope(),
-            Self::UpdateParticipation(request) => request.envelope(),
+            Self::UpdateNodeExecution(request) => request.envelope(),
             Self::CancelTask(request) => request.envelope(),
-            Self::AbortParticipation(request) => request.envelope(),
-            Self::ReleaseParticipation(request) => request.envelope(),
+            Self::AbortNodeExecution(request) => request.envelope(),
+            Self::ReleaseNodeExecution(request) => request.envelope(),
         }
     }
 
@@ -397,21 +397,21 @@ pub fn decode_operation(
                     format!("invalid creation metadata: {error}"),
                 )
             })?;
-            let participation = metadata.participation.as_ref().ok_or_else(|| {
+            let node_execution = metadata.node_execution.as_ref().ok_or_else(|| {
                 missing(
                     create_path
                         .clone()
                         .field("creation_metadata")
-                        .field("participation"),
-                    "create requires a participation reference",
+                        .field("node_execution"),
+                    "create requires a node execution reference",
                 )
             })?;
-            let participation = decode_participation_ref(
-                participation,
+            let node_execution = decode_node_execution_ref(
+                node_execution,
                 create_path
                     .clone()
                     .field("creation_metadata")
-                    .field("participation"),
+                    .field("node_execution"),
             )?;
             let descriptor = metadata.descriptor.as_ref().ok_or_else(|| {
                 missing(
@@ -455,7 +455,7 @@ pub fn decode_operation(
             )?;
             let request = CreateTask::try_new(
                 envelope.operation_id(),
-                participation,
+                node_execution,
                 descriptor,
                 initial_domains
                     .iter()
@@ -501,17 +501,17 @@ pub fn decode_operation(
                 domains,
             }))
         }
-        novarocks::task_operation::Operation::UpdateParticipation(participation) => {
+        novarocks::task_operation::Operation::UpdateNodeExecution(node_execution) => {
             let envelope = decode_envelope(
                 envelope_src,
-                OperationKind::UpdateParticipation,
+                OperationKind::UpdateNodeExecution,
                 path.clone().field("envelope"),
             )?;
-            Ok(DecodedOperation::UpdateParticipation(
-                decode_update_participation(
-                    participation,
+            Ok(DecodedOperation::UpdateNodeExecution(
+                decode_update_node_execution(
+                    node_execution,
                     envelope,
-                    path.field("update_participation"),
+                    path.field("update_node_execution"),
                 )?,
             ))
         }
@@ -533,43 +533,45 @@ pub fn decode_operation(
                     .with_max_wait(envelope.max_wait()),
             ))
         }
-        novarocks::task_operation::Operation::AbortParticipation(abort) => {
-            let abort_path = path.clone().field("abort_participation");
+        novarocks::task_operation::Operation::AbortNodeExecution(abort) => {
+            let abort_path = path.clone().field("abort_node_execution");
             let envelope = decode_envelope(
                 envelope_src,
-                OperationKind::AbortParticipation,
+                OperationKind::AbortNodeExecution,
                 path.field("envelope"),
             )?;
-            let participation = abort.participation.as_ref().ok_or_else(|| {
+            let node_execution = abort.node_execution.as_ref().ok_or_else(|| {
                 missing(
-                    abort_path.clone().field("participation"),
-                    "abort requires a participation reference",
+                    abort_path.clone().field("node_execution"),
+                    "abort requires a node execution reference",
                 )
             })?;
-            let participation =
-                decode_participation_ref(participation, abort_path.clone().field("participation"))?;
+            let node_execution = decode_node_execution_ref(
+                node_execution,
+                abort_path.clone().field("node_execution"),
+            )?;
             let cause = decode_abort_cause(abort.cause, abort_path.field("cause"))?;
-            Ok(DecodedOperation::AbortParticipation(
-                AbortParticipation::new(envelope.operation_id(), participation, cause)
+            Ok(DecodedOperation::AbortNodeExecution(
+                AbortNodeExecution::new(envelope.operation_id(), node_execution, cause)
                     .with_max_wait(envelope.max_wait()),
             ))
         }
-        novarocks::task_operation::Operation::ReleaseParticipation(release) => {
-            let release_path = path.clone().field("release_participation");
+        novarocks::task_operation::Operation::ReleaseNodeExecution(release) => {
+            let release_path = path.clone().field("release_node_execution");
             let envelope = decode_envelope(
                 envelope_src,
-                OperationKind::ReleaseParticipation,
+                OperationKind::ReleaseNodeExecution,
                 path.field("envelope"),
             )?;
-            let participation = release.participation.as_ref().ok_or_else(|| {
+            let node_execution = release.node_execution.as_ref().ok_or_else(|| {
                 missing(
-                    release_path.field("participation"),
-                    "release requires a participation reference",
+                    release_path.field("node_execution"),
+                    "release requires a node execution reference",
                 )
             })?;
-            let participation = decode_participation_ref(participation, release_path)?;
-            Ok(DecodedOperation::ReleaseParticipation(
-                ReleaseParticipation::new(envelope.operation_id(), participation)
+            let node_execution = decode_node_execution_ref(node_execution, release_path)?;
+            Ok(DecodedOperation::ReleaseNodeExecution(
+                ReleaseNodeExecution::new(envelope.operation_id(), node_execution)
                     .with_max_wait(envelope.max_wait()),
             ))
         }
@@ -586,7 +588,7 @@ fn decode_identity_field(
 }
 
 pub fn decode_creation_header(
-    header: &novarocks::ParticipationCreationHeader,
+    header: &novarocks::NodeExecutionCreationHeader,
     header_path: FieldPath,
     now: Instant,
 ) -> Result<DecodedCreationHeader, ProtocolError> {
@@ -599,14 +601,14 @@ pub fn decode_creation_header(
         OperationKind::CreationHeader,
         path,
     )?;
-    let participation = header.participation.as_ref().ok_or_else(|| {
+    let node_execution = header.node_execution.as_ref().ok_or_else(|| {
         missing(
-            header_path.clone().field("participation"),
-            "creation header requires a participation reference",
+            header_path.clone().field("node_execution"),
+            "creation header requires a node execution reference",
         )
     })?;
-    let participation =
-        decode_participation_ref(participation, header_path.clone().field("participation"))?;
+    let node_execution =
+        decode_node_execution_ref(node_execution, header_path.clone().field("node_execution"))?;
     let (catalog_binding, catalog_assignment_mode) =
         decode_catalog_assignment(header.catalog_assignment.as_ref(), header_path.clone())?;
     let initial_runtime_filter = header.initial_runtime_filter.clone().ok_or_else(|| {
@@ -625,7 +627,7 @@ pub fn decode_creation_header(
             "creation header requires query options",
         )
     })?;
-    use novarocks::participation_creation_header::Identity;
+    use novarocks::node_execution_creation_header::Identity;
     let identity = match header.identity.as_ref() {
         Some(Identity::Statement(statement)) => OperationIdentity::Statement(
             ConnectorIdentity::new(statement.user.as_str(), statement.groups.clone())
@@ -676,7 +678,7 @@ pub fn decode_creation_header(
         decode_credential_domain(credential, header_path.clone().field("initial_credential"))?;
     Ok(DecodedCreationHeader {
         identity,
-        participation,
+        node_execution,
         envelope,
         catalog_binding,
         catalog_assignment_mode,
@@ -686,35 +688,35 @@ pub fn decode_creation_header(
         query_deadline,
     })
 }
-fn decode_update_participation(
-    src: &novarocks::UpdateParticipationRequest,
+fn decode_update_node_execution(
+    src: &novarocks::UpdateNodeExecutionRequest,
     envelope: OperationEnvelope,
     path: FieldPath,
-) -> Result<DecodedUpdateParticipation, ProtocolError> {
+) -> Result<DecodedUpdateNodeExecution, ProtocolError> {
     let advance = src.advance_domain.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("advance_domain"),
-            "participation update requires a domain advance",
+            "node execution update requires a domain advance",
         )
     })?;
     let advance_path = path.field("advance_domain");
-    let participation = advance.participation.as_ref().ok_or_else(|| {
+    let node_execution = advance.node_execution.as_ref().ok_or_else(|| {
         missing(
-            advance_path.clone().field("participation"),
-            "advance requires a participation reference",
+            advance_path.clone().field("node_execution"),
+            "advance requires a node execution reference",
         )
     })?;
-    let participation =
-        decode_participation_ref(participation, advance_path.clone().field("participation"))?;
+    let node_execution =
+        decode_node_execution_ref(node_execution, advance_path.clone().field("node_execution"))?;
     let domain = advance.domain.as_ref().ok_or_else(|| {
         missing(
             advance_path.clone().field("domain"),
             "advance requires a domain",
         )
     })?;
-    let domain = decode_participation_domain(domain, advance_path.field("domain"))?;
-    Ok(DecodedUpdateParticipation {
-        participation,
+    let domain = decode_node_execution_domain(domain, advance_path.field("domain"))?;
+    Ok(DecodedUpdateNodeExecution {
+        node_execution,
         envelope,
         domain,
     })
@@ -749,11 +751,11 @@ pub fn decode_operation_batch(
         let item_path = path.clone().field("operations").index(index);
         let decoded = decode_operation(operation, item_path.clone())?;
         if let Some(header) = &creation_header
-            && !matches!(&decoded,DecodedOperation::CreateTask(task) if task.request().participation()==header.participation())
+            && !matches!(&decoded,DecodedOperation::CreateTask(task) if task.request().node_execution()==header.node_execution())
         {
             return Err(invalid(
                 item_path,
-                "a creation header requires only creates for the same participation",
+                "a creation header requires only creates for the same node execution",
             ));
         }
         operations.push(decoded);
@@ -793,10 +795,10 @@ fn is_small_control(operation: &DecodedOperation) -> bool {
                     matches!(domain, DecodedTaskDomain::CloseExchangeDestination { .. })
                 }),
         ),
-        DecodedOperation::UpdateParticipation(_) => (S::UpdateParticipation, false),
+        DecodedOperation::UpdateNodeExecution(_) => (S::UpdateNodeExecution, false),
         DecodedOperation::CancelTask(_) => (S::CancelTask, false),
-        DecodedOperation::AbortParticipation(_) => (S::AbortParticipation, false),
-        DecodedOperation::ReleaseParticipation(_) => (S::ReleaseParticipation, false),
+        DecodedOperation::AbortNodeExecution(_) => (S::AbortNodeExecution, false),
+        DecodedOperation::ReleaseNodeExecution(_) => (S::ReleaseNodeExecution, false),
     };
     crate::rpc::operation_method(shape, only_close)
         == crate::rpc::RpcMethod::ApplyTaskControlOperations
@@ -854,11 +856,11 @@ pub fn decode_control_operation_batch(
             novarocks::task_control_operation::Control::CancelTask(request) => {
                 novarocks::task_operation::Operation::CancelTask(request.clone())
             }
-            novarocks::task_control_operation::Control::AbortParticipation(request) => {
-                novarocks::task_operation::Operation::AbortParticipation(request.clone())
+            novarocks::task_control_operation::Control::AbortNodeExecution(request) => {
+                novarocks::task_operation::Operation::AbortNodeExecution(request.clone())
             }
-            novarocks::task_control_operation::Control::ReleaseParticipation(request) => {
-                novarocks::task_operation::Operation::ReleaseParticipation(request.clone())
+            novarocks::task_control_operation::Control::ReleaseNodeExecution(request) => {
+                novarocks::task_operation::Operation::ReleaseNodeExecution(request.clone())
             }
         };
         operations.push(decode_operation(
@@ -883,15 +885,15 @@ fn decode_outcome(value: i32, path: FieldPath) -> Result<OperationOutcome, Proto
         Ok(novarocks::TaskOperationOutcome::IdentityMismatch) => {
             Ok(OperationOutcome::IdentityMismatch)
         }
-        Ok(novarocks::TaskOperationOutcome::ParticipationNotEstablished) => {
-            Ok(OperationOutcome::ParticipationNotEstablished)
+        Ok(novarocks::TaskOperationOutcome::NodeExecutionNotEstablished) => {
+            Ok(OperationOutcome::NodeExecutionNotEstablished)
         }
-        Ok(novarocks::TaskOperationOutcome::ParticipationConflict) => {
-            Ok(OperationOutcome::ParticipationConflict)
+        Ok(novarocks::TaskOperationOutcome::NodeExecutionConflict) => {
+            Ok(OperationOutcome::NodeExecutionConflict)
         }
         Ok(novarocks::TaskOperationOutcome::DomainConflict) => Ok(OperationOutcome::DomainConflict),
-        Ok(novarocks::TaskOperationOutcome::ParticipationTerminalReceipt) => {
-            Ok(OperationOutcome::ParticipationTerminalReceipt)
+        Ok(novarocks::TaskOperationOutcome::NodeExecutionTerminalReceipt) => {
+            Ok(OperationOutcome::NodeExecutionTerminalReceipt)
         }
         Ok(novarocks::TaskOperationOutcome::InvalidStateOrRequest) => {
             Ok(OperationOutcome::InvalidStateOrRequest)
@@ -925,15 +927,15 @@ fn encode_outcome(value: OperationOutcome) -> i32 {
         OperationOutcome::Idempotent => novarocks::TaskOperationOutcome::Idempotent,
         OperationOutcome::OperationTimedOut => novarocks::TaskOperationOutcome::OperationTimedOut,
         OperationOutcome::IdentityMismatch => novarocks::TaskOperationOutcome::IdentityMismatch,
-        OperationOutcome::ParticipationNotEstablished => {
-            novarocks::TaskOperationOutcome::ParticipationNotEstablished
+        OperationOutcome::NodeExecutionNotEstablished => {
+            novarocks::TaskOperationOutcome::NodeExecutionNotEstablished
         }
-        OperationOutcome::ParticipationConflict => {
-            novarocks::TaskOperationOutcome::ParticipationConflict
+        OperationOutcome::NodeExecutionConflict => {
+            novarocks::TaskOperationOutcome::NodeExecutionConflict
         }
         OperationOutcome::DomainConflict => novarocks::TaskOperationOutcome::DomainConflict,
-        OperationOutcome::ParticipationTerminalReceipt => {
-            novarocks::TaskOperationOutcome::ParticipationTerminalReceipt
+        OperationOutcome::NodeExecutionTerminalReceipt => {
+            novarocks::TaskOperationOutcome::NodeExecutionTerminalReceipt
         }
         OperationOutcome::InvalidStateOrRequest => {
             novarocks::TaskOperationOutcome::InvalidStateOrRequest
@@ -949,51 +951,51 @@ fn encode_outcome(value: OperationOutcome) -> i32 {
     encoded as i32
 }
 
-fn decode_participation_state(
+fn decode_node_execution_state(
     value: i32,
     path: FieldPath,
-) -> Result<ParticipationState, ProtocolError> {
-    match novarocks::ParticipationState::try_from(value) {
-        Ok(novarocks::ParticipationState::Establishing) => Ok(ParticipationState::Establishing),
-        Ok(novarocks::ParticipationState::Active) => Ok(ParticipationState::Active),
-        Ok(novarocks::ParticipationState::Releasing) => Ok(ParticipationState::Releasing),
-        Ok(novarocks::ParticipationState::Aborting) => Ok(ParticipationState::Aborting),
-        Ok(novarocks::ParticipationState::TerminalRetained) => {
-            Ok(ParticipationState::TerminalRetained)
+) -> Result<NodeExecutionState, ProtocolError> {
+    match novarocks::NodeExecutionState::try_from(value) {
+        Ok(novarocks::NodeExecutionState::Establishing) => Ok(NodeExecutionState::Establishing),
+        Ok(novarocks::NodeExecutionState::Active) => Ok(NodeExecutionState::Active),
+        Ok(novarocks::NodeExecutionState::Releasing) => Ok(NodeExecutionState::Releasing),
+        Ok(novarocks::NodeExecutionState::Aborting) => Ok(NodeExecutionState::Aborting),
+        Ok(novarocks::NodeExecutionState::TerminalRetained) => {
+            Ok(NodeExecutionState::TerminalRetained)
         }
-        Ok(novarocks::ParticipationState::Gone) => Ok(ParticipationState::Gone),
-        Ok(novarocks::ParticipationState::Unspecified) | Err(_) => Err(invalid_enum(
+        Ok(novarocks::NodeExecutionState::Gone) => Ok(NodeExecutionState::Gone),
+        Ok(novarocks::NodeExecutionState::Unspecified) | Err(_) => Err(invalid_enum(
             path,
-            "participation state must be a known non-default value",
+            "node execution state must be a known non-default value",
         )),
     }
 }
 
-/// Encodes a participation state.
+/// Encodes a node execution state.
 ///
 /// `Absent` deliberately has no wire representation: a backend never reports a
-/// participation it does not have as a state, it reports it as an outcome. Returning
+/// node execution it does not have as a state, it reports it as an outcome. Returning
 /// `None` keeps that from being silently encoded as `Establishing`.
-fn encode_participation_state_body(value: ParticipationState) -> Option<i32> {
+fn encode_node_execution_state_body(value: NodeExecutionState) -> Option<i32> {
     let encoded = match value {
-        ParticipationState::Absent => return None,
-        ParticipationState::Establishing => novarocks::ParticipationState::Establishing,
-        ParticipationState::Active => novarocks::ParticipationState::Active,
-        ParticipationState::Releasing => novarocks::ParticipationState::Releasing,
-        ParticipationState::Aborting => novarocks::ParticipationState::Aborting,
-        ParticipationState::TerminalRetained => novarocks::ParticipationState::TerminalRetained,
-        ParticipationState::Gone => novarocks::ParticipationState::Gone,
+        NodeExecutionState::Absent => return None,
+        NodeExecutionState::Establishing => novarocks::NodeExecutionState::Establishing,
+        NodeExecutionState::Active => novarocks::NodeExecutionState::Active,
+        NodeExecutionState::Releasing => novarocks::NodeExecutionState::Releasing,
+        NodeExecutionState::Aborting => novarocks::NodeExecutionState::Aborting,
+        NodeExecutionState::TerminalRetained => novarocks::NodeExecutionState::TerminalRetained,
+        NodeExecutionState::Gone => novarocks::NodeExecutionState::Gone,
     };
     Some(encoded as i32)
 }
 
 fn decode_release_outcome(value: i32, path: FieldPath) -> Result<ReleaseOutcome, ProtocolError> {
-    match novarocks::ReleaseParticipationOutcome::try_from(value) {
-        Ok(novarocks::ReleaseParticipationOutcome::Released) => Ok(ReleaseOutcome::Released),
-        Ok(novarocks::ReleaseParticipationOutcome::AlreadyTerminal) => {
+    match novarocks::ReleaseNodeExecutionOutcome::try_from(value) {
+        Ok(novarocks::ReleaseNodeExecutionOutcome::Released) => Ok(ReleaseOutcome::Released),
+        Ok(novarocks::ReleaseNodeExecutionOutcome::AlreadyTerminal) => {
             Ok(ReleaseOutcome::AlreadyTerminal)
         }
-        Ok(novarocks::ReleaseParticipationOutcome::Unspecified) | Err(_) => Err(invalid_enum(
+        Ok(novarocks::ReleaseNodeExecutionOutcome::Unspecified) | Err(_) => Err(invalid_enum(
             path,
             "release outcome must be a known non-default value",
         )),
@@ -1002,8 +1004,8 @@ fn decode_release_outcome(value: i32, path: FieldPath) -> Result<ReleaseOutcome,
 
 fn encode_release_outcome(value: ReleaseOutcome) -> i32 {
     let encoded = match value {
-        ReleaseOutcome::Released => novarocks::ReleaseParticipationOutcome::Released,
-        ReleaseOutcome::AlreadyTerminal => novarocks::ReleaseParticipationOutcome::AlreadyTerminal,
+        ReleaseOutcome::Released => novarocks::ReleaseNodeExecutionOutcome::Released,
+        ReleaseOutcome::AlreadyTerminal => novarocks::ReleaseNodeExecutionOutcome::AlreadyTerminal,
     };
     encoded as i32
 }
@@ -1256,29 +1258,29 @@ pub fn encode_get_final_task_info(key: FinalTaskInfoKey) -> novarocks::GetFinalT
     }
 }
 
-/// Encodes the credential receipt of one participation.
+/// Encodes the credential receipt of one node execution.
 ///
 /// Only the accepted epoch is reported: no credential material, and no digest
 /// of any, ever appears in a receipt.
 pub fn encode_credential_receipt(
     domain_id: novarocks_execution_types::task_execution::domain::CredentialDomainId,
     epoch: CredentialEpoch,
-) -> novarocks::ParticipationCredentialReceipt {
-    novarocks::ParticipationCredentialReceipt {
+) -> novarocks::NodeExecutionCredentialReceipt {
+    novarocks::NodeExecutionCredentialReceipt {
         credential_domain_id: domain_id.get(),
         accepted_epoch: epoch.get(),
     }
 }
 
 pub fn encode_release_ack(
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     outcome: ReleaseOutcome,
-    state: ParticipationState,
-) -> Option<novarocks::ReleaseParticipationAck> {
-    Some(novarocks::ReleaseParticipationAck {
-        participation: Some(encode_participation_ref(participation)),
+    state: NodeExecutionState,
+) -> Option<novarocks::ReleaseNodeExecutionAck> {
+    Some(novarocks::ReleaseNodeExecutionAck {
+        node_execution: Some(encode_node_execution_ref(node_execution)),
         outcome: encode_release_outcome(outcome),
-        state: encode_participation_state_body(state)?,
+        state: encode_node_execution_state_body(state)?,
         termination_cause: None,
     })
 }
@@ -1286,10 +1288,10 @@ pub fn encode_release_ack(
 /// Everything one release acknowledgement states.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecodedReleaseAck {
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     pub outcome: ReleaseOutcome,
-    pub state: ParticipationState,
-    /// Why the participation was terminated, when a release answered on one that was
+    pub state: NodeExecutionState,
+    /// Why the node execution was terminated, when a release answered on one that was
     /// terminated instead of released.
     pub termination_cause: Option<novarocks_execution_types::task_execution::status::AbortCause>,
 }
@@ -1297,28 +1299,28 @@ pub struct DecodedReleaseAck {
 /// Decodes a release acknowledgement, returning the termination cause the
 /// backend reported rather than validating and discarding it.
 ///
-/// A release that comes back on a participation that was terminated instead of
+/// A release that comes back on a node execution that was terminated instead of
 /// released carries the only statement of why.
 pub fn decode_release_ack(
-    src: &novarocks::ReleaseParticipationAck,
+    src: &novarocks::ReleaseNodeExecutionAck,
     path: FieldPath,
 ) -> Result<DecodedReleaseAck, ProtocolError> {
-    let participation = src.participation.as_ref().ok_or_else(|| {
+    let node_execution = src.node_execution.as_ref().ok_or_else(|| {
         missing(
-            path.clone().field("participation"),
-            "a release acknowledgement requires a participation reference",
+            path.clone().field("node_execution"),
+            "a release acknowledgement requires a node execution reference",
         )
     })?;
-    let participation =
-        decode_participation_ref(participation, path.clone().field("participation"))?;
+    let node_execution =
+        decode_node_execution_ref(node_execution, path.clone().field("node_execution"))?;
     let outcome = decode_release_outcome(src.outcome, path.clone().field("outcome"))?;
-    let state = decode_participation_state(src.state, path.clone().field("state"))?;
+    let state = decode_node_execution_state(src.state, path.clone().field("state"))?;
     let cause = src
         .termination_cause
         .map(|cause| decode_abort_cause(cause, path.clone().field("termination_cause")))
         .transpose()?;
     Ok(DecodedReleaseAck {
-        participation,
+        node_execution,
         outcome,
         state,
         termination_cause: cause,
@@ -1344,9 +1346,9 @@ pub fn encode_operation_outcome(value: OperationOutcome) -> i32 {
     encode_outcome(value)
 }
 
-/// Encodes a participation state back onto the wire, or `None` for `Absent`.
-pub fn encode_participation_state(value: ParticipationState) -> Option<i32> {
-    encode_participation_state_body(value)
+/// Encodes a node execution state back onto the wire, or `None` for `Absent`.
+pub fn encode_node_execution_state(value: NodeExecutionState) -> Option<i32> {
+    encode_node_execution_state_body(value)
 }
 
 // The coordinator side of the operation surface: building requests, and reading
@@ -1405,40 +1407,40 @@ pub fn encode_cancel_task(request: CancelTask) -> novarocks::TaskOperation {
     }
 }
 
-pub fn encode_abort_participation(request: AbortParticipation) -> novarocks::TaskOperation {
+pub fn encode_abort_node_execution(request: AbortNodeExecution) -> novarocks::TaskOperation {
     novarocks::TaskOperation {
         envelope: Some(encode_envelope(request.envelope())),
-        operation: Some(novarocks::task_operation::Operation::AbortParticipation(
-            novarocks::AbortParticipationRequest {
-                participation: Some(encode_participation_ref(request.participation())),
+        operation: Some(novarocks::task_operation::Operation::AbortNodeExecution(
+            novarocks::AbortNodeExecutionRequest {
+                node_execution: Some(encode_node_execution_ref(request.node_execution())),
                 cause: encode_abort_cause(request.cause()),
             },
         )),
     }
 }
 
-pub fn encode_release_participation(request: ReleaseParticipation) -> novarocks::TaskOperation {
+pub fn encode_release_node_execution(request: ReleaseNodeExecution) -> novarocks::TaskOperation {
     novarocks::TaskOperation {
         envelope: Some(encode_envelope(request.envelope())),
-        operation: Some(novarocks::task_operation::Operation::ReleaseParticipation(
-            novarocks::ReleaseParticipationRequest {
-                participation: Some(encode_participation_ref(request.participation())),
+        operation: Some(novarocks::task_operation::Operation::ReleaseNodeExecution(
+            novarocks::ReleaseNodeExecutionRequest {
+                node_execution: Some(encode_node_execution_ref(request.node_execution())),
             },
         )),
     }
 }
 
 /// Encodes one shared-domain advance.
-pub fn encode_advance_participation_domain(
-    request: &AdvanceParticipationDomain,
-    domain: novarocks::ParticipationDomainUpdate,
+pub fn encode_advance_node_execution_domain(
+    request: &AdvanceNodeExecutionDomain,
+    domain: novarocks::NodeExecutionDomainUpdate,
 ) -> novarocks::TaskOperation {
     novarocks::TaskOperation {
         envelope: Some(encode_envelope(request.envelope())),
-        operation: Some(novarocks::task_operation::Operation::UpdateParticipation(
-            novarocks::UpdateParticipationRequest {
-                advance_domain: Some(novarocks::AdvanceParticipationDomainRequest {
-                    participation: Some(encode_participation_ref(request.participation())),
+        operation: Some(novarocks::task_operation::Operation::UpdateNodeExecution(
+            novarocks::UpdateNodeExecutionRequest {
+                advance_domain: Some(novarocks::AdvanceNodeExecutionDomainRequest {
+                    node_execution: Some(encode_node_execution_ref(request.node_execution())),
                     domain: Some(domain),
                 }),
             },
@@ -1448,31 +1450,31 @@ pub fn encode_advance_participation_domain(
 
 /// Encode the remaining query budget separately from the immutable header.
 pub fn encode_creation_header(
-    request: &ParticipationCreationHeader,
-    catalog: &catalog::ParticipationCatalogAssignment,
+    request: &NodeExecutionCreationHeader,
+    catalog: &catalog::NodeExecutionCatalogAssignment,
     initial_runtime_filter: novarocks::RuntimeFilterContribution,
-    initial_credential: novarocks::ParticipationCredentialDomain,
+    initial_credential: novarocks::NodeExecutionCredentialDomain,
     query_options: novarocks::QueryOptions,
     now: Instant,
-) -> novarocks::ParticipationCreationHeader {
-    novarocks::ParticipationCreationHeader {
+) -> novarocks::NodeExecutionCreationHeader {
+    novarocks::NodeExecutionCreationHeader {
         envelope: Some(encode_envelope(request.envelope())),
         identity: Some(match request.identity() {
             OperationIdentity::Statement(subject) => {
-                novarocks::participation_creation_header::Identity::Statement(
-                    novarocks::ParticipationStatementIdentity {
+                novarocks::node_execution_creation_header::Identity::Statement(
+                    novarocks::NodeExecutionStatementIdentity {
                         user: subject.user().to_string(),
                         groups: subject.groups().to_vec(),
                     },
                 )
             }
             OperationIdentity::Background => {
-                novarocks::participation_creation_header::Identity::Background(
-                    novarocks::ParticipationBackgroundIdentity {},
+                novarocks::node_execution_creation_header::Identity::Background(
+                    novarocks::NodeExecutionBackgroundIdentity {},
                 )
             }
         }),
-        participation: Some(encode_participation_ref(request.participation())),
+        node_execution: Some(encode_node_execution_ref(request.node_execution())),
         catalog_assignment: Some(catalog.clone()),
         initial_runtime_filter: Some(initial_runtime_filter),
         initial_credential: Some(initial_credential),
@@ -1512,7 +1514,7 @@ pub fn encode_operation_batch_with_response_limit(
 }
 
 pub fn encode_creation_batch(
-    header: novarocks::ParticipationCreationHeader,
+    header: novarocks::NodeExecutionCreationHeader,
     operations: Vec<novarocks::TaskOperation>,
     budget: TransportBudget,
     response_max_bytes: NonZeroU64,
@@ -1532,7 +1534,7 @@ pub fn encode_creation_batch(
 }
 
 fn encode_operation_batch_request(
-    creation_header: Option<novarocks::ParticipationCreationHeader>,
+    creation_header: Option<novarocks::NodeExecutionCreationHeader>,
     operations: Vec<novarocks::TaskOperation>,
     budget: TransportBudget,
     response_max_bytes: NonZeroU64,
@@ -1599,11 +1601,11 @@ fn encode_control_operation_batch_request(
             Some(novarocks::task_operation::Operation::CancelTask(request)) => {
                 novarocks::task_control_operation::Control::CancelTask(request)
             }
-            Some(novarocks::task_operation::Operation::AbortParticipation(request)) => {
-                novarocks::task_control_operation::Control::AbortParticipation(request)
+            Some(novarocks::task_operation::Operation::AbortNodeExecution(request)) => {
+                novarocks::task_control_operation::Control::AbortNodeExecution(request)
             }
-            Some(novarocks::task_operation::Operation::ReleaseParticipation(request)) => {
-                novarocks::task_control_operation::Control::ReleaseParticipation(request)
+            Some(novarocks::task_operation::Operation::ReleaseNodeExecution(request)) => {
+                novarocks::task_control_operation::Control::ReleaseNodeExecution(request)
             }
             Some(novarocks::task_operation::Operation::UpdateTask(request)) => {
                 if request.domains.is_empty() || request.domains.len() > MAX_DOMAIN_UPDATES {
@@ -1632,7 +1634,7 @@ fn encode_control_operation_batch_request(
                     },
                 )
             }
-            Some(novarocks::task_operation::Operation::UpdateParticipation(_))
+            Some(novarocks::task_operation::Operation::UpdateNodeExecution(_))
             | Some(novarocks::task_operation::Operation::CreateTask(_))
             | None => {
                 return Err(invalid(
@@ -1789,33 +1791,33 @@ pub fn decode_task_domain_receipt(
     }
 }
 
-/// Decodes one participation domain receipt.
-pub fn decode_participation_domain_receipt(
-    src: &novarocks::ParticipationDomainReceipt,
+/// Decodes one node execution domain receipt.
+pub fn decode_node_execution_domain_receipt(
+    src: &novarocks::NodeExecutionDomainReceipt,
     path: FieldPath,
-) -> Result<ParticipationDomainReceipt, ProtocolError> {
+) -> Result<NodeExecutionDomainReceipt, ProtocolError> {
     let progression =
         decode_accepted_progression(src.progression, path.clone().field("progression"))?;
     let receipt = src.receipt.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("receipt"),
-            "a participation domain receipt requires a typed body",
+            "a node execution domain receipt requires a typed body",
         )
     })?;
     match receipt {
-        novarocks::participation_domain_receipt::Receipt::CatalogBinding(scalar) => {
-            Ok(ParticipationDomainReceipt::CatalogBinding {
+        novarocks::node_execution_domain_receipt::Receipt::CatalogBinding(scalar) => {
+            Ok(NodeExecutionDomainReceipt::CatalogBinding {
                 accepted_version: decode_scalar_receipt(scalar),
                 progression,
             })
         }
-        novarocks::participation_domain_receipt::Receipt::SharedDynamicFilter(scalar) => {
-            Ok(ParticipationDomainReceipt::SharedDynamicFilter {
+        novarocks::node_execution_domain_receipt::Receipt::SharedDynamicFilter(scalar) => {
+            Ok(NodeExecutionDomainReceipt::SharedDynamicFilter {
                 accepted_version: decode_scalar_receipt(scalar),
                 progression,
             })
         }
-        novarocks::participation_domain_receipt::Receipt::Credential(credential) => {
+        novarocks::node_execution_domain_receipt::Receipt::Credential(credential) => {
             let credential_path = path.field("credential");
             let accepted_epoch =
                 CredentialEpoch::new(credential.accepted_epoch).map_err(|error| {
@@ -1824,7 +1826,7 @@ pub fn decode_participation_domain_receipt(
                         error.to_string(),
                     )
                 })?;
-            Ok(ParticipationDomainReceipt::Credential {
+            Ok(NodeExecutionDomainReceipt::Credential {
                 credential_domain_id: CredentialDomainId::new(credential.credential_domain_id),
                 accepted_epoch,
                 progression,
@@ -1888,13 +1890,13 @@ pub fn encode_task_domain_receipt(
     })
 }
 
-/// Encodes one participation domain receipt.
+/// Encodes one node execution domain receipt.
 /// Returns `None` when the receipt holds a conflict, for the same reason its
 /// task-scoped sibling does.
-pub fn encode_participation_domain_receipt(
-    value: &ParticipationDomainReceipt,
-) -> Option<novarocks::ParticipationDomainReceipt> {
-    use novarocks_execution_types::task_execution::operation::ParticipationDomainReceipt as Receipt;
+pub fn encode_node_execution_domain_receipt(
+    value: &NodeExecutionDomainReceipt,
+) -> Option<novarocks::NodeExecutionDomainReceipt> {
+    use novarocks_execution_types::task_execution::operation::NodeExecutionDomainReceipt as Receipt;
     let progression = encode_accepted_progression(match value {
         Receipt::CatalogBinding { progression, .. }
         | Receipt::SharedDynamicFilter { progression, .. }
@@ -1903,14 +1905,14 @@ pub fn encode_participation_domain_receipt(
     let receipt = match value {
         Receipt::CatalogBinding {
             accepted_version, ..
-        } => novarocks::participation_domain_receipt::Receipt::CatalogBinding(
+        } => novarocks::node_execution_domain_receipt::Receipt::CatalogBinding(
             novarocks::ScalarDomainReceipt {
                 accepted_version: accepted_version.map_or(0, DomainVersion::get),
             },
         ),
         Receipt::SharedDynamicFilter {
             accepted_version, ..
-        } => novarocks::participation_domain_receipt::Receipt::SharedDynamicFilter(
+        } => novarocks::node_execution_domain_receipt::Receipt::SharedDynamicFilter(
             novarocks::ScalarDomainReceipt {
                 accepted_version: accepted_version.map_or(0, DomainVersion::get),
             },
@@ -1919,14 +1921,14 @@ pub fn encode_participation_domain_receipt(
             credential_domain_id,
             accepted_epoch,
             ..
-        } => novarocks::participation_domain_receipt::Receipt::Credential(
-            novarocks::ParticipationCredentialReceipt {
+        } => novarocks::node_execution_domain_receipt::Receipt::Credential(
+            novarocks::NodeExecutionCredentialReceipt {
                 credential_domain_id: credential_domain_id.get(),
                 accepted_epoch: accepted_epoch.get(),
             },
         ),
     };
-    Some(novarocks::ParticipationDomainReceipt {
+    Some(novarocks::NodeExecutionDomainReceipt {
         receipt: Some(receipt),
         progression,
     })
@@ -2044,38 +2046,38 @@ fn decode_task_domain_receipts(
     Ok(domains)
 }
 
-/// Decodes a participation acknowledgement against the participation the caller
+/// Decodes a node execution acknowledgement against the node execution the caller
 /// sent, returning the receipt and the termination cause the backend reported.
 ///
 /// The cause is returned rather than validated and dropped: it is the only
-/// statement of why a participation the coordinator still believed in is gone.
-pub fn decode_participation_ack(
-    src: &novarocks::ParticipationAck,
-    expected: ParticipationRef,
+/// statement of why a node execution the coordinator still believed in is gone.
+pub fn decode_node_execution_ack(
+    src: &novarocks::NodeExecutionAck,
+    expected: NodeExecutionRef,
     path: FieldPath,
 ) -> Result<
     (
-        ParticipationReceipt,
+        NodeExecutionReceipt,
         Option<novarocks_execution_types::task_execution::status::AbortCause>,
     ),
     ProtocolError,
 > {
-    let participation = src.participation.as_ref().ok_or_else(|| {
+    let node_execution = src.node_execution.as_ref().ok_or_else(|| {
         missing(
-            path.clone().field("participation"),
-            "a participation acknowledgement requires a participation reference",
+            path.clone().field("node_execution"),
+            "a node execution acknowledgement requires a node execution reference",
         )
     })?;
-    let participation =
-        decode_participation_ref(participation, path.clone().field("participation"))?;
-    if participation != expected {
+    let node_execution =
+        decode_node_execution_ref(node_execution, path.clone().field("node_execution"))?;
+    if node_execution != expected {
         return Err(invalid(
-            path.clone().field("participation"),
-            "a participation acknowledgement names a different participation than the request",
+            path.clone().field("node_execution"),
+            "a node execution acknowledgement names a different node execution than the request",
         ));
     }
-    let state = decode_participation_state(src.state, path.clone().field("state"))?;
-    let mut receipt = ParticipationReceipt::new(participation, state);
+    let state = decode_node_execution_state(src.state, path.clone().field("state"))?;
+    let mut receipt = NodeExecutionReceipt::new(node_execution, state);
     let domain_path = path.clone().field("accepted_domains");
     if src.accepted_domains.len() > MAX_DOMAIN_UPDATES {
         return Err(out_of_range(
@@ -2085,7 +2087,7 @@ pub fn decode_participation_ack(
     }
     let mut domains = Vec::with_capacity(src.accepted_domains.len());
     for (index, domain) in src.accepted_domains.iter().enumerate() {
-        domains.push(decode_participation_domain_receipt(
+        domains.push(decode_node_execution_domain_receipt(
             domain,
             domain_path.clone().index(index),
         )?);
@@ -2098,21 +2100,21 @@ pub fn decode_participation_ack(
     Ok((receipt, cause))
 }
 
-/// Encodes a participation acknowledgement.
+/// Encodes a node execution acknowledgement.
 ///
 /// Returns `None` when the receipt reports the one state that has no wire
 /// representation.
-pub fn encode_participation_ack(
-    value: &novarocks_execution_types::task_execution::operation::ParticipationReceipt,
+pub fn encode_node_execution_ack(
+    value: &novarocks_execution_types::task_execution::operation::NodeExecutionReceipt,
     termination_cause: Option<novarocks_execution_types::task_execution::status::AbortCause>,
-) -> Option<novarocks::ParticipationAck> {
-    Some(novarocks::ParticipationAck {
-        participation: Some(encode_participation_ref(value.participation())),
-        state: encode_participation_state_body(value.state())?,
+) -> Option<novarocks::NodeExecutionAck> {
+    Some(novarocks::NodeExecutionAck {
+        node_execution: Some(encode_node_execution_ref(value.node_execution())),
+        state: encode_node_execution_state_body(value.state())?,
         accepted_domains: value
             .domains()
             .iter()
-            .map(encode_participation_domain_receipt)
+            .map(encode_node_execution_domain_receipt)
             .collect::<Option<Vec<_>>>()?,
         termination_cause: termination_cause.map(encode_abort_cause),
     })
@@ -2178,10 +2180,10 @@ pub fn encode_status_event(
     }
 }
 
-/// Resume a single participation from the last applied revision.
+/// Resume a single node execution from the last applied revision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RevisionStatusSubscription {
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     pub generation: NonZeroU64,
     pub resume_revision: u64,
 }
@@ -2190,7 +2192,7 @@ pub fn encode_revision_status_subscription(
     request: RevisionStatusSubscription,
 ) -> novarocks::SubscribeTaskStatusRequest {
     novarocks::SubscribeTaskStatusRequest {
-        participation: Some(encode_participation_ref(request.participation)),
+        node_execution: Some(encode_node_execution_ref(request.node_execution)),
         generation: request.generation.get(),
         resume_revision: request.resume_revision,
     }
@@ -2200,14 +2202,14 @@ pub fn decode_revision_status_subscription(
     src: &novarocks::SubscribeTaskStatusRequest,
     path: FieldPath,
 ) -> Result<RevisionStatusSubscription, ProtocolError> {
-    let participation_path = path.clone().field("participation");
-    let participation = src.participation.as_ref().ok_or_else(|| {
+    let node_execution_path = path.clone().field("node_execution");
+    let node_execution = src.node_execution.as_ref().ok_or_else(|| {
         missing(
-            participation_path.clone(),
-            "subscription requires a participation",
+            node_execution_path.clone(),
+            "subscription requires a node execution",
         )
     })?;
-    let participation = decode_participation_ref(participation, participation_path)?;
+    let node_execution = decode_node_execution_ref(node_execution, node_execution_path)?;
     let generation = NonZeroU64::new(src.generation).ok_or_else(|| {
         invalid(
             path.field("generation"),
@@ -2215,7 +2217,7 @@ pub fn decode_revision_status_subscription(
         )
     })?;
     Ok(RevisionStatusSubscription {
-        participation,
+        node_execution,
         generation,
         resume_revision: src.resume_revision,
     })
@@ -2393,13 +2395,13 @@ pub fn encode_revision_status_event(
 }
 
 #[cfg(test)]
-fn observation_test_identity() -> (ParticipationRef, TaskIdentity) {
+fn observation_test_identity() -> (NodeExecutionRef, TaskIdentity) {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
     let execution =
         QueryExecutionId::new(QueryId::new(13, 14), AttemptId::new(1).unwrap()).unwrap();
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         execution,
         novarocks_cluster_types::testkit::coordinator_process_id(),
         backend,
@@ -2410,54 +2412,54 @@ fn observation_test_identity() -> (ParticipationRef, TaskIdentity) {
         TaskId::new(2).unwrap(),
         backend,
     );
-    (participation, task)
+    (node_execution, task)
 }
 
 /// One diagnostic read shares the original observation deadline and never
-/// extends the lifetime of the participation or its terminal record.
+/// extends the lifetime of the node execution or its terminal record.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FinalParticipationRead {
-    pub participation: ParticipationRef,
+pub struct FinalNodeExecutionRead {
+    pub node_execution: NodeExecutionRef,
     pub max_wait: MaxWait,
     pub response_max_bytes: NonZeroU64,
 }
 
-pub fn decode_final_participation_read(
-    src: &novarocks::GetFinalParticipationInfoRequest,
+pub fn decode_final_node_execution_read(
+    src: &novarocks::GetFinalNodeExecutionInfoRequest,
     path: FieldPath,
-) -> Result<FinalParticipationRead, ProtocolError> {
-    let target = path.clone().field("participation");
-    let id = src.participation.as_ref().ok_or_else(|| {
+) -> Result<FinalNodeExecutionRead, ProtocolError> {
+    let target = path.clone().field("node_execution");
+    let id = src.node_execution.as_ref().ok_or_else(|| {
         missing(
             target.clone(),
-            "a diagnostic read requires an exact participation",
+            "a diagnostic read requires an exact node execution",
         )
     })?;
-    Ok(FinalParticipationRead {
-        participation: decode_participation_ref(id, target)?,
+    Ok(FinalNodeExecutionRead {
+        node_execution: decode_node_execution_ref(id, target)?,
         max_wait: MaxWait::new(Duration::from_millis(src.max_wait_millis))
             .map_err(|err| invalid(path.clone().field("max_wait_millis"), err.to_string()))?,
         response_max_bytes: decode_apply_response_limit(src.response_max_bytes, path)?,
     })
 }
 
-pub fn encode_final_participation_read(
-    read: FinalParticipationRead,
-) -> novarocks::GetFinalParticipationInfoRequest {
-    novarocks::GetFinalParticipationInfoRequest {
-        participation: Some(encode_participation_ref(read.participation)),
+pub fn encode_final_node_execution_read(
+    read: FinalNodeExecutionRead,
+) -> novarocks::GetFinalNodeExecutionInfoRequest {
+    novarocks::GetFinalNodeExecutionInfoRequest {
+        node_execution: Some(encode_node_execution_ref(read.node_execution)),
         max_wait_millis: read.max_wait.get().as_millis() as u64,
         response_max_bytes: read.response_max_bytes.get(),
     }
 }
 
-pub fn encode_final_participation_info(
-    participation: ParticipationRef,
+pub fn encode_final_node_execution_info(
+    node_execution: NodeExecutionRef,
     value: Result<&QueryTerminalProfileContributionTelemetry, OperationOutcome>,
-) -> novarocks::GetFinalParticipationInfoResponse {
-    use novarocks::get_final_participation_info_response::Result as Reply;
-    novarocks::GetFinalParticipationInfoResponse {
-        participation: Some(encode_participation_ref(participation)),
+) -> novarocks::GetFinalNodeExecutionInfoResponse {
+    use novarocks::get_final_node_execution_info_response::Result as Reply;
+    novarocks::GetFinalNodeExecutionInfoResponse {
+        node_execution: Some(encode_node_execution_ref(node_execution)),
         result: Some(match value {
             Ok(value) => Reply::RuntimeFilter(value.as_proto().clone()),
             Err(reason) => Reply::Unavailable(encode_operation_outcome(reason)),
@@ -2465,23 +2467,23 @@ pub fn encode_final_participation_info(
     }
 }
 
-pub fn decode_final_participation_info(
-    src: &novarocks::GetFinalParticipationInfoResponse,
-    expected: ParticipationRef,
+pub fn decode_final_node_execution_info(
+    src: &novarocks::GetFinalNodeExecutionInfoResponse,
+    expected: NodeExecutionRef,
     path: FieldPath,
 ) -> Result<Result<QueryTerminalProfileContributionTelemetry, OperationOutcome>, ProtocolError> {
-    use novarocks::get_final_participation_info_response::Result as Reply;
-    let target = path.clone().field("participation");
-    let id = src.participation.as_ref().ok_or_else(|| {
+    use novarocks::get_final_node_execution_info_response::Result as Reply;
+    let target = path.clone().field("node_execution");
+    let id = src.node_execution.as_ref().ok_or_else(|| {
         missing(
             target.clone(),
-            "a diagnostic reply requires an exact participation",
+            "a diagnostic reply requires an exact node execution",
         )
     })?;
-    if decode_participation_ref(id, target.clone())? != expected {
+    if decode_node_execution_ref(id, target.clone())? != expected {
         return Err(invalid(
             target,
-            "diagnostic reply names a different participation",
+            "diagnostic reply names a different node execution",
         ));
     }
     match src
@@ -2502,7 +2504,7 @@ pub fn decode_final_participation_info(
                 | OperationOutcome::ResourceExhausted
                 | OperationOutcome::OwnerFailed
                 | OperationOutcome::IdentityMismatch
-                | OperationOutcome::ParticipationNotEstablished => Ok(Err(reason)),
+                | OperationOutcome::NodeExecutionNotEstablished => Ok(Err(reason)),
                 _ => Err(invalid(path, "invalid diagnostic unavailability reason")),
             }
         }

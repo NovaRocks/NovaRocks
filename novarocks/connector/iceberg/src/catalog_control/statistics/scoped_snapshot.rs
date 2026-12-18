@@ -24,8 +24,8 @@ use super::*;
 use crate::iceberg::{io::FileIO, table::Table};
 use crate::read_snapshot::scoped_capture::ReadFailure;
 use novarocks_connector_api::connector::{
-    ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
-    ProviderMetadataCpuInput, ProviderMetadataCpuPort,
+    ConnectorMetadataCpuInput, ConnectorMetadataCpuPort, ConnectorOriginalResultScope,
+    ConnectorPayloadRetentionGuard, ConnectorRequestContext,
 };
 use std::{
     future::Future,
@@ -194,7 +194,7 @@ pub(crate) fn raw_read_failure(error: crate::iceberg::Error) -> ConnectorError {
         crate::iceberg::ErrorKind::PreconditionFailed => ConnectorErrorKind::InvalidRequest,
         _ => ConnectorErrorKind::Unavailable,
     };
-    // Only the provider-authored nesting refusal has a fixed safe explanation.
+    // Only the connector-authored nesting refusal has a fixed safe explanation.
     // Classification comes from the SDK kind above; no response diagnostic is
     // formatted and the original typed cause remains available to its owner.
     let detail = if kind == ConnectorErrorKind::Unsupported
@@ -462,7 +462,7 @@ impl SnapshotBody {
 }
 impl IcebergMetadataCpuOriginal {
     pub(crate) fn read_snapshot_source(
-        provider: IcebergMetadata,
+        connector: IcebergMetadata,
         table: Table,
         snapshot: i64,
         context: ConnectorRequestContext,
@@ -470,8 +470,8 @@ impl IcebergMetadataCpuOriginal {
         kind: SnapshotReadKind,
     ) -> Arc<Self> {
         Self::read_snapshot_source_for_generation(
-            provider.descriptor().clone(),
-            provider.incarnation(),
+            connector.descriptor().clone(),
+            connector.incarnation(),
             table,
             snapshot,
             context,
@@ -480,8 +480,8 @@ impl IcebergMetadataCpuOriginal {
         )
     }
     pub(crate) fn read_snapshot_source_for_generation(
-        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
-        incarnation: novarocks_connector_types::ProviderBindingEpoch,
+        descriptor: novarocks_connector_types::CatalogConnectorBinding,
+        incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
         table: Table,
         snapshot: i64,
         context: ConnectorRequestContext,
@@ -542,20 +542,20 @@ impl IcebergMetadataCpuOriginal {
 }
 pub(crate) async fn drive_read_snapshot(
     source: &Arc<IcebergMetadataCpuOriginal>,
-    cpu: &Arc<dyn ProviderMetadataCpuPort>,
+    cpu: &Arc<dyn ConnectorMetadataCpuPort>,
 ) -> Result<(), ConnectorError> {
     drive_read_snapshot_observed(source, cpu, None).await
 }
 pub(super) async fn drive_change_window_snapshot(
     source: &Arc<IcebergMetadataCpuOriginal>,
-    cpu: &Arc<dyn ProviderMetadataCpuPort>,
+    cpu: &Arc<dyn ConnectorMetadataCpuPort>,
     snapshot_id: i64,
 ) -> Result<(), ConnectorError> {
     drive_read_snapshot_observed(source, cpu, Some(snapshot_id)).await
 }
 async fn drive_read_snapshot_observed(
     source: &Arc<IcebergMetadataCpuOriginal>,
-    cpu: &Arc<dyn ProviderMetadataCpuPort>,
+    cpu: &Arc<dyn ConnectorMetadataCpuPort>,
     snapshot_id: Option<i64>,
 ) -> Result<(), ConnectorError> {
     let enabled = snapshot_id.is_some() && tracing::enabled!(tracing::Level::INFO);
@@ -566,7 +566,7 @@ async fn drive_read_snapshot_observed(
     let mut fulfills = 0_u64;
     let result = async {
         loop {
-            let mut input = Some(ProviderMetadataCpuInput(source.clone()));
+            let mut input = Some(ConnectorMetadataCpuInput(source.clone()));
             let cpu_started = enabled.then(std::time::Instant::now);
             cpu.submit_metadata_in(&mut input)?;
             std::future::poll_fn(|cx| cpu.poll_finished(cx)).await?;
@@ -783,7 +783,7 @@ mod tests {
             .finish(|| Err(ReadFailure::Original(original.clone().into())))
             .unwrap_err();
         let ReadFailure::Original(
-            novarocks_connector_api::connector::ConnectorScopedBeginCause::Provider(actual),
+            novarocks_connector_api::connector::ConnectorScopedBeginCause::Connector(actual),
         ) = failure
         else {
             panic!("same original connector interruption");
@@ -820,7 +820,7 @@ mod tests {
             loan.state = Some(IoState::OwnedReserved(Err(original.clone())));
         }
         let Poll::Ready(Err(ReadFailure::Original(
-            novarocks_connector_api::connector::ConnectorScopedBeginCause::Provider(actual),
+            novarocks_connector_api::connector::ConnectorScopedBeginCause::Connector(actual),
         ))) = borrowed.as_mut().poll(&mut cx)
         else {
             panic!("same original reservation refusal");

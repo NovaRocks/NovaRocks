@@ -35,8 +35,8 @@ pub(super) const RAW_ORDINARY_RESPONSE_MAX_BYTES: u64 =
 pub(super) const RAW_CONTROL_RESPONSE_MAX_BYTES: u64 =
     novarocks_rpc_codec::TransportMessageLimits::DEFAULT.control_response_max_bytes as u64;
 
-pub(super) fn raw_participation(backend: WorkerProcessId) -> proto::ParticipationRef {
-    proto::ParticipationRef {
+pub(super) fn raw_node_execution(backend: WorkerProcessId) -> proto::NodeExecutionRef {
+    proto::NodeExecutionRef {
         query_execution_id: Some(proto::QueryExecutionId {
             query_id: Some(common::UniqueId { hi: 91, lo: 92 }),
             attempt_id: 1,
@@ -73,10 +73,10 @@ fn raw_query_options() -> proto::QueryOptions {
 }
 
 pub(super) fn raw_creation_header(
-    target_participation: proto::ParticipationRef,
+    target_node_execution: proto::NodeExecutionRef,
     catalog_mode: CatalogManagementMode,
-) -> proto::ParticipationCreationHeader {
-    use catalog::participation_catalog_assignment::Mode;
+) -> proto::NodeExecutionCreationHeader {
+    use catalog::node_execution_catalog_assignment::Mode;
     let mode = match catalog_mode {
         CatalogManagementMode::Static => Mode::StaticHandles(Default::default()),
         CatalogManagementMode::DevMemory => {
@@ -86,15 +86,15 @@ pub(super) fn raw_creation_header(
             })
         }
     };
-    proto::ParticipationCreationHeader {
+    proto::NodeExecutionCreationHeader {
         envelope: Some(raw_operation_envelope(15_000)),
-        identity: Some(proto::participation_creation_header::Identity::Background(
-            proto::ParticipationBackgroundIdentity {},
+        identity: Some(proto::node_execution_creation_header::Identity::Background(
+            proto::NodeExecutionBackgroundIdentity {},
         )),
-        catalog_assignment: Some(catalog::ParticipationCatalogAssignment { mode: Some(mode) }),
-        participation: Some(target_participation),
+        catalog_assignment: Some(catalog::NodeExecutionCatalogAssignment { mode: Some(mode) }),
+        node_execution: Some(target_node_execution),
         initial_runtime_filter: Some(Default::default()),
-        initial_credential: Some(proto::ParticipationCredentialDomain {
+        initial_credential: Some(proto::NodeExecutionCredentialDomain {
             credential_domain_id: 1,
             epoch: 1,
             descriptors: Vec::new(),
@@ -139,7 +139,7 @@ pub(super) fn heartbeat_catalog_mode(
 
 pub(super) fn only_header_receipt(
     response: RawUnaryResponse<proto::ApplyTaskOperationsResponse>,
-    header: &proto::ParticipationCreationHeader,
+    header: &proto::NodeExecutionCreationHeader,
     subject: &str,
 ) -> Result<proto::TaskOperationReceipt> {
     ensure!(
@@ -212,7 +212,7 @@ pub(super) fn raw_apply_task_operations_until(
 pub(super) fn raw_apply_until(
     connector: &RpcEndpointConnector,
     authorization: &str,
-    creation_header: Option<proto::ParticipationCreationHeader>,
+    creation_header: Option<proto::NodeExecutionCreationHeader>,
     operations: Vec<proto::TaskOperation>,
     deadline: std::time::Instant,
 ) -> Result<RawUnaryResponse<proto::ApplyTaskOperationsResponse>> {
@@ -362,7 +362,7 @@ impl RawUnaryConnection {
     pub(super) fn hold_subscription(
         &self,
         authorization: &str,
-        participation: proto::ParticipationRef,
+        node_execution: proto::NodeExecutionRef,
         generation: u64,
     ) -> Result<h2::RecvStream> {
         use bytes::BytesMut;
@@ -377,7 +377,7 @@ impl RawUnaryConnection {
                     .header(header::AUTHORIZATION,authorization).body(())?;
                 let mut sender=sender.ready().await?;
                 let (reply,mut stream)=sender.send_request(request,false)?;
-                let bytes=proto::SubscribeTaskStatusRequest{participation:Some(participation),generation,resume_revision:0}.encode_to_vec();
+                let bytes=proto::SubscribeTaskStatusRequest{node_execution:Some(node_execution),generation,resume_revision:0}.encode_to_vec();
                 let mut frame=vec![0];
                 frame.extend_from_slice(&u32::try_from(bytes.len())?.to_be_bytes());
                 frame.extend_from_slice(&bytes);
@@ -393,7 +393,7 @@ impl RawUnaryConnection {
                     let len=u32::from_be_bytes(pending[1..5].try_into()?) as usize;
                     if pending.len()<len+5{continue}
                     let frame=proto::TaskStatusStreamEvent::decode(&pending[5..5+len])?;
-                    ensure!(matches!(frame.event,Some(proto::task_status_stream_event::Event::CatchUpComplete(cut)) if cut.generation==generation),"empty participation did not reach catch-up");
+                    ensure!(matches!(frame.event,Some(proto::task_status_stream_event::Event::CatchUpComplete(cut)) if cut.generation==generation),"empty node execution did not reach catch-up");
                     return Ok(body);
                 }
                 anyhow::bail!("subscription closed before catch-up: {:?}",body.trailers().await?)

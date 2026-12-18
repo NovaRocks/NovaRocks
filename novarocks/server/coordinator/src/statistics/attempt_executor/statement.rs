@@ -273,7 +273,7 @@ impl StatementStatisticsAction {
                 .ports
                 .execution_runtime
                 .0
-                .provider_creator_cpu()
+                .connector_creator_cpu()
                 .map_err(scope_failure)?;
             self.cpu = Some(
                 runtime
@@ -361,7 +361,7 @@ impl StatementStatisticsAction {
         .map_err(service_error)?;
         let request = StatisticsAttemptRequest {
             operation_id: input.publication_id,
-            connector_instance_id: captured.connector_instance_id,
+            connector_catalog_name: captured.connector_catalog_name,
             namespace: captured.namespace,
             table: captured.table,
             object_id: captured.object_id,
@@ -392,7 +392,7 @@ impl StatementStatisticsAction {
             wake: self.wake.clone(),
             session: Arc::new(tokio::sync::Mutex::new(SessionSlot::default())),
             plan: Arc::new(tokio::sync::Mutex::new(PlanSlot::default())),
-            provider: CoordinatorCompletionCustody::new(),
+            connector: CoordinatorCompletionCustody::new(),
             phase: ActionPhase::Begin,
             pending: None,
             close: None,
@@ -436,7 +436,7 @@ impl StatementStatisticsAction {
             if let Some(error) = &original.binding_failure {
                 return Poll::Ready(Err(error.to_query_service_error()));
             }
-            if let Some(error) = &original.provider_failure {
+            if let Some(error) = &original.connector_failure {
                 return Poll::Ready(Err(StatisticsApplicationError::from_connector_error(
                     error.clone(),
                 )

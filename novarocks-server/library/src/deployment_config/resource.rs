@@ -26,7 +26,7 @@ pub use novarocks_config_declaration::{
 pub enum ProtectionKey {
     QueryUserMemory,
     QueryTotalMemory,
-    NodeQueryMemory,
+    QueryMemoryPerNode,
     HeapHeadroom,
 }
 
@@ -43,13 +43,13 @@ impl ProtectionKey {
     pub(crate) const fn scope(self) -> ProtectionScope {
         match self {
             Self::QueryUserMemory | Self::QueryTotalMemory => ProtectionScope::WholeQuery,
-            Self::NodeQueryMemory | Self::HeapHeadroom => ProtectionScope::PerNode,
+            Self::QueryMemoryPerNode | Self::HeapHeadroom => ProtectionScope::PerNode,
         }
     }
 
     pub(crate) const fn metric(self) -> ProtectionMetric {
         match self {
-            Self::QueryUserMemory | Self::NodeQueryMemory => ProtectionMetric::UserMemory,
+            Self::QueryUserMemory | Self::QueryMemoryPerNode => ProtectionMetric::UserMemory,
             Self::QueryTotalMemory => ProtectionMetric::TotalMemory,
             Self::HeapHeadroom => ProtectionMetric::UntrackedMemoryReserve,
         }
@@ -64,7 +64,7 @@ impl ProtectionKey {
 
     pub(crate) const fn mode(self) -> ProtectionMode {
         match self {
-            Self::QueryUserMemory | Self::QueryTotalMemory | Self::NodeQueryMemory => {
+            Self::QueryUserMemory | Self::QueryTotalMemory | Self::QueryMemoryPerNode => {
                 ProtectionMode::NonTaskRetryWithoutOvercommit
             }
             Self::HeapHeadroom => ProtectionMode::All,

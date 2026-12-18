@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Ordinary relation facts and their original statement memo. Provider I/O
+//! Ordinary relation facts and their original statement memo. Connector I/O
 //! runs only on the caller's existing serialized capture path.
 
 use super::*;
@@ -33,13 +33,13 @@ fn original_relation_error(
     error: CatalogResolutionError,
 ) -> crate::mv::domain::application::MvApplicationError {
     use crate::mv::domain::application::MvApplicationError;
-    match error.original_provider() {
-        Some((provider, source)) => {
+    match error.original_connector() {
+        Some((connector, source)) => {
             let control = source
                 .downcast_ref::<novarocks_scalar_types::CompileControlError>()
                 .cloned();
             MvApplicationError::new(
-                crate::query_execution::mv_assembly::refresh_preparation::io_gate::provider_error_kind(provider),
+                crate::query_execution::mv_assembly::refresh_preparation::io_gate::connector_error_kind(connector),
                 error.message(),
             ).with_original_failure(source.clone()).with_compile_control(control)
         }
@@ -204,7 +204,7 @@ impl CatalogServiceMaterializer<'_> {
         storage: &novarocks_connector_types::ConnectorTableIdentity,
     ) -> CatalogResolutionResult<Option<SqlTableBindingId>> {
         let Some(overlay) = self.query_overlay(
-            Some(storage.instance_id.as_str()),
+            Some(storage.catalog_name.as_str()),
             &storage.namespace,
             &storage.table,
         ) else {
@@ -290,7 +290,7 @@ impl CatalogServiceMaterializer<'_> {
                     .planning_pin
                     .binding()
                     .descriptor()
-                    .instance_id
+                    .catalog_name
                     .as_str()
                     != view.definition.identity.catalog
                 {
@@ -338,7 +338,7 @@ impl CatalogServiceMaterializer<'_> {
         Option<super::super::query_catalog::relation::ConnectorQueryViewMaterialization>,
         SqlCompileError,
     > {
-        let catalog = identity.instance_id.as_str();
+        let catalog = identity.catalog_name.as_str();
         let observation = self
             .require_catalog_admission(catalog)
             .map_err(CatalogResolutionError::into_compile)?;
@@ -846,7 +846,7 @@ mod tests {
         }
         fn admit_catalog(
             &self,
-            _: &novarocks_connector_types::ConnectorInstanceId,
+            _: &novarocks_connector_types::CatalogName,
         ) -> novarocks_catalog::CatalogAdmission {
             let index = self.calls.fetch_add(1, Ordering::Relaxed);
             self.answers
@@ -920,7 +920,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initial_absent_catalog_answers_the_exact_need_without_entering_a_provider() {
+    async fn initial_absent_catalog_answers_the_exact_need_without_entering_a_connector() {
         for asynchronous in [false, true] {
             let service = crate::catalog_application::query_catalog::new_query_catalog_service();
             let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
@@ -936,7 +936,7 @@ mod tests {
                 Box::new(RefusingLoader {
                     calls: calls.clone(),
                     error: CatalogResolutionError::failed(
-                        "Provider must not observe an absent catalog",
+                        "Connector must not observe an absent catalog",
                     ),
                 }),
             )
@@ -994,7 +994,7 @@ mod tests {
                 Box::new(RefusingLoader {
                     calls: calls.clone(),
                     error: CatalogResolutionError::failed(
-                        "Provider must not observe an unavailable catalog",
+                        "Connector must not observe an unavailable catalog",
                     ),
                 }),
             )
@@ -1029,7 +1029,7 @@ mod tests {
     fn post_observation_absence_or_unavailability_keeps_the_original_admission_failure() {
         use novarocks_catalog::{CatalogAdmission, CatalogRuntimeObservation};
         use novarocks_failure_types::FailureProjection;
-        let id = novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap();
+        let id = novarocks_connector_types::CatalogName::parse("ice").unwrap();
         for answer in [
             CatalogAdmission::Absent,
             CatalogAdmission::Unavailable {
@@ -1039,9 +1039,8 @@ mod tests {
             let expected = answer.clone().require_ready(&id).unwrap_err();
             let observation = CatalogRuntimeObservation {
                 source_entry_id: uuid::Uuid::from_u128(1),
-                instance_id: id.clone(),
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                    .unwrap(),
+                catalog_name: id.clone(),
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
                 generation: 7,
             };
             let application = ObservedCatalogAdmission {
@@ -1098,7 +1097,7 @@ mod tests {
             bindings.clone(),
             Box::new(RefusingLoader {
                 calls: calls.clone(),
-                error: CatalogResolutionError::failed("local absence cannot acquire a Provider"),
+                error: CatalogResolutionError::failed("local absence cannot acquire a Connector"),
             }),
         )
         .with_catalog_application(Some(&application))

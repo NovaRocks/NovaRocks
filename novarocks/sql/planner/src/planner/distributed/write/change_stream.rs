@@ -17,7 +17,7 @@
 
 //! SQL-owned row-mutation router topology.
 //!
-//! A sealed SQL plan carries only logical effects and opaque provider routes.
+//! A sealed SQL plan carries only logical effects and opaque connector routes.
 //! It neither names nor infers a table-format strategy, row identity layout,
 //! or a physical data/delete branch.
 
@@ -36,7 +36,7 @@ use super::contract::SqlWritePlanInput;
 #[cfg(test)]
 use novarocks_connector_types::ConnectorWriteFieldToken;
 
-/// One provider-signed route projected into a SQL router. The route id is
+/// One connector-signed route projected into a SQL router. The route id is
 /// opaque; its effect set and token-to-output-ordinal mapping are the only
 /// data needed by generic SQL topology construction.
 #[derive(Clone, Debug)]
@@ -46,17 +46,17 @@ pub(crate) struct ChangeStreamWriteLayoutRoute {
     /// branch's identity inside one sealed plan.
     pub(crate) write_target_ordinal: WriteTargetOrdinal,
     pub(crate) accepted_effects: Vec<ConnectorRowMutationEffect>,
-    /// In provider input-field order, map each token to a producer output
+    /// In connector input-field order, map each token to a producer output
     /// ordinal. SQL never recovers that mapping from an internal column name.
     pub(crate) input_ordinals: Vec<ConnectorMutationRouteInput>,
-    /// Independent provider colocation requirements and layout preferences.
+    /// Independent connector colocation requirements and layout preferences.
     pub(crate) requirements:
         novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements,
 
     pub(crate) sink: SqlWritePlanInput,
 }
 
-/// Planner-owned input for binding a provider-selected route set to one
+/// Planner-owned input for binding a connector-selected route set to one
 /// immutable producer layout. The effect ordinal comes from the match
 /// contract's effect field, not a reserved name lookup.
 #[derive(Clone, Debug)]
@@ -190,7 +190,7 @@ fn same_position_group(
             })
 }
 
-/// Bind provider-signed route inputs to the immutable SQL producer layout.
+/// Bind connector-signed route inputs to the immutable SQL producer layout.
 /// No identifier string is interpreted as row identity, a physical branch, or
 /// a data route at this boundary.
 pub(crate) fn bind_change_stream_write_layout(
@@ -277,10 +277,10 @@ fn validate_effects(effects: &[ConnectorRowMutationEffect]) -> Result<(), String
     Ok(())
 }
 
-/// Refuse a route whose provider-owned metadata column is fed from the wrong
+/// Refuse a route whose connector-owned metadata column is fed from the wrong
 /// producer output.
 ///
-/// A route names its columns by their position in the provider's signed input
+/// A route names its columns by their position in the connector's signed input
 /// shape, and the producer is read at those positions. Nothing downstream
 /// re-checks which column arrived: the import takes its type from the writer's
 /// declaration, so a producer laid out in a different order does not fail --

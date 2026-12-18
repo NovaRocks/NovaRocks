@@ -18,7 +18,7 @@
 //! The driver lends one page per call and preserves data at slice boundaries.
 
 use crate::exec::pipeline::{
-    driver::{DriverState, PipelineDriver},
+    driver::{Driver, DriverState},
     driver_step::{DriverStep, WorkPages},
     input::{AcceptedInput, InputPreparationFailure, PreparedInput, RawInput},
     operator::{InputEncodingPolicy, Operator, OperatorLifecycle},
@@ -368,7 +368,7 @@ fn actual_driver_resumes_each_owned_step_without_repreparing_or_splitting_the_ba
         )),
     ];
     let state = Arc::new(RuntimeState::default());
-    let mut driver = PipelineDriver::new(71, operators, None, vec![], state.clone(), None);
+    let mut driver = Driver::new(71, operators, None, vec![], state.clone(), None);
 
     assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
     assert_eq!(observed.source_calls.load(Ordering::SeqCst), 1);

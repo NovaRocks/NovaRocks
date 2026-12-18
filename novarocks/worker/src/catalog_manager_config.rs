@@ -22,11 +22,11 @@ pub const DEFAULT_MAX_RETAINED_CATALOGS: usize = 64;
 pub const DEFAULT_MAX_FAILED_CATALOGS: usize = 64;
 const DEFAULT_FAILED_RETENTION: Duration = Duration::from_secs(60);
 const DEFAULT_TRANSIENT_RETRY_COOLDOWN: Duration = Duration::from_secs(1);
-const DEFAULT_PROVIDER_MAX_CONCURRENT_BINDS: usize = 4;
+const DEFAULT_CONNECTOR_MAX_CONCURRENT_BINDS: usize = 4;
 
 /// Worker-owned bounds for process-local catalog materialization and retention.
 ///
-/// This is provider-neutral policy. The outer role composition resolves its
+/// This is connector-neutral policy. The outer role composition resolves its
 /// values, while the catalog-runtime owner enforces them for one BE process.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CatalogManagerConfig {
@@ -34,8 +34,8 @@ pub struct CatalogManagerConfig {
     pub max_failed_catalogs: usize,
     pub failed_retention: Duration,
     pub transient_retry_cooldown: Duration,
-    pub provider_max_concurrent_binds: usize,
-    pub provider_min_bind_interval: Duration,
+    pub connector_max_concurrent_binds: usize,
+    pub connector_min_bind_interval: Duration,
 }
 
 impl Default for CatalogManagerConfig {
@@ -45,8 +45,8 @@ impl Default for CatalogManagerConfig {
             max_failed_catalogs: DEFAULT_MAX_FAILED_CATALOGS,
             failed_retention: DEFAULT_FAILED_RETENTION,
             transient_retry_cooldown: DEFAULT_TRANSIENT_RETRY_COOLDOWN,
-            provider_max_concurrent_binds: DEFAULT_PROVIDER_MAX_CONCURRENT_BINDS,
-            provider_min_bind_interval: Duration::ZERO,
+            connector_max_concurrent_binds: DEFAULT_CONNECTOR_MAX_CONCURRENT_BINDS,
+            connector_min_bind_interval: Duration::ZERO,
         }
     }
 }

@@ -18,26 +18,26 @@
 use std::sync::Arc;
 
 use novarocks_connector_api::connector::write_stack::{
-    ConnectorCommitFragment, ConnectorWriteQueryIdentity, ProviderWriteRuntime,
+    ConnectorCommitFragment, ConnectorWriteQueryIdentity, TypedConnectorWriteRuntime,
     WriteRuntimeAdapter, validate_write_fragment_targets,
 };
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorErrorKind,
+    ConnectorName,
 };
 
-struct TestProvider {
-    descriptor: ConnectorInstanceDescriptor,
+struct TestConnector {
+    descriptor: CatalogConnectorBinding,
     catalog: CatalogHandle,
 }
 
-impl ProviderWriteRuntime for TestProvider {
+impl TypedConnectorWriteRuntime for TestConnector {
     type CommitSession = ();
     type WriterHandle = ();
     type CommitFragment = usize;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
@@ -46,14 +46,14 @@ impl ProviderWriteRuntime for TestProvider {
     }
 }
 
-fn adapter() -> WriteRuntimeAdapter<TestProvider> {
-    let instance_id = ConnectorInstanceId::parse("write_arrival_test").expect("instance id");
-    WriteRuntimeAdapter::new(Arc::new(TestProvider {
-        descriptor: ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("test").expect("provider id"),
-            instance_id: instance_id.clone(),
+fn adapter() -> WriteRuntimeAdapter<TestConnector> {
+    let catalog_name = CatalogName::parse("write_arrival_test").expect("catalog name");
+    WriteRuntimeAdapter::new(Arc::new(TestConnector {
+        descriptor: CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("test").expect("connector name"),
+            catalog_name: catalog_name.clone(),
         },
-        catalog: CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
+        catalog: CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
     }))
 }
 

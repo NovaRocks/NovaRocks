@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 /// Actual evaluated sources; a constant retains its checked pool/source owner,
 /// not just a raw ArrayRef detached from that owner. Frame arrays already carry
-/// their original Chunk/provider custody on the backing buffers.
+/// their original Chunk/connector custody on the backing buffers.
 #[derive(Clone)]
 pub(super) enum OwnedArraySource {
     Array {

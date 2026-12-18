@@ -79,7 +79,7 @@ pub(super) async fn reset_to_current_view(
     let resolution = &current.definition.query.resolution;
     let sql = &current.definition.query.effective_sql;
     let identity = novarocks_catalog_types::naming::TableIdentity::new(
-        public.identity.instance_id.as_str(),
+        public.identity.catalog_name.as_str(),
         &public.identity.namespace,
         &public.identity.view,
     );
@@ -152,8 +152,8 @@ pub(super) async fn reset_to_current_view(
         select_query: query,
         storage: crate::mv::domain::application::MvCreateStorage {
             target: target.clone(),
-            binding: ConnectorProviderBindingKey {
-                instance_id: binding.identity().instance_id.clone(),
+            binding: LocalConnectorBindingKey {
+                catalog_name: binding.identity().catalog_name.clone(),
                 incarnation: planning.binding().incarnation(),
             },
             properties: properties.into(),

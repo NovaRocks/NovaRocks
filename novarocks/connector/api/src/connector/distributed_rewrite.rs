@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! FE-only provider-neutral distributed rewrite planning contract.
+//! FE-only connector-neutral distributed rewrite planning contract.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -25,13 +25,12 @@ use bytes::Bytes;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ConnectorControlPlanningPin, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
-    ConnectorExecutionDistribution, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorMetadata, ConnectorPinnedFileSet, ConnectorProviderBinding,
-    ConnectorProviderBindingKey, ConnectorRequestContext, ConnectorScanPlanning,
-    ConnectorTableHandle, ConnectorWrite, ConnectorWriteCohortId, ConnectorWriteControl,
-    ConnectorWriteIntent, ConnectorWriteOperationId, ConnectorWritePreparation,
-    ConnectorWriteReceipt, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorControlPlanningPin, ConnectorControlRuntimeId,
+    ConnectorError, ConnectorErrorKind, ConnectorExecutionDistribution, ConnectorMetadata,
+    ConnectorPinnedFileSet, ConnectorRequestContext, ConnectorScanPlanning, ConnectorTableHandle,
+    ConnectorWrite, ConnectorWriteCohortId, ConnectorWriteControl, ConnectorWriteIntent,
+    ConnectorWriteOperationId, ConnectorWritePreparation, ConnectorWriteReceipt,
+    LocalConnectorBinding, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 
 mod async_plan;
@@ -42,7 +41,7 @@ pub use async_plan::{
 };
 
 pub const CONNECTOR_DISTRIBUTED_REWRITE_CONTRACT_VERSION: u16 = 1;
-pub const MAX_CONNECTOR_DISTRIBUTED_REWRITE_PROVIDER_PAYLOAD_BYTES: usize = 64 * 1024;
+pub const MAX_CONNECTOR_DISTRIBUTED_REWRITE_CONNECTOR_PAYLOAD_BYTES: usize = 64 * 1024;
 
 const REQUEST_DOMAIN: &[u8] = b"novarocks.connector-distributed-rewrite.request.v1\0";
 const PLAN_DOMAIN: &[u8] = b"novarocks.connector-distributed-rewrite.plan.v1\0";
@@ -57,7 +56,7 @@ pub enum ConnectorDistributedRewriteOperation {
     },
 }
 
-/// The cohort's provider-owned write family without its target identity.
+/// The cohort's connector-owned write family without its target identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectorDistributedRewriteShape {
     DataFiles,
@@ -93,7 +92,7 @@ impl ConnectorDistributedRewriteOperation {
 #[derive(Clone)]
 pub struct ConnectorDistributedRewritePlanningRequest {
     operation_id: ConnectorWriteOperationId,
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     operation: ConnectorDistributedRewriteOperation,
     request_digest: [u8; 32],
     pub context: ConnectorRequestContext,
@@ -102,11 +101,11 @@ pub struct ConnectorDistributedRewritePlanningRequest {
 impl ConnectorDistributedRewritePlanningRequest {
     pub fn try_new(
         operation_id: ConnectorWriteOperationId,
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation: ConnectorDistributedRewriteOperation,
         context: ConnectorRequestContext,
     ) -> Result<Self, ConnectorError> {
-        if operation.table().owner() != &owner.instance_id {
+        if operation.table().owner() != &owner.catalog_name {
             return Err(invalid(
                 "distributed rewrite table handle does not match exact owner",
             ));
@@ -123,7 +122,7 @@ impl ConnectorDistributedRewritePlanningRequest {
     pub const fn operation_id(&self) -> ConnectorWriteOperationId {
         self.operation_id
     }
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
     pub fn operation(&self) -> &ConnectorDistributedRewriteOperation {
@@ -133,7 +132,7 @@ impl ConnectorDistributedRewritePlanningRequest {
         self.request_digest
     }
     pub fn validate(&self) -> Result<(), ConnectorError> {
-        if self.operation.table().owner() != &self.owner.instance_id
+        if self.operation.table().owner() != &self.owner.catalog_name
             || request_digest(self.operation_id, &self.owner, &self.operation)
                 != self.request_digest
         {
@@ -162,7 +161,7 @@ pub struct ConnectorDistributedRewritePlanSummary {
     pub input_data_files: u64,
     pub input_delete_files: u64,
     pub input_bytes: u64,
-    /// A provider may know that a rewrite is a no-op, but a planned rewrite
+    /// A connector may know that a rewrite is a no-op, but a planned rewrite
     /// must not present an unavailable output cardinality as zero.
     pub expected_output_files: Option<u64>,
 }
@@ -204,12 +203,12 @@ impl ConnectorRewriteCohortRead {
 fn complete_schema_digest(
     schema: &novarocks_connector_types::ConnectorReadExecutionSchema,
     creation: &mut crate::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-) -> Result<[u8; 32], novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
+) -> Result<[u8; 32], novarocks_connector_types::PureConnectorCompileError<ConnectorError>> {
     let mut hash = Sha256::new();
     let mut emit = |bytes: &[u8]| {
         creation.work(bytes.len())?;
         hash.update(bytes);
-        Ok::<_, novarocks_connector_types::PureProviderCompileError<ConnectorError>>(())
+        Ok::<_, novarocks_connector_types::PureConnectorCompileError<ConnectorError>>(())
     };
     emit(b"novarocks-rewrite-execution-schema-v1")?;
     emit(&(schema.bindings().len() as u64).to_le_bytes())?;
@@ -230,14 +229,14 @@ fn complete_schema_digest(
     Ok(hash.finalize().into())
 }
 
-/// Storage and execution have independent type namespaces. The provider's
+/// Storage and execution have independent type namespaces. The connector's
 /// explicit declaration author owns conversions between them; these root
 /// occurrence laws prevent signing another table or NULL policy by accident.
 pub(crate) fn validate_scan_source_pair(
     source: &arrow_schema::Schema,
     execution: &novarocks_connector_types::ConnectorReadExecutionSchema,
     creation: &mut crate::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-) -> Result<(), novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
+) -> Result<(), novarocks_connector_types::PureConnectorCompileError<ConnectorError>> {
     creation.work(1)?;
     if source.fields().len() != execution.bindings().len() {
         return Err(invalid("rewrite source/execution occurrence counts differ").into());
@@ -259,7 +258,7 @@ pub struct ConnectorDistributedRewriteCohortPlan {
     read: ConnectorRewriteCohortRead,
     /// Schema of the frozen scan output.  SQL needs this to build the
     /// read-side physical carrier, but it is deliberately not the writer
-    /// contract: the Provider-signed preparation below owns input shape.
+    /// contract: the Connector-signed preparation below owns input shape.
     scan_schema: SchemaRef,
     scan_execution_schema: novarocks_connector_types::ConnectorReadExecutionSchema,
     execution_schema_digest: [u8; 32],
@@ -279,7 +278,7 @@ impl ConnectorDistributedRewriteCohortPlan {
         preparation: ConnectorWritePreparation,
         group_digest: [u8; 32],
         creation: &mut crate::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-    ) -> Result<Self, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Self, novarocks_connector_types::PureConnectorCompileError<ConnectorError>> {
         preparation.validate()?;
         validate_scan_source_pair(&scan_schema, &scan_execution_schema, creation)?;
         let execution_schema_digest = complete_schema_digest(&scan_execution_schema, creation)?;
@@ -316,11 +315,11 @@ impl ConnectorDistributedRewriteCohortPlan {
     pub fn scan_source_schema(&self) -> &arrow_schema::Schema {
         &self.scan_schema
     }
-    /// Provider-owned canonical digest of the frozen scan Arrow schema.
+    /// Connector-owned canonical digest of the frozen scan Arrow schema.
     pub const fn scan_schema_digest(&self) -> [u8; 32] {
         self.scan_schema_digest
     }
-    /// Provider-signed writer contract. Generic orchestration must pass this
+    /// Connector-signed writer contract. Generic orchestration must pass this
     /// through unchanged and never infer a `Data` shape from the scan schema.
     pub fn preparation(&self) -> &ConnectorWritePreparation {
         &self.preparation
@@ -351,7 +350,7 @@ impl fmt::Debug for ConnectorDistributedRewriteCohortPlan {
 
 #[derive(Clone)]
 pub struct ConnectorDistributedRewritePlan {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     operation_id: ConnectorWriteOperationId,
     /// The exact operation this plan froze. It is kept whole rather than
     /// reduced to a kind and a target; downstream consumers share its frozen selection.
@@ -360,7 +359,7 @@ pub struct ConnectorDistributedRewritePlan {
     state_digest: [u8; 32],
     manifest_digest: [u8; 32],
     summary: ConnectorDistributedRewritePlanSummary,
-    provider_payload: Bytes,
+    connector_payload: Bytes,
     cohorts: Vec<ConnectorDistributedRewriteCohortPlan>,
     frozen: super::ConnectorProcessLocalPayload,
     plan_digest: [u8; 32],
@@ -372,12 +371,12 @@ impl ConnectorDistributedRewritePlan {
         state_digest: [u8; 32],
         manifest_digest: [u8; 32],
         summary: ConnectorDistributedRewritePlanSummary,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
         mut cohorts: Vec<ConnectorDistributedRewriteCohortPlan>,
         frozen: super::ConnectorProcessLocalPayload,
     ) -> Result<Self, ConnectorError> {
         request.validate()?;
-        validate_payload(&provider_payload, "plan")?;
+        validate_payload(&connector_payload, "plan")?;
         cohorts.sort_by_key(ConnectorDistributedRewriteCohortPlan::cohort_id);
         if cohorts
             .windows(2)
@@ -399,7 +398,7 @@ impl ConnectorDistributedRewritePlan {
             state_digest,
             manifest_digest,
             summary,
-            &provider_payload,
+            &connector_payload,
             &cohorts,
         );
         Ok(Self {
@@ -410,13 +409,13 @@ impl ConnectorDistributedRewritePlan {
             state_digest,
             manifest_digest,
             summary,
-            provider_payload,
+            connector_payload,
             cohorts,
             frozen,
             plan_digest,
         })
     }
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
     pub const fn operation_id(&self) -> ConnectorWriteOperationId {
@@ -435,7 +434,7 @@ impl ConnectorDistributedRewritePlan {
         self.operation.shape()
     }
     /// Table that receives the C1 staged output.  Cohort sources may differ
-    /// from this table in future providers, so callers must not substitute a
+    /// from this table in future connectors, so callers must not substitute a
     /// source handle here.
     pub const fn target(&self) -> &ConnectorTableHandle {
         self.operation.table()
@@ -452,8 +451,8 @@ impl ConnectorDistributedRewritePlan {
     pub const fn summary(&self) -> ConnectorDistributedRewritePlanSummary {
         self.summary
     }
-    pub fn provider_payload(&self) -> &Bytes {
-        &self.provider_payload
+    pub fn connector_payload(&self) -> &Bytes {
+        &self.connector_payload
     }
     pub fn frozen(&self) -> &super::ConnectorProcessLocalPayload {
         &self.frozen
@@ -465,7 +464,7 @@ impl ConnectorDistributedRewritePlan {
         self.plan_digest
     }
     pub fn validate(&self) -> Result<(), ConnectorError> {
-        validate_payload(&self.provider_payload, "plan")?;
+        validate_payload(&self.connector_payload, "plan")?;
         if self
             .cohorts
             .windows(2)
@@ -473,7 +472,7 @@ impl ConnectorDistributedRewritePlan {
         {
             return Err(invalid("distributed rewrite plan is invalid"));
         }
-        if self.target().owner() != &self.owner.instance_id
+        if self.target().owner() != &self.owner.catalog_name
             || self.cohorts.iter().any(|cohort| {
                 cohort.preparation.validate().is_err()
                     || cohort.preparation.owner() != &self.owner
@@ -491,7 +490,7 @@ impl ConnectorDistributedRewritePlan {
                 self.state_digest,
                 self.manifest_digest,
                 self.summary,
-                &self.provider_payload,
+                &self.connector_payload,
                 &self.cohorts,
             )
         {
@@ -510,7 +509,7 @@ impl fmt::Debug for ConnectorDistributedRewritePlan {
             .field("target_owner", self.target().owner())
             .field("manifest_digest", &self.manifest_digest)
             .field("cohort_count", &self.cohorts.len())
-            .field("provider_payload_len", &self.provider_payload.len())
+            .field("connector_payload_len", &self.connector_payload.len())
             .field("plan_digest", &self.plan_digest)
             .finish()
     }
@@ -520,13 +519,13 @@ impl fmt::Debug for ConnectorDistributedRewritePlan {
 pub struct ConnectorDistributedRewriteReceiptSummary {
     pub input_data_files: u64,
     pub input_delete_files: u64,
-    /// `None` means the provider committed successfully but did not publish
+    /// `None` means the connector committed successfully but did not publish
     /// this fact. It is deliberately distinct from a known zero.
     pub output_data_files: Option<u64>,
-    /// `None` means the provider committed successfully but did not publish
+    /// `None` means the connector committed successfully but did not publish
     /// this fact. It is deliberately distinct from a known zero.
     pub output_delete_files: Option<u64>,
-    /// `None` means the provider committed successfully but did not publish
+    /// `None` means the connector committed successfully but did not publish
     /// this fact. It is deliberately distinct from a known zero.
     pub output_rows: Option<u64>,
     pub target_version: Option<i64>,
@@ -535,36 +534,36 @@ pub struct ConnectorDistributedRewriteReceiptSummary {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorDistributedRewriteReceipt {
     summary: ConnectorDistributedRewriteReceiptSummary,
-    provider_payload: Bytes,
-    provider_payload_digest: [u8; 32],
+    connector_payload: Bytes,
+    connector_payload_digest: [u8; 32],
 }
 
 impl ConnectorDistributedRewriteReceipt {
     pub fn try_new(
         summary: ConnectorDistributedRewriteReceiptSummary,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
     ) -> Result<Self, ConnectorError> {
-        validate_payload(&provider_payload, "receipt")?;
-        let provider_payload_digest = Sha256::digest(&provider_payload).into();
+        validate_payload(&connector_payload, "receipt")?;
+        let connector_payload_digest = Sha256::digest(&connector_payload).into();
         Ok(Self {
             summary,
-            provider_payload,
-            provider_payload_digest,
+            connector_payload,
+            connector_payload_digest,
         })
     }
     pub const fn summary(&self) -> ConnectorDistributedRewriteReceiptSummary {
         self.summary
     }
-    pub fn provider_payload(&self) -> &Bytes {
-        &self.provider_payload
+    pub fn connector_payload(&self) -> &Bytes {
+        &self.connector_payload
     }
-    pub const fn provider_payload_digest(&self) -> [u8; 32] {
-        self.provider_payload_digest
+    pub const fn connector_payload_digest(&self) -> [u8; 32] {
+        self.connector_payload_digest
     }
     pub fn validate(&self) -> Result<(), ConnectorError> {
-        validate_payload(&self.provider_payload, "receipt")?;
-        let actual: [u8; 32] = Sha256::digest(&self.provider_payload).into();
-        if self.provider_payload_digest != actual {
+        validate_payload(&self.connector_payload, "receipt")?;
+        let actual: [u8; 32] = Sha256::digest(&self.connector_payload).into();
+        if self.connector_payload_digest != actual {
             return Err(invalid("distributed rewrite receipt digest is invalid"));
         }
         Ok(())
@@ -602,15 +601,15 @@ pub trait ConnectorDistributedRewrite: Send + Sync {
             "asynchronous distributed rewrite source is unsupported",
         ))
     }
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn binding_key(&self) -> &ConnectorProviderBindingKey;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn binding_key(&self) -> &LocalConnectorBindingKey;
     fn plan_rewrite(
         &self,
         request: ConnectorDistributedRewritePlanningRequest,
         creation: &mut crate::connector::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorDistributedRewritePlan,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     >;
     fn finalize_rewrite(
         &self,
@@ -622,7 +621,7 @@ pub trait ConnectorDistributedRewrite: Send + Sync {
 pub trait ConnectorDistributedRewriteResolver: Send + Sync {
     fn acquire_current_distributed_rewrite(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<SharedConnectorDistributedRewrite, ConnectorError>;
     fn acquire_exact_distributed_rewrite(
         &self,
@@ -632,9 +631,9 @@ pub trait ConnectorDistributedRewriteResolver: Send + Sync {
 
 #[derive(Clone)]
 pub struct SharedConnectorDistributedRewrite {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     control_runtime_id: ConnectorControlRuntimeId,
-    provider_binding_key: ConnectorProviderBindingKey,
+    local_connector_binding_key: LocalConnectorBindingKey,
     planning_pin: ConnectorControlPlanningPin,
     metadata: Arc<dyn ConnectorMetadata>,
     planning: Arc<dyn ConnectorScanPlanning>,
@@ -649,9 +648,9 @@ struct RewriteReleaseGuard {
 
 impl SharedConnectorDistributedRewrite {
     pub fn new(
-        descriptor: ConnectorInstanceDescriptor,
+        descriptor: CatalogConnectorBinding,
         control_runtime_id: ConnectorControlRuntimeId,
-        provider_incarnation: ProviderBindingEpoch,
+        connector_incarnation: LocalConnectorBindingEpoch,
         planning_pin: ConnectorControlPlanningPin,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
@@ -660,17 +659,17 @@ impl SharedConnectorDistributedRewrite {
         distribution: Arc<dyn ConnectorExecutionDistribution>,
         release: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Self, ConnectorError> {
-        let provider_binding_key = ConnectorProviderBindingKey {
-            instance_id: descriptor.instance_id.clone(),
-            incarnation: provider_incarnation,
+        let local_connector_binding_key = LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name.clone(),
+            incarnation: connector_incarnation,
         };
         if planning_pin.binding().descriptor() != &descriptor
-            || planning_pin.binding().incarnation() != provider_incarnation
-            || metadata.instance_id() != &descriptor.instance_id
-            || planning.instance_id() != &descriptor.instance_id
+            || planning_pin.binding().incarnation() != connector_incarnation
+            || metadata.catalog_name() != &descriptor.catalog_name
+            || planning.catalog_name() != &descriptor.catalog_name
             || rewrite.descriptor() != &descriptor
-            || rewrite.binding_key() != &provider_binding_key
-            || write.binding_key() != &provider_binding_key
+            || rewrite.binding_key() != &local_connector_binding_key
+            || write.binding_key() != &local_connector_binding_key
         {
             return Err(invalid(
                 "distributed rewrite capabilities do not match lease generation",
@@ -679,7 +678,7 @@ impl SharedConnectorDistributedRewrite {
         Ok(Self {
             descriptor,
             control_runtime_id,
-            provider_binding_key,
+            local_connector_binding_key,
             planning_pin,
             metadata,
             planning,
@@ -691,11 +690,11 @@ impl SharedConnectorDistributedRewrite {
             }),
         })
     }
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    pub const fn incarnation(&self) -> ProviderBindingEpoch {
-        self.provider_binding_key.incarnation
+    pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
+        self.local_connector_binding_key.incarnation
     }
     pub const fn control_runtime_id(&self) -> ConnectorControlRuntimeId {
         self.control_runtime_id
@@ -718,18 +717,18 @@ impl SharedConnectorDistributedRewrite {
     /// Produce the typed BE installer declaration from the same exact
     /// generation that froze this rewrite.  This prevents a later active
     /// incarnation from silently serving a staged operation.
-    pub fn provider_binding(
+    pub fn local_connector_binding(
         &self,
         context: &ConnectorRequestContext,
-    ) -> Result<ConnectorProviderBinding, ConnectorError> {
+    ) -> Result<LocalConnectorBinding, ConnectorError> {
         let declaration = self.distribution.declaration(context)?;
         let key = declaration.binding_key();
-        if declaration.provider_id() != &self.descriptor.provider_id
-            || key.instance_id != self.descriptor.instance_id
-            || key.incarnation != self.provider_binding_key.incarnation
+        if declaration.connector_name() != &self.descriptor.connector_name
+            || key.catalog_name != self.descriptor.catalog_name
+            || key.incarnation != self.local_connector_binding_key.incarnation
         {
             return Err(invalid(
-                "distributed rewrite provider binding does not match lease generation",
+                "distributed rewrite connector binding does not match lease generation",
             ));
         }
         Ok(declaration)
@@ -738,14 +737,14 @@ impl SharedConnectorDistributedRewrite {
     /// before any input can move into its selected closed CPU port.
     pub fn metadata_cpu_source_type_id(&self) -> Result<std::any::TypeId, ConnectorError> {
         let metadata = self.metadata();
-        let (key, source) = metadata.provider_metadata_cpu_author().ok_or_else(|| {
+        let (key, source) = metadata.connector_metadata_cpu_author().ok_or_else(|| {
             ConnectorError::new(
                 crate::connector::ConnectorErrorKind::Unsupported,
                 "selected metadata binding CPU author is unsupported",
             )
         })?;
-        if key != self.provider_binding_key
-            || metadata.instance_id() != &self.descriptor.instance_id
+        if key != self.local_connector_binding_key
+            || metadata.catalog_name() != &self.descriptor.catalog_name
         {
             return Err(ConnectorError::new(
                 crate::connector::ConnectorErrorKind::InvalidRequest,
@@ -758,7 +757,7 @@ impl SharedConnectorDistributedRewrite {
         &self,
     ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         if self.rewrite.descriptor() != &self.descriptor
-            || self.rewrite.binding_key() != &self.provider_binding_key
+            || self.rewrite.binding_key() != &self.local_connector_binding_key
         {
             return Err(invalid(
                 "Rewrite planning route author belongs to another exact generation",
@@ -786,8 +785,8 @@ impl SharedConnectorDistributedRewrite {
             .as_ref()
             .ok_or_else(|| invalid("rewrite source request is empty"))?;
         original.validate()?;
-        if original.table.instance_id != self.provider_binding_key.instance_id {
-            return Err(invalid("rewrite source request has a foreign instance"));
+        if original.table.catalog_name != self.local_connector_binding_key.catalog_name {
+            return Err(invalid("rewrite source request has a foreign catalog"));
         }
         self.rewrite.prepare_plan_source_in(request, receiving)
     }
@@ -800,15 +799,15 @@ impl SharedConnectorDistributedRewrite {
         creation: &mut crate::connector::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorDistributedRewritePlan,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         request.validate()?;
-        if request.owner != self.provider_binding_key {
+        if request.owner != self.local_connector_binding_key {
             return Err(invalid("distributed rewrite request does not match lease").into());
         }
         let plan = self.rewrite.plan_rewrite(request.clone(), creation)?;
         plan.validate()?;
-        if plan.owner != self.provider_binding_key
+        if plan.owner != self.local_connector_binding_key
             || plan.operation_id != request.operation_id
             || plan.request_digest != request.request_digest
         {
@@ -816,8 +815,8 @@ impl SharedConnectorDistributedRewrite {
         }
         Ok(plan)
     }
-    /// Builds the provider request behind the FE-owned runtime lease. The
-    /// legacy execution binding remains private to the provider plan fence.
+    /// Builds the connector request behind the FE-owned runtime lease. The
+    /// legacy execution binding remains private to the connector plan fence.
     pub fn plan_operation(
         &self,
         operation_id: ConnectorWriteOperationId,
@@ -826,11 +825,11 @@ impl SharedConnectorDistributedRewrite {
         creation: &mut crate::connector::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorDistributedRewritePlan,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         let request = ConnectorDistributedRewritePlanningRequest::try_new(
             operation_id,
-            self.provider_binding_key.clone(),
+            self.local_connector_binding_key.clone(),
             operation,
             context,
         )?;
@@ -852,9 +851,9 @@ impl SharedConnectorDistributedRewrite {
         let retained = self.clone();
         ConnectorWrite::new_with_execution_distribution(
             self.control_runtime_id,
-            self.provider_binding_key.clone(),
+            self.local_connector_binding_key.clone(),
             self.write.clone(),
-            self.descriptor.provider_id.clone(),
+            self.descriptor.connector_name.clone(),
             self.distribution.clone(),
             move || drop(retained),
         )
@@ -865,7 +864,7 @@ impl SharedConnectorDistributedRewrite {
         plan: &ConnectorDistributedRewritePlan,
     ) -> Result<(), ConnectorError> {
         plan.validate()?;
-        if plan.owner != self.provider_binding_key {
+        if plan.owner != self.local_connector_binding_key {
             return Err(invalid("distributed rewrite plan does not match lease"));
         }
         Ok(())
@@ -883,12 +882,12 @@ impl Drop for RewriteReleaseGuard {
 }
 
 pub(crate) fn validate_distributed_rewrite_owner(
-    descriptor: &ConnectorInstanceDescriptor,
-    incarnation: super::ProviderBindingEpoch,
+    descriptor: &CatalogConnectorBinding,
+    incarnation: super::LocalConnectorBindingEpoch,
     rewrite: &dyn ConnectorDistributedRewrite,
 ) -> Result<(), ConnectorError> {
     if rewrite.descriptor() != descriptor
-        || rewrite.binding_key().instance_id != descriptor.instance_id
+        || rewrite.binding_key().catalog_name != descriptor.catalog_name
         || rewrite.binding_key().incarnation != incarnation
     {
         return Err(invalid(
@@ -900,14 +899,14 @@ pub(crate) fn validate_distributed_rewrite_owner(
 
 fn request_digest(
     operation_id: ConnectorWriteOperationId,
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     operation: &ConnectorDistributedRewriteOperation,
 ) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(REQUEST_DOMAIN);
     hash.update(CONNECTOR_DISTRIBUTED_REWRITE_CONTRACT_VERSION.to_be_bytes());
     hash.update(operation_id.to_bytes());
-    digest_bytes(&mut hash, owner.instance_id.as_str().as_bytes());
+    digest_bytes(&mut hash, owner.catalog_name.as_str().as_bytes());
     hash.update(owner.incarnation.to_bytes());
     operation.digest_into(&mut hash);
     hash.finalize().into()
@@ -960,7 +959,7 @@ fn digest_optional_u64(hash: &mut Sha256, value: Option<u64>) {
     }
 }
 fn validate_payload(value: &Bytes, kind: &str) -> Result<(), ConnectorError> {
-    if value.len() > MAX_CONNECTOR_DISTRIBUTED_REWRITE_PROVIDER_PAYLOAD_BYTES {
+    if value.len() > MAX_CONNECTOR_DISTRIBUTED_REWRITE_CONNECTOR_PAYLOAD_BYTES {
         Err(exhausted(format!(
             "distributed rewrite {kind} payload exceeds hard limit"
         )))
@@ -1017,12 +1016,14 @@ mod tests {
     }
 
     fn request() -> ConnectorDistributedRewritePlanningRequest {
-        let instance = ConnectorInstanceId::parse("rewrite-contract-test").unwrap();
-        let owner = ConnectorProviderBindingKey {
-            instance_id: instance.clone(),
-            incarnation: super::super::ProviderBindingEpoch::from_bytes([9; 16]),
+        let selected_catalog_name = CatalogName::parse("rewrite-contract-test").unwrap();
+        let owner = LocalConnectorBindingKey {
+            catalog_name: selected_catalog_name.clone(),
+            incarnation: super::super::LocalConnectorBindingEpoch::from_bytes([9; 16]),
         };
-        let table = ConnectorTableHandle::try_new(instance, Bytes::from_static(b"table")).unwrap();
+        let table =
+            ConnectorTableHandle::try_new(selected_catalog_name, Bytes::from_static(b"table"))
+                .unwrap();
         ConnectorDistributedRewritePlanningRequest::try_new(
             novarocks_connector_types::testkit::connector_write_operation_id(),
             owner,
@@ -1238,7 +1239,7 @@ mod tests {
         assert!(matches!(
             complete_schema_digest(&schema, &mut creation),
             Err(
-                novarocks_connector_types::PureProviderCompileError::Control(
+                novarocks_connector_types::PureConnectorCompileError::Control(
                     CompileControlError::DeadlineExceeded
                 )
             )
@@ -1277,7 +1278,7 @@ mod tests {
             .unwrap()
         };
         let wrong_target = ConnectorTableHandle::try_new(
-            request.owner().instance_id.clone(),
+            request.owner().catalog_name.clone(),
             Bytes::from_static(b"other-table"),
         )
         .unwrap();

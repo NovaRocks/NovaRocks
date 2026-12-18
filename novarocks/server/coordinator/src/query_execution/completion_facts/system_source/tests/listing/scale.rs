@@ -97,8 +97,8 @@ fn receive_and_run(
     let model =
         novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel::try_new(control)
             .unwrap();
-    let providers =
-        novarocks_connector_api::PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
+    let connectors =
+        novarocks_connector_api::PureConnectorProgramCatalog::<std::convert::Infallible>::try_new(
             &[],
             vec![],
             control,
@@ -108,7 +108,7 @@ fn receive_and_run(
         model,
         PackageDecodeLimits::FROZEN,
         crate::fixtures::functions::identity_only(),
-        Arc::new(providers),
+        Arc::new(connectors),
     );
     let tracker = LayoutProbe::new("system snapshot component");
     tracker.reject_above(256 << 20);
@@ -170,13 +170,13 @@ fn receive_and_run(
 }
 async fn round_trip(rows: usize, padding_bytes: usize) {
     let padding = "a".repeat(padding_bytes);
-    let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
+    let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
     let standard_rows = SystemTableRegistry::try_new([])
         .unwrap()
         .declarations(&SystemTableBinding::System)
         .count();
     let fixture = Fixture::new_in(
-        &provider,
+        &connector,
         ResultWindowClass::Client,
         registry(rows - standard_rows, &padding),
         Duration::from_secs(30),
@@ -309,7 +309,7 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
         drop(artifact);
     }
     assert_eq!(producers, 1);
-    assert!(provider.calls().is_empty());
+    assert!(connector.calls().is_empty());
     drop(packages);
     drop(completed);
     drop(driver);
@@ -329,8 +329,8 @@ async fn original_fe_system_package_above_16_mib_reaches_funded_receiver_and_act
 
 #[tokio::test]
 async fn wide_system_value_survives_materialization_and_snapshot_handoff() {
-    let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
-    let fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
+    let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
+    let fixture = Fixture::new(&connector, ResultWindowClass::Client).await;
     let source = fixture.source();
     let declaration = match source.owners.system_relations().declare(
         &novarocks_sql::system_table::SystemTableBinding::System,
@@ -361,7 +361,7 @@ async fn wide_system_value_survives_materialization_and_snapshot_handoff() {
     assert!(held >= input.len() as u64);
     drop(snapshot);
     assert!(fixture.control.result_handles().snapshot().current_bytes[1] < held);
-    assert!(provider.calls().is_empty());
+    assert!(connector.calls().is_empty());
     drop(source);
     fixture.finish(false).await;
 }

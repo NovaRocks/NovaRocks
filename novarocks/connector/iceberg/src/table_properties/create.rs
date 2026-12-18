@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider composition of already evaluated CREATE table properties.
+//! Connector composition of already evaluated CREATE table properties.
 //!
 //! The original schema author still parses and binds partition strings. This
 //! module owns no catalog lookup, schema reconstruction or publication.

@@ -16,7 +16,7 @@
 // under the License.
 
 use crate::exec::pipeline::{
-    driver::PipelineDriver,
+    driver::Driver,
     driver_step::DriverStep,
     operator::{BlockedReason, DriverBlockDeadline, Operator, OperatorLifecycle},
     operator_factory::OperatorFactory,
@@ -106,10 +106,10 @@ pub(super) fn memory_driver(
     task_key: (i64, i64),
     source: Arc<WaitSource>,
     profile: Option<&Profiler>,
-) -> PipelineDriver {
+) -> Driver {
     let ops: Vec<Box<dyn Operator>> = vec![
         Box::new(Source::new(FundingSource(source))),
-        crate::exec::operators::NoopSinkFactory::new().create(1, 0),
+        crate::exec::operators::NoopSinkOperatorFactory::new().create(1, 0),
     ];
     let profiles = profile.map_or_else(Vec::new, |profile| {
         ["Source", "Sink"]
@@ -117,11 +117,11 @@ pub(super) fn memory_driver(
             .map(|name| OperatorProfiles::new(profile.child(name)))
             .collect()
     });
-    PipelineDriver::new(id, ops, profile.cloned(), profiles, state, Some(task_key))
+    Driver::new(id, ops, profile.cloned(), profiles, state, Some(task_key))
 }
 
 pub(super) fn memory_park(
-    driver: &mut PipelineDriver,
+    driver: &mut Driver,
 ) -> (Arc<Observable>, u64, Option<DriverBlockDeadline>) {
     assert_eq!(
         driver.process(TURN),

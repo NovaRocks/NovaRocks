@@ -24,8 +24,8 @@ use super::{MvKeyedProductService, MvRefreshTransition};
 use crate::activity::MvActivityAdmissionError;
 use crate::persistence::definition::CreateMvDefinitionRequest;
 use crate::ports::{
-    MvCreateCatalogRegistrationPort, MvCreateProviderPort, MvProviderFailure,
-    MvProviderFailureKind, MvRefreshProgressPort,
+    MvConnectorFailure, MvConnectorFailureKind, MvCreateCatalogRegistrationPort,
+    MvCreateConnectorPort, MvRefreshProgressPort,
 };
 use crate::product::{
     MvCommand, MvCreateCommand, MvCreatedTarget, MvOperationContext, MvProductErrorKind,
@@ -48,7 +48,7 @@ struct CreateEffects {
     events: Mutex<Vec<&'static str>>,
     fail_stage: bool,
     fail_abort: bool,
-    fail_publish: Option<MvProviderFailureKind>,
+    fail_publish: Option<MvConnectorFailureKind>,
     fail_registration: bool,
 }
 
@@ -62,22 +62,22 @@ impl CreateEffects {
     }
 }
 
-impl MvCreateProviderPort for CreateEffects {
+impl MvCreateConnectorPort for CreateEffects {
     fn stage_target(
         &self,
         operation: MvOperationContext,
         command: &MvCommand,
-    ) -> Result<MvStagedTarget, MvProviderFailure> {
+    ) -> Result<MvStagedTarget, MvConnectorFailure> {
         self.record("stage");
         let MvCommand::Create(create) = command else {
-            return Err(MvProviderFailure::new(
-                MvProviderFailureKind::InvalidRequest,
+            return Err(MvConnectorFailure::new(
+                MvConnectorFailureKind::InvalidRequest,
                 "CREATE adapter received a non-CREATE command",
             ));
         };
         if self.fail_stage {
-            return Err(MvProviderFailure::new(
-                MvProviderFailureKind::Unavailable,
+            return Err(MvConnectorFailure::new(
+                MvConnectorFailureKind::Unavailable,
                 "stage failed",
             ));
         }
@@ -91,10 +91,10 @@ impl MvCreateProviderPort for CreateEffects {
         &self,
         _operation: MvOperationContext,
         staged: &MvStagedTarget,
-    ) -> Result<MvCreatedTarget, MvProviderFailure> {
+    ) -> Result<MvCreatedTarget, MvConnectorFailure> {
         self.record("publish");
         if let Some(kind) = self.fail_publish {
-            return Err(MvProviderFailure::new(kind, "publish failed"));
+            return Err(MvConnectorFailure::new(kind, "publish failed"));
         }
         Ok(MvCreatedTarget {
             target: staged.target.clone(),
@@ -107,11 +107,11 @@ impl MvCreateProviderPort for CreateEffects {
         &self,
         _operation: MvOperationContext,
         _staged: &MvStagedTarget,
-    ) -> Result<(), MvProviderFailure> {
+    ) -> Result<(), MvConnectorFailure> {
         self.record("abort");
         if self.fail_abort {
-            return Err(MvProviderFailure::new(
-                MvProviderFailureKind::Unavailable,
+            return Err(MvConnectorFailure::new(
+                MvConnectorFailureKind::Unavailable,
                 "abort failed",
             ));
         }
@@ -124,11 +124,11 @@ impl MvCreateCatalogRegistrationPort for CreateEffects {
         &self,
         _operation: MvOperationContext,
         _target: &MvCreatedTarget,
-    ) -> Result<(), MvProviderFailure> {
+    ) -> Result<(), MvConnectorFailure> {
         self.record("register");
         if self.fail_registration {
-            return Err(MvProviderFailure::new(
-                MvProviderFailureKind::Unavailable,
+            return Err(MvConnectorFailure::new(
+                MvConnectorFailureKind::Unavailable,
                 "registration failed",
             ));
         }
@@ -138,7 +138,7 @@ impl MvCreateCatalogRegistrationPort for CreateEffects {
 
 struct RefreshExecutionEffects {
     published: MvRefreshPublicationFinalizationFacts,
-    execution: Option<Result<(), MvProviderFailure>>,
+    execution: Option<Result<(), MvConnectorFailure>>,
     execute_released: bool,
     execution_started: bool,
     execution_starts: usize,
@@ -201,7 +201,7 @@ impl MvRefreshProgressPort for RefreshExecutionEffects {
 
     fn execution_outcome(
         &self,
-    ) -> Option<Result<&MvRefreshPublicationFinalizationFacts, &MvProviderFailure>> {
+    ) -> Option<Result<&MvRefreshPublicationFinalizationFacts, &MvConnectorFailure>> {
         self.execution.as_ref().map(|result| match result {
             Ok(()) => Ok(&self.published),
             Err(error) => Err(error),
@@ -382,7 +382,7 @@ fn a_failed_stage_leaves_nothing_to_compensate() {
 fn a_proven_unpublished_stage_is_discarded() {
     let service = MvKeyedProductService::default();
     let effects = CreateEffects {
-        fail_publish: Some(MvProviderFailureKind::KnownUncommitted),
+        fail_publish: Some(MvConnectorFailureKind::KnownUncommitted),
         ..Default::default()
     };
 
@@ -390,7 +390,7 @@ fn a_proven_unpublished_stage_is_discarded() {
         .create(operation(), create_command(), &effects, &effects)
         .expect_err("publish failed");
 
-    assert_eq!(error.kind(), MvProductErrorKind::ProviderKnownUncommitted);
+    assert_eq!(error.kind(), MvProductErrorKind::ConnectorKnownUncommitted);
     assert_eq!(effects.events(), ["stage", "publish", "abort"]);
 }
 
@@ -398,7 +398,7 @@ fn a_proven_unpublished_stage_is_discarded() {
 fn an_unknown_publication_keeps_its_stage() {
     let service = MvKeyedProductService::default();
     let effects = CreateEffects {
-        fail_publish: Some(MvProviderFailureKind::CommitUnknown),
+        fail_publish: Some(MvConnectorFailureKind::CommitUnknown),
         ..Default::default()
     };
 
@@ -418,7 +418,7 @@ fn an_unknown_publication_keeps_its_stage() {
 fn a_proven_committed_publication_finalization_failure_keeps_its_stage() {
     let service = MvKeyedProductService::default();
     let effects = CreateEffects {
-        fail_publish: Some(MvProviderFailureKind::KnownCommittedFinalizeFailed),
+        fail_publish: Some(MvConnectorFailureKind::KnownCommittedFinalizeFailed),
         ..Default::default()
     };
     let error = service
@@ -471,7 +471,7 @@ fn a_typed_admission_refusal_does_not_skip_staged_target_abort() {
             fail_abort,
             ..Default::default()
         };
-        let primary = MvProviderFailure::new(MvProviderFailureKind::InvalidRequest, &message)
+        let primary = MvConnectorFailure::new(MvConnectorFailureKind::InvalidRequest, &message)
             .with_analyze_error(Some(analyze.clone()));
         let staged = MvStagedTarget {
             target: create_command().target,
@@ -508,7 +508,7 @@ fn a_committed_finalization_failure_cannot_become_a_pure_admission_refusal() {
     };
     let message = analyze.to_string();
     let failure = super::known_committed_finalize_failure(
-        MvProviderFailure::new(MvProviderFailureKind::InvalidRequest, &message)
+        MvConnectorFailure::new(MvConnectorFailureKind::InvalidRequest, &message)
             .with_analyze_error(Some(analyze)),
     );
     assert_eq!(
@@ -653,7 +653,7 @@ impl crate::ports::MvCreateProgressPort for SuspendedCreate<'_> {
         cx: &mut Context<'_>,
         operation: MvOperationContext,
         command: &MvCommand,
-    ) -> Poll<Result<MvStagedTarget, MvProviderFailure>> {
+    ) -> Poll<Result<MvStagedTarget, MvConnectorFailure>> {
         if self.yield_once(0, cx) {
             return Poll::Pending;
         }
@@ -668,7 +668,7 @@ impl crate::ports::MvCreateProgressPort for SuspendedCreate<'_> {
         cx: &mut Context<'_>,
         operation: MvOperationContext,
         staged: &MvStagedTarget,
-    ) -> Poll<Result<crate::product::MvCreatePublicationOutcome, MvProviderFailure>> {
+    ) -> Poll<Result<crate::product::MvCreatePublicationOutcome, MvConnectorFailure>> {
         if self.yield_once(1, cx) {
             return Poll::Pending;
         }
@@ -688,7 +688,7 @@ impl crate::ports::MvCreateProgressPort for SuspendedCreate<'_> {
         cx: &mut Context<'_>,
         operation: MvOperationContext,
         staged: &MvStagedTarget,
-    ) -> Poll<Result<(), MvProviderFailure>> {
+    ) -> Poll<Result<(), MvConnectorFailure>> {
         if self.yield_once(2, cx) {
             return Poll::Pending;
         }
@@ -699,7 +699,7 @@ impl crate::ports::MvCreateProgressPort for SuspendedCreate<'_> {
         cx: &mut Context<'_>,
         operation: MvOperationContext,
         target: &MvCreatedTarget,
-    ) -> Poll<Result<(), MvProviderFailure>> {
+    ) -> Poll<Result<(), MvConnectorFailure>> {
         if self.yield_once(3, cx) {
             return Poll::Pending;
         }
@@ -837,8 +837,8 @@ mod original_failure_tests {
             SharedFailureCause::new(novarocks_scalar_types::CompileControlError::Cancelled);
         let fact = source.failure_fact();
         let error = known_committed_finalize_failure(
-            MvProviderFailure::new(
-                crate::ports::MvProviderFailureKind::Unavailable,
+            MvConnectorFailure::new(
+                crate::ports::MvConnectorFailureKind::Unavailable,
                 "original refusal",
             )
             .with_original_failure(source.clone()),

@@ -64,7 +64,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_coordination_types::{AttemptActionId, AttemptActivationIdentity, MonotonicInstant};
 use novarocks_execution_types::{
-    AbortCause, AbortParticipation, OperationOutcome, ParticipationRef,
+    AbortCause, AbortNodeExecution, NodeExecutionRef, OperationOutcome,
 };
 
 type Position = CausalInputObligation<CoordinatorActor>;
@@ -182,7 +182,7 @@ struct NoFailure;
 impl FailureCleanupPort for NoFailure {
     fn abort_once(
         &mut self,
-        _: AbortParticipation,
+        _: AbortNodeExecution,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         panic!("the original Host must stay healthy")
     }
@@ -241,7 +241,7 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
     let execution =
         QueryExecutionId::new(QueryId::new(0x7a5c, 7), AttemptId::new(1).unwrap()).unwrap();
     let activation = AttemptActivationIdentity::from_parts(1, execution, 1);
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         execution,
         novarocks_cluster_types::testkit::coordinator_process_id(),
         backend,
@@ -283,10 +283,10 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
     assert!(peer.applied_requests().is_empty());
     assert!(futures::poll!(&mut blocked).is_pending());
     peer.expect_transport_unknown();
-    peer.accept_abort(participation);
-    let protocol = ProtocolIntent::AbortParticipation(AbortParticipation::new(
+    peer.accept_abort(node_execution);
+    let protocol = ProtocolIntent::AbortNodeExecution(AbortNodeExecution::new(
         novarocks_execution_types::testkit::task_operation_id(),
-        participation,
+        node_execution,
         AbortCause::QueryFailed,
     ));
 
@@ -420,7 +420,7 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
                 },
                 (
                     FailureContext {
-                        lifecycle: FailureLifecycle::freeze([participation].into_iter()),
+                        lifecycle: FailureLifecycle::freeze([node_execution].into_iter()),
                         publications: Arc::new(FailurePublications::new(
                             registration.clone(),
                             activation,

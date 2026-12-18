@@ -17,7 +17,7 @@
 
 use super::fixtures::TURN;
 use crate::exec::pipeline::{
-    driver::{DriverState, PipelineDriver},
+    driver::{Driver, DriverState},
     driver_step::DriverStep,
     operator::OperatorLifecycle,
     operator_factory::OperatorFactory,
@@ -102,14 +102,14 @@ fn control_page_limit_failure_stops_before_the_next_data_action() {
     .with_query_memory(Some(binding));
     let control_calls = Arc::new(AtomicUsize::new(0));
     let data_calls = Arc::new(AtomicUsize::new(0));
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         0,
         vec![
             Box::new(Source::new(LimitSource {
                 control_calls: control_calls.clone(),
                 data_calls: data_calls.clone(),
             })),
-            crate::exec::operators::NoopSinkFactory::new().create(1, 0),
+            crate::exec::operators::NoopSinkOperatorFactory::new().create(1, 0),
         ],
         None,
         Vec::new(),
@@ -198,11 +198,11 @@ fn final_unbind_delivers_the_query_limit_and_wakes_a_parked_sibling_without_refu
     let version = pool.decrease_version();
     let blocks = Arc::new(Mutex::new(Vec::new()));
     let driver = |id| {
-        PipelineDriver::new(
+        Driver::new(
             id,
             vec![
                 Box::new(Source::new(PendingSource(blocks.clone()))),
-                crate::exec::operators::NoopSinkFactory::new().create(1, 0),
+                crate::exec::operators::NoopSinkOperatorFactory::new().create(1, 0),
             ],
             None,
             Vec::new(),

@@ -29,8 +29,7 @@ use novarocks_connector_api::connector::{
     ConnectorMvRefreshState, ConnectorMvSourceName, ConnectorMvSourceState,
 };
 use novarocks_connector_types::{
-    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorProviderId,
-    LakePublicationId,
+    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorName, LakePublicationId,
 };
 use novarocks_scalar_types::CanonicalFactWriter;
 use std::collections::{BTreeMap, BTreeSet};
@@ -236,8 +235,8 @@ impl MvPublicationInputs {
             }
         }
         let mut matched = BTreeSet::new();
-        let provider = ConnectorProviderId::parse("iceberg")
-            .map_err(|error| source_error(error.to_string()))?;
+        let connector =
+            ConnectorName::parse("iceberg").map_err(|error| source_error(error.to_string()))?;
         let mut inputs = Vec::with_capacity(binding.occurrences.len());
         for occurrence in &binding.occurrences {
             let object = restore_persisted_object(&occurrence.object_id)?;
@@ -261,7 +260,7 @@ impl MvPublicationInputs {
                 )));
             };
             let exact = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                provider.clone(),
+                connector.clone(),
                 &object,
                 snapshot_id,
             )?;

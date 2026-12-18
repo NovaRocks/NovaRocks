@@ -417,7 +417,7 @@ fn run_fixture(
         ensure!(
             terminal.execution_id.as_deref() == Some(execution.as_str())
                 && terminal.attempt_id == 1
-                && terminal.worker_participations_converged,
+                && terminal.worker_node_executions_converged,
             "LIMIT 0 cleanup must belong to the same frozen attempt and converge: {terminal:?}"
         );
         context.action(format!(

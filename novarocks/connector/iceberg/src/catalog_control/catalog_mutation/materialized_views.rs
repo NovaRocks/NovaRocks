@@ -30,7 +30,7 @@ use crate::rest_protocol::view_metadata::{ViewMetadata, ViewObjectKind};
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationReceiving, ConnectorViewMetadata, ConnectorViewRequest,
 };
-use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_types::LocalConnectorBindingKey;
 use novarocks_connector_types::{
     ConnectorCurrentView, ConnectorStorageTableIdentifier, ConnectorViewCapabilities,
     ConnectorViewIdentity,
@@ -66,7 +66,7 @@ fn require_capability(value: bool, description: &'static str) -> Result<(), Conn
 }
 
 async fn check_capability(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     operation: &Mutation,
     context: &ConnectorRequestContext,
 ) -> Result<(), ConnectorError> {
@@ -78,7 +78,7 @@ async fn check_capability(
         rename,
         storage_table,
         ..
-    } = provider.view_capabilities(context.clone()).await?;
+    } = connector.view_capabilities(context.clone()).await?;
     require_capability(load, "Iceberg catalog does not support loading views")?;
     match operation {
         Mutation::Create { .. } => {
@@ -112,23 +112,23 @@ fn catalog_name(view: &ConnectorViewIdentity) -> CatalogTableName {
 }
 
 async fn preflight_observation(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     operation: &Mutation,
     context: &ConnectorRequestContext,
 ) -> PreparationResult<(ConnectorViewRequest, Option<LoadedViewDocument>)> {
     let view = operation.view();
-    ensure_owner(provider, &view.instance_id)?;
+    ensure_owner(connector, &view.catalog_name)?;
     if let Mutation::Rename { target, .. } = operation {
-        ensure_owner(provider, &target.instance_id)?;
+        ensure_owner(connector, &target.catalog_name)?;
         crate::catalog::delegate::table_ident(&catalog_name(target))?;
     }
     crate::catalog::delegate::table_ident(&catalog_name(view))?;
-    check_capability(provider, operation, context).await?;
+    check_capability(connector, operation, context).await?;
     let request = ConnectorViewRequest {
         view: view.clone(),
         context: context.clone(),
     };
-    let observed = current::observe(provider, &request).await?;
+    let observed = current::observe(connector, &request).await?;
     Ok((request, observed))
 }
 
@@ -188,7 +188,7 @@ fn replacement(
 }
 
 pub(in crate::catalog_control) async fn preflight_replace(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     operation: Mutation,
     context: ConnectorRequestContext,
 ) -> Result<Arc<[novarocks_connector_types::ConnectorViewColumn]>, ConnectorError> {
@@ -196,7 +196,7 @@ pub(in crate::catalog_control) async fn preflight_replace(
         let Mutation::Replace { expected_uuid, .. } = &operation else {
             return Err(invalid("materialized view replacement requires a replace intent").into());
         };
-        let (request, observed) = preflight_observation(provider, &operation, &context).await?;
+        let (request, observed) = preflight_observation(connector, &operation, &context).await?;
         let observed =
             observed.ok_or_else(|| not_found("Iceberg materialized view does not exist"))?;
         existing_materialized_view(&observed, *expected_uuid, &context)?;
@@ -213,11 +213,11 @@ pub(in crate::catalog_control) async fn preflight_replace(
 }
 
 async fn check_table_name(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     view: &ConnectorViewIdentity,
     context: &ConnectorRequestContext,
 ) -> PreparationResult<()> {
-    let runtime = provider.runtime();
+    let runtime = connector.runtime();
     let binding = runtime
         .resources()
         .planning_binding()
@@ -262,12 +262,12 @@ fn write_column_doc(
 }
 
 async fn prepare(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     operation: &Mutation,
     context: &ConnectorRequestContext,
     operation_id: ConnectorMutationOperationId,
 ) -> PreparationResult<Prepared> {
-    let (request, observed) = preflight_observation(provider, operation, context).await?;
+    let (request, observed) = preflight_observation(connector, operation, context).await?;
     let view = &request.view;
     if let Mutation::Create {
         definition,
@@ -277,7 +277,7 @@ async fn prepare(
         ..
     } = operation
     {
-        check_table_name(provider, view, context).await?;
+        check_table_name(connector, view, context).await?;
         if let Some(observed) = observed {
             match observed.classify(context)? {
                 ViewObjectKind::MaterializedView { .. }
@@ -364,7 +364,7 @@ async fn prepare(
             )));
         }
         Mutation::Rename { target, .. } => {
-            check_table_name(provider, target, context).await?;
+            check_table_name(connector, target, context).await?;
             return Ok(Prepared::Publish(Box::new(
                 CatalogPublicationRequest::RenameView {
                     source: catalog_name(view),
@@ -439,17 +439,17 @@ pub(super) async fn execute(
     operation: &Mutation,
 ) -> Result<Outcome, ConnectorError> {
     let request = &original.request;
-    let provider = &original.provider;
-    let prepared = provider
+    let connector = &original.connector;
+    let prepared = connector
         .runtime()
         .resources()
         .catalog_runtime()
         .observe_preparation_async(
-            prepare(provider, operation, &request.context, request.operation_id),
+            prepare(connector, operation, &request.context, request.operation_id),
             |error| error.0.clone(),
         )
         .await;
-    let seed = match receipt(provider, request.operation_id, request.operation.kind()) {
+    let seed = match receipt(connector, request.operation_id, request.operation.kind()) {
         Ok(seed) => seed,
         Err(error) => return Ok(known_uncommitted(error)),
     };
@@ -488,7 +488,7 @@ pub(super) async fn execute(
     };
     let view = operation.view();
     let external = evidence(
-        provider,
+        connector,
         request.operation_id,
         request.operation.kind(),
         IcebergMutationEvidenceTarget::Unattributable {
@@ -556,8 +556,8 @@ impl ReturningView {
                         })
                 })
             {
-                let owner = ConnectorProviderBindingKey {
-                    instance_id: receipt.descriptor().instance_id.clone(),
+                let owner = LocalConnectorBindingKey {
+                    catalog_name: receipt.descriptor().catalog_name.clone(),
                     incarnation: receipt.incarnation(),
                 };
                 let change = crate::commit::mv_view_version_carry::ViewVersionConfirmation::capture(

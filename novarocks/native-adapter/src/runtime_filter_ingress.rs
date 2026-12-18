@@ -19,7 +19,7 @@
 //!
 //! One owner installs runtime-filter participants on this backend process:
 //! the query-context host installs the participant named by an
-//! `ParticipationCreationHeader`, and every intent runs on the task protocol. A
+//! `NodeExecutionCreationHeader`, and every intent runs on the task protocol. A
 //! participant is reachable only through the owner that installed it, so the
 //! wire ingress asks that owner.
 //!
@@ -217,7 +217,7 @@ mod tests {
     use std::sync::Mutex;
 
     use crate::runtime_filter_test_support::participant_for_test;
-    use novarocks_worker::ParticipationWorkTestOwner;
+    use novarocks_worker::NodeExecutionWorkTestOwner;
     use novarocks_worker::runtime_filter::domain::{BackendAcceptStatus, BackendEnvelopeKind};
 
     struct StubAuthority {
@@ -228,7 +228,7 @@ mod tests {
     impl StubAuthority {
         fn holding(
             name: &'static str,
-            owner: &mut ParticipationWorkTestOwner,
+            owner: &mut NodeExecutionWorkTestOwner,
         ) -> Arc<dyn WorkerRuntimeFilterParticipantAuthority> {
             Arc::new(Self {
                 name,
@@ -263,8 +263,8 @@ mod tests {
         )
     }
 
-    fn work_owner() -> ParticipationWorkTestOwner {
-        ParticipationWorkTestOwner::new_for(novarocks_execution_types::ParticipationRef::new(
+    fn work_owner() -> NodeExecutionWorkTestOwner {
+        NodeExecutionWorkTestOwner::new_for(novarocks_execution_types::NodeExecutionRef::new(
             crate::runtime_filter_test_support::participant_execution_id(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -273,7 +273,7 @@ mod tests {
 
     fn finish_ingress(
         ingress: Arc<CompositeRuntimeFilterEnvelopeIngress>,
-        owners: Vec<ParticipationWorkTestOwner>,
+        owners: Vec<NodeExecutionWorkTestOwner>,
     ) {
         for authority in &ingress.authorities {
             if let Some(participant) = authority.claim_participant(envelope().participant()) {

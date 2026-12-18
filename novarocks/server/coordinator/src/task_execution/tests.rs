@@ -266,7 +266,7 @@ fn placements(
     backend_indexes
         .iter()
         .enumerate()
-        .map(|(instance_index, &backend_idx)| TaskPlacement {
+        .map(|(instance_index, &worker_index)| TaskPlacement {
             fragment_id,
             instance_index,
             task_key: task_key_for_contract_test(
@@ -274,8 +274,8 @@ fn placements(
                 fragment_id,
                 instance_index,
             ),
-            backend_idx,
-            endpoint: endpoint(backend_idx),
+            worker_index,
+            endpoint: endpoint(worker_index),
             scan_ranges: scan_nodes
                 .iter()
                 .map(|&node_id| (node_id, Vec::new()))
@@ -314,7 +314,7 @@ fn chain_schedule(leaf_backends: &[usize], middle_backends: &[usize]) -> Schedul
         root_fragment_id: ROOT_FRAGMENT,
         by_fragment,
         root_task_key: root.task_key,
-        root_backend_idx: root.backend_idx,
+        root_worker_index: root.worker_index,
     }
 }
 
@@ -482,7 +482,7 @@ fn manifest_projection_keeps_creation_seeds_with_their_exact_quotes() {
             .remove(&task.creation.resource)
             .expect("one original per Task");
         assert_eq!(original.seed.identity(), task.identity);
-        assert_eq!(original.seed.participation(), task.participation);
+        assert_eq!(original.seed.node_execution(), task.node_execution);
         assert_eq!(original.seed.split_plan_nodes(), &*task.split_plan_nodes);
         assert_eq!(
             original.sizing.descriptor_encoded_bytes,
@@ -594,7 +594,7 @@ fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_metadata
 
     let mut moved = schedule.clone();
     for placement in moved.by_fragment.values_mut().flatten() {
-        if placement.backend_idx == 1 {
+        if placement.worker_index == 1 {
             placement.endpoint = RuntimeEndpoint::new("127.0.0.9", 19099).expect("moved endpoint");
         }
     }
@@ -1113,7 +1113,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
         AttemptActivationInputs, AttemptManifestProjection, AttemptPlanPolicy,
         ManifestAttemptInputs,
     };
-    use super::sources::{ParticipationEstablishFacts, ParticipationEstablishSource};
+    use super::sources::{NodeExecutionCreationHeaderFacts, NodeExecutionCreationHeaderSource};
     use novarocks_attempt::{
         AttemptCore, Core,
         config::CoordinationBudgets,
@@ -1125,25 +1125,25 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
     use novarocks_control_runtime_core::identity::ScopeId;
     use novarocks_coordination_types::{AttemptActivationIdentity, MonotonicInstant};
     use novarocks_execution::task_execution::{
-        CredentialDomainId, CredentialEpoch, CredentialUpdate, ParticipationRef,
+        CredentialDomainId, CredentialEpoch, CredentialUpdate, NodeExecutionRef,
     };
     use std::time::Duration;
 
     // The original fixture's exact opaque creation header facts, without its retired
     // QA drive or any Task execution, Work or runtime owner.
-    struct FakeEstablish;
-    impl ParticipationEstablishSource for FakeEstablish {
+    struct FakeCreationHeader;
+    impl NodeExecutionCreationHeaderSource for FakeCreationHeader {
         fn facts_for(
             &self,
-            _participation: ParticipationRef,
-        ) -> Result<ParticipationEstablishFacts, TaskExecutionError> {
-            Ok(ParticipationEstablishFacts {
+            _node_execution: NodeExecutionRef,
+        ) -> Result<NodeExecutionCreationHeaderFacts, TaskExecutionError> {
+            Ok(NodeExecutionCreationHeaderFacts {
                 identity: novarocks_connector_types::testkit::statement_operation_identity(),
                 query_deadline: None,
                 requires_task_catalogs: false,
                 catalog_binding: Arc::new(novarocks_rpc_codec::domain::WireContent::new(
                     b"test.catalog",
-                    novarocks_proto::catalog::ParticipationCatalogAssignment::default(),
+                    novarocks_proto::catalog::NodeExecutionCatalogAssignment::default(),
                 )),
                 initial_runtime_filter: Arc::new(novarocks_rpc_codec::domain::WireContent::new(
                     b"test.filter",
@@ -1195,12 +1195,12 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
     let plan_seal = manifest.plan();
     let task_count = manifest.tasks().len();
     let roster = manifest
-        .participations()
+        .node_executions()
         .iter()
         .map(|member| {
             let backend = member.backend();
             (
-                member.participation(),
+                member.node_execution(),
                 backend.target().descriptor().clone(),
             )
         })
@@ -1224,17 +1224,18 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
         0,
     )
     .unwrap();
-    let mut establish_preparation = super::host::transport::EstablishMaterialPreparation::new();
-    establish_preparation
+    let mut creation_header_preparation =
+        super::host::transport::CreationHeaderMaterialPreparation::new();
+    creation_header_preparation
         .freeze(
-            &FakeEstablish,
+            &FakeCreationHeader,
             roster.iter().map(|row| row.0),
             wait_caps.for_kind(novarocks_execution_types::OperationKind::CreationHeader),
         )
         .unwrap();
     let projected = AttemptManifestProjection::from_prepared_manifest(
         prepared,
-        &mut establish_preparation,
+        &mut creation_header_preparation,
         AttemptActivationInputs {
             identity: activation,
 
@@ -1288,20 +1289,20 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
         projected
             .members
             .iter()
-            .map(|member| &member.participation)
+            .map(|member| &member.node_execution)
             .eq(plan.headers.keys())
     );
-    for (participation, backend) in roster {
+    for (node_execution, backend) in roster {
         let member = projected
             .members
             .iter()
-            .find(|member| member.participation == participation)
+            .find(|member| member.node_execution == node_execution)
             .unwrap();
         assert_eq!(&member.endpoint, backend.endpoint());
         assert!(
             !projected
                 .creations
-                .contains_key(&plan.headers[&participation].material)
+                .contains_key(&plan.headers[&node_execution].material)
         );
     }
     for task in plan.graph.tasks.values() {

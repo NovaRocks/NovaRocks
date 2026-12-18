@@ -18,4 +18,4 @@
 
 FE 和 BE 在同一发布中使用同一套冻结容量政策。FE 在放置新任务时核对发布版本，接收端按当前包结构和真实资源预算检查输入。历史计划格式随已排空的部署退出。见 [ADR-0308](../../adr/ADR-0308-scope-native-execution-formats-to-the-release.md)。
 
-取消、deadline、真实资源不足保留原 typed 首因；无法表示的 Layout/算术拒绝不能改成成功。准入、冻结往返和实际 provider 写入分层验证：codec 往返通过不证明分布式写入、发布或清理完成。
+取消、deadline、真实资源不足保留原 typed 首因；无法表示的 Layout/算术拒绝不能改成成功。准入、冻结往返和实际 connector 写入分层验证：codec 往返通过不证明分布式写入、发布或清理完成。

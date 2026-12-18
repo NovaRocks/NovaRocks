@@ -46,7 +46,7 @@ pub enum ScanSourceKind {
     File,
     BrokerFile,
     SchemaSelection,
-    TypedConnector { relation: ConnectorEnvelopeHeader },
+    Connector { relation: ConnectorEnvelopeHeader },
 }
 
 /// A pure program declares every task-owned capability it will consume.

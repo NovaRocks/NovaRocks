@@ -94,7 +94,7 @@ ORDER BY p.k1;
 -- @result_contains=Profile: tasks=
 -- @result_not_contains=RuntimeFilterDormancy:
 -- @result_contains=ConnectorWholeFilesPruned=1
--- @result_contains=TypedConnectorPageSourcesOpened=2
+-- @result_contains=ConnectorPageSourcesOpened=2
 -- @result_contains=HASH JOIN
 EXPLAIN ANALYZE
 SELECT p.k1, p.payload

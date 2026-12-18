@@ -36,7 +36,7 @@ pub enum ConnectorErrorKind {
     Internal,
 }
 
-/// An actual table metadata version which the provider decoder cannot load.
+/// An actual table metadata version which the connector decoder cannot load.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConnectorTableFormatVersionUnsupported(pub u64);
 
@@ -610,7 +610,7 @@ mod domain_source_tests {
     #[test]
     fn public_detail_requires_its_original_author_and_survives_private_context() {
         for error in [
-            ConnectorError::new(ConnectorErrorKind::Unsupported, "provider refusal"),
+            ConnectorError::new(ConnectorErrorKind::Unsupported, "connector refusal"),
             ConnectorError::from_domain(ConnectorErrorKind::Internal, LocalContractRefusal),
             ConnectorError::from_domain_static(
                 ConnectorErrorKind::Unavailable,

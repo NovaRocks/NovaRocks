@@ -395,10 +395,10 @@ pub(crate) fn plan_runtime_filters<H, F: ValueSchemaCreationFactory<H>>(
         }
     }
     // A scan's frozen dynamic filters name exactly the filters its admitted
-    // consumers read, each over the provider column its consumer keys.
+    // consumers read, each over the connector column its consumer keys.
     for node in fragment.nodes().values() {
         let NodeKind::Scan {
-            provider_outputs, ..
+            connector_outputs, ..
         } = &node.kind
         else {
             continue;
@@ -438,7 +438,7 @@ pub(crate) fn plan_runtime_filters<H, F: ValueSchemaCreationFactory<H>>(
             }
             work.step()?;
         }
-        // Assignment `i` names provider output `i`.
+        // Assignment `i` names connector output `i`.
         let mut assigned = BTreeMap::new();
         for (ordinal, assignment) in scan.assignments().iter().enumerate() {
             if ordered && !assigned.contains_key(assignment.variable()) {
@@ -455,7 +455,7 @@ pub(crate) fn plan_runtime_filters<H, F: ValueSchemaCreationFactory<H>>(
         for dynamic in scan.dynamic_filters() {
             let value = assigned
                 .get(dynamic.variable())
-                .and_then(|ordinal| provider_outputs.get(*ordinal))
+                .and_then(|ordinal| connector_outputs.get(*ordinal))
                 .map(|(_, value)| *value);
             work.step()?;
             if value.is_none() || expected.get(&dynamic.filter_id()) != value.as_ref() {

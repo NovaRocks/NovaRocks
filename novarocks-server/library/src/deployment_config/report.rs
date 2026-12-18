@@ -70,7 +70,7 @@ pub enum DiagnosticKind {
     InvalidValue,
     MissingValue,
     UnsupportedPlugin(Impact),
-    ProviderConfiguration,
+    ConnectorConfiguration,
     UnfulfilledProtection,
     MissingDefaultProtection,
 }
@@ -93,7 +93,7 @@ impl From<NamespaceErrorKind> for DiagnosticKind {
             }
             NamespaceErrorKind::InvalidNamespace => Self::InvalidNamespace,
             NamespaceErrorKind::DuplicateNamespace => Self::DuplicateNamespace,
-            NamespaceErrorKind::UnsupportedProvider => Self::UnsupportedSecretProvider,
+            NamespaceErrorKind::UnsupportedConnector => Self::UnsupportedSecretProvider,
         }
     }
 }

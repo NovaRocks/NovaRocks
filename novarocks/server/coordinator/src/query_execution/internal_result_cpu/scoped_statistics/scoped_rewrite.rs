@@ -23,7 +23,7 @@ use novarocks_connector_api::connector::{
 
 type RewriteCpuPorts = (
     Arc<dyn RewriteCpuPort>,
-    Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+    Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
 );
 
 fn trace_rewrite_cpu_work_refusal(site: &'static str, error: &WorkError) {
@@ -41,7 +41,7 @@ fn trace_rewrite_cpu_work_refusal(site: &'static str, error: &WorkError) {
 impl InternalResultCpu {
     /// Two typed facades, one original serial slot. Metadata accepts only the
     /// selected first-party binding input; Rewrite accepts only its selected
-    /// Provider source or the closed first-party FE cohort/seal input.
+    /// Connector source or the closed first-party FE cohort/seal input.
     pub(crate) fn rewrite_cpu_ports(
         &self,
         scope: &WorkScope,
@@ -59,10 +59,10 @@ impl InternalResultCpu {
         scope.check().inspect_err(|error| {
             trace_rewrite_cpu_work_refusal("tm.cpu_ports.scope", error);
         })?;
-        let _ = self.provider_creator_source(scope).inspect_err(|error| {
+        let _ = self.connector_creator_source(scope).inspect_err(|error| {
             trace_rewrite_cpu_work_refusal("tm.cpu_ports.creator_source", error);
         })?;
-        let provider = lease
+        let connector = lease
             .scoped_cpu_source_type_id()
             .map_err(|_| WorkError::InvalidConfig("selected Rewrite CPU source is unsupported"))?;
         let source_type = lease.metadata_cpu_source_type_id().map_err(|_| {
@@ -75,13 +75,13 @@ impl InternalResultCpu {
                 .ok_or(WorkError::InvalidConfig(
                     "selected WriteControl has no governed Rewrite begin author",
                 ))?;
-        if write_key.instance_id != lease.descriptor().instance_id
+        if write_key.catalog_name != lease.descriptor().catalog_name
             || write_key.incarnation != lease.incarnation()
         {
             trace_rewrite_cpu_work_refusal("tm.cpu_ports.write_author", &WorkError::Conflict);
             return Err(WorkError::Conflict);
         }
-        let source = Arc::new(ScopedProviderCreatorCpu {
+        let source = Arc::new(ScopedConnectorCreatorCpu {
             cpu: self.clone(),
             scope: scope.clone(),
             window,
@@ -89,7 +89,7 @@ impl InternalResultCpu {
             incarnation: lease.incarnation(),
             source_type,
             mode: CreatorCpuMode::RewriteBound {
-                provider,
+                connector,
                 write_begin,
             },
             control: cancellation,
@@ -114,7 +114,7 @@ impl InternalResultCpu {
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>, WorkError>
+    ) -> Result<Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>, WorkError>
     {
         let authorized_window = match window.class() {
             ResultWindowClass::Client | ResultWindowClass::Local => true,
@@ -125,28 +125,28 @@ impl InternalResultCpu {
             return Err(WorkError::Conflict);
         }
         scope.check()?;
-        let _ = self.provider_creator_source(scope)?;
+        let _ = self.connector_creator_source(scope)?;
         let binding = planning.binding();
         let (key, source_type) =
             binding
                 .metadata()
-                .provider_metadata_cpu_author()
+                .connector_metadata_cpu_author()
                 .ok_or(WorkError::InvalidConfig(
                     "selected metadata CPU author is unsupported",
                 ))?;
-        if key.instance_id != binding.descriptor().instance_id
+        if key.catalog_name != binding.descriptor().catalog_name
             || key.incarnation != binding.incarnation()
         {
             return Err(WorkError::Conflict);
         }
-        Ok(Arc::new(ScopedProviderCreatorCpu {
+        Ok(Arc::new(ScopedConnectorCreatorCpu {
             cpu: self.clone(),
             scope: scope.clone(),
             window,
             descriptor: binding.descriptor().clone(),
             incarnation: binding.incarnation(),
             source_type,
-            mode: CreatorCpuMode::ProviderMetadata,
+            mode: CreatorCpuMode::ConnectorMetadata,
             control: cancellation,
             runtime,
             wake,
@@ -165,24 +165,24 @@ impl InternalResultCpu {
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>, WorkError>
+    ) -> Result<Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>, WorkError>
     {
         if !window.is_for_scope(scope) || !window.is_root_backed_internal() {
             return Err(WorkError::Conflict);
         }
         scope.check()?;
-        let _ = self.provider_creator_source(scope)?;
+        let _ = self.connector_creator_source(scope)?;
         let source_type = lease.metadata_cpu_source_type_id().map_err(|_| {
             WorkError::InvalidConfig("selected Cleanup metadata CPU author is unsupported")
         })?;
-        Ok(Arc::new(ScopedProviderCreatorCpu {
+        Ok(Arc::new(ScopedConnectorCreatorCpu {
             cpu: self.clone(),
             scope: scope.clone(),
             window,
             descriptor: lease.descriptor().clone(),
             incarnation: lease.incarnation(),
             source_type,
-            mode: CreatorCpuMode::ProviderMetadata,
+            mode: CreatorCpuMode::ConnectorMetadata,
             control: cancellation,
             runtime,
             wake,
@@ -193,7 +193,7 @@ impl InternalResultCpu {
         }))
     }
 }
-impl RewriteCpuPort for ScopedProviderCreatorCpu {
+impl RewriteCpuPort for ScopedConnectorCreatorCpu {
     fn submit_in(&self, input: &mut Option<RewriteCpuInput>) -> Result<(), ConnectorError> {
         let original = input.as_ref().ok_or_else(|| {
             ConnectorError::new(
@@ -207,9 +207,9 @@ impl RewriteCpuPort for ScopedProviderCreatorCpu {
         >();
         let selected = match &self.mode {
             CreatorCpuMode::RewriteBound {
-                provider,
+                connector,
                 write_begin,
-            } => actual == *provider || actual == fe || actual == *write_begin,
+            } => actual == *connector || actual == fe || actual == *write_begin,
             _ => false,
         };
         if !selected
@@ -218,7 +218,7 @@ impl RewriteCpuPort for ScopedProviderCreatorCpu {
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Rewrite CPU input belongs to a foreign original Provider generation",
+                "Rewrite CPU input belongs to a foreign original Connector generation",
             ));
         }
         let mut loan = CreatorPortLoan::take(self)?;
@@ -228,15 +228,18 @@ impl RewriteCpuPort for ScopedProviderCreatorCpu {
                 "Rewrite CPU source retains its previous original job",
             ));
         }
-        let source = self.cpu.provider_creator_source(&self.scope).map_err(|e| {
-            ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
-        })?;
+        let source = self
+            .cpu
+            .connector_creator_source(&self.scope)
+            .map_err(|e| {
+                ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
+            })?;
         let window = self.window.try_clone().map_err(|e| {
             ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
         })?;
         // Every refusal above precedes the move from the actual input slot.
         loan.job = Some(self.cpu.submit_creator_input_with_control(
-            ClosedCreatorInput::RewriteProvider(input.take().expect("checked Rewrite input")),
+            ClosedCreatorInput::RewriteConnector(input.take().expect("checked Rewrite input")),
             window,
             None,
             Some(source),
@@ -258,6 +261,6 @@ impl RewriteCpuPort for ScopedProviderCreatorCpu {
             .unwrap_or_else(|p| p.into_inner())
             .job
             .as_ref()
-            .and_then(ProviderReadCpuJob::health_failure)
+            .and_then(ConnectorReadCpuJob::health_failure)
     }
 }

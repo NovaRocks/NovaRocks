@@ -3,7 +3,7 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
-//! MV binding and compact publication codecs. Payloads never carry provider I/O.
+//! MV binding and compact publication codecs. Payloads never carry connector I/O.
 
 use super::*;
 use crate::persistence::documents::MvDocumentError;
@@ -11,7 +11,7 @@ use crate::persistence::exact_revision::decode_fact;
 use crate::persistence::identity::PublicationIdentity;
 use crate::persistence::publication_facts::MvPublicationInputs;
 use novarocks_connector_api::connector::ConnectorMvRefreshState;
-use novarocks_connector_types::{ConnectorProviderId, ConnectorSemanticFact};
+use novarocks_connector_types::{ConnectorName, ConnectorSemanticFact};
 
 pub const VIEW_INTERPRETATION_FORMAT_VERSION: u32 = 5;
 pub use super::binding_codec::{VIEW_BINDING_FORMAT_VERSION, decode_binding, encode_binding};
@@ -20,23 +20,23 @@ pub const MAX_DATA_VERSION_BYTES: u16 = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataVersionFormat {
-    pub provider: String,
+    pub connector: String,
     pub name: String,
     pub version: u16,
     pub max_value_bytes: u16,
 }
 impl DataVersionFormat {
-    /// The bound must come from the provider's format declaration, never the
+    /// The bound must come from the connector's format declaration, never the
     /// observed value length or a guessed global maximum.
     pub fn from_fact(
         fact: &ConnectorSemanticFact,
         declared_max: u16,
     ) -> Result<Self, PersistenceCodecError> {
         if fact.declared_max_value_bytes() != Some(declared_max) {
-            return malformed("data-version maximum differs from the provider format declaration");
+            return malformed("data-version maximum differs from the connector format declaration");
         }
         let value = Self {
-            provider: fact.provider().as_str().into(),
+            connector: fact.connector().as_str().into(),
             name: fact.format().into(),
             version: fact.version(),
             max_value_bytes: declared_max,
@@ -50,14 +50,14 @@ impl DataVersionFormat {
     pub fn from_issued_fact(fact: &ConnectorSemanticFact) -> Result<Self, PersistenceCodecError> {
         let maximum = fact.declared_max_value_bytes().ok_or_else(|| {
             PersistenceCodecError::MalformedWire(
-                "provider data-version format has no declared maximum".into(),
+                "connector data-version format has no declared maximum".into(),
             )
         })?;
         Self::from_fact(fact, maximum)
     }
     pub(super) fn to_proto(&self) -> proto::DataVersionFormat {
         proto::DataVersionFormat {
-            provider: Some(self.provider.clone()),
+            provider: Some(self.connector.clone()),
             name: Some(self.name.clone()),
             version: Some(u32::from(self.version)),
             max_value_bytes: Some(u32::from(self.max_value_bytes)),
@@ -72,7 +72,7 @@ impl DataVersionFormat {
                 .map_err(|_| PersistenceCodecError::MalformedWire(format!("{field} exceeds u16")))
         };
         let format = Self {
-            provider: required(value.provider, "binding.data_version.provider")?,
+            connector: required(value.provider, "binding.data_version.provider")?,
             name: required(value.name, "binding.data_version.name")?,
             version: to_u16(value.version, "binding.data_version.version")?,
             max_value_bytes: to_u16(
@@ -88,7 +88,7 @@ impl DataVersionFormat {
         if self.max_value_bytes == 0 || self.max_value_bytes > MAX_DATA_VERSION_BYTES {
             return malformed("binding data-version maximum must be between 1 and 256");
         }
-        let provider = ConnectorProviderId::parse(&self.provider)
+        let connector = ConnectorName::parse(&self.connector)
             .map_err(|e| PersistenceCodecError::MalformedWire(e.to_string()))?;
         if self.name.is_empty()
             || self.name.len() > 128
@@ -97,7 +97,7 @@ impl DataVersionFormat {
         {
             return malformed("invalid data-version format identity");
         }
-        let _ = provider;
+        let _ = connector;
         Ok(())
     }
 }
@@ -226,7 +226,7 @@ pub(crate) fn validate_publication_inputs(
         }
         let fact = decode_fact(input.native_data_version.as_bytes())
             .map_err(|e| PersistenceCodecError::MalformedWire(e.to_string()))?;
-        if fact.provider != format.provider
+        if fact.connector != format.connector
             || fact.format != format.name
             || fact.version != format.version
             || fact.value.is_empty()

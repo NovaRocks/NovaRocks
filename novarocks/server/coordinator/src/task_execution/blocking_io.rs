@@ -303,7 +303,8 @@ pub(crate) struct ConnectorBlockingIoSupervisor {
     executor: ElasticExecutor,
     owner: Option<ConnectorIoExecutor>,
     observation: ElasticExecutorObservation,
-    provider_creator: Arc<OnceLock<crate::query_execution::internal_result_cpu::InternalResultCpu>>,
+    connector_creator:
+        Arc<OnceLock<crate::query_execution::internal_result_cpu::InternalResultCpu>>,
 }
 
 impl Clone for ConnectorBlockingIoSupervisor {
@@ -313,7 +314,7 @@ impl Clone for ConnectorBlockingIoSupervisor {
             executor: self.executor.clone(),
             owner: None,
             observation: self.observation.clone(),
-            provider_creator: self.provider_creator.clone(),
+            connector_creator: self.connector_creator.clone(),
         }
     }
 }
@@ -326,7 +327,7 @@ impl ConnectorBlockingIoSupervisor {
             executor: owner.0.executor(),
             observation: owner.0.observation(),
             owner: Some(owner),
-            provider_creator: Arc::new(OnceLock::new()),
+            connector_creator: Arc::new(OnceLock::new()),
         }
     }
 
@@ -353,24 +354,24 @@ impl ConnectorBlockingIoSupervisor {
     }
 
     /// The composition root binds the original internal-result CPU source.
-    pub(crate) fn install_provider_creator_cpu(
+    pub(crate) fn install_connector_creator_cpu(
         &self,
         cpu: crate::query_execution::internal_result_cpu::InternalResultCpu,
     ) -> Result<(), WorkError> {
-        self.provider_creator
+        self.connector_creator
             .set(cpu)
             .map_err(|_| WorkError::Conflict)
     }
 
     pub(crate) fn validate_original_read_runtime(&self) -> Result<(), WorkError> {
-        self.provider_creator.get().ok_or(WorkError::NotReady)?;
+        self.connector_creator.get().ok_or(WorkError::NotReady)?;
         Ok(())
     }
 
-    pub(crate) fn provider_creator_cpu(
+    pub(crate) fn connector_creator_cpu(
         &self,
     ) -> Result<crate::query_execution::internal_result_cpu::InternalResultCpu, WorkError> {
-        self.provider_creator
+        self.connector_creator
             .get()
             .cloned()
             .ok_or(WorkError::NotReady)
@@ -393,7 +394,7 @@ pub(crate) mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn read_runtime_requires_the_original_provider_creator() {
+    async fn read_runtime_requires_the_original_connector_creator() {
         let mut supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
         let missing_creator = matches!(
             supervisor.validate_original_read_runtime(),
@@ -414,7 +415,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         supervisor
-            .install_provider_creator_cpu(creator.runtime())
+            .install_connector_creator_cpu(creator.runtime())
             .unwrap();
         let installed = supervisor.validate_original_read_runtime().is_ok();
         supervisor

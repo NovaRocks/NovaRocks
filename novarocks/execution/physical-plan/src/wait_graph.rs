@@ -523,7 +523,7 @@ impl WaitGraph {
     fn add_summary_output(&mut self, root: OperatorRef, kind: crate::SummaryKind) {
         // Summary is emitted by a separate pipeline after all declared
         // author units finish. Its downstream backpressure never
-        // stops those computing drivers or their provider routes.
+        // stops those computing drivers or their connector routes.
         self.add_edge(
             WaitNode::SummaryCompletion(root.fragment, kind),
             WaitNode::Completion(root),

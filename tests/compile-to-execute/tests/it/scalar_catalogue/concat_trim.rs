@@ -56,7 +56,7 @@ fn c12_p2_concat_real_sql_calls_keep_ordered_child_type_correspondence_for_compi
                     let arity = if name == "concat" { 3 } else { 4 };
                     assert_eq!(args.len(), arity);
                     assert_eq!(request.logical_argument_count, arity);
-                    // This provider fixture has identical opaque column payloads.
+                    // This connector fixture has identical opaque column payloads.
                     // Check ordered child/request types here; distinct column value
                     // order is pinned by the literal compiled-slot expectations
                     // in the expression integration tests.

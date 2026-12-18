@@ -214,11 +214,11 @@ async fn process_memory_snapshot(
 
 #[derive(serde::Serialize)]
 struct CatalogActivityManagementRow {
-    provider_id: String,
+    connector_name: String,
     catalog: String,
     source_entry_id: uuid::Uuid,
     current: bool,
-    /// Null means this provider has no activity reader.
+    /// Null means this connector has no activity reader.
     observation: Option<novarocks_connector_api::connector::CatalogActivitySnapshot>,
 }
 #[derive(serde::Serialize)]
@@ -270,7 +270,7 @@ async fn catalog_activity_snapshot(
                 )
                 .collect::<Vec<_>>();
             let mut unsupported_catalogs = 0;
-            // Provider snapshots run after the Catalog Application owner lock is released.
+            // Connector snapshots run after the Catalog Application owner lock is released.
             let catalogs = sources
                 .into_iter()
                 .map(|source| {
@@ -291,8 +291,8 @@ async fn catalog_activity_snapshot(
                         unsupported_catalogs += 1;
                     }
                     CatalogActivityManagementRow {
-                        provider_id: source.identity.provider_id().as_str().into(),
-                        catalog: source.identity.instance_id().as_str().into(),
+                        connector_name: source.identity.connector_name().as_str().into(),
+                        catalog: source.identity.catalog_name().as_str().into(),
                         source_entry_id: source.identity.source_entry_id(),
                         current: source.current,
                         observation,
@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn management_backend_projection_preserves_original_typed_rows() {
-        let service = Arc::new(crate::topology::ClusterWorkerService::new_transient_for_test(1));
+        let service = Arc::new(crate::topology::CoordinatorNodeManager::new_transient_for_test(1));
         let announcer = novarocks_cluster_types::testkit::worker_process_id();
         service
             .register_backend("127.0.0.1:9071".parse().unwrap(), announcer)
@@ -961,7 +961,7 @@ mod tests {
         }
         fn admit_catalog(
             &self,
-            _: &novarocks_connector_types::ConnectorInstanceId,
+            _: &novarocks_connector_types::CatalogName,
         ) -> novarocks_catalog::CatalogAdmission {
             panic!("activity may not admit catalogs")
         }
@@ -987,7 +987,7 @@ mod tests {
             CatalogActivityEvents, CatalogActivityPhase as P, CatalogActivitySnapshot,
             CatalogActivitySource, CatalogPhaseActivity, CatalogScopeIdentity,
         };
-        use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
+        use novarocks_connector_types::{CatalogName, ConnectorName};
         let mut sources = Vec::new();
         for (name, current, inflight, supported) in [
             ("blocked", false, 2, true),
@@ -995,8 +995,8 @@ mod tests {
             ("unsupported", true, 0, false),
         ] {
             let identity = CatalogScopeIdentity::new(
-                ConnectorProviderId::parse("iceberg").unwrap(),
-                ConnectorInstanceId::parse(name).unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
+                CatalogName::parse(name).unwrap(),
                 uuid::Uuid::now_v7(),
             );
             let phases = [
@@ -1020,7 +1020,7 @@ mod tests {
                 ..Default::default()
             };
             let snapshot = CatalogActivitySnapshot {
-                provider_id: "iceberg".into(),
+                connector_name: "iceberg".into(),
                 catalog: name.into(),
                 source_entry_id: identity.source_entry_id(),
                 generations: vec![

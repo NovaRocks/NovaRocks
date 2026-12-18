@@ -86,7 +86,7 @@ use crate::fixtures::recipe::{
 use novarocks_query::coordination::LogicalExecutionSupervisor;
 
 #[tokio::test]
-async fn installed_unstarted_single_participation_closes_all_original_sources() {
+async fn installed_unstarted_single_node_execution_closes_all_original_sources() {
     run_original_recipe(true, false, false, false).await;
 }
 #[tokio::test]
@@ -170,7 +170,7 @@ async fn run_original_recipe_shape(
     let installed = fixture.activate_attempt(&logical, (), unstarted).await;
     let (actor_id, subscription_source) = installed.fixture_sources;
     let root_task = logical.probe.root.lock().unwrap().unwrap();
-    let original_participations = logical.probe.participations.lock().unwrap().clone();
+    let original_node_executions = logical.probe.node_executions.lock().unwrap().clone();
     let three_task_roster = three_tasks.then(|| {
         let snapshot = logical
             .probe
@@ -184,7 +184,7 @@ async fn run_original_recipe_shape(
         assert_eq!(snapshot.stages.len(), 3);
         assert_eq!(snapshot.edges.len(), 2);
         assert_eq!(snapshot.fragments, vec![1, 2, 3]);
-        assert_eq!(snapshot.participations, original_participations);
+        assert_eq!(snapshot.node_executions, original_node_executions);
         assert_eq!(snapshot.plan, count_description().1);
         let actual = snapshot
             .tasks
@@ -851,11 +851,11 @@ async fn run_original_recipe_shape(
                 "the original failure must be fenced by the peer's Abort receipt"
             ),
             novarocks_coordination_types::AttemptConvergenceClosure::RemoteTrackingEnded {
-                exact_participations,
+                exact_node_executions,
             } => {
                 assert_eq!(
-                    exact_participations.as_ref(),
-                    original_participations.as_slice()
+                    exact_node_executions.as_ref(),
+                    original_node_executions.as_slice()
                 );
                 assert!(
                     !original_remote_closure,
@@ -888,11 +888,11 @@ async fn run_original_recipe_shape(
                 );
             }
             novarocks_coordination_types::AttemptConvergenceClosure::RemoteTrackingEnded {
-                exact_participations,
+                exact_node_executions,
             } => {
                 assert_eq!(
-                    exact_participations.as_ref(),
-                    original_participations.as_slice()
+                    exact_node_executions.as_ref(),
+                    original_node_executions.as_slice()
                 );
                 assert!(
                     !original_remote_closure,
@@ -964,7 +964,7 @@ fn fixture_pending_open(
 ) -> Option<(
     novarocks_control_runtime_core::identity::InputId,
     novarocks_control_runtime_core::identity::ActionId,
-    novarocks_execution_types::ParticipationRef,
+    novarocks_execution_types::NodeExecutionRef,
     std::num::NonZeroU64,
 )> {
     use crate::control_runtime::actor::CoordinatorEffect;
@@ -992,7 +992,7 @@ fn fixture_pending_open(
                 return Some((
                     input,
                     descriptor.id,
-                    request.participation,
+                    request.node_execution,
                     request.generation,
                 ));
             }

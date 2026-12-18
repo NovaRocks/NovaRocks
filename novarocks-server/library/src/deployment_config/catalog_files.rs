@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use novarocks_catalog_types::naming;
-use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::CatalogName;
 
 /// One enabled definition, using the original directory entry paths.
 #[derive(Debug, Eq, PartialEq)]
@@ -51,7 +51,7 @@ fn discover(
     config_dir: Option<&Path>,
     disabled_catalogs: &[String],
     skip_catalogs: &[String],
-) -> Result<BTreeMap<ConnectorInstanceId, CatalogFiles>> {
+) -> Result<BTreeMap<CatalogName, CatalogFiles>> {
     let public_dir = root.join(config_dir.unwrap_or_else(|| Path::new("catalog")));
     discover_static(
         root,
@@ -68,7 +68,7 @@ pub(super) fn discover_static(
     public_explicit: bool,
     disabled_catalogs: &[String],
     skip_catalogs: &[String],
-) -> Result<BTreeMap<ConnectorInstanceId, CatalogFiles>> {
+) -> Result<BTreeMap<CatalogName, CatalogFiles>> {
     let private_root = root.join("novarocks");
     let public = property_files(public_dir, !public_explicit)?;
     let mut extensions = property_files(&private_root.join("catalog-extensions"), true)?;
@@ -134,7 +134,7 @@ pub(super) fn discover_static(
     Ok(definitions)
 }
 
-fn catalog_name(filename: &OsStr, path: &Path) -> Result<ConnectorInstanceId> {
+fn catalog_name(filename: &OsStr, path: &Path) -> Result<CatalogName> {
     let name = property_name(filename)
         .ok_or_else(|| anyhow!("catalog filename is not UTF-8: {}", path.display()))?;
     if name == naming::DEFAULT_CATALOG {
@@ -143,7 +143,7 @@ fn catalog_name(filename: &OsStr, path: &Path) -> Result<ConnectorInstanceId> {
             path.display()
         );
     }
-    ConnectorInstanceId::try_from_canonical(name)
+    CatalogName::try_from_canonical(name)
         .with_context(|| format!("invalid catalog filename: {}", path.display()))
 }
 
@@ -214,14 +214,14 @@ mod tests {
             files,
             BTreeMap::from([
                 (
-                    ConnectorInstanceId::try_from_canonical(" lake.ä-one ").unwrap(),
+                    CatalogName::try_from_canonical(" lake.ä-one ").unwrap(),
                     CatalogFiles::Trino {
                         properties: public,
                         extension: Some(extension)
                     },
                 ),
                 (
-                    ConnectorInstanceId::try_from_canonical("scratch").unwrap(),
+                    CatalogName::try_from_canonical("scratch").unwrap(),
                     CatalogFiles::NovaRocks {
                         properties: private
                     },
@@ -309,7 +309,7 @@ mod tests {
         assert_eq!(
             files,
             BTreeMap::from([(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogFiles::Trino {
                     properties: root.path().join("catalog/lake.properties"),
                     extension: None,

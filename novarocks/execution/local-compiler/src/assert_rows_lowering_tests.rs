@@ -22,7 +22,7 @@ use super::*;
 use crate::test_units::{PureUnitFixture, compiled_root, input_ordinal};
 use arrow_array::{Array, ListArray};
 use arrow_schema::{DataType, Field};
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_functions::{ConstantPool, PureEngineFunctionCatalog};
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
@@ -365,10 +365,10 @@ fn compile(
     functions: &PureEngineFunctionCatalog,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let checked =
-        validate_fragment_providers(source.package.clone(), &providers, &Control).unwrap();
+        validate_fragment_connectors(source.package.clone(), &connectors, &Control).unwrap();
     compile_fragment(checked, functions, options(), control)
 }
 
@@ -589,11 +589,11 @@ fn assert_rows_complete_compiler_preserves_every_small_control_prefix_and_ordina
     for invalid_dop in [false, true] {
         let invoke = |control: &dyn PureCompileControl| {
             if invalid_dop {
-                let providers =
-                    PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control)
+                let connectors =
+                    PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control)
                         .unwrap();
                 let checked =
-                    validate_fragment_providers(source.package.clone(), &providers, &Control)
+                    validate_fragment_connectors(source.package.clone(), &connectors, &Control)
                         .unwrap();
                 let mut options = options();
                 options.pipeline_dop = NonZeroUsize::new(2).unwrap();
@@ -757,10 +757,10 @@ fn assert_rows_leaf_ordinary_shape_tail_and_unrepresentable_reservation_keep_ori
 #[test]
 fn conditional_assertion_keeps_the_exact_nullable_child_mask_at_parallel_width() {
     let source = fixture(Shape::Conditional, false).unwrap();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let checked =
-        validate_fragment_providers(source.package.clone(), &providers, &Control).unwrap();
+        validate_fragment_connectors(source.package.clone(), &connectors, &Control).unwrap();
     let mut selected = options();
     selected.pipeline_dop = NonZeroUsize::new(4).unwrap();
     let program = compile_fragment(checked, &functions(), selected, &Control)

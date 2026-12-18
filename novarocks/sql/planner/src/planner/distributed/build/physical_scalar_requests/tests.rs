@@ -395,7 +395,7 @@ fn string_pool() -> (ConstantPools, ConstantPool, FunctionValueType) {
     let source_type = ty(DataType::Utf8View, true);
     let field = Arc::new(
         Field::new("source text", DataType::Utf8View, true)
-            .with_metadata(HashMap::from([("provider.field-id".into(), "71".into())])),
+            .with_metadata(HashMap::from([("connector.field-id".into(), "71".into())])),
     );
     let array = StringViewArray::from(vec![Some("unused"), Some("Chosen"), None, Some("tail")]);
     let pool = ConstantPool::try_new(
@@ -446,7 +446,7 @@ fn scalar_requests_checked_constants_keep_nonzero_ordinal_typed_null_original_fi
         assert_eq!(value.pool().backing_identity(), pool.backing_identity());
         assert!(Arc::ptr_eq(value.pool().field_ref(), pool.field_ref()));
         assert_eq!(
-            value.pool().field_ref().metadata()["provider.field-id"],
+            value.pool().field_ref().metadata()["connector.field-id"],
             "71"
         );
         assert_eq!(
@@ -757,7 +757,7 @@ fn scalar_requests_lambda_preserves_full_static_signature_and_observes_actual_pa
     let item = Arc::new(
         Field::new("json item", DataType::LargeBinary, true).with_metadata(HashMap::from([
             ("nr_logical_type".into(), "json".into()),
-            ("provider.id".into(), "71".into()),
+            ("connector.id".into(), "71".into()),
         ])),
     );
     let parameter = declared_json_list(true, true);
@@ -819,7 +819,7 @@ fn scalar_requests_lambda_preserves_full_static_signature_and_observes_actual_pa
             parameter_types[1].child_at(0).unwrap().logical_type(),
             ValueLogicalType::Json
         );
-        assert_eq!(item.metadata()["provider.id"], "71");
+        assert_eq!(item.metadata()["connector.id"], "71");
         assert_eq!(
             authored.selected.argument_types[0],
             authored.request().arguments[0].argument_type()

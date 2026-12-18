@@ -121,7 +121,7 @@ impl WorkerRuntimeFilterParticipantFactory {
         })?;
         let scope = sender_work.memory_context().ok_or_else(|| {
             RuntimeFilterContractError::invalid_contract(
-                "runtime filter installation requires the Participation memory scope",
+                "runtime filter installation requires the NodeExecution memory scope",
             )
         })?;
         let delivery = RuntimeFilterMemoryDelivery::for_context(scope.clone());

@@ -20,9 +20,7 @@ use std::collections::BTreeMap;
 use novarocks_catalog_types::naming::{
     DEFAULT_CATALOG, TableIdentity, normalize_identifier, resolve_catalog_namespace_name,
 };
-use novarocks_connector_types::{
-    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
-};
+use novarocks_connector_types::{CatalogName, ConnectorName, LocalConnectorBindingKey};
 use novarocks_sql_parser::ast::{Ident, ObjectName};
 
 use crate::planning::catalog::MetadataTableKind;
@@ -33,8 +31,8 @@ pub enum CatalogQualification {
     Absent,
     Unavailable,
     Ready {
-        provider: ConnectorProviderId,
-        binding: ConnectorProviderBindingKey,
+        connector: ConnectorName,
+        binding: LocalConnectorBindingKey,
     },
 }
 
@@ -42,28 +40,31 @@ pub enum CatalogQualification {
 /// A catalog reported absent or unavailable cannot be observed again by a saved view.
 #[derive(Clone, Debug, Default)]
 pub struct CatalogQualifications {
-    entries: BTreeMap<ConnectorInstanceId, CatalogQualification>,
+    entries: BTreeMap<CatalogName, CatalogQualification>,
 }
 
 impl CatalogQualifications {
-    pub fn observation(&self, instance: &ConnectorInstanceId) -> Option<&CatalogQualification> {
-        self.entries.get(instance)
+    pub fn observation(
+        &self,
+        selected_catalog_name: &CatalogName,
+    ) -> Option<&CatalogQualification> {
+        self.entries.get(selected_catalog_name)
     }
 
     pub fn record(
         &mut self,
-        instance: ConnectorInstanceId,
+        selected_catalog_name: CatalogName,
         observation: CatalogQualification,
     ) -> Result<(), super::SqlCompileError> {
         use std::collections::btree_map::Entry;
         if let CatalogQualification::Ready { binding, .. } = &observation
-            && binding.instance_id != instance
+            && binding.catalog_name != selected_catalog_name
         {
             return Err(super::SqlCompileError::InvalidRequest(
-                "catalog qualification observed a different connector instance".into(),
+                "catalog qualification observed a different catalog".into(),
             ));
         }
-        match self.entries.entry(instance) {
+        match self.entries.entry(selected_catalog_name) {
             Entry::Occupied(existing) if existing.get() != &observation => {
                 Err(super::SqlCompileError::InvalidRequest(
                     "catalog qualification changed during one statement".into(),
@@ -78,15 +79,13 @@ impl CatalogQualifications {
     }
 
     pub(super) fn merge(&mut self, other: &Self) -> Result<(), super::SqlCompileError> {
-        for (instance, observation) in &other.entries {
-            self.record(instance.clone(), observation.clone())?;
+        for (selected_catalog_name, observation) in &other.entries {
+            self.record(selected_catalog_name.clone(), observation.clone())?;
         }
         Ok(())
     }
 
-    pub(super) fn entries(
-        &self,
-    ) -> impl Iterator<Item = (&ConnectorInstanceId, &CatalogQualification)> {
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&CatalogName, &CatalogQualification)> {
         self.entries.iter()
     }
 
@@ -97,11 +96,13 @@ impl CatalogQualifications {
         catalog: Option<&str>,
         database: &str,
     ) -> Option<QualifiedMetadata<'a, '_>> {
-        let (namespace, instance, authored) = quoted_catalog(name, catalog, database)?;
-        let CatalogQualification::Ready { provider, binding } = self.observation(&instance)? else {
+        let (namespace, selected_catalog_name, authored) = quoted_catalog(name, catalog, database)?;
+        let CatalogQualification::Ready { connector, binding } =
+            self.observation(&selected_catalog_name)?
+        else {
             return None;
         };
-        if provider.as_str() != "iceberg" {
+        if connector.as_str() != "iceberg" {
             return None;
         }
         let (base, suffix) = authored.value.split_once('$')?;
@@ -123,7 +124,7 @@ pub(super) struct QualifiedMetadata<'a, 'q> {
     pub(super) relation: TableIdentity,
     pub(super) kind: MetadataTableKind,
     pub(super) authored: &'a Ident,
-    pub(super) binding: &'q ConnectorProviderBindingKey,
+    pub(super) binding: &'q LocalConnectorBindingKey,
 }
 
 /// Find the catalog whose observation could qualify this authored table name.
@@ -132,8 +133,9 @@ pub fn quoted_metadata_catalog_candidate(
     name: &ObjectName,
     catalog: Option<&str>,
     database: &str,
-) -> Option<ConnectorInstanceId> {
-    quoted_catalog(name, catalog, database).map(|(_, instance, _)| instance)
+) -> Option<CatalogName> {
+    quoted_catalog(name, catalog, database)
+        .map(|(_, selected_catalog_name, _)| selected_catalog_name)
 }
 
 /// Discover the selected catalog without interpreting the quoted relation suffix.
@@ -143,7 +145,7 @@ fn quoted_catalog<'a>(
     database: &str,
 ) -> Option<(
     novarocks_catalog_types::naming::CatalogNamespaceIdentity,
-    ConnectorInstanceId,
+    CatalogName,
     &'a Ident,
 )> {
     let (authored, prefix) = name.parts.split_last()?;
@@ -168,15 +170,15 @@ fn quoted_catalog<'a>(
     {
         return None;
     }
-    let instance = ConnectorInstanceId::try_from_canonical(&namespace.catalog).ok()?;
-    Some((namespace, instance, authored))
+    let selected_catalog_name = CatalogName::try_from_canonical(&namespace.catalog).ok()?;
+    Some((namespace, selected_catalog_name, authored))
 }
 
 #[cfg(test)]
 pub(crate) fn iceberg_metadata_qualifications_for_test(catalog: &str) -> CatalogQualifications {
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
-    let binding = novarocks_connector_types::ConnectorProviderBinding::try_new(
-        provider.clone(),
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    let binding = novarocks_connector_types::LocalConnectorBinding::try_new(
+        connector.clone(),
         catalog,
         [51; 16],
         "unit-test-binding",
@@ -186,8 +188,8 @@ pub(crate) fn iceberg_metadata_qualifications_for_test(catalog: &str) -> Catalog
     let mut qualifications = CatalogQualifications::default();
     qualifications
         .record(
-            binding.instance_id.clone(),
-            CatalogQualification::Ready { provider, binding },
+            binding.catalog_name.clone(),
+            CatalogQualification::Ready { connector, binding },
         )
         .unwrap();
     qualifications
@@ -198,16 +200,16 @@ pub(crate) fn resolve_quoted_iceberg_metadata_for_test(
     name: &ObjectName,
     current_catalog: Option<&str>,
     database: &str,
-    provider: &dyn crate::catalog::IcebergMetadataTableProvider,
+    connector: &dyn crate::catalog::IcebergMetadataTableProvider,
 ) -> Option<crate::catalog::QuotedMetadataTable> {
     let catalog = current_catalog.unwrap_or("ice");
     let qualifications = iceberg_metadata_qualifications_for_test(catalog);
     let found = qualifications.classify(name, Some(catalog), database)?;
-    let resolved = provider.get_iceberg_metadata_table(
+    let resolved = connector.get_iceberg_metadata_table(
         Some(&found.relation.catalog),
         &found.relation.namespace,
         &found.relation.table,
-        found.kind.provider_kind(),
+        found.kind.connector_kind(),
     );
     Some(crate::catalog::QuotedMetadataTable {
         relation: found.relation,

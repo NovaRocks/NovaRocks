@@ -62,7 +62,7 @@ pub(crate) struct BranchRefreshContract {
 /// This is the MV application's own vocabulary. It says *what the refresh does
 /// to the materialized rows*, never how a table format encodes that — choosing
 /// between fast-append, row-delta, deletion vectors or position deletes is the
-/// Provider's decision, made from this effect plus the staged reports it owns.
+/// Connector's decision, made from this effect plus the staged reports it owns.
 ///
 /// Keeping the two apart is the point of SPI-5I: before it, every MV refresh
 /// site picked an Iceberg `CommitOpKind` directly, so the same logical effect

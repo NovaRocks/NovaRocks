@@ -16,19 +16,19 @@
 // under the License.
 
 //! Pipeline construction for one compiled LocalProgram. Expressions are
-//! evaluated through compiled roots. Each processor binds to its graph-local
+//! evaluated through compiled roots. Each operator binds to its graph-local
 //! node ID. Unsupported node families are refused explicitly.
 //!
 //! Reuse boundary: families that evaluate expressions (Project, Filter, Sort
 //! and every row-count TopN phase, Unpivot, ChangeEventExpand, Aggregate,
-//! Analytic) run compiled processors that own one instance per root and
+//! Analytic) run compiled operators that own one instance per root and
 //! driver; Aggregate reuses only the key table that owns group-key
 //! equivalence, and Analytic runs pure window kernels over its own partition
 //! geometry. Legacy operators are
 //! reused only where they evaluate nothing: the all-constant Values source,
 //! Limit, the local gather exchange, the row-count assertion and the UnionAll
 //! fan-in queue. A Values with dynamic cells evaluates each cell root once
-//! through the compiled Values source. Repeat is a compiled processor too,
+//! through the compiled Values source. Repeat is a compiled operator too,
 //! because the legacy one re-derives its output schema. Both join families
 //! evaluate their keys, residual and predicate through compiled roots and
 //! reuse only array-level kernels: the hash map, build store, gather, match
@@ -46,19 +46,17 @@ use super::program_failure;
 use super::runtime_filter::{runtime_filter_consumer_contract, runtime_filter_producer};
 use super::*;
 use crate::exec::fragment::error::FragmentBindingErrorKind;
-use crate::exec::operators::compiled_aggregate::CompiledAggregateProcessorFactory;
-use crate::exec::operators::compiled_change_events::CompiledChangeEventProcessorFactory;
+use crate::exec::operators::compiled_aggregate::AggregationOperatorFactory;
+use crate::exec::operators::compiled_change_events::ChangeEventOperatorFactory;
 use crate::exec::operators::compiled_expression::RuntimeKernelControl;
-use crate::exec::operators::compiled_expression::{
-    CompiledFilterProcessorFactory, CompiledProjectProcessorFactory,
-};
-use crate::exec::operators::compiled_generate_series::CompiledGenerateSeriesProcessorFactory;
-use crate::exec::operators::compiled_grouped_topn::CompiledGroupedTopNProcessorFactory;
-use crate::exec::operators::compiled_repeat::CompiledRepeatProcessorFactory;
-use crate::exec::operators::compiled_sort::CompiledSortProcessorFactory;
-use crate::exec::operators::compiled_table_function::CompiledTableFunctionProcessorFactory;
-use crate::exec::operators::compiled_unpivot::CompiledUnpivotProcessorFactory;
-use crate::exec::operators::compiled_window::CompiledWindowProcessorFactory;
+use crate::exec::operators::compiled_expression::{FilterOperatorFactory, ProjectOperatorFactory};
+use crate::exec::operators::compiled_generate_series::GenerateSeriesOperatorFactory;
+use crate::exec::operators::compiled_grouped_topn::GroupedTopNOperatorFactory;
+use crate::exec::operators::compiled_repeat::RepeatOperatorFactory;
+use crate::exec::operators::compiled_sort::SortOperatorFactory;
+use crate::exec::operators::compiled_table_function::TableFunctionOperatorFactory;
+use crate::exec::operators::compiled_unpivot::UnpivotOperatorFactory;
+use crate::exec::operators::compiled_window::WindowOperatorFactory;
 use crate::exec::operators::runtime_filter::{
     CompiledOrderedScanFactory, CompiledRuntimeFilterConsumers,
 };
@@ -590,7 +588,7 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
                 novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
             )
     {
-        let factory = CompiledProjectProcessorFactory::try_new_final_result_boundary(
+        let factory = ProjectOperatorFactory::try_new_final_result_boundary(
             Arc::clone(program),
             Arc::clone(&error),
         )?;
@@ -676,7 +674,7 @@ enum LinearPipelineStep<'a> {
     Aggregate(
         ProgramNodeId,
         Option<&'a CompiledOrderedFilterContext>,
-        CompiledAggregateProcessorFactory,
+        AggregationOperatorFactory,
     ),
 }
 
@@ -725,17 +723,13 @@ fn build_node(
             ProgramNodeKind::Aggregate { topn_filters, .. } => {
                 let ordered = ordered.filter(|_| !topn_filters.is_empty());
                 let factory = if ordered.is_some() {
-                    CompiledAggregateProcessorFactory::prepare_ordered(
+                    AggregationOperatorFactory::prepare_ordered(
                         Arc::clone(program),
                         id,
                         Arc::clone(error),
                     )?
                 } else {
-                    CompiledAggregateProcessorFactory::try_new(
-                        Arc::clone(program),
-                        id,
-                        Arc::clone(error),
-                    )?
+                    AggregationOperatorFactory::try_new(Arc::clone(program), id, Arc::clone(error))?
                 };
                 LinearPipelineStep::Aggregate(id, ordered, factory)
             }
@@ -753,7 +747,7 @@ fn build_node(
                 build
                     .pipeline
                     .factories
-                    .push(Box::new(CompiledProjectProcessorFactory::try_new(
+                    .push(Box::new(ProjectOperatorFactory::try_new(
                         Arc::clone(program),
                         id,
                         Arc::clone(error),
@@ -800,7 +794,7 @@ fn build_recursive_node(
     let mut build = match node.kind() {
         ProgramNodeKind::SystemRelation { .. } => {
             let source: Box<dyn OperatorFactory> = Box::new(
-                system_relation_source::CompiledSystemRelationSourceFactory::try_new(
+                system_relation_source::SystemRelationOperatorFactory::try_new(
                     Arc::clone(program),
                     id,
                     Arc::clone(error),
@@ -815,7 +809,7 @@ fn build_recursive_node(
         }
         ProgramNodeKind::Values { .. } => {
             let source: Box<dyn OperatorFactory> =
-                Box::new(values_source::CompiledValuesSourceFactory::try_new(
+                Box::new(values_source::ValuesOperatorFactory::try_new(
                     Arc::clone(program),
                     id,
                     Arc::clone(error),
@@ -829,14 +823,15 @@ fn build_recursive_node(
         }
         ProgramNodeKind::GenerateSeries { input, .. } => {
             let mut build = build_node(program, *input, ctx, error, ordered)?;
-            build.pipeline.factories.push(Box::new(
-                CompiledGenerateSeriesProcessorFactory::try_new(
+            build
+                .pipeline
+                .factories
+                .push(Box::new(GenerateSeriesOperatorFactory::try_new(
                     Arc::clone(program),
                     id,
                     Arc::clone(error),
                     ctx.work_pages.output_rows(),
-                )?,
-            ));
+                )?));
             Ok(build)
         }
         ProgramNodeKind::Project { .. } | ProgramNodeKind::Aggregate { .. } => {
@@ -847,7 +842,7 @@ fn build_recursive_node(
             build
                 .pipeline
                 .factories
-                .push(Box::new(CompiledFilterProcessorFactory::try_new(
+                .push(Box::new(FilterOperatorFactory::try_new(
                     Arc::clone(program),
                     id,
                     Arc::clone(error),
@@ -934,13 +929,7 @@ fn build_recursive_node(
             // The residual is the scan's own TruthOnly root over its output;
             // it is built first so a refused root binds no driver.
             let mut residual = (!residuals.is_empty())
-                .then(|| {
-                    CompiledFilterProcessorFactory::try_new(
-                        Arc::clone(program),
-                        id,
-                        Arc::clone(error),
-                    )
-                })
+                .then(|| FilterOperatorFactory::try_new(Arc::clone(program), id, Arc::clone(error)))
                 .transpose()?;
             // One driver owns the scan stream; the shared handoff restores the
             // downstream DOP without duplicating the Task's reader capability.
@@ -948,7 +937,7 @@ fn build_recursive_node(
             // before the handoff.
             let source: Box<dyn OperatorFactory> = if let Some(factory) = ordered_factory {
                 let context = ordered.expect("validated original ordered Task context");
-                Box::new(StreamScanSourceFactory::new_compiled_ordered(
+                Box::new(StreamScanSourceOperatorFactory::new_compiled_ordered(
                     node_id,
                     op,
                     runtime_filters,
@@ -959,7 +948,7 @@ fn build_recursive_node(
                     context.control.clone(),
                 ))
             } else {
-                Box::new(StreamScanSourceFactory::new_compiled(
+                Box::new(StreamScanSourceOperatorFactory::new_compiled(
                     node_id,
                     op,
                     runtime_filters,
@@ -1018,7 +1007,7 @@ fn build_recursive_node(
                 ))
             {
                 use crate::exec::operators::logical_change_summary::{
-                    SourceBoundSummaryInput, VerificationSummarySourceFactory,
+                    SourceBoundSummaryInput, VerificationSummarySourceOperatorFactory,
                 };
                 use novarocks_result_types::SummaryKind;
                 let kind = SummaryKind::DeleteVerification;
@@ -1054,7 +1043,7 @@ fn build_recursive_node(
                 return Ok(PipelineBuildResult {
                     pipeline: new_source_pipeline_with_dop(
                         ctx,
-                        Box::new(VerificationSummarySourceFactory::new(input)),
+                        Box::new(VerificationSummarySourceOperatorFactory::new(input)),
                         1,
                     ),
                     extra_pipelines: Vec::new(),
@@ -1094,7 +1083,7 @@ fn build_recursive_node(
                 }
                 _ => None,
             };
-            let source = ExchangeSourceFactory::new_compiled(node_id, binding)
+            let source = ExchangeOperatorFactory::new_compiled(node_id, binding)
                 .with_position_shards(position_shards)
                 .with_output_policy(ctx.work_pages.output_policy());
             #[cfg(novarocks_dev_controls)]
@@ -1127,7 +1116,7 @@ fn build_recursive_node(
             build
                 .pipeline
                 .factories
-                .push(Box::new(LimitProcessorFactory::new(
+                .push(Box::new(LimitOperatorFactory::new(
                     node_id, *limit, *offset,
                 )));
             Ok(build)
@@ -1145,8 +1134,7 @@ fn build_recursive_node(
             // still merge correctly at the Final, but it would emit DOP
             // interleaved runs the declared ordering does not describe, and
             // re-pruning them locally would evaluate a key twice.
-            let factory =
-                CompiledSortProcessorFactory::try_new(Arc::clone(program), id, Arc::clone(error))?;
+            let factory = SortOperatorFactory::try_new(Arc::clone(program), id, Arc::clone(error))?;
             let build = build_node(program, *input, ctx, error, ordered)?;
             let mut build = gather_to_one(build, ctx, node_id);
             build.pipeline.factories.push(Box::new(factory));
@@ -1160,11 +1148,8 @@ fn build_recursive_node(
             set_op_pipelines::build_set_op(program, id, node_id, *kind, inputs, ctx, error, ordered)
         }
         ProgramNodeKind::GroupedTopN { input, .. } => {
-            let factory = CompiledGroupedTopNProcessorFactory::try_new(
-                Arc::clone(program),
-                id,
-                Arc::clone(error),
-            )?;
+            let factory =
+                GroupedTopNOperatorFactory::try_new(Arc::clone(program), id, Arc::clone(error))?;
             let build = build_node(program, *input, ctx, error, ordered)?;
             let mut build = gather_to_one(build, ctx, node_id);
             build.pipeline.factories.push(Box::new(factory));
@@ -1174,7 +1159,7 @@ fn build_recursive_node(
         ProgramNodeKind::Analytic { input, .. } => {
             // M1 evaluates every partition on one driver: the instance input
             // is gathered, in the order its sorted source emits it.
-            let factory = CompiledWindowProcessorFactory::try_new_with_output_batch_rows(
+            let factory = WindowOperatorFactory::try_new_with_output_batch_rows(
                 Arc::clone(program),
                 id,
                 Arc::clone(error),
@@ -1196,12 +1181,12 @@ fn build_recursive_node(
                 _ => None,
             };
             let factory = match applies {
-                Some(slot) => AssertNumRowsProcessorFactory::new_with_applicability(
+                Some(slot) => AssertNumRowsOperatorFactory::new_with_applicability(
                     node_id,
                     assertion_mode(mode),
                     slot,
                 )?,
-                None => AssertNumRowsProcessorFactory::new(node_id, assertion_mode(mode))?,
+                None => AssertNumRowsOperatorFactory::new(node_id, assertion_mode(mode))?,
             };
             let keys = if let AssertRowsMode::PerKeyAtMostOne { key_slots, .. } = mode {
                 frozen_routing_keys(
@@ -1232,7 +1217,7 @@ fn build_recursive_node(
             Ok(build)
         }
         ProgramNodeKind::Repeat { input, .. } => {
-            let factory = CompiledRepeatProcessorFactory::try_new(program, id)?;
+            let factory = RepeatOperatorFactory::try_new(program, id)?;
             let mut build = build_node(program, *input, ctx, error, ordered)?;
             build.pipeline.factories.push(Box::new(factory));
             build.stream = StreamDesc::any(build.pipeline.dop);
@@ -1289,7 +1274,7 @@ fn build_recursive_node(
                     .collect::<ExecutionResult<Vec<_>>>()?;
                 let node = &program.graph().nodes()[id.index()];
                 build.pipeline.factories.push(Box::new(
-                    crate::exec::operators::StatisticsMaterializerFactory::try_new_compiled(
+                    crate::exec::operators::StatisticsMaterializerOperatorFactory::try_new_compiled(
                         Arc::clone(program),
                         *value_output_slot_id,
                         literal_output_slot_ids.clone(),
@@ -1307,7 +1292,7 @@ fn build_recursive_node(
                 build
                     .pipeline
                     .factories
-                    .push(Box::new(CompiledUnpivotProcessorFactory::try_new(
+                    .push(Box::new(UnpivotOperatorFactory::try_new(
                         Arc::clone(program),
                         id,
                         Arc::clone(error),
@@ -1363,7 +1348,7 @@ fn build_recursive_node(
                 })
                 .transpose()?;
             build.pipeline.factories.push(Box::new(
-                crate::exec::operators::write_layout_key::WriteLayoutProjectionFactory::attach(
+                crate::exec::operators::write_layout_key::WriteLayoutProjectionOperatorFactory::attach(
                     output_layout.clone(),
                     evaluator,
                     inputs,
@@ -1408,7 +1393,7 @@ fn build_recursive_node(
                 })
                 .collect::<ExecutionResult<_>>()?;
             child.pipeline.factories.push(Box::new(
-                crate::exec::operators::PersistentGroupingHashFactory::new(
+                crate::exec::operators::PersistentGroupingHashOperatorFactory::new(
                     program.graph().nodes()[id.index()].output_layout().clone(),
                     keys,
                     *algorithm,
@@ -1436,11 +1421,8 @@ fn build_recursive_node(
             ordered,
         ),
         ProgramNodeKind::ChangeEventExpand { input, .. } => {
-            let factory = CompiledChangeEventProcessorFactory::try_new(
-                Arc::clone(program),
-                id,
-                Arc::clone(error),
-            )?;
+            let factory =
+                ChangeEventOperatorFactory::try_new(Arc::clone(program), id, Arc::clone(error))?;
             let mut build = build_node(program, *input, ctx, error, ordered)?;
             build.pipeline.factories.push(Box::new(factory));
             build.stream = StreamDesc::any(build.pipeline.dop);
@@ -1450,7 +1432,7 @@ fn build_recursive_node(
             // Each driver expands its own rows in input order; its input is
             // the subordinate argument Project, so the stream keeps its width
             // and placement.
-            let factory = CompiledTableFunctionProcessorFactory::try_new(
+            let factory = TableFunctionOperatorFactory::try_new(
                 Arc::clone(program),
                 id,
                 Arc::clone(error),
@@ -1492,7 +1474,7 @@ fn finish_linear_aggregate(
     id: ProgramNodeId,
     ctx: &mut PipelineBuildContext,
     ordered: Option<&CompiledOrderedFilterContext>,
-    mut factory: CompiledAggregateProcessorFactory,
+    mut factory: AggregationOperatorFactory,
     mut build: PipelineBuildResult,
 ) -> ExecutionResult<PipelineBuildResult> {
     let node_id = display_id(id)?;
@@ -1528,7 +1510,7 @@ fn finish_linear_aggregate(
             input, group_by, ..
         } = program.graph().nodes()[id.index()].kind()
         else {
-            unreachable!("a compiled aggregate processor owns an aggregate node");
+            unreachable!("a compiled aggregate operator owns an aggregate node");
         };
         let layout = program.graph().nodes()[input.index()].output_layout();
         let slots = group_by
@@ -1570,7 +1552,7 @@ fn finish_linear_aggregate(
                     ),
                 )
             })?;
-        // The processor that now owns the original endpoint acquires
+        // The operator that now owns the original endpoint acquires
         // its producer using this actual pipeline's width.
         factory.install_ordered(
             Arc::clone(session),
@@ -1669,7 +1651,7 @@ fn build_position_shards(
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
 ) -> ExecutionResult<PipelineBuildResult> {
-    use crate::exec::operators::position_shard::PositionShardFactory;
+    use crate::exec::operators::position_shard::PositionShardOperatorFactory;
     use novarocks_scalar_types::FunctionValueType;
 
     let invalid = |detail| program_failure(FragmentBindingErrorKind::InvalidAssignment, detail);
@@ -1727,7 +1709,7 @@ fn build_position_shards(
 
     let dop = ctx.pipeline_dop;
     let partitions = usize::try_from(dop).map_err(|_| invalid("Invalid position shard DOP"))?;
-    let exchanger = LocalExchanger::new_with_limits(
+    let local_exchange = LocalExchange::new_with_limits(
         partitions,
         producers,
         LocalExchangePartitionSpec::HierarchicalFileInput(key),
@@ -1739,23 +1721,27 @@ fn build_position_shards(
         build
             .pipeline
             .factories
-            .push(Box::new(LocalExchangeSinkFactory::new(
+            .push(Box::new(LocalExchangeSinkOperatorFactory::new(
                 node_id,
-                Arc::clone(&exchanger),
+                Arc::clone(&local_exchange),
             )));
         build.pipeline.needs_sink = false;
         extra_pipelines.push(build.pipeline);
         extra_pipelines.append(&mut build.extra_pipelines);
     }
-    let source = Box::new(LocalExchangeSourceFactory::new(
-        node_id, partitions, exchanger,
+    let source = Box::new(LocalExchangeSourceOperatorFactory::new(
+        node_id,
+        partitions,
+        local_exchange,
     ));
     let mut pipeline = new_source_pipeline_with_dop(ctx, source, dop);
-    pipeline.factories.push(Box::new(PositionShardFactory::new(
-        output.clone(),
-        Arc::clone(error),
-        dop,
-    )));
+    pipeline
+        .factories
+        .push(Box::new(PositionShardOperatorFactory::new(
+            output.clone(),
+            Arc::clone(error),
+            dop,
+        )));
     Ok(PipelineBuildResult {
         pipeline,
         extra_pipelines,
@@ -1792,13 +1778,17 @@ fn build_union_all(
         child
             .pipeline
             .factories
-            .push(Box::new(UnionAllSinkFactory::new(state.clone(), node_id)));
+            .push(Box::new(UnionAllSinkOperatorFactory::new(
+                state.clone(),
+                node_id,
+            )));
         child.pipeline.needs_sink = false;
         extra_pipelines.push(child.pipeline);
         extra_pipelines.append(&mut child.extra_pipelines);
     }
     // The shared queue has one consumer; one driver drains it.
-    let source: Box<dyn OperatorFactory> = Box::new(UnionAllSourceFactory::new(state, node_id));
+    let source: Box<dyn OperatorFactory> =
+        Box::new(UnionAllSourceOperatorFactory::new(state, node_id));
     let pipeline = new_source_pipeline_with_dop(ctx, source, 1);
     Ok(PipelineBuildResult {
         pipeline,

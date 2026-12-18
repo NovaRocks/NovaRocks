@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use bytes::Bytes;
-use novarocks_connector_types::{IcebergSourceTypeNode, ProviderSourceType};
+use novarocks_connector_types::{ConnectorSourceType, IcebergSourceTypeNode};
 use prost::Message;
 
 use super::binding_model::*;
@@ -130,9 +130,9 @@ fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError
         }
         let object = decode_fact(occurrence.object_id.as_bytes())
             .map_err(|cause| malformed(cause.to_string()))?;
-        if object.provider != occurrence.data_version.provider {
+        if object.connector != occurrence.data_version.connector {
             return Err(malformed(
-                "binding object and data-version providers differ",
+                "binding object and data-version connectors differ",
             ));
         }
         if [
@@ -240,7 +240,7 @@ fn validate_path(path: &BoundSourcePath) -> Result<(), PersistenceCodecError> {
     {
         return Err(malformed("binding path may only descend through structs"));
     }
-    let ProviderSourceType::Iceberg(ty) = &path.leaf_type;
+    let ConnectorSourceType::Iceberg(ty) = &path.leaf_type;
     let leaf_kind = match ty.nodes().first() {
         Some(IcebergSourceTypeNode::Primitive(_)) => SourceNodeKind::Scalar,
         Some(IcebergSourceTypeNode::Struct { .. }) => SourceNodeKind::Struct,
@@ -382,7 +382,7 @@ fn decode_path(value: proto::BoundSourcePath) -> Result<BoundSourcePath, Persist
                 })
             })
             .collect::<Result<_, PersistenceCodecError>>()?,
-        leaf_type: ProviderSourceType::from_canonical_bytes(&required(
+        leaf_type: ConnectorSourceType::from_canonical_bytes(&required(
             value.leaf_type,
             "binding.path.leaf_type",
         )?)

@@ -57,7 +57,7 @@ enum Mode {
     Direct,
     Proxy,
     Query,
-    Provider,
+    Connector,
 }
 
 const REPLAY_WORKER: usize = 1;
@@ -76,7 +76,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
         Mode::Direct,
         Mode::Proxy,
         Mode::Query,
-        Mode::Provider,
+        Mode::Connector,
     ]
     .into_iter()
     .map(|mode| {
@@ -153,7 +153,7 @@ impl Scenario for G1 {
             Mode::Direct => "auth-g1/direct-https",
             Mode::Proxy => "auth-g1/trusted-proxy",
             Mode::Query => "auth-g1/query-identity",
-            Mode::Provider => "auth-g1/provider-identity",
+            Mode::Connector => "auth-g1/connector-identity",
         }
     }
     fn features(&self) -> ScenarioFeatures {
@@ -163,7 +163,7 @@ impl Scenario for G1 {
                 Mode::Direct => "native.trust",
                 Mode::Proxy => "trino.protocol",
                 Mode::Query => "query.admission",
-                Mode::Provider => "iceberg.rest",
+                Mode::Connector => "iceberg.rest",
             },
             secondary: &["worker.membership", "role.configuration", "sql.session"],
         }
@@ -204,7 +204,7 @@ impl Scenario for G1 {
                 kind: InputKind::Member,
             });
         }
-        if self.mode == Mode::Provider {
+        if self.mode == Mode::Connector {
             d = d
                 .with_fixture(ScenarioFixture::PrivateRest)
                 .with_environment(DOCKER_ENVIRONMENT);
@@ -216,13 +216,13 @@ impl Scenario for G1 {
         ensure!(files.is_none());
         let dir = files.insert(tempfile::tempdir()?).path();
         helper(root, dir, "prepare", None, deadline)?;
-        let mut launch = if self.mode == Mode::Provider {
+        let mut launch = if self.mode == Mode::Connector {
             self.rest.launch_config_until(root, deadline)?
         } else {
             ScenarioLaunchConfig::default()
         };
         let overlay = &mut launch.config_overlay;
-        if self.mode != Mode::Provider {
+        if self.mode != Mode::Connector {
             launch
                 .child_environment
                 .fe
@@ -252,7 +252,7 @@ impl Scenario for G1 {
             }
         }
         for role in [RoleTarget::Fe, RoleTarget::AllBe] {
-            if self.mode == Mode::Provider {
+            if self.mode == Mode::Connector {
                 overlay.set(
                     role,
                     RoleFile::Sidecar,
@@ -354,7 +354,7 @@ impl Scenario for G1 {
             Mode::Insecure | Mode::Proxy => {
                 RpcTrustFixture::plaintext_ip().with_primary(PrimaryFixture::RemoteHttp)
             }
-            Mode::Provider => launch.rpc_trust_fixture,
+            Mode::Connector => launch.rpc_trust_fixture,
         };
         Ok(launch)
     }
@@ -378,11 +378,11 @@ impl Scenario for G1 {
             .map(|index| plan.reserve_launch(RoleSlot::Backend(index)))
             .collect::<Result<Vec<_>>>()?;
         let mut replay_grant = None;
-        if self.mode == Mode::Provider {
+        if self.mode == Mode::Connector {
             let root = plan.reserve_transport("g1-header")?;
             let token = plan.fresh_domain_secret()?;
             let target = &workers[REPLAY_WORKER];
-            let action = "participation-creation-header-ack-drop";
+            let action = "node-execution-creation-header-ack-drop";
             let mut parameters = json!({
                 "action":action, "root":root, "backend_index":REPLAY_WORKER,
                 "statement_run_token":token, "target_session_id":target.session_id
@@ -396,7 +396,7 @@ impl Scenario for G1 {
             parameters["target_process_receipt"] = json!(target.process_receipt);
             let observe = DomainGrant {
                 domain: "statement-observation".into(),
-                grant_id: "provider-statement".into(),
+                grant_id: "connector-statement".into(),
                 parameters: json!({"action":"observe","bearer_secret":plan.fresh_domain_secret()?}),
             };
             let bind = DomainGrant {
@@ -437,7 +437,7 @@ impl Scenario for G1 {
                     parameters: json!({"point":ROLE_AFTER_ANNOUNCEMENT,"token":token}),
                 });
             }
-            if self.mode == Mode::Provider {
+            if self.mode == Mode::Connector {
                 if index == REPLAY_WORKER {
                     grants.push(
                         replay_grant
@@ -468,7 +468,7 @@ impl Scenario for G1 {
             .context("missing renewal rendezvous")?;
         let held = gate.accept(cx.deadline())?;
         let actor = protocol::client(cx, self.mode, dir, "alice")?;
-        let idle = if self.mode == Mode::Provider {
+        let idle = if self.mode == Mode::Connector {
             None
         } else {
             let started = Instant::now();
@@ -516,15 +516,15 @@ impl Scenario for G1 {
             protocol::listener_matrix(cx, dir)?;
         }
         match self.mode {
-            Mode::Provider => {
+            Mode::Connector => {
                 self.rest.run(cx)?;
                 let selected = self
                     .replay
                     .lock()
                     .unwrap()
                     .take()
-                    .context("missing original provider statement")?;
-                protocol::provider(cx, &actor, dir, selected)?;
+                    .context("missing original connector statement")?;
+                protocol::connector(cx, &actor, dir, selected)?;
             }
             Mode::Query => {
                 let port = cx
@@ -555,7 +555,7 @@ impl Scenario for G1 {
     }
     fn teardown(&self) -> Result<()> {
         self.pause.lock().unwrap().take();
-        let rest = if self.mode == Mode::Provider {
+        let rest = if self.mode == Mode::Connector {
             self.rest.teardown()
         } else {
             Ok(())

@@ -114,7 +114,7 @@ fn missing_stored_definition_column_keeps_stale_view_error_identity() {
 
 #[test]
 fn current_binding_retains_public_definition_and_inner_position() {
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion};
     use novarocks_mv::persistence::test_support::{KeyedProjectionFixture, observed_current_keyed};
     use novarocks_sql::compiler::SqlCapturedCatalogPreparation;
 
@@ -128,7 +128,7 @@ fn current_binding_retains_public_definition_and_inner_position() {
     let current = observed_current_keyed(
         &projection,
         CatalogHandle::new(
-            ConnectorInstanceId::parse("ice").unwrap(),
+            CatalogName::parse("ice").unwrap(),
             CatalogVersion::from_bytes([1; 32]),
         ),
     );

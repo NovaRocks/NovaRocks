@@ -29,7 +29,7 @@ use novarocks_scalar_types::{ValueField, ValueKind, ValueLayout, ValueTypeRef};
 use std::alloc::Layout;
 use std::fmt::Write;
 
-type Failure = PureProviderCompileError<ConnectorError>;
+type Failure = PureConnectorCompileError<ConnectorError>;
 pub(crate) type Columns = Vec<(String, FunctionValueType)>;
 
 #[derive(Debug)]

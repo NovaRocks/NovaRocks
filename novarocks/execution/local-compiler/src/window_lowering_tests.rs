@@ -25,7 +25,7 @@
 use super::*;
 use arrow_array::{Array, Int64Array};
 use arrow_schema::{DataType, Field};
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{
     BoundFunction, ExprKind, PhysicalCallRequest, RootOrdinal, RootScope,
 };
@@ -761,10 +761,10 @@ fn declared_aggregate_effects(proof_scope: CallProofScope) -> novarocks_scalar_t
 
 fn try_compile(shape: &Shape) -> Result<LocalProgram, FragmentCompileError> {
     let catalog = catalog();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let validated =
-        validate_fragment_providers(package(shape, &catalog), &providers, &Control).unwrap();
+        validate_fragment_connectors(package(shape, &catalog), &connectors, &Control).unwrap();
     compile_fragment(
         validated,
         &catalog,
@@ -1227,9 +1227,9 @@ fn compile_hosted_window_output(
     let source = Arc::new(source.with_original_metadata_namespace(
         novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace::from_original_loans(Arc::from([])),
     ));
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
-    let validated = validate_fragment_providers(source, &providers, &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let validated = validate_fragment_connectors(source, &connectors, &Control).unwrap();
     crate::compile_fragment_with_project_metadata_host(
         validated,
         &catalog,

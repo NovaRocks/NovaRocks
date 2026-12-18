@@ -237,7 +237,7 @@ async fn subscription_staging_retires_only_its_unpublished_children() {
     let roster = backends
         .iter()
         .map(|backend| FrozenMember {
-            participation: ParticipationRef::new(execution, coordinator, backend.process_id()),
+            node_execution: NodeExecutionRef::new(execution, coordinator, backend.process_id()),
             endpoint: backend.endpoint().clone(),
             observation: None,
         })
@@ -308,13 +308,13 @@ async fn failed_subscription_generation_waits_for_its_original_result_position()
     let action = AttemptActionId::new(NonZeroU64::MIN);
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let execution = QueryExecutionId::new(QueryId::new(17, 2), AttemptId::new(1).unwrap()).unwrap();
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         execution,
         novarocks_cluster_types::testkit::coordinator_process_id(),
         backend,
     );
     let request = Arc::new(SubscriptionRequest {
-        participation,
+        node_execution,
         generation: NonZeroU64::MIN,
         resume: 0,
     });
@@ -544,7 +544,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
             process: WorkerProcessId,
             endpoint: &RuntimeEndpoint,
         ) -> Result<WorkerProcessObservation, WorkerTopologyError> {
-            assert_eq!(process, self.0.participation.worker_process_id());
+            assert_eq!(process, self.0.node_execution.worker_process_id());
             assert_eq!(endpoint, &self.0.endpoint);
             Ok(WorkerProcessObservation::Current)
         }
@@ -611,7 +611,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     command.start().unwrap();
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let execution = QueryExecutionId::new(QueryId::new(17, 1), AttemptId::new(1).unwrap()).unwrap();
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         execution,
         novarocks_cluster_types::testkit::coordinator_process_id(),
         backend,
@@ -633,12 +633,12 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         execution,
     };
     let roster = [FrozenMember {
-        participation,
+        node_execution,
         endpoint: descriptor.endpoint().clone(),
         observation: None,
     }];
     let wrong_roster = [FrozenMember {
-        participation,
+        node_execution,
         endpoint: descriptor.control_endpoint().clone(),
         observation: None,
     }];
@@ -653,7 +653,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     assert!(peer.subscription_requests().is_empty());
 
     let request = Arc::new(SubscriptionRequest {
-        participation,
+        node_execution,
         generation: NonZeroU64::MIN,
         resume: 0,
     });
@@ -661,7 +661,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     let mut effects = vec![EffectBody::OpenSubscription(request.clone())];
     if !saturate_ordinary {
         effects.extend([EffectBody::CloseSubscription {
-            participation,
+            node_execution,
             generation: request.generation,
         }]);
     }
@@ -738,7 +738,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     .unwrap();
     let credits = ObservationCredits::bind(
         budget,
-        [participation],
+        [node_execution],
         observation,
         observation_payer,
         Some(metadata.pin()),
@@ -753,14 +753,14 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     };
     let progress_position = standing(inbox.source(), InputClass::Ordinary, observation);
     let progress_id = progress_position.id();
-    let progress = ReadProgressInput::new(registration, participation, progress_position)
+    let progress = ReadProgressInput::new(registration, node_execution, progress_position)
         .with_backing(Some(metadata.pin()));
     let requests = RootControlRequests::new(root.clone());
     let source = BoundObservationSource::new(
         root.clone(),
         requests.clone(),
         credits,
-        BTreeMap::from([(participation, progress.clone())]),
+        BTreeMap::from([(node_execution, progress.clone())]),
         metadata,
     );
     let source_id =
@@ -788,7 +788,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     ));
     assert_eq!(wc_owner.snapshot().scopes.len(), 2);
     let endpoints = staged.bind(&roster, &ingress).unwrap();
-    let original = endpoints[&participation].source.clone();
+    let original = endpoints[&node_execution].source.clone();
     assert_eq!(original.scope().unwrap().id(), staged_id);
     let observer = ConsumerId::new(1).unwrap();
     let (parent, payer) = funding.parent();
@@ -923,8 +923,8 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
                     panic!("the loopback sent only EOF");
                 };
                 assert_eq!(
-                    (frame.participation, frame.generation),
-                    (participation, request.generation)
+                    (frame.node_execution, frame.generation),
+                    (node_execution, request.generation)
                 );
                 assert!(matches!(&frame.event, ObservationEvent::Closed));
                 assert!(!eof_observed.replace(true));
@@ -934,8 +934,8 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
             if let ExecutorFact::ReadProgress(read) = fact {
                 assert_eq!(envelope.class, InputClass::Ordinary);
                 assert_eq!(
-                    (read.participation, read.generation),
-                    (participation, request.generation)
+                    (read.node_execution, read.generation),
+                    (node_execution, request.generation)
                 );
                 continue;
             }
@@ -1064,8 +1064,8 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
                         panic!("original phase: {fact:?}");
                     };
                     assert_eq!(
-                        (phase.participation, phase.generation),
-                        (participation, request.generation)
+                        (phase.node_execution, phase.generation),
+                        (node_execution, request.generation)
                     );
                     if phase.opened_at.is_some() {
                         return;
@@ -1127,12 +1127,12 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
                 match fact {
                     ExecutorFact::SubscriptionExited {
                         effect,
-                        participation: actual,
+                        node_execution: actual,
                         generation,
                     } => {
                         assert_eq!(
                             (effect, actual, generation),
-                            (id(1), participation, request.generation)
+                            (id(1), node_execution, request.generation)
                         );
                         assert!(exit_input.replace(input).is_none());
                         if !saturate_ordinary {
@@ -1141,8 +1141,8 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
                     }
                     ExecutorFact::SubscriptionProgress(phase) if saturate_ordinary => {
                         assert_eq!(
-                            (phase.participation, phase.generation),
-                            (participation, request.generation)
+                            (phase.node_execution, phase.generation),
+                            (node_execution, request.generation)
                         );
                         final_opened_observed |= phase.opened_at.is_some();
                         phases.push(input);

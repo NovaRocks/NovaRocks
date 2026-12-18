@@ -132,7 +132,7 @@ fn check_both_traces(
 fn borrowed_flat_reader_retains_real_type_table_field_arc_and_selected_ordinals() {
     let field = Arc::new(
         Field::new("authored-source", DataType::Int64, true)
-            .with_metadata(HashMap::from([("provider".into(), "exact-source".into())])),
+            .with_metadata(HashMap::from([("connector".into(), "exact-source".into())])),
     );
     let ty = FunctionValueType::new(DataType::Int64, true);
     let (types, source_fields) = table(&field, &ty);
@@ -156,7 +156,7 @@ fn borrowed_flat_reader_retains_real_type_table_field_arc_and_selected_ordinals(
     assert!(Arc::ptr_eq(pool.field_ref(), field));
     assert_eq!(pool.field().name(), "authored-source");
     assert_eq!(
-        pool.field().metadata().get("provider").map(String::as_str),
+        pool.field().metadata().get("connector").map(String::as_str),
         Some("exact-source")
     );
     assert_eq!(pool.value_type().logical_type(), ty.logical_type());

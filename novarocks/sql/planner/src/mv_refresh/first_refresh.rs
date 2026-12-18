@@ -87,7 +87,7 @@ pub(crate) struct SqlMvFirstRefreshPlannerInput {
 
 /// A first-refresh artifact before it becomes an immutable plan.  The logical
 /// variant contains only SQL planner values; it intentionally has no refresh
-/// context or provider authority.
+/// context or connector authority.
 #[expect(
     clippy::large_enum_variant,
     reason = "The inline SQL plan payload avoids an allocation at the compiler handoff boundary."
@@ -328,8 +328,7 @@ impl SqlMvFirstRefreshArtifact {
         current_catalog: Option<&str>,
         current_database: &str,
         control: &crate::compiler::SqlCompileControl,
-    ) -> Result<Vec<novarocks_connector_types::ConnectorInstanceId>, crate::compiler::SqlCompileError>
-    {
+    ) -> Result<Vec<novarocks_connector_types::CatalogName>, crate::compiler::SqlCompileError> {
         crate::compiler::quoted_metadata_catalogs(
             self.query(),
             current_catalog,
@@ -394,7 +393,7 @@ pub struct SqlMvPrivateAggregateWindowAnalyzeContext<'a> {
     pub control: crate::compiler::SqlCompileControl,
 }
 
-/// Freeze the state window's visible tuples and the original provider sign.
+/// Freeze the state window's visible tuples and the original connector sign.
 /// The result can feed either a read-only prefix probe or final content apply.
 pub fn analyze_private_aggregate_result_window(
     artifact: SqlMvFirstRefreshArtifact,
@@ -460,7 +459,7 @@ pub fn analyze_private_aggregate_state_incremental(
 }
 
 /// Compute fixed-head T events with exact integral extremum witnesses from a
-/// provider-qualified insert-only source window.
+/// connector-qualified insert-only source window.
 pub fn analyze_private_aggregate_state_append_only_extrema(
     artifact: SqlMvFirstRefreshArtifact,
     source: &SqlMvPrivateAggregateSourceWindow,
@@ -481,7 +480,7 @@ pub fn analyze_private_aggregate_state_append_only_extrema(
 }
 
 /// Compute fixed-head T events with the original durable Trino sketch from a
-/// provider-qualified insert-only source window.
+/// connector-qualified insert-only source window.
 pub fn analyze_private_aggregate_state_append_only_sketch(
     artifact: SqlMvFirstRefreshArtifact,
     source: &SqlMvPrivateAggregateSourceWindow,
@@ -558,7 +557,7 @@ fn analyze_private_aggregate_state_append_only(
         )
     {
         return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
-            "append-only {} requires its exact provider window with no negative weights",
+            "append-only {} requires its exact connector window with no negative weights",
             family.name()
         )));
     }
@@ -591,7 +590,7 @@ fn analyze_private_aggregate_state_append_only(
 }
 
 /// Author a checked scoped repair from the original pinned aggregate.
-/// The caller supplies the provider-qualified source window and runs the
+/// The caller supplies the connector-qualified source window and runs the
 /// finalized plan with its required scope feedback. A sliced To binding must
 /// cover every exact group possibly invalidated by the original signed window.
 pub fn analyze_private_aggregate_distinct_repair(
@@ -743,7 +742,7 @@ pub fn analyze_private_aggregate_scoped_bigint_average(
 }
 
 /// Compute exact signed extremum events, repairing only exhausted witnesses.
-/// The caller supplies the Provider's original qualified Difference and
+/// The caller supplies the Connector's original qualified Difference and
 /// any compatible To slice, and runs the required feedback during execution.
 pub fn analyze_private_aggregate_scoped_extrema(
     artifact: SqlMvFirstRefreshArtifact,
@@ -987,7 +986,7 @@ pub fn analyze_private_aggregate_state_fan_in_incremental(
     analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)
 }
 
-/// Original SQL and provider facts for one identity-partition rebuild.
+/// Original SQL and connector facts for one identity-partition rebuild.
 pub struct SqlMvPrivateAggregatePartitionReplaceInput<'a> {
     pub source_slices: &'a [SqlMvPartitionSourceBinding],
     pub state_target: &'a crate::compiler::SqlMvContentApplyTarget,
@@ -1179,7 +1178,7 @@ pub fn begin_final_mv_first_refresh_connector_write_plan(
 ) -> Result<
     (
         crate::planning::dml::DmlWriteCompletion,
-        Box<[crate::compiler::ProviderReadNeed]>,
+        Box<[crate::compiler::ConnectorReadNeed]>,
     ),
     crate::compiler::SqlCompileError,
 > {
@@ -1326,7 +1325,7 @@ pub fn begin_final_join_first_refresh_connector_write_plan(
 ) -> Result<
     (
         crate::planning::dml::DmlWriteCompletion,
-        Box<[crate::compiler::ProviderReadNeed]>,
+        Box<[crate::compiler::ConnectorReadNeed]>,
     ),
     crate::compiler::SqlCompileError,
 > {
@@ -1342,7 +1341,7 @@ pub fn begin_final_join_first_refresh_connector_write_plan(
 }
 
 /// SQL-only change shape for an incremental join refresh.  The application
-/// selects this from frozen provider observations; it cannot attach a planner
+/// selects this from frozen connector observations; it cannot attach a planner
 /// graph or mutate the sealed snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SqlMvJoinIncrementalRefreshMode {
@@ -1389,7 +1388,7 @@ fn incremental_target_read_requirement(
 }
 
 /// Immutable inputs for the join-incremental change-stream terminal.  The
-/// route facts are provider-signed values and the rewrite snapshot is opaque;
+/// route facts are connector-signed values and the rewrite snapshot is opaque;
 /// no logical/optimized plan, factory, mutable DAG, lease, or lifecycle state
 /// can cross this API.
 pub struct SqlMvJoinIncrementalRefreshAnalyzeContext<'a> {
@@ -1468,7 +1467,7 @@ pub fn begin_final_join_incremental_refresh_change_stream(
 ) -> Result<
     (
         crate::planning::dml::DmlChangeStreamCompletion,
-        Box<[crate::compiler::ProviderReadNeed]>,
+        Box<[crate::compiler::ConnectorReadNeed]>,
     ),
     crate::compiler::SqlCompileError,
 > {
@@ -1483,7 +1482,7 @@ pub fn begin_final_join_incremental_refresh_change_stream(
 
 /// Immutable inputs for the canonical incremental-MV change-stream terminal.
 /// The rewrite snapshot remains sealed inside [`SqlImvPlanningInput`], while
-/// provider-signed route facts are bound only after SQL has produced the
+/// connector-signed route facts are bound only after SQL has produced the
 /// complete change-stream producer.
 pub struct SqlMvIncrementalRefreshAnalyzeContext<'a> {
     pub canonical_query: Box<ast::Query>,
@@ -1530,7 +1529,7 @@ pub fn analyze_mv_preweighted_content_change_stream(
 /// Compile a canonical incremental MV query all the way to a sealed
 /// change-stream plan. The canonical request keeps its former sealed
 /// `ChangeStreamWrite` rewrite semantics: the SQL compiler consumes the IMV
-/// input directly, then this terminal installs the provider effect projection
+/// input directly, then this terminal installs the connector effect projection
 /// and writer topology before returning only a sealed distributed plan.
 pub fn analyze_mv_incremental_refresh_change_stream(
     context: SqlMvIncrementalRefreshAnalyzeContext<'_>,
@@ -1585,7 +1584,7 @@ pub fn compile_final_mv_incremental_refresh_change_stream(
 ) -> Result<crate::planning::dml::DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
     if analyzed.required_repair_scope.is_some() {
         return Err(crate::compiler::SqlCompileError::InvalidRequest(
-            "Scoped repair requires staged provider preparation".into(),
+            "Scoped repair requires staged connector preparation".into(),
         ));
     }
     let constant_policy = analyzed.analyzed.constant_policy();
@@ -1640,7 +1639,7 @@ pub fn begin_final_mv_incremental_refresh_change_stream(
 ) -> Result<
     (
         crate::planning::dml::DmlChangeStreamCompletion,
-        Box<[crate::compiler::ProviderReadNeed]>,
+        Box<[crate::compiler::ConnectorReadNeed]>,
     ),
     crate::compiler::SqlCompileError,
 > {
@@ -1937,8 +1936,8 @@ fn add_join_incremental_change_stream_effect(
         .as_ref()
         .clone();
 
-    // The old change-op column selects an event but is not a provider input.
-    // Keep the signed input occurrences in their original order so provider
+    // The old change-op column selects an event but is not a connector input.
+    // Keep the signed input occurrences in their original order so connector
     // route ordinals still name the same fields after expansion.
     let mut routed_outputs = output_columns
         .iter()
@@ -2330,11 +2329,11 @@ pub(crate) enum MvFirstRefreshShape {
 
 /// Target facts frozen before a first-refresh writer is admitted.  It carries
 /// Arrow schema and field identities, never an Iceberg table/client or a
-/// provider decoder.
+/// connector decoder.
 /// Opaque, value-only target facts for first-refresh SQL shaping.
 ///
 /// This is deliberately not an IMV planner graph: Core may construct it from
-/// already frozen target facts, but it contains neither provider authority nor
+/// already frozen target facts, but it contains neither connector authority nor
 /// a mutable planner tree.
 #[derive(Clone)]
 pub struct MvFirstRefreshTargetContract {
@@ -2383,9 +2382,9 @@ impl MvFirstRefreshTargetContract {
         &self.hidden_hash_key
     }
 
-    /// Verify provider-observed target facts before a deferred writer is
+    /// Verify connector-observed target facts before a deferred writer is
     /// activated. This is value-only so the SQL contract retains neither a
-    /// catalog handle nor a provider codec.
+    /// catalog handle nor a connector codec.
     pub(crate) fn validate_observed(
         &self,
         schema: &Schema,
@@ -2426,7 +2425,7 @@ impl MvFirstRefreshTargetContract {
 /// Closed source-shaping choices for a first-refresh SQL artifact.
 ///
 /// These values contain copied SQL syntax and Arrow type facts only.  They
-/// cannot carry a planner tree, catalog/provider handle, lease, or lifecycle
+/// cannot carry a planner tree, catalog/connector handle, lease, or lifecycle
 /// state into the SQL compiler.
 pub enum SqlMvFirstRefreshArtifactShape {
     Projection,

@@ -19,10 +19,10 @@
 use super::MetadataNames;
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorListNamespacesRequest, ConnectorListTablesRequest,
-    ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorNamespaceRequest,
-    ConnectorOperationControl, ConnectorRequestContext, ConnectorTableRequest,
-    ConnectorTableResolution, ConnectorViewRequest, DiscoveredRelation, DiscoveryProjection,
-    DiscoveryRelationKind, DiscoveryViewDomainUnavailable, ProviderMetadataCpuPort,
+    ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorMetadataCpuPort,
+    ConnectorNamespaceRequest, ConnectorOperationControl, ConnectorRequestContext,
+    ConnectorTableRequest, ConnectorTableResolution, ConnectorViewRequest, DiscoveredRelation,
+    DiscoveryProjection, DiscoveryRelationKind, DiscoveryViewDomainUnavailable,
 };
 use novarocks_connector_types::ConnectorViewIdentity;
 use novarocks_connector_types::{
@@ -49,7 +49,7 @@ impl PinnedCatalogListing {
     }
     fn namespace(&self, name: &str) -> ConnectorNamespaceIdentity {
         ConnectorNamespaceIdentity {
-            instance_id: self.pin.binding().descriptor().instance_id.clone(),
+            catalog_name: self.pin.binding().descriptor().catalog_name.clone(),
             namespace: name.into(),
         }
     }
@@ -57,20 +57,20 @@ impl PinnedCatalogListing {
         &self,
         window: &ResultWindowAlias,
     ) -> Result<MetadataNames, SystemTableError> {
-        let instance_id = self.pin.binding().descriptor().instance_id.clone();
+        let catalog_name = self.pin.binding().descriptor().catalog_name.clone();
         let namespaces = self
             .pin
             .binding()
             .metadata()
             .list_namespaces_async(ConnectorListNamespacesRequest {
-                instance_id: instance_id.clone(),
+                catalog_name: catalog_name.clone(),
                 page_size: ConnectorListingPageSize::DEFAULT,
                 context: self.context.clone(),
             })
             .await?;
         if namespaces
             .iter()
-            .any(|namespace| namespace.instance_id != instance_id)
+            .any(|namespace| namespace.catalog_name != catalog_name)
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::CorruptData,
@@ -111,7 +111,7 @@ impl PinnedCatalogListing {
             })
             .await?;
         if tables.iter().any(|table| {
-            table.instance_id != namespace.instance_id || table.namespace != namespace.namespace
+            table.catalog_name != namespace.catalog_name || table.namespace != namespace.namespace
         }) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::CorruptData,
@@ -140,11 +140,11 @@ impl PinnedCatalogListing {
         name: &str,
         kind: Option<DiscoveryRelationKind>,
         projection: DiscoveryProjection,
-        cpu: Arc<dyn ProviderMetadataCpuPort>,
+        cpu: Arc<dyn ConnectorMetadataCpuPort>,
     ) -> Result<Option<DiscoveredRelation>, ConnectorError> {
         self.context.original_operation_control().check_active()?;
         let identity = ConnectorTableIdentity {
-            instance_id: self.pin.binding().descriptor().instance_id.clone(),
+            catalog_name: self.pin.binding().descriptor().catalog_name.clone(),
             namespace: schema.into(),
             table: name.into(),
         };
@@ -185,7 +185,7 @@ impl PinnedCatalogListing {
             .discover_view_async(
                 ConnectorViewRequest {
                     view: ConnectorViewIdentity {
-                        instance_id: identity.instance_id.clone(),
+                        catalog_name: identity.catalog_name.clone(),
                         namespace: identity.namespace.clone(),
                         view: identity.table.clone(),
                     },
@@ -224,7 +224,7 @@ impl PinnedCatalogListing {
     pub(crate) async fn view_names(
         &self,
         schema: &str,
-        cpu: Arc<dyn ProviderMetadataCpuPort>,
+        cpu: Arc<dyn ConnectorMetadataCpuPort>,
         window: &ResultWindowAlias,
     ) -> Result<MetadataNames, SystemTableError> {
         let namespace = self.namespace(schema);
@@ -245,7 +245,7 @@ impl PinnedCatalogListing {
             )
             .await?;
         if views.iter().any(|view| {
-            view.instance_id != namespace.instance_id || view.namespace != namespace.namespace
+            view.catalog_name != namespace.catalog_name || view.namespace != namespace.namespace
         }) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::CorruptData,

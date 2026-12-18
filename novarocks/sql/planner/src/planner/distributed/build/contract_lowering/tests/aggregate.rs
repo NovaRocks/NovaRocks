@@ -446,7 +446,7 @@ fn single_aggregate_keeps_nested_field_metadata_and_nominal_json_source_facts() 
                 String,
                 String,
             >::from([(
-                "provider-origin".into(),
+                "connector-origin".into(),
                 "original".into(),
             )])),
         )]
@@ -561,7 +561,7 @@ fn single_array_agg_original_nonzero_cv_and_order_keep_backing_field_and_policy(
     let field = Arc::new(
         Field::new("original_cv", DataType::Int64, true).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                "provider-origin".into(),
+                "connector-origin".into(),
                 "source".into(),
             )]),
         ),
@@ -851,7 +851,7 @@ fn single_wide_nested_metadata_emission_observes_bounded_original_control() {
                     ordinal % 2 == 0,
                 )
                 .with_metadata(std::collections::HashMap::<String, String>::from(
-                    [("provider-origin".into(), format!("source_{ordinal}"))],
+                    [("connector-origin".into(), format!("source_{ordinal}"))],
                 )),
             )
         })

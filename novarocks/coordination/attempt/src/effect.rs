@@ -25,9 +25,9 @@ use crate::start::PayloadRef;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken, MonotonicInstant};
 use novarocks_execution_types::{
-    AbortParticipation, CancelTask, ContentFingerprint, CredentialDomainId, CredentialEpoch,
-    DomainVersion, EdgeOpenVersion, ExchangeEdgeId, OperationEnvelope, ParticipationRef,
-    PlanNodeId, ReleaseParticipation, SplitOffer, TaskIdentity, TaskOperationId, TaskStatusVersion,
+    AbortNodeExecution, CancelTask, ContentFingerprint, CredentialDomainId, CredentialEpoch,
+    DomainVersion, EdgeOpenVersion, ExchangeEdgeId, NodeExecutionRef, OperationEnvelope,
+    PlanNodeId, ReleaseNodeExecution, SplitOffer, TaskIdentity, TaskOperationId, TaskStatusVersion,
 };
 use std::num::NonZeroU64;
 
@@ -66,7 +66,7 @@ pub enum TaskDomainIntent {
 }
 
 #[derive(Clone, Debug)]
-pub enum ParticipationDomainIntent {
+pub enum NodeExecutionDomainIntent {
     CatalogBinding {
         version: DomainVersion,
         payload: FrozenContentRef,
@@ -89,7 +89,7 @@ pub enum ParticipationDomainIntent {
 pub enum OperationIntent {
     CreationHeader {
         envelope: OperationEnvelope,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         material: PayloadRef,
     },
     CreateTask {
@@ -102,14 +102,14 @@ pub enum OperationIntent {
         identity: TaskIdentity,
         domains: std::sync::Arc<[TaskDomainIntent]>,
     },
-    AdvanceParticipationDomain {
+    AdvanceNodeExecutionDomain {
         envelope: OperationEnvelope,
-        participation: ParticipationRef,
-        domain: ParticipationDomainIntent,
+        node_execution: NodeExecutionRef,
+        domain: NodeExecutionDomainIntent,
     },
     CancelTask(CancelTask),
-    AbortParticipation(AbortParticipation),
-    ReleaseParticipation(ReleaseParticipation),
+    AbortNodeExecution(AbortNodeExecution),
+    ReleaseNodeExecution(ReleaseNodeExecution),
 }
 
 #[derive(Clone, Debug)]
@@ -179,12 +179,12 @@ pub enum EffectBody {
     /// Update the same generation's applied request record. This does not
     /// alter or restart the immutable RPC. Reopen uses explicit Close/Open.
     CloseSubscription {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         generation: NonZeroU64,
     },
     ConfirmReadState {
         token: AttemptRequestToken,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         generation: NonZeroU64,
         requested_at: MonotonicInstant,
     },
@@ -192,7 +192,7 @@ pub enum EffectBody {
     /// original endpoint and access/capture credentials remain in that Source.
     ObserveProcess {
         request: AttemptRequestToken,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     },
     StartPump {
         pump: PayloadRef,
@@ -214,9 +214,9 @@ pub enum EffectBody {
         version: DomainVersion,
         feedback: PayloadRef,
     },
-    CollectParticipationInfo {
+    CollectNodeExecutionInfo {
         request: AttemptRequestToken,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         deadline: MonotonicInstant,
     },
     CollectDiagnostics {
@@ -289,9 +289,9 @@ impl TaskDomainIntent {
     }
 }
 
-impl ParticipationDomainIntent {
-    pub const fn kind(&self) -> novarocks_execution_types::ParticipationDomainKind {
-        use novarocks_execution_types::ParticipationDomainKind as K;
+impl NodeExecutionDomainIntent {
+    pub const fn kind(&self) -> novarocks_execution_types::NodeExecutionDomainKind {
+        use novarocks_execution_types::NodeExecutionDomainKind as K;
         match self {
             Self::CatalogBinding { .. } => K::CatalogBinding,
             Self::SharedDynamicFilter { .. } => K::SharedDynamicFilter,
@@ -306,22 +306,22 @@ impl OperationIntent {
             Self::CreationHeader { envelope, .. }
             | Self::CreateTask { envelope, .. }
             | Self::UpdateTask { envelope, .. }
-            | Self::AdvanceParticipationDomain { envelope, .. } => *envelope,
+            | Self::AdvanceNodeExecutionDomain { envelope, .. } => *envelope,
             Self::CancelTask(r) => r.envelope(),
-            Self::AbortParticipation(r) => r.envelope(),
-            Self::ReleaseParticipation(r) => r.envelope(),
+            Self::AbortNodeExecution(r) => r.envelope(),
+            Self::ReleaseNodeExecution(r) => r.envelope(),
         }
     }
     pub fn with_max_wait(self, wait: novarocks_execution_types::MaxWait) -> Self {
         let new = OperationEnvelope::new(self.operation_id(), self.kind(), wait);
         match self {
             Self::CreationHeader {
-                participation,
+                node_execution,
                 material,
                 ..
             } => Self::CreationHeader {
                 envelope: new,
-                participation,
+                node_execution,
                 material,
             },
             Self::CreateTask {
@@ -338,18 +338,18 @@ impl OperationIntent {
                 identity,
                 domains,
             },
-            Self::AdvanceParticipationDomain {
-                participation,
+            Self::AdvanceNodeExecutionDomain {
+                node_execution,
                 domain,
                 ..
-            } => Self::AdvanceParticipationDomain {
+            } => Self::AdvanceNodeExecutionDomain {
                 envelope: new,
-                participation,
+                node_execution,
                 domain,
             },
             Self::CancelTask(r) => Self::CancelTask(r.with_max_wait(wait)),
-            Self::AbortParticipation(r) => Self::AbortParticipation(r.with_max_wait(wait)),
-            Self::ReleaseParticipation(r) => Self::ReleaseParticipation(r.with_max_wait(wait)),
+            Self::AbortNodeExecution(r) => Self::AbortNodeExecution(r.with_max_wait(wait)),
+            Self::ReleaseNodeExecution(r) => Self::ReleaseNodeExecution(r.with_max_wait(wait)),
         }
     }
     pub fn operation_id(&self) -> TaskOperationId {
@@ -367,16 +367,16 @@ impl OperationIntent {
     }
     pub fn worker_process_id(&self) -> WorkerProcessId {
         match self {
-            Self::CreationHeader { participation, .. }
-            | Self::AdvanceParticipationDomain { participation, .. } => {
-                participation.worker_process_id()
+            Self::CreationHeader { node_execution, .. }
+            | Self::AdvanceNodeExecutionDomain { node_execution, .. } => {
+                node_execution.worker_process_id()
             }
             Self::CreateTask { identity, .. } | Self::UpdateTask { identity, .. } => {
                 identity.worker_process_id()
             }
             Self::CancelTask(r) => r.identity().worker_process_id(),
-            Self::AbortParticipation(r) => r.participation().worker_process_id(),
-            Self::ReleaseParticipation(r) => r.participation().worker_process_id(),
+            Self::AbortNodeExecution(r) => r.node_execution().worker_process_id(),
+            Self::ReleaseNodeExecution(r) => r.node_execution().worker_process_id(),
         }
     }
     pub fn requires_control_progress(&self) -> bool {
@@ -387,7 +387,7 @@ impl OperationIntent {
                         .iter()
                         .all(|d| matches!(d, TaskDomainIntent::CloseExchangeDestination { .. }))
             }
-            Self::CancelTask(_) | Self::AbortParticipation(_) | Self::ReleaseParticipation(_) => {
+            Self::CancelTask(_) | Self::AbortNodeExecution(_) | Self::ReleaseNodeExecution(_) => {
                 true
             }
             _ => false,

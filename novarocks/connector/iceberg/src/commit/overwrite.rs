@@ -673,7 +673,7 @@ mod tests {
         crate::catalog::admission_test_support::create_static_fixture_table_with_owner(
             Arc::clone(&owner),
             binding.clone(),
-            novarocks_connector_types::ProviderBindingEpoch::from_bytes([0x66; 16]),
+            novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([0x66; 16]),
             crate::catalog::CatalogNamespaceName::new("db"),
             TableCreation::builder()
                 .name("t".to_string())
@@ -772,20 +772,18 @@ mod tests {
                 }
                 Ok(())
             });
-        let generation = novarocks_connector_types::ProviderBindingEpoch::from_bytes([0x66; 16]);
+        let generation =
+            novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([0x66; 16]);
         fixture
             .owner
             .bind_publication_generation(generation)
             .unwrap();
         let evidence = novarocks_connector_api::connector::ExternalMutationEvidence::try_new(
             2,
-            novarocks_connector_types::ConnectorInstanceDescriptor {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+            novarocks_connector_types::CatalogConnectorBinding {
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: novarocks_connector_types::CatalogName::parse("overwrite-fixture")
                     .unwrap(),
-                instance_id: novarocks_connector_types::ConnectorInstanceId::parse(
-                    "overwrite-fixture",
-                )
-                .unwrap(),
             },
             generation,
             novarocks_connector_types::ConnectorMutationOperationId::from_bytes(token.to_bytes()),

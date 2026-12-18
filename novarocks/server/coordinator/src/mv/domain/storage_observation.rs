@@ -17,10 +17,10 @@
 
 //! Coordinator-owned conversion and discovery for MV storage observations.
 //!
-//! SPI owns the provider-facing observation port and its neutral values. This
+//! SPI owns the connector-facing observation port and its neutral values. This
 //! module converts those sealed values into Coordinator schema and refresh
 //! contracts. No conversion resolves a current generation or
-//! performs provider runtime IO.
+//! performs connector runtime IO.
 
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -162,7 +162,7 @@ pub(crate) fn source_schema_from_spi(
         .enumerate()
         .map(|(ordinal, field)| {
             Ok(MvPhysicalFieldFacts {
-                field_id: FieldIdentity::try_new(field.provider_field_id().to_vec()).map_err(
+                field_id: FieldIdentity::try_new(field.connector_field_id().to_vec()).map_err(
                     |error| ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string()),
                 )?,
                 name: field.name().to_owned(),
@@ -189,7 +189,7 @@ pub(crate) fn source_schema_from_spi(
     })
 }
 
-/// Exact provider-owned schema facts used by canonical D/L validation.
+/// Exact connector-owned schema facts used by canonical D/L validation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MvSchemaValidationObservation {
     table: ConnectorTableIdentity,
@@ -219,7 +219,7 @@ impl MvSchemaValidationObservation {
 pub(crate) struct MvObservedTargetField {
     pub field_id: i32,
     pub name: String,
-    pub source_type: novarocks_connector_types::ProviderSourceType,
+    pub source_type: novarocks_connector_types::ConnectorSourceType,
     pub nullable: bool,
 }
 
@@ -228,7 +228,7 @@ pub(crate) struct MvObservedTargetField {
 /// The object ID and current snapshot come from the same sealed metadata value
 /// loaded through `table`'s retained exact connector generation. Keeping this
 /// observation narrow prevents base pinning from becoming a general-purpose
-/// provider metadata surface.
+/// connector metadata surface.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MvRefreshBaseObservation {
     table: ConnectorTableIdentity,
@@ -283,12 +283,12 @@ const MAX_MV_REFRESH_TARGET_REFS: usize = 1_024;
 /// apply needs snapshot and ref identity, which contract validation does not,
 /// and does not need the per-field schema payload, which contract validation
 /// does. Keeping them separate stops either observation from growing into a
-/// general-purpose provider metadata dump.
+/// general-purpose connector metadata dump.
 ///
 /// Core owns MV watermark and staging-branch semantics, so snapshot and ref
 /// identity are legitimate neutral facts. Storage layout facts that only the
 /// physical writer needs — table location, sequence numbers, partition spec
-/// objects — are deliberately absent: they belong to the Provider's own write
+/// objects — are deliberately absent: they belong to the Connector's own write
 /// preparation, not to a Core-visible observation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MvRefreshTargetObservation {
@@ -305,7 +305,7 @@ pub(crate) struct MvRefreshTargetObservation {
 
 /// The MV refresh identity a target snapshot records.
 ///
-/// The Provider decodes it from its own provenance encoding; Core only ever
+/// The Connector decodes it from its own provenance encoding; Core only ever
 /// compares it against the identity in its own refresh ledger.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MvObservedRefreshMarker {
@@ -510,7 +510,7 @@ pub(crate) fn schema_validation_from_spi(
         .iter()
         .map(|(ordinal, field)| {
             Ok(MvPhysicalFieldFacts {
-                field_id: FieldIdentity::try_new(field.provider_field_id().to_vec()).map_err(
+                field_id: FieldIdentity::try_new(field.connector_field_id().to_vec()).map_err(
                     |error| ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string()),
                 )?,
                 name: field.name().to_owned(),
@@ -770,9 +770,7 @@ mod tests {
         MvObservedPartitionSpec as SpiObservedPartitionSpec,
         MvObservedPartitionTransform as SpiObservedPartitionTransform,
     };
-    use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
-    };
+    use novarocks_connector_types::{CatalogName, ConnectorTableIdentity, ConnectorTableObjectId};
 
     use super::{
         BTreeMap, ConnectorErrorKind, MvObservedTargetField, MvRefreshBaseObservation,
@@ -785,7 +783,7 @@ mod tests {
 
     fn table() -> ConnectorTableIdentity {
         ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse("iceberg.rest").unwrap(),
+            catalog_name: CatalogName::parse("iceberg.rest").unwrap(),
             namespace: Arc::from("db"),
             table: Arc::from("mv_target"),
         }

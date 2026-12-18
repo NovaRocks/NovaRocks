@@ -36,7 +36,7 @@ fn create(backend: WorkerProcessId, padding: usize) -> OperationIntent {
         Arc::from([]),
         TaskCreationFacts {
             identity,
-            participation: participation(backend),
+            node_execution: node_execution(backend),
             task_key: novarocks_cluster_types::UniqueId::new(1, 1),
             pipeline_dop: NonZeroUsize::new(1).unwrap(),
             split_plan_nodes: Vec::new(),

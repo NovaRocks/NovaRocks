@@ -20,7 +20,7 @@
 //! A logical writer handle is charged once, when the sealed plan first uses its
 //! target ordinal. Copying that same canonical handle into more physical writer
 //! placements does not charge again, because the copies describe the same
-//! logical write and cause no additional provider planning.
+//! logical write and cause no additional connector planning.
 //!
 //! Only the coordinator can own this budget: a backend decodes one carrier at a
 //! time and can never reconstruct the query-wide unique set, so it re-verifies

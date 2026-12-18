@@ -181,7 +181,7 @@ impl CompletedPhysicalPlanCandidate {
     /// Render this plan as ordinary EXPLAIN.
     ///
     /// The plan is already complete, so rendering asks nothing of anyone: no
-    /// catalog, no provider, and no task. A statement compiled to be executed
+    /// catalog, no connector, and no task. A statement compiled to be executed
     /// has no EXPLAIN text to give, and says so rather than inventing one.
     pub fn render_explain_lines(
         &self,
@@ -241,7 +241,7 @@ fn validate_candidate_plan(
 /// current exact SQL need batch. A fact source cannot retain compiler state,
 /// mint a plan, or substitute a different need batch.
 ///
-/// Answering a need can require freezing a provider read, which yields a
+/// Answering a need can require freezing a connector read, which yields a
 /// runtime capability that must not travel with the facts. The sink is where
 /// such a capability goes the instant it is taken, so the driver accounts for
 /// it whether or not this call goes on to succeed. A source that freezes

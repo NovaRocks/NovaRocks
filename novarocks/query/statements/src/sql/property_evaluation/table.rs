@@ -44,7 +44,7 @@ fn unsupported(source: &str, span: Span, message: impl Into<String>) -> QuerySer
     )
 }
 
-fn provider_error(error: ConnectorError) -> QueryServiceError {
+fn connector_error(error: ConnectorError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(SharedFailureCause::new(error))
 }
 
@@ -53,7 +53,7 @@ impl DdlPropertyNamePolicy for TableNames<'_> {
     fn check_unknown_property(&mut self, name: &str) -> Result<(), QueryServiceError> {
         self.0
             .check_table_property_name(name)
-            .map_err(provider_error)
+            .map_err(connector_error)
     }
 }
 
@@ -274,7 +274,7 @@ pub fn prepare_trino_create_table(
     let like = table_like(source, statement, control)?;
     let declarations = mutation
         .table_property_declarations()
-        .map_err(provider_error)?;
+        .map_err(connector_error)?;
     let evaluated = evaluate_table_properties(
         source,
         &statement.properties,
@@ -314,7 +314,7 @@ pub fn validate_trino_ctas(
     Err(unsupported(source, statement.span, refusal))
 }
 
-/// Caller inputs are the provider's CREATE declarations and their same-generation name policy.
+/// Caller inputs are the connector's CREATE declarations and their same-generation name policy.
 /// Apply only after the existing-target/IFNE decision, before query analysis.
 pub fn prepare_trino_ctas<'a>(
     source: &str,
@@ -335,7 +335,7 @@ pub fn prepare_trino_ctas<'a>(
         control,
     )?;
     let properties = into_create_values(evaluated, control)?;
-    // Preserve the evaluated properties exactly. The real staging provider
+    // Preserve the evaluated properties exactly. The real staging connector
     // must validate its v3 profile before source analysis or staging work.
     let comment = statement
         .comment
@@ -362,7 +362,7 @@ pub fn prepare_trino_ctas<'a>(
 }
 
 /// Freeze one real Table property operation from the original binding. No
-/// provider publish is started here. The caller retains the same pin/lease.
+/// connector publish is started here. The caller retains the same pin/lease.
 pub fn prepare_trino_set_table_properties(
     source: &str,
     properties: &[StatementProperty],
@@ -374,7 +374,7 @@ pub fn prepare_trino_set_table_properties(
     let mutation = binding.mutation();
     let declarations = mutation
         .table_property_declarations()
-        .map_err(provider_error)?;
+        .map_err(connector_error)?;
     let evaluated = evaluate_table_properties(
         source,
         properties,

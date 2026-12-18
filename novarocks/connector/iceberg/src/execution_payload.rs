@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-private frozen Iceberg scan payloads.
+//! Connector-private frozen Iceberg scan payloads.
 
 use arrow::datatypes::DataType;
 use bytes::Bytes;
@@ -35,7 +35,7 @@ pub const ICEBERG_SPLIT_V5: u16 = 5;
 #[derive(Deserialize, Serialize)]
 pub struct SplitPayload {
     pub version: u16,
-    pub owner_instance_id: String,
+    pub owner_catalog_name: String,
     pub incarnation: [u8; 16],
     pub namespace: String,
     pub table: String,
@@ -129,11 +129,12 @@ pub fn decode_payload<T: for<'de> Deserialize<'de>>(
 }
 
 pub fn canonical_split_name_mapping(mapping: &str) -> Result<String, ConnectorError> {
-    if mapping.len() > novarocks_connector_types::MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES
+    if mapping.len()
+        > novarocks_connector_types::MAX_CONNECTOR_DATA_MUTATION_CONNECTOR_PAYLOAD_BYTES
     {
         return Err(ConnectorError::new(
             ConnectorErrorKind::ResourceExhausted,
-            "Iceberg name mapping exceeds the provider-private split bound",
+            "Iceberg name mapping exceeds the connector-private split bound",
         ));
     }
     crate::schema_mapping::canonical_name_mapping(mapping)

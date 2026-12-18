@@ -287,10 +287,10 @@ fn check_resource_shape<U: 'static>(raw: &[u8]) -> Result<(), Status> {
         return resource_preflight::check_status_subscription(raw)
             .map_err(|error| Status::invalid_argument(format!("RPC codec preflight: {error}")));
     }
-    if TypeId::of::<U>() == TypeId::of::<proto::GetFinalParticipationInfoResponse>() {
+    if TypeId::of::<U>() == TypeId::of::<proto::GetFinalNodeExecutionInfoResponse>() {
         // The transport enforces the negotiated method limit before this
         // decoder sees a complete frame. Scan the nested layout before prost.
-        return resource_preflight::check_final_participation_reply(
+        return resource_preflight::check_final_node_execution_reply(
             raw,
             novarocks_rpc_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
         )

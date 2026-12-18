@@ -25,7 +25,7 @@ use novarocks_execution_types::{
 fn observe(core: &mut Core, p: Part, fact: ObservationFact) -> Result<(), Error> {
     core.observe(
         ObservationBatch::new(vec![ReceivedObservation {
-            participation: p,
+            node_execution: p,
             generation: id(1),
             received_at: core.now,
             opening: ObservationOpening {
@@ -47,9 +47,9 @@ fn active() -> (Core, Part, Task) {
     let p = core
         .execution
         .graph()
-        .participation_on_backend(batch.backend)
+        .node_execution_on_backend(batch.backend)
         .unwrap();
-    let task = core.execution.participants_tasks(p)[0];
+    let task = core.execution.tasks_for_node_execution(p)[0];
     let result = submit(&mut core, send, confirmed(header));
     assert!(
         result
@@ -66,7 +66,7 @@ fn convergence_protocol_errors_leave_the_cursor_unchanged() {
         .execution
         .graph()
         .tasks()
-        .find(|node| node.participation() != p)
+        .find(|node| node.node_execution() != p)
         .unwrap()
         .identity();
     let counters = TaskFinalCounters::actual_stopped(
@@ -97,8 +97,8 @@ fn late_status_publication_allows_prior_cleanup_receipts_to_retire() {
         .find_map(|effect| match effect.body {
             EffectBody::ObserveProcess {
                 request,
-                participation,
-            } if participation == p => Some(request),
+                node_execution,
+            } if node_execution == p => Some(request),
             _ => None,
         })
         .unwrap();
@@ -131,7 +131,7 @@ fn late_status_publication_allows_prior_cleanup_receipts_to_retire() {
             claim(core.sources.process),
             AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
                 request,
-                participation: p,
+                node_execution: p,
                 sampled_at: core.now,
                 observation: MembershipObservation::ExactOriginal,
             }),
@@ -179,14 +179,20 @@ fn covered_convergence_publishes_final_counters_after_the_terminal_status() {
     }
     core.counters().unwrap();
     assert_eq!(core.effects.iter().filter(|e|matches!(&e.body,EffectBody::Publish(Publication::Counter(CounterObservation::Stopped(fact))) if *fact==counters)).count(),1);
-    assert!(core.execution.owner(p).unwrap().counts.is_empty());
+    assert!(
+        core.execution
+            .remote_node_execution(p)
+            .unwrap()
+            .counts
+            .is_empty()
+    );
 }
 
 #[test]
 fn computation_ready_starts_normal_drain_without_a_root_seal() {
     use novarocks_coordination_types::{AttemptComputationCut, LogicalToAttempt};
     use novarocks_execution_types::{
-        ParticipationReceipt, ParticipationState, ReleaseOutcome, root_result::RootResultEnd,
+        NodeExecutionReceipt, NodeExecutionState, ReleaseOutcome, root_result::RootResultEnd,
     };
     let mut input = start();
     for h in input.plan.headers.values_mut() {
@@ -198,10 +204,10 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
         let p = core
             .execution
             .graph()
-            .participation_on_backend(batch.backend)
+            .node_execution_on_backend(batch.backend)
             .unwrap();
         submit(&mut core, send, confirmed(batch.header().unwrap()));
-        members.push((p, core.execution.participants_tasks(p)[0]));
+        members.push((p, core.execution.tasks_for_node_execution(p)[0]));
     }
     let root = core.execution.graph().root_identity();
     members.sort_by_key(|(_, t)| *t != root);
@@ -259,17 +265,19 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
     core.close_counter_observation().unwrap();
     core.stop_business(true).unwrap();
     core.drive_observation().unwrap();
-    assert!(
-        members
-            .iter()
-            .all(|(p, task)| core.execution.owner(*p).unwrap().counts.contains(task))
-    );
+    assert!(members.iter().all(|(p, task)| {
+        core.execution
+            .remote_node_execution(*p)
+            .unwrap()
+            .counts
+            .contains(task)
+    }));
     let releases = core
         .effects
         .iter()
         .filter_map(|e| match &e.body {
             EffectBody::SendBatch { batch }
-                if batch.items()[0].kind() == Kind::ReleaseParticipation =>
+                if batch.items()[0].kind() == Kind::ReleaseNodeExecution =>
             {
                 Some((e.id, batch.items()[0].clone()))
             }
@@ -281,14 +289,14 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
     let p = core
         .execution
         .graph()
-        .participation_on_backend(op.worker_process_id())
+        .node_execution_on_backend(op.worker_process_id())
         .unwrap();
-    let t = core.execution.participants_tasks(p)[0];
+    let t = core.execution.tasks_for_node_execution(p)[0];
     let accepted = worker(
         op,
         OperationOutcome::Accepted,
         AckPayload::Release {
-            receipt: ParticipationReceipt::new(p, ParticipationState::Releasing),
+            receipt: NodeExecutionReceipt::new(p, NodeExecutionState::Releasing),
             outcome: ReleaseOutcome::Released,
         },
     );
@@ -307,8 +315,13 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
     assert_eq!(core.info_requests.len(), 1);
     core.now = cut.diagnostic_deadline;
     core.drive_observation().unwrap();
-    assert!(core.execution.owner(members[1].0).unwrap().observation_lost);
-    assert_eq!(core.effects.iter().filter(|effect|matches!(effect.body,EffectBody::CollectParticipationInfo{participation,deadline,..} if participation==p&&deadline<=cut.diagnostic_deadline)).count(),1);
+    assert!(
+        core.execution
+            .remote_node_execution(members[1].0)
+            .unwrap()
+            .observation_lost
+    );
+    assert_eq!(core.effects.iter().filter(|effect|matches!(effect.body,EffectBody::CollectNodeExecutionInfo{node_execution,deadline,..} if node_execution==p&&deadline<=cut.diagnostic_deadline)).count(),1);
 }
 
 #[test]
@@ -443,7 +456,7 @@ fn completed_attempt_keeps_task_stops_until_the_requested_profile_cut() {
         let p = core
             .execution
             .graph()
-            .participation_on_backend(batch.backend)
+            .node_execution_on_backend(batch.backend)
             .unwrap();
         submit(&mut core, send, confirmed(batch.header().unwrap()));
         core.close_counter_observation().unwrap();
@@ -461,12 +474,12 @@ fn completed_attempt_keeps_task_stops_until_the_requested_profile_cut() {
             .unwrap();
         core.stop_business(true).unwrap();
         core.drive_observation().unwrap();
-        let row = core.execution.owner(p).unwrap();
+        let row = core.execution.remote_node_execution(p).unwrap();
         assert_eq!(row.observation_lost, !requested);
         assert_eq!(row.counts.is_empty(), !requested);
         assert!(core.info_requests.is_empty());
         if requested {
-            let task = core.execution.participants_tasks(p)[0];
+            let task = core.execution.tasks_for_node_execution(p)[0];
             let counters = TaskFinalCounters::actual_stopped(
                 task,
                 TaskStopVersion::FIRST,
@@ -474,8 +487,20 @@ fn completed_attempt_keeps_task_stops_until_the_requested_profile_cut() {
             );
             observe(&mut core, p, ObservationFact::FinalCounters(counters)).unwrap();
             core.drive_observation().unwrap();
-            assert!(!core.execution.owner(p).unwrap().observation_lost);
-            assert!(core.execution.owner(p).unwrap().counts.is_empty());
+            assert!(
+                !core
+                    .execution
+                    .remote_node_execution(p)
+                    .unwrap()
+                    .observation_lost
+            );
+            assert!(
+                core.execution
+                    .remote_node_execution(p)
+                    .unwrap()
+                    .counts
+                    .is_empty()
+            );
             assert!(!core.execution.diagnostics().read_ready());
         }
     }
@@ -494,23 +519,34 @@ fn stop_before_the_lifecycle_deadline_keeps_only_requested_rf_sources() {
         let p = core
             .execution
             .graph()
-            .participation_on_backend(batch.backend)
+            .node_execution_on_backend(batch.backend)
             .unwrap();
         submit(&mut core, send, confirmed(batch.header().unwrap()));
         core.stop_business(false).unwrap();
         core.drive_observation().unwrap();
         let keep = requested && has_rf;
-        let owner = core.execution.owner(p).unwrap();
-        assert_eq!(owner.observation_lost, !keep);
-        assert_eq!(owner.counts.is_empty(), !keep);
+        let remote_node_execution = core.execution.remote_node_execution(p).unwrap();
+        assert_eq!(remote_node_execution.observation_lost, !keep);
+        assert_eq!(remote_node_execution.counts.is_empty(), !keep);
         assert!(core.info_requests.is_empty());
         let deadline = core.now.saturating_add(Duration::from_secs(1));
         core.begin_convergence(deadline).unwrap();
         core.drive_observation().unwrap();
-        assert_eq!(core.execution.owner(p).unwrap().observation_lost, !keep);
+        assert_eq!(
+            core.execution
+                .remote_node_execution(p)
+                .unwrap()
+                .observation_lost,
+            !keep
+        );
         core.now = deadline;
         core.drive_observation().unwrap();
-        assert!(core.execution.owner(p).unwrap().observation_lost);
+        assert!(
+            core.execution
+                .remote_node_execution(p)
+                .unwrap()
+                .observation_lost
+        );
         assert!(core.info_requests.is_empty());
     }
 }
@@ -529,21 +565,33 @@ fn retained_failure_counters_end_with_the_original_cleanup_or_earlier_history_re
         let p = core
             .execution
             .graph()
-            .participation_on_backend(batch.backend)
+            .node_execution_on_backend(batch.backend)
             .unwrap();
         submit(&mut core, send, confirmed(batch.header().unwrap()));
         core.stop_business(false).unwrap();
         let deadline = core.now.saturating_add(Duration::from_secs(1));
         core.begin_convergence(deadline).unwrap();
         core.drive_observation().unwrap();
-        assert!(!core.execution.owner(p).unwrap().counts.is_empty());
+        assert!(
+            !core
+                .execution
+                .remote_node_execution(p)
+                .unwrap()
+                .counts
+                .is_empty()
+        );
         if release_history {
             core.close_counter_observation().unwrap();
         } else {
             core.now = deadline;
         }
         core.drive_observation().unwrap();
-        assert!(core.execution.owner(p).unwrap().observation_lost);
+        assert!(
+            core.execution
+                .remote_node_execution(p)
+                .unwrap()
+                .observation_lost
+        );
         assert!(core.info_requests.is_empty());
         assert!(!core.failure_counters);
     }
@@ -551,7 +599,7 @@ fn retained_failure_counters_end_with_the_original_cleanup_or_earlier_history_re
 
 #[test]
 fn root_publication_accepts_read_receipts_without_advancing_the_publication() {
-    let (mut core, participation, _) = active();
+    let (mut core, node_execution, _) = active();
     let opened = core.now;
     let generation = id(1);
     let source = core.sources.subscription;
@@ -560,7 +608,7 @@ fn root_publication_accepts_read_receipts_without_advancing_the_publication() {
         claim(source),
         AttemptInput::Executor(ExecutorFact::SubscriptionProgress(
             SubscriptionPhaseSnapshot {
-                participation,
+                node_execution,
                 generation,
                 opening_started_at: opened,
                 opened_at: Some(opened),
@@ -597,7 +645,7 @@ fn root_publication_accepts_read_receipts_without_advancing_the_publication() {
             claim(source),
             AttemptInput::Executor(ExecutorFact::ReadState(ReadStateSnapshot {
                 request,
-                participation,
+                node_execution,
                 generation,
                 snapshot_at: due,
                 opening_started_at: Some(opened),

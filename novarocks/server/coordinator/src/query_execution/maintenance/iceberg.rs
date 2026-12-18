@@ -30,7 +30,7 @@ use novarocks_table_maintenance::{
 };
 
 /// Run one automatic metadata effect with the identity already frozen by
-/// MV management. Keep the provider's terminal classification intact.
+/// MV management. Keep the connector's terminal classification intact.
 pub(crate) async fn execute_automatic_metadata_action_with_ports(
     pending: &mut Option<MetadataMaintenanceCall>,
     connector_control: &dyn novarocks_connector_api::connector::ConnectorControlRegistry,
@@ -44,7 +44,7 @@ pub(crate) async fn execute_automatic_metadata_action_with_ports(
     };
     use novarocks_connector_api::connector::ExternalMutationFinalization;
     use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorMutationOperationId, ConnectorTableIdentity,
+        CatalogName, ConnectorMutationOperationId, ConnectorTableIdentity,
     };
 
     let target = match &request {
@@ -56,10 +56,10 @@ pub(crate) async fn execute_automatic_metadata_action_with_ports(
             ));
         }
     };
-    let instance_id = ConnectorInstanceId::parse(&target.catalog)
+    let catalog_name = CatalogName::parse(&target.catalog)
         .map_err(|error| TerminalError::pre_effect_failed(error.to_string()))?;
     let identity = ConnectorTableIdentity {
-        instance_id: instance_id.clone(),
+        catalog_name: catalog_name.clone(),
         namespace: target.namespace.clone().into(),
         table: target.table.clone().into(),
     };
@@ -84,7 +84,7 @@ pub(crate) async fn execute_automatic_metadata_action_with_ports(
     let call = match original_call(
         pending,
         connector_control,
-        &instance_id,
+        &catalog_name,
         operation_id,
         identity,
         intent,
@@ -189,11 +189,11 @@ pub(crate) async fn execute_action_with_ports(
                 MaintenanceActionRequest::ExpireSnapshots { target, .. },
                 MetadataMaintenanceIntent::TrinoExpireSnapshots { .. },
             ) => {
-                let instance =
-                    novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
+                let selected_catalog_name =
+                    novarocks_connector_types::CatalogName::parse(&target.catalog)
                         .map_err(TerminalError::from_original_cause)?;
                 let table = novarocks_connector_types::ConnectorTableIdentity {
-                    instance_id: instance.clone(),
+                    catalog_name: selected_catalog_name.clone(),
                     namespace: target.namespace.clone().into(),
                     table: target.table.clone().into(),
                 };
@@ -214,7 +214,7 @@ pub(crate) async fn execute_action_with_ports(
                     {
                         false
                     }
-                    _ => call.matches(&instance, call.operation_id(), &table, intent),
+                    _ => call.matches(&selected_catalog_name, call.operation_id(), &table, intent),
                 }
             }
             _ => false,
@@ -277,7 +277,7 @@ async fn run_trino_metadata_procedure(
             ));
         }
         ResolvedMetadataMaintenance::KnownUncommitted {
-            failure: KnownUncommittedMetadataMaintenance::Provider(failure),
+            failure: KnownUncommittedMetadataMaintenance::Connector(failure),
             cleanup,
         } => {
             let detail = crate::connector::mutation::known_uncommitted_message(&failure, &cleanup);
@@ -440,7 +440,7 @@ async fn run_expire_snapshots_action_with_ports(
     retain_last: Option<u32>,
     connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<MaintenanceActionOutcome, String> {
-    let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
+    let catalog_name = novarocks_connector_types::CatalogName::parse(&target.catalog)
         .map_err(|error| error.to_string())?;
     let operation_id = pending.as_ref().map_or_else(
         || {
@@ -453,10 +453,10 @@ async fn run_expire_snapshots_action_with_ports(
     let call = original_call(
         pending,
         connector_control,
-        &instance_id,
+        &catalog_name,
         operation_id,
         novarocks_connector_types::ConnectorTableIdentity {
-            instance_id: instance_id.clone(),
+            catalog_name: catalog_name.clone(),
             namespace: target.namespace.clone().into(),
             table: target.table.clone().into(),
         },
@@ -488,7 +488,7 @@ async fn run_expire_snapshots_action_with_ports(
 fn original_call<'a>(
     pending: &'a mut Option<MetadataMaintenanceCall>,
     resolver: &dyn novarocks_connector_api::connector::ConnectorMetadataMaintenanceResolver,
-    instance: &novarocks_connector_types::ConnectorInstanceId,
+    selected_catalog_name: &novarocks_connector_types::CatalogName,
     operation: novarocks_connector_types::ConnectorMutationOperationId,
     table: novarocks_connector_types::ConnectorTableIdentity,
     intent: MetadataMaintenanceIntent,
@@ -498,7 +498,7 @@ fn original_call<'a>(
     crate::connector::metadata_maintenance::ResolvedMetadataMaintenance,
 > {
     if let Some(call) = pending.as_ref() {
-        if !call.matches(instance, operation, &table, &intent) {
+        if !call.matches(selected_catalog_name, operation, &table, &intent) {
             return Err(crate::connector::metadata_maintenance::ResolvedMetadataMaintenance::ContractFailure {
                 error:novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
@@ -508,7 +508,12 @@ fn original_call<'a>(
         }
     } else {
         *pending = Some(MetadataMaintenanceCall::try_new(
-            resolver, instance, operation, table, intent, context,
+            resolver,
+            selected_catalog_name,
+            operation,
+            table,
+            intent,
+            context,
         )?);
     }
     Ok(pending

@@ -628,7 +628,7 @@ fn float_identity_compile_three_causes_keep_entry_metadata_quantum_and_exact_ref
                 .map(|i| {
                     Arc::new(
                         Field::new(format!("actual-{i}"), DataType::Float64, true).with_metadata(
-                            HashMap::from([("provider".to_owned(), "actual-source".to_owned())]),
+                            HashMap::from([("connector".to_owned(), "actual-source".to_owned())]),
                         ),
                     )
                 })

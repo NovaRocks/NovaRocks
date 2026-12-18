@@ -17,10 +17,10 @@
 
 use super::fixtures::*;
 use novarocks_execution_types::TaskExecutionCounters;
-use novarocks_execution_types::{OperationOutcome, ParticipationState, TaskOutputFacts, TaskState};
+use novarocks_execution_types::{NodeExecutionState, OperationOutcome, TaskOutputFacts, TaskState};
 use novarocks_worker_decisions::{
-    participation::{
-        ParticipationCommand, ParticipationEffect, ParticipationInput, PhysicalFact, RequestResult,
+    node_execution::{
+        NodeExecutionCommand, NodeExecutionEffect, NodeExecutionInput, PhysicalFact, RequestResult,
     },
     retention::MonotonicInstant,
 };
@@ -38,7 +38,7 @@ fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_era
     let writer = TaskWriterFacts::empty().with_written(3, 99);
     core.handle(
         at(0),
-        ParticipationInput::Metrics {
+        NodeExecutionInput::Metrics {
             task: task(1),
             facts: TaskResourceFacts::empty().with_running_drivers(1),
             writer: Some(writer),
@@ -49,7 +49,7 @@ fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_era
     let pending = core
         .handle(
             at(0),
-            ParticipationInput::Metrics {
+            NodeExecutionInput::Metrics {
                 task: task(1),
                 facts: TaskResourceFacts::empty().with_running_drivers(2),
                 writer: None,
@@ -67,7 +67,7 @@ fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_era
     let pending = core
         .handle(
             at(0),
-            ParticipationInput::ExecutionCounters {
+            NodeExecutionInput::ExecutionCounters {
                 split_progress: Default::default(),
                 task: task(1),
                 counters,
@@ -86,11 +86,11 @@ fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_era
     let metric_deadline = MonotonicInstant::from_origin(Duration::from_millis(100));
     assert_eq!(core.next_deadline(), Some(metric_deadline));
     let tick = core
-        .handle(metric_deadline, ParticipationInput::Tick, &mut port)
+        .handle(metric_deadline, NodeExecutionInput::Tick, &mut port)
         .unwrap();
-    assert_eq!(core.state(), ParticipationState::Active);
+    assert_eq!(core.state(), NodeExecutionState::Active);
     assert!(tick.effects.iter().any(|effect| matches!(effect,
-        ParticipationEffect::PublishMetrics { facts, writer: Some(value), snapshot, .. }
+        NodeExecutionEffect::PublishMetrics { facts, writer: Some(value), snapshot, .. }
             if facts.running_drivers() == Some(2) && *value == writer
             && facts.memory_reservation_bytes() == Some(5)
             && facts.peak_memory_reservation_bytes() == Some(9)
@@ -101,13 +101,13 @@ fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_era
 
 #[test]
 fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
-    use novarocks_execution_types::{OperatorStatistics, SafeDetail, TaskStopVersion};
-    use novarocks_worker_decisions::participation::{PreparationExitOwner, TerminalStatistics};
+    use novarocks_execution_types::{OperatorStats, SafeDetail, TaskStopVersion};
+    use novarocks_worker_decisions::node_execution::{PreparationExitOwner, TerminalStatistics};
     let (mut core, mut port) = completion_fixture();
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::PreparationExitHold {
+        NodeExecutionInput::PreparationExitHold {
             task: task(1),
             preparation_exit_owner: PreparationExitOwner::Preparation,
             held: true,
@@ -116,7 +116,7 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
     let released = completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::Physical {
+        NodeExecutionInput::Physical {
             task: task(1),
             fact: PhysicalFact::OutputReleased,
         },
@@ -125,7 +125,7 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
         .effects
         .iter()
         .find_map(|effect| match effect {
-            ParticipationEffect::LocalTaskProgress {
+            NodeExecutionEffect::LocalTaskProgress {
                 version, snapshot, ..
             } => {
                 assert_eq!(*version, snapshot.version());
@@ -140,23 +140,23 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
         released
             .effects
             .iter()
-            .filter(|e| matches!(e, ParticipationEffect::LocalTaskProgress { .. }))
+            .filter(|e| matches!(e, NodeExecutionEffect::LocalTaskProgress { .. }))
             .count(),
         1
     );
     completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionIntent {
+        NodeExecutionInput::CompletionIntent {
             task: task(1),
             completed_output: Some(TaskOutputFacts::new(true)),
         },
     );
-    let measured = OperatorStatistics::new(1, SafeDetail::new("scan").unwrap()).with_output_rows(0);
+    let measured = OperatorStats::new(1, SafeDetail::new("scan").unwrap()).with_output_rows(0);
     let deferred_exit = completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::CompletionExited {
+        NodeExecutionInput::CompletionExited {
             task: task(1),
             operators: Some(TerminalStatistics {
                 statistics: vec![measured.clone()],
@@ -172,7 +172,7 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
         !deferred_exit
             .effects
             .iter()
-            .any(|e| matches!(e, ParticipationEffect::LocalTaskProgress { .. }))
+            .any(|e| matches!(e, NodeExecutionEffect::LocalTaskProgress { .. }))
     );
     let predicted_version = TaskStopVersion::new(released_snapshot.version() + 2).unwrap();
     let pending = completion_step(
@@ -180,7 +180,7 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
         &mut port,
         rpc(
             operation(9),
-            ParticipationCommand::GetFinalInfo {
+            NodeExecutionCommand::GetFinalInfo {
                 task: task(1),
                 stop_version: predicted_version,
             },
@@ -193,7 +193,7 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
     let terminal = completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::PreparationExitHold {
+        NodeExecutionInput::PreparationExitHold {
             task: task(1),
             preparation_exit_owner: PreparationExitOwner::Preparation,
             held: false,
@@ -203,7 +203,7 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
         .effects
         .iter()
         .find_map(|effect| match effect {
-            ParticipationEffect::LocalTaskProgress {
+            NodeExecutionEffect::LocalTaskProgress {
                 version,
                 snapshot,
                 first_actual_stop: true,
@@ -237,7 +237,7 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
         &mut port,
         rpc(
             operation(10),
-            ParticipationCommand::GetFinalInfo {
+            NodeExecutionCommand::GetFinalInfo {
                 task: task(1),
                 stop_version,
             },
@@ -245,12 +245,12 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
     );
     let info = final_info_reply(&final_info, port.request_token(operation(10)));
     assert_eq!(info.key().stop_version(), stop_version);
-    assert_eq!(info.operator_statistics(), &[measured]);
+    assert_eq!(info.operator_stats(), &[measured]);
     let stable = terminal
         .effects
         .iter()
         .find_map(|effect| match effect {
-            ParticipationEffect::PublishTask {
+            NodeExecutionEffect::PublishTask {
                 state: TaskState::Finished,
                 convergence,
                 ..
@@ -269,7 +269,7 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Physical {
+            NodeExecutionInput::Physical {
                 task: task(1),
                 fact,
             },
@@ -278,7 +278,7 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
     let retired = completion_step(
         &mut core,
         &mut port,
-        ParticipationInput::Physical {
+        NodeExecutionInput::Physical {
             task: task(1),
             fact: PhysicalFact::RootIdle,
         },
@@ -287,7 +287,7 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
         .effects
         .iter()
         .find_map(|effect| match effect {
-            ParticipationEffect::RetireTask { convergence, .. } => Some(*convergence),
+            NodeExecutionEffect::RetireTask { convergence, .. } => Some(*convergence),
             _ => None,
         })
         .expect("actual retirement publishes the final monotonic view");
@@ -305,7 +305,7 @@ mod terminal_observation {
     #[test]
     fn pending_terminal_samples_cannot_replace_the_actual_stop_measurements() {
         let mut model = Model::new();
-        model.apply(ParticipationInput::OperatorStatistics {
+        model.apply(NodeExecutionInput::OperatorStats {
             task: task(),
             statistics: statistics(3),
             truncated: true,
@@ -313,20 +313,20 @@ mod terminal_observation {
         model.observe(success(true));
         assert_eq!(model.core.task(task()).unwrap().state, TaskState::Running);
         assert!(model.core.task(task()).unwrap().statistics_sealed);
-        model.apply(ParticipationInput::OperatorStatistics {
+        model.apply(NodeExecutionInput::OperatorStats {
             task: task(),
             statistics: statistics(99),
             truncated: false,
         });
         assert_eq!(
-            model.core.task(task()).unwrap().operator_statistics,
+            model.core.task(task()).unwrap().operator_stats,
             statistics(7)
         );
         model.complete(success(true).final_statistics);
         let info = model.final_info(10);
-        assert_eq!(info.operator_statistics(), statistics(7));
-        assert!(!info.operator_statistics_truncated());
-        model.apply(ParticipationInput::OperatorStatistics {
+        assert_eq!(info.operator_stats(), statistics(7));
+        assert!(!info.operator_stats_truncated());
+        model.apply(NodeExecutionInput::OperatorStats {
             task: task(),
             statistics: statistics(123),
             truncated: false,
@@ -347,7 +347,7 @@ mod terminal_observation {
             let mut model = Model::new();
             let refused = model.core.handle(
                 at(0),
-                ParticipationInput::TerminalObservation {
+                NodeExecutionInput::TerminalObservation {
                     task: task(),
                     observation: TerminalObservation {
                         intent,
@@ -373,7 +373,7 @@ mod terminal_observation {
         model.observe(success(true));
         let refused = model.core.handle(
             at(0),
-            ParticipationInput::TerminalObservation {
+            NodeExecutionInput::TerminalObservation {
                 task: task(),
                 observation: success(true),
             },
@@ -397,14 +397,14 @@ mod terminal_observation {
         let mut observation = success(true);
         observation.final_statistics = Some(TerminalStatistics {
             statistics: vec![
-                OperatorStatistics::new(1, SafeDetail::truncating("scan"));
+                OperatorStats::new(1, SafeDetail::truncating("scan"));
                 novarocks_execution_types::FINAL_TASK_INFO_MAX_OPERATORS + 1
             ],
             truncated: true,
         });
         let refused = model.core.handle(
             at(0),
-            ParticipationInput::TerminalObservation {
+            NodeExecutionInput::TerminalObservation {
                 task: task(),
                 observation,
             },
@@ -424,14 +424,14 @@ mod sequences {
     use novarocks_execution_types::{CancelReason, OperationOutcome, TaskOutputFacts};
     use novarocks_worker_decisions::{
         creation::PayloadId,
+        node_execution::{NodeExecutionCommand, NodeExecutionInput, PhysicalFact, RequestResult},
         observation::SubscriptionId,
-        participation::{ParticipationCommand, ParticipationInput, PhysicalFact, RequestResult},
     };
     use std::time::Duration;
     #[test]
     fn final_info_requires_the_actual_stop_and_freezes_original_operator_facts() {
         use novarocks_execution_types::{
-            OperatorStatistics, SafeDetail, TaskResourceFacts, TaskWriterFacts,
+            OperatorStats, SafeDetail, TaskResourceFacts, TaskWriterFacts,
         };
         let mut core = core();
         let mut port = Port::default();
@@ -441,7 +441,7 @@ mod sequences {
         let writer = TaskWriterFacts::empty().with_written(7, 1234);
         core.handle(
             at(0),
-            ParticipationInput::Metrics {
+            NodeExecutionInput::Metrics {
                 task: task(1),
                 facts: TaskResourceFacts::empty().with_cpu_time(Duration::from_millis(5)),
                 writer: Some(writer),
@@ -450,10 +450,10 @@ mod sequences {
         )
         .unwrap();
         let statistics =
-            vec![OperatorStatistics::new(1, SafeDetail::truncating("scan")).with_output_rows(7)];
+            vec![OperatorStats::new(1, SafeDetail::truncating("scan")).with_output_rows(7)];
         core.handle(
             at(0),
-            ParticipationInput::OperatorStatistics {
+            NodeExecutionInput::OperatorStats {
                 task: task(1),
                 statistics: statistics.clone(),
                 truncated: true,
@@ -465,7 +465,7 @@ mod sequences {
             at(0),
             rpc(
                 operation(2),
-                ParticipationCommand::Cancel {
+                NodeExecutionCommand::Cancel {
                     task: task(1),
                     reason: CancelReason::UpstreamNoLongerNeeded,
                 },
@@ -475,7 +475,7 @@ mod sequences {
         .unwrap();
         core.handle(
             at(0),
-            ParticipationInput::Finish { task: task(1) },
+            NodeExecutionInput::Finish { task: task(1) },
             &mut port,
         )
         .unwrap();
@@ -486,7 +486,7 @@ mod sequences {
             &mut port,
             rpc(
                 operation(3),
-                ParticipationCommand::GetFinalInfo {
+                NodeExecutionCommand::GetFinalInfo {
                     task: task(1),
                     stop_version: novarocks_execution_types::TaskStopVersion::FIRST,
                 },
@@ -499,11 +499,11 @@ mod sequences {
         let completion = completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 counters: novarocks_execution_types::TaskExecutionCounters::no_work(),
                 operators: Some(
-                    novarocks_worker_decisions::participation::TerminalStatistics {
+                    novarocks_worker_decisions::node_execution::TerminalStatistics {
                         statistics: statistics.clone(),
                         truncated: true,
                     },
@@ -516,7 +516,7 @@ mod sequences {
             &mut port,
             rpc(
                 operation(4),
-                ParticipationCommand::GetFinalInfo {
+                NodeExecutionCommand::GetFinalInfo {
                     task: task(1),
                     stop_version,
                 },
@@ -527,20 +527,20 @@ mod sequences {
             info.key(),
             novarocks_execution_types::FinalTaskInfoKey::new(task(1), stop_version)
         );
-        assert_eq!(info.operator_statistics(), statistics);
-        assert!(info.operator_statistics_truncated());
+        assert_eq!(info.operator_stats(), statistics);
+        assert!(info.operator_stats_truncated());
     }
     #[test]
     fn the_exact_stop_snapshot_survives_later_convergence_and_compaction() {
-        use novarocks_execution_types::{OperatorStatistics, SafeDetail};
+        use novarocks_execution_types::{OperatorStats, SafeDetail};
         let (mut core, mut port) = completion_fixture();
         let statistics = |rows| {
-            vec![OperatorStatistics::new(1, SafeDetail::truncating("scan")).with_output_rows(rows)]
+            vec![OperatorStats::new(1, SafeDetail::truncating("scan")).with_output_rows(rows)]
         };
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::OperatorStatistics {
+            NodeExecutionInput::OperatorStats {
                 task: task(1),
                 statistics: statistics(10),
                 truncated: true,
@@ -549,7 +549,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::OperatorStatistics {
+            NodeExecutionInput::OperatorStats {
                 task: task(1),
                 statistics: statistics(2),
                 truncated: false,
@@ -558,7 +558,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: Some(TaskOutputFacts::new(true)),
             },
@@ -566,10 +566,10 @@ mod sequences {
         let stopped = completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: Some(
-                    novarocks_worker_decisions::participation::TerminalStatistics {
+                    novarocks_worker_decisions::node_execution::TerminalStatistics {
                         statistics: statistics(7),
                         truncated: false,
                     },
@@ -583,20 +583,20 @@ mod sequences {
             &mut port,
             rpc(
                 operation(11),
-                ParticipationCommand::GetFinalInfo {
+                NodeExecutionCommand::GetFinalInfo {
                     task: task(1),
                     stop_version,
                 },
             ),
         );
         let info = final_info_reply(&read, port.request_token(operation(11)));
-        assert_eq!(info.operator_statistics(), statistics(7));
-        assert!(!info.operator_statistics_truncated());
+        assert_eq!(info.operator_stats(), statistics(7));
+        assert!(!info.operator_stats_truncated());
         // Late producer observations cannot rewrite the immutable final export.
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::OperatorStatistics {
+            NodeExecutionInput::OperatorStats {
                 task: task(1),
                 statistics: statistics(99),
                 truncated: false,
@@ -612,7 +612,7 @@ mod sequences {
             completion_step(
                 &mut core,
                 &mut port,
-                ParticipationInput::Physical {
+                NodeExecutionInput::Physical {
                     task: task(1),
                     fact,
                 },
@@ -628,7 +628,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::TaskExecutionCustodyRetired {
+            NodeExecutionInput::TaskExecutionCustodyRetired {
                 task: task(1),
                 payload,
                 close_epoch,
@@ -641,7 +641,7 @@ mod sequences {
             &mut port,
             rpc(
                 operation(13),
-                ParticipationCommand::GetFinalInfo {
+                NodeExecutionCommand::GetFinalInfo {
                     task: task(1),
                     stop_version: wrong_version,
                 },
@@ -656,7 +656,7 @@ mod sequences {
             &mut port,
             rpc(
                 operation(12),
-                ParticipationCommand::GetFinalInfo {
+                NodeExecutionCommand::GetFinalInfo {
                     task: task(1),
                     stop_version,
                 },
@@ -666,15 +666,15 @@ mod sequences {
         assert!(std::sync::Arc::ptr_eq(&later, &info));
         core.handle(
             at(1),
-            ParticipationInput::SubscriptionOpened {
-                participation: participation(),
+            NodeExecutionInput::SubscriptionOpened {
+                node_execution: node_execution(),
                 id: SubscriptionId(1),
                 generation: 1,
             },
             &mut port,
         )
         .unwrap();
-        core.handle(at(120), ParticipationInput::Tick, &mut port)
+        core.handle(at(120), NodeExecutionInput::Tick, &mut port)
             .unwrap();
         assert!(core.decided_task(task(1)).unwrap().final_info().is_none());
         let attempts = port.calls.len();
@@ -683,7 +683,7 @@ mod sequences {
                 at(130),
                 rpc(
                     operation(1),
-                    ParticipationCommand::Create {
+                    NodeExecutionCommand::Create {
                         task: task(1),
                         payload: PayloadId(999),
                     },
@@ -702,7 +702,7 @@ mod sequences {
                 at(131),
                 rpc(
                     operation(14),
-                    ParticipationCommand::GetFinalInfo {
+                    NodeExecutionCommand::GetFinalInfo {
                         task: task(1),
                         stop_version,
                     },
@@ -728,7 +728,7 @@ fn dequeue_and_close_alone_publish_complete_versions() {
     loaded(&mut core, &mut port, 1);
     core.handle(
         at(0),
-        ParticipationInput::Installed { task: task(1) },
+        NodeExecutionInput::Installed { task: task(1) },
         &mut port,
     )
     .unwrap();
@@ -745,7 +745,7 @@ fn dequeue_and_close_alone_publish_complete_versions() {
         let before = core.task(task(1)).unwrap().published.clone();
         core.handle(
             MonotonicInstant::from_origin(Duration::from_millis(tick * 100)),
-            ParticipationInput::ExecutionCounters {
+            NodeExecutionInput::ExecutionCounters {
                 task: task(1),
                 counters: TaskExecutionCounters::default(),
                 memory: None,
@@ -768,7 +768,7 @@ fn dequeue_and_close_alone_publish_complete_versions() {
 #[test]
 fn first_installed_version_carries_the_real_initial_queue_set() {
     use novarocks_execution_types::{PlanNodeId, SplitOffer, SplitProgress, SplitSequence};
-    use novarocks_worker_decisions::{domain::TaskDomainInput, participation::TaskShape};
+    use novarocks_worker_decisions::{domain::TaskDomainInput, node_execution::TaskShape};
     for (received_through, dequeued_through, queued_items) in
         [(None, None, 0), (Some(1), None, 1), (Some(1), Some(1), 0)]
     {
@@ -788,7 +788,7 @@ fn first_installed_version_carries_the_real_initial_queue_set() {
         let step = core
             .handle(
                 at(0),
-                ParticipationInput::LoadedTask {
+                NodeExecutionInput::LoadedTask {
                     task: task(1),
                     result: Ok(cost()),
                     shape: TaskShape {
@@ -802,7 +802,7 @@ fn first_installed_version_carries_the_real_initial_queue_set() {
             .unwrap();
         assert!(step.effects.iter().any(|effect| matches!(
             effect,
-            ParticipationEffect::InitialPreparationReady { refusal: None, .. }
+            NodeExecutionEffect::InitialPreparationReady { refusal: None, .. }
         )));
         let initial = SplitProgress {
             plan_node_id: node,
@@ -817,7 +817,7 @@ fn first_installed_version_carries_the_real_initial_queue_set() {
         let step = core
             .handle(
                 at(0),
-                ParticipationInput::InstalledTask {
+                NodeExecutionInput::InstalledTask {
                     task: task(1),
                     initial_queued: received_through.iter().map(|_| Some(1)).collect(),
                     split_progress: vec![initial].into(),
@@ -828,7 +828,7 @@ fn first_installed_version_carries_the_real_initial_queue_set() {
         let published = &core.task(task(1)).unwrap().published;
         assert_eq!(&**published.split_progress(), &[initial]);
         assert!(step.effects.iter().any(|effect| matches!(effect,
-            ParticipationEffect::PublishTask { installed: true, snapshot, .. } if snapshot == published
+            NodeExecutionEffect::PublishTask { installed: true, snapshot, .. } if snapshot == published
         )));
     }
 }

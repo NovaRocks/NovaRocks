@@ -1638,25 +1638,25 @@ mod common_retention {
     fn common_retained_projection_requests_match_actual_creator_in_both_cache_shapes() {
         use novarocks_scalar_types::{ValueConstructionRequest, ValueTypeStorageLifetime};
         use std::{alloc::Layout, convert::Infallible};
-        // Raw provider annotations are not part of canonical FVT. Keep this
+        // Raw connector annotations are not part of canonical FVT. Keep this
         // source declaration independent instead of asserting raw tags on FVT.
         let raw_leaf = Arc::new(
-            arrow_schema::Field::new("provider-name", DataType::Decimal128(20, 1), true)
+            arrow_schema::Field::new("connector-name", DataType::Decimal128(20, 1), true)
                 .with_metadata(std::collections::HashMap::from([(
-                    "provider".into(),
+                    "connector".into(),
                     "original".into(),
                 )])),
         );
         let raw = DataType::List(Arc::new(arrow_schema::Field::new(
-            "outer-provider",
+            "outer-connector",
             DataType::List(Arc::clone(&raw_leaf)),
             true,
         )));
         let canonical = FunctionValueType::new(raw, false);
         let result = common_list_type(DataType::Float64, true, false);
-        assert_eq!(raw_leaf.name(), "provider-name");
+        assert_eq!(raw_leaf.name(), "connector-name");
         assert_eq!(
-            raw_leaf.metadata().get("provider").map(String::as_str),
+            raw_leaf.metadata().get("connector").map(String::as_str),
             Some("original")
         );
         for materialized in [false, true] {

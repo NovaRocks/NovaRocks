@@ -17,10 +17,10 @@
 
 //! What a completed plan's scans need in order to go on the wire.
 //!
-//! The plan says which provider relation each scan reads and in what order its
+//! The plan says which connector relation each scan reads and in what order its
 //! columns come back. It deliberately does not say what those columns are
-//! called, what the provider agreed to enforce, or how to address the relation
-//! in a provider's own encoding - those are private to the freeze that produced
+//! called, what the connector agreed to enforce, or how to address the relation
+//! in a connector's own encoding - those are private to the freeze that produced
 //! the scan, and the freeze kept them.
 //!
 //! This joins the two. Every scan in the plan must find its frozen read, and
@@ -36,8 +36,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use novarocks_execution_types::ExchangeEdgeId;
 use novarocks_physical_plan::{
-    Distribution, FragmentId, FragmentSink, NodeId, NodeKind, PhysicalPlan,
-    ProviderReadOccurrenceId, WriteTargetOrdinal,
+    ConnectorReadOccurrenceId, Distribution, FragmentId, FragmentSink, NodeId, NodeKind,
+    PhysicalPlan, WriteTargetOrdinal,
 };
 use novarocks_physical_plan::{FragmentPackage, PlanVersionId};
 use novarocks_query::preparation::CompletedPlanWithAccess;
@@ -54,6 +54,7 @@ use crate::query_execution::attempt_plan_facts::{
     WriteRootFacts,
 };
 use crate::query_execution::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts;
+use crate::query_execution::connector_read_facts::{FrozenConnectorReadAccess, FrozenReadEncoding};
 use crate::query_execution::fragment_scheduling::{
     FragmentSchedulingFacts, SchedulingEdgeFacts, SchedulingFragmentFacts, SchedulingScanFacts,
     SchedulingStreamKind,
@@ -64,7 +65,6 @@ use crate::query_execution::post_compile::mint_encoding_provenance;
 use crate::query_execution::preparation::attempt_access::{
     ConnectorAttemptAccessPlan, FrozenReadCapability, attempt_access_for_completed_plan,
 };
-use crate::query_execution::provider_read_facts::{FrozenProviderRead, FrozenReadEncoding};
 use crate::query_execution::static_fragment::FragmentAttachment;
 use crate::rpc::fragment_encoder::submission::freeze_completed_packages;
 
@@ -164,7 +164,7 @@ pub(crate) struct WriteTargetFacts<'a> {
 /// capacity binding and the carrier's frozen plan and wire limits.
 // Design: ADR-0153 (docs/adr/ADR-0153-completed-physical-plan-is-the-static-execution-authority.md)
 pub(crate) fn encode_completed_plan(
-    paired: CompletedPlanWithAccess<FrozenProviderRead>,
+    paired: CompletedPlanWithAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
@@ -182,7 +182,7 @@ pub(crate) fn encode_completed_plan(
 
 #[cfg(test)]
 pub(crate) fn encode_completed_plan_for_test(
-    paired: CompletedPlanWithAccess<FrozenProviderRead>,
+    paired: CompletedPlanWithAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
@@ -198,12 +198,12 @@ pub(crate) fn encode_completed_plan_for_test(
 }
 
 /// Explicit component input for the two-core scheduling fixture only. An
-/// empty Values -> Exchange program has no SQL calls, Provider reads/writes
+/// empty Values -> Exchange program has no SQL calls, Connector reads/writes
 /// or constant values to reconstruct. Production SQL still requires its SAME
 /// immutable source journal through extract_checked_packages.
 #[cfg(test)]
 pub(crate) fn encode_empty_values_exchange_program_for_test(
-    paired: CompletedPlanWithAccess<FrozenProviderRead>,
+    paired: CompletedPlanWithAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<EncodedCompletedPlan, novarocks_plan_codec::PhysicalEncodeError> {
@@ -265,7 +265,7 @@ pub(crate) fn encode_empty_values_exchange_program_for_test(
     let topology = completed_plan_topology(plan)?;
     let (encodings, capabilities) = split_frozen_reads(reads);
     if !encodings.is_empty() || !capabilities.is_empty() {
-        return Err("empty two-core fixture retained unexpected Provider access".into());
+        return Err("empty two-core fixture retained unexpected Connector access".into());
     }
     let mut pruning = BTreeMap::new();
     for &id in plan.fragments().keys() {
@@ -332,7 +332,7 @@ pub(crate) fn encode_empty_values_exchange_program_for_test(
 }
 
 fn encode_completed_plan_authored(
-    paired: CompletedPlanWithAccess<FrozenProviderRead>,
+    paired: CompletedPlanWithAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
@@ -361,15 +361,15 @@ fn encode_completed_plan_authored(
 /// The capability moves rather than copies, because a capability cannot be
 /// copied; the encoding stays behind for whichever carrier reads it.
 pub(crate) fn split_frozen_reads(
-    reads: novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+    reads: novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
 ) -> (
-    BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
-    BTreeMap<ProviderReadOccurrenceId, FrozenReadCapability>,
+    BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
+    BTreeMap<ConnectorReadOccurrenceId, FrozenReadCapability>,
 ) {
     let mut encodings = BTreeMap::new();
     let mut capabilities = BTreeMap::new();
     for (occurrence, read) in reads.into_occurrences() {
-        let FrozenProviderRead {
+        let FrozenConnectorReadAccess {
             content_target,
             #[cfg(novarocks_dev_controls)]
             scan_table,
@@ -402,7 +402,7 @@ pub(crate) fn split_frozen_reads(
 /// them; no plan tree is built or consulted. What the package carrier cannot
 /// express yet is refused before any package is authored.
 fn encode_completed_packages(
-    paired: CompletedPlanWithAccess<FrozenProviderRead>,
+    paired: CompletedPlanWithAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
@@ -476,7 +476,7 @@ pub(super) fn observe_frozen_limits(plan: &PhysicalPlan, token: &str) {
     }
 }
 
-/// Static output only. The original linear Provider access stays in its
+/// Static output only. The original linear Connector access stays in its
 /// caller's stable Source throughout the closed worker call and its unwind.
 pub(crate) struct EncodedStaticPlan {
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
@@ -508,7 +508,7 @@ impl PreparedStaticPlan {
     }
     pub(crate) fn bind_access(
         self,
-        access: novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+        access: novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     ) -> EncodedCompletedPlan {
         let (_, capabilities) = split_frozen_reads(access);
         self.bind_capabilities(capabilities)
@@ -518,7 +518,7 @@ impl PreparedStaticPlan {
     /// receiving step performs no opaque encoding destructor.
     pub(crate) fn bind_capabilities(
         self,
-        capabilities: BTreeMap<ProviderReadOccurrenceId, FrozenReadCapability>,
+        capabilities: BTreeMap<ConnectorReadOccurrenceId, FrozenReadCapability>,
     ) -> EncodedCompletedPlan {
         let access = self
             .access
@@ -536,7 +536,7 @@ impl PreparedStaticPlan {
 impl EncodedStaticPlan {
     pub(crate) fn prepare_access(
         self,
-        access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+        access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     ) -> Result<PreparedStaticPlan, novarocks_plan_codec::PhysicalEncodeError> {
         let mapping =
             crate::query_execution::preparation::attempt_access::PreparedAttemptAccess::prepare(
@@ -550,7 +550,7 @@ impl EncodedStaticPlan {
     }
     fn bind_capabilities(
         self,
-        capabilities: BTreeMap<ProviderReadOccurrenceId, FrozenReadCapability>,
+        capabilities: BTreeMap<ConnectorReadOccurrenceId, FrozenReadCapability>,
     ) -> Result<EncodedCompletedPlan, novarocks_plan_codec::PhysicalEncodeError> {
         let access = attempt_access_for_completed_plan(self.candidate.plan(), capabilities)?;
         Ok(EncodedCompletedPlan {
@@ -565,10 +565,10 @@ impl EncodedStaticPlan {
 }
 
 /// The same encoder with borrowed original access. Only neutral encoding facts
-/// are copied; no Provider access/generation owner moves onto the CPU stack.
+/// are copied; no Connector access/generation owner moves onto the CPU stack.
 pub(crate) fn encode_completed_plan_borrowed(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
     control: &dyn novarocks_scalar_types::PureCompileControl,
     capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
@@ -584,7 +584,7 @@ pub(crate) fn encode_completed_plan_borrowed(
 
 fn encode_completed_plan_borrowed_authored(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
     control: &dyn novarocks_scalar_types::PureCompileControl,
     author: EncodingAuthor<'_>,
@@ -594,7 +594,7 @@ fn encode_completed_plan_borrowed_authored(
 
 pub(crate) fn encode_completed_write_plan_borrowed(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
     write_targets: &WriteTargetFacts<'_>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -612,7 +612,7 @@ pub(crate) fn encode_completed_write_plan_borrowed(
 
 fn encode_completed_write_plan_borrowed_authored(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
     write_targets: &WriteTargetFacts<'_>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -630,7 +630,7 @@ fn encode_completed_write_plan_borrowed_authored(
 
 fn encode_borrowed_original(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
     write_targets: Option<&WriteTargetFacts<'_>>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -682,7 +682,7 @@ fn encode_borrowed_original(
 // Sole package/fact author for both consuming and borrowing callers.
 fn encode_static_packages(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
@@ -930,14 +930,14 @@ pub(crate) fn completed_plan_topology(
 
 /// What scheduling reads about one completed plan.
 ///
-/// A provider read's work reaches a backend one of two ways, and only the
-/// provider knows which, so that answer comes from the freeze. Nothing has
+/// A connector read's work reaches a backend one of two ways, and only the
+/// connector knows which, so that answer comes from the freeze. Nothing has
 /// enumerated any splits yet - that belongs to the attempt - so every scan
 /// starts with no ranges to spread. Each checked package names the exact
 /// local catalog handles needed by its scan, writer and layout-key bindings.
 fn completed_plan_scheduling_facts(
     plan: &PhysicalPlan,
-    encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
     packages: &BTreeMap<FragmentId, FragmentPackage>,
     topology: &CompletedPlanTopology,
     handoff_id: u64,
@@ -961,7 +961,7 @@ fn completed_plan_scheduling_facts(
             };
             let encoding = encodings.get(occurrence).ok_or_else(|| {
                 format!(
-                    "completed plan scans provider read occurrence {} with no frozen read",
+                    "completed plan scans connector read occurrence {} with no frozen read",
                     occurrence.get()
                 )
             })?;
@@ -1023,16 +1023,16 @@ fn completed_plan_scheduling_facts(
     })
 }
 
-/// Every provider read of one completed plan, as the attempt that runs them
+/// Every connector read of one completed plan, as the attempt that runs them
 /// reads them.
 ///
-/// The freeze left each read's provider columns and the constraint the
-/// provider was offered; the plan says which runtime filter constrains which
+/// The freeze left each read's connector columns and the constraint the
+/// connector was offered; the plan says which runtime filter constrains which
 /// produced value. Resolving the two here, once, is what lets the attempt
 /// carry already-matched pairs instead of names to be matched again later.
 fn completed_plan_scan_facts(
     plan: &PhysicalPlan,
-    encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
 ) -> Result<Vec<AttemptScanFacts>, String> {
     // The physical plan owns the one global binding numbering. This FE
     // projection reads only scan consumers and imposes no carrier restrictions
@@ -1047,7 +1047,7 @@ fn completed_plan_scan_facts(
             continue;
         };
         let consumer = &plan.runtime_filters()[&binding.filter].consumers[index];
-        if !consumer.constrains_provider_scan_value() {
+        if !consumer.constrains_connector_scan_value() {
             continue;
         }
         let [value] = consumer.endpoint.values.as_ref() else {
@@ -1067,7 +1067,7 @@ fn completed_plan_scan_facts(
         for node in fragment.nodes().values() {
             let NodeKind::Scan {
                 occurrence,
-                provider_outputs,
+                connector_outputs,
                 ..
             } = &node.kind
             else {
@@ -1075,7 +1075,7 @@ fn completed_plan_scan_facts(
             };
             let encoding = encodings.get(occurrence).ok_or_else(|| {
                 format!(
-                    "completed plan scans provider read occurrence {} with no frozen read",
+                    "completed plan scans connector read occurrence {} with no frozen read",
                     occurrence.get()
                 )
             })?;
@@ -1086,7 +1086,7 @@ fn completed_plan_scan_facts(
                 .map_or(&[][..], Vec::as_slice)
                 .iter()
                 .map(|(filter_id, value)| {
-                    let ordinal = provider_outputs
+                    let ordinal = connector_outputs
                         .iter()
                         .position(|(_, output)| output == value)
                         .ok_or_else(|| {
@@ -1247,12 +1247,12 @@ mod tests {
 
     #[async_trait::async_trait]
     impl SqlCompletionFactSource for NoFacts {
-        type Access = FrozenProviderRead;
+        type Access = FrozenConnectorReadAccess;
 
         async fn resolve(
             &self,
             _: &SqlNeedBatch,
-            _: &ReadAccessSink<FrozenProviderRead>,
+            _: &ReadAccessSink<FrozenConnectorReadAccess>,
         ) -> Result<SqlFactBatch, novarocks_sql::compiler::SqlCompileError> {
             panic!("a VALUES statement asks for nothing")
         }
@@ -1260,7 +1260,7 @@ mod tests {
 
     /// A statement over literal rows completes, encodes, and asks for no
     /// capability - which is the whole chain from SQL text to wire form with
-    /// nothing in it that a provider had to answer.
+    /// nothing in it that a connector had to answer.
     #[test]
     fn a_statement_over_literal_rows_reaches_the_wire_with_no_capability() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1614,7 +1614,7 @@ mod tests {
     fn completed_for(
         sql: &str,
         sealed: Arc<PureEngineFunctionCatalog>,
-    ) -> CompletedPlanWithAccess<FrozenProviderRead> {
+    ) -> CompletedPlanWithAccess<FrozenConnectorReadAccess> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1806,7 +1806,7 @@ mod tests {
     }
 
     #[test]
-    fn compiled_provider_read_requires_original_frozen_facts() {
+    fn compiled_connector_read_requires_original_frozen_facts() {
         let plan = scan_plan();
         assert!(matches!(
             crate::query_execution::package_reads::author_frozen_reads(
@@ -1828,9 +1828,9 @@ mod tests {
         novarocks_physical_plan::FragmentId,
         novarocks_local_program::LocalProgram,
     > {
-        use novarocks_connector_api::PureProviderProgramCatalog;
+        use novarocks_connector_api::PureConnectorProgramCatalog;
         use novarocks_local_compiler::{
-            LocalCompileOptions, compile_fragment, validate_fragment_providers,
+            LocalCompileOptions, compile_fragment, validate_fragment_connectors,
         };
         use novarocks_plan_codec::physical_package_v2::decode_fragment_package;
         use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
@@ -1840,9 +1840,9 @@ mod tests {
         let (_, packages) = frozen_packages(sql, functions.clone());
         let control = SqlCompileControl::unbounded();
         let model = FragmentDecodeResourceModel::try_new(&control).expect("decode model");
-        let providers =
-            PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &control)
-                .expect("empty provider catalog");
+        let connectors =
+            PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &control)
+                .expect("empty connector catalog");
         packages
             .iter()
             .map(|(id, bytes)| {
@@ -1850,9 +1850,9 @@ mod tests {
                     .unwrap_or_else(|error| panic!("{sql}: fragment {id:?} receives: {error}"));
                 let result_sink = decoded.result().is_some();
                 let validated =
-                    validate_fragment_providers(Arc::new(decoded), &providers, &control)
+                    validate_fragment_connectors(Arc::new(decoded), &connectors, &control)
                         .unwrap_or_else(|error| {
-                            panic!("{sql}: fragment {id:?} validates providers: {error}")
+                            panic!("{sql}: fragment {id:?} validates connectors: {error}")
                         });
                 let options = LocalCompileOptions {
                     pipeline_dop: NonZeroUsize::new(1).unwrap(),
@@ -2471,7 +2471,7 @@ mod tests {
         use novarocks_sql::planning::catalog::PlannerMemoryCatalog;
         use novarocks_sql::planning::dml::{
             ConnectorWriteInputBinding, DmlFinalPlanContext, DmlFinalWritePlanContext,
-            DmlFinalizedProviderReadSet, DmlFinalizedWriteTarget, DmlFinalizedWriteTargetSet,
+            DmlFinalizedConnectorReadSet, DmlFinalizedWriteTarget, DmlFinalizedWriteTargetSet,
             DmlStatisticsSnapshot, DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget,
             DmlWriteTargetField, compile_final_connector_write_plan,
         };
@@ -2551,7 +2551,7 @@ mod tests {
                         max: 8,
                         requires_power_of_two: true,
                     },
-                    DmlFinalizedProviderReadSet::empty(),
+                    DmlFinalizedConnectorReadSet::empty(),
                 ),
                 DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget {
                     ordinal,
@@ -2612,7 +2612,7 @@ mod tests {
             "write_session_unit",
         );
         let version = candidate.plan().version();
-        let access = ReadAccessSink::<FrozenProviderRead>::new()
+        let access = ReadAccessSink::<FrozenConnectorReadAccess>::new()
             .try_into_access()
             .unwrap_or_else(|(error, _)| panic!("unexpected MV fixture access: {error}"));
         let encoded = encode_static_packages(
@@ -2640,9 +2640,9 @@ mod tests {
         use arrow::datatypes::{DataType, Field};
         use novarocks_catalog_types::schema::ColumnDef;
         use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-            ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-            ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+            CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
+            ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
+            ConnectorName, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
             ConnectorWriteInputShape,
         };
         use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
@@ -2666,18 +2666,21 @@ mod tests {
             bytes[..4].copy_from_slice(&u32::try_from(index + 1).unwrap().to_be_bytes());
             ConnectorWriteFieldToken::from_bytes(bytes)
         };
-        let provider = ConnectorProviderId::parse("statistics_test").unwrap();
-        let instance = ConnectorInstanceId::parse("statistics").unwrap();
-        let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([21; 32]));
+        let connector = ConnectorName::parse("statistics_test").unwrap();
+        let selected_catalog_name = CatalogName::parse("statistics").unwrap();
+        let catalog = CatalogHandle::new(
+            selected_catalog_name.clone(),
+            CatalogVersion::from_bytes([21; 32]),
+        );
         let binding = ConnectorWriteBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: provider.clone(),
-                instance_id: instance,
+            CatalogConnectorBinding {
+                connector_name: connector.clone(),
+                catalog_name: selected_catalog_name,
             },
             catalog.clone(),
         );
         let handle = ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
+            ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
             bytes::Bytes::from_static(b"wide-statistics-owned-test-handle"),
         );
         let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
@@ -2695,7 +2698,7 @@ mod tests {
                             Field::new(&column.name, DataType::Int64, true),
                             FunctionValueType::new(DataType::Int64, true),
                         )
-                        .expect("owned provider field declaration")
+                        .expect("owned connector field declaration")
                     })
                     .collect(),
             },
@@ -3082,14 +3085,13 @@ mod tests {
         byte: u8,
     ) -> novarocks_connector_types::ConnectorEncodedPayload {
         use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId,
-            ConnectorProviderId,
+            CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader, ConnectorName,
         };
         novarocks_connector_types::ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                ConnectorProviderId::parse("iceberg").expect("provider id"),
+                ConnectorName::parse("iceberg").expect("connector name"),
                 CatalogHandle::new(
-                    ConnectorInstanceId::parse("fixture").expect("instance id"),
+                    CatalogName::parse("fixture").expect("catalog name"),
                     CatalogVersion::from_bytes([3; 32]),
                 ),
                 category,
@@ -3101,32 +3103,32 @@ mod tests {
     /// One validated single-scan program with no freeze behind it.
     fn scan_plan() -> PhysicalPlan {
         use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorInstanceDescriptor,
-            ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding,
-            ConnectorReadRelationKind, ConnectorReadRelationPayload,
+            CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
+            ConnectorCodecCategory, ConnectorName, ConnectorReadBinding, ConnectorReadRelationKind,
+            ConnectorReadRelationPayload,
         };
         use novarocks_physical_plan::{
-            ExactInputVersion, FragmentBuilder, MetadataRelation, MetadataRelationKind,
-            PhysicalProperties, PlanBuilder, ProviderColumnReference, Relation, RelationField,
+            ConnectorColumnReference, ExactInputVersion, FragmentBuilder, MetadataRelation,
+            MetadataRelationKind, PhysicalProperties, PlanBuilder, Relation, RelationField,
             RowMultiplicity, ValueOrigin, ValueType,
         };
 
         let binding = ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").expect("provider id"),
-                instance_id: ConnectorInstanceId::parse("fixture").expect("instance id"),
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").expect("connector name"),
+                catalog_name: CatalogName::parse("fixture").expect("catalog name"),
             },
             CatalogHandle::new(
-                ConnectorInstanceId::parse("fixture").expect("instance id"),
+                CatalogName::parse("fixture").expect("catalog name"),
                 CatalogVersion::from_bytes([3; 32]),
             ),
         );
-        let field = ProviderColumnReference {
+        let field = ConnectorColumnReference {
             column_payload: fixture_payload(ConnectorCodecCategory::ReadColumn, 33),
         };
         let relation = Relation::Metadata(MetadataRelation {
             kind: MetadataRelationKind::try_new("iceberg.manifest.entries").expect("kind"),
-            read: novarocks_physical_plan::ProviderReadReference {
+            read: novarocks_physical_plan::ConnectorReadReference {
                 binding,
                 input_version: ExactInputVersion::try_new(vec![9]).expect("input version"),
                 relation: ConnectorReadRelationPayload::new(
@@ -3153,7 +3155,7 @@ mod tests {
         let value = fragment
             .add_value(
                 ValueType::new(arrow::datatypes::DataType::Int64, false),
-                ValueOrigin::ProviderField {
+                ValueOrigin::ConnectorField {
                     scan_node: root,
                     field: field.clone(),
                 },
@@ -3163,9 +3165,9 @@ mod tests {
             .add_scan(
                 root,
                 NodeKind::Scan {
-                    occurrence: ProviderReadOccurrenceId::new(0),
+                    occurrence: ConnectorReadOccurrenceId::new(0),
                     relation: Box::new(relation),
-                    provider_outputs: Box::from([(field, value)]),
+                    connector_outputs: Box::from([(field, value)]),
                     residuals: Box::default(),
                 },
                 Box::from([value]),

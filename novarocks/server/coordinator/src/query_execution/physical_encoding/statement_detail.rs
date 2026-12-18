@@ -21,8 +21,8 @@ use super::{FrozenReadEncoding, wire_node_id};
 use crate::query_execution::attempt_plan_facts::StatementDetailNodes;
 use novarocks_execution_types::PlanNodeId;
 use novarocks_physical_plan::{
-    FragmentSink, JoinDistribution, NodeId, NodeKind, PhysicalNode, PhysicalPlan,
-    ProviderReadOccurrenceId,
+    ConnectorReadOccurrenceId, FragmentSink, JoinDistribution, NodeId, NodeKind, PhysicalNode,
+    PhysicalPlan,
 };
 use novarocks_query::query_control::{
     StatementDetailPlanInput, StatementDetailPlanNode, StatementDetailPlanNodeKind as Kind,
@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 
 pub(super) fn project(
     plan: &PhysicalPlan,
-    reads: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    reads: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
 ) -> Option<StatementDetailNodes> {
     plan.fragments()
         .values()
@@ -64,7 +64,7 @@ fn detail_id(node: NodeId) -> Option<PlanNodeId> {
 
 fn project_node(
     node: &PhysicalNode,
-    reads: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    reads: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
 ) -> Option<StatementDetailPlanNode> {
     let (kind, relation) = match &node.kind {
         NodeKind::Scan { occurrence, .. } => (

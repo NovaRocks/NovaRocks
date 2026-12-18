@@ -118,7 +118,7 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
     assert!(diagnostics(&fragment, &filter).is_empty());
     let consumer = &filter.consumers[0];
     assert!(consumer.is_required_scope_scan());
-    assert!(!consumer.constrains_provider_scan_value());
+    assert!(!consumer.constrains_connector_scan_value());
 
     let mut ordinary_column = consumer.clone();
     ordinary_column.target = RuntimeFilterConsumerTarget::ScanField {
@@ -129,7 +129,7 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
     // width check; the predicate is about its authored target, not its width.
     assert!(ordinary_column.endpoint.values.is_empty());
     assert!(!ordinary_column.is_required_scope_scan());
-    assert!(ordinary_column.constrains_provider_scan_value());
+    assert!(ordinary_column.constrains_connector_scan_value());
 
     let mut field_filter = filter.clone();
     field_filter.consumers[0].endpoint.values = Box::new([fragment.nodes()
@@ -184,7 +184,7 @@ fn split_scope_probe_fixture(kind: JoinKind, adjacent_count: usize) -> PhysicalP
     let NodeKind::Scan { occurrence, .. } = &mut repeated.kind else {
         unreachable!();
     };
-    *occurrence = ProviderReadOccurrenceId::new(91);
+    *occurrence = ConnectorReadOccurrenceId::new(91);
     producer_fragment.nodes.insert(second_scan, repeated);
     let join_kind = match kind {
         JoinKind::Inner => {

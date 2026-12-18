@@ -62,7 +62,7 @@ fn deployment_sensitivity_survives_the_real_configuration_and_its_clone() {
 }
 
 #[test]
-fn provider_validation_refuses_bad_endpoint_without_an_input_bearing_source() {
+fn connector_validation_refuses_bad_endpoint_without_an_input_bearing_source() {
     let error = prepare_rest_deployment_configuration(
         IcebergDeploymentText {
             value: "https://private invalid/path",

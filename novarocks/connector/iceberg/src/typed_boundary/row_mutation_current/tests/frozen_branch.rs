@@ -18,7 +18,7 @@
 use super::super::*;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadRelationPreparationKind, ConnectorReadRelationPreparationRequest,
-    adapter::ProviderReadMetadata,
+    adapter::TypedConnectorReadMetadata,
 };
 use novarocks_connector_api::connector::{
     ConnectorRowMutationIntent, ConnectorRowMutationPreparationOutcome,
@@ -35,7 +35,7 @@ fn current_relation_keeps_admitted_schema_at_the_signed_branch_base() {
     let context = boundary.prepared_source_request_context().unwrap();
     let name = SchemaTableName::try_new("db", "t").unwrap();
     let id = ConnectorTableIdentity {
-        instance_id: boundary.descriptor.instance_id.clone(),
+        catalog_name: boundary.descriptor.catalog_name.clone(),
         namespace: "db".into(),
         table: "t".into(),
     };

@@ -27,7 +27,7 @@ fn receipt(outcome: OperationOutcome) -> OperationDispatchResult {
 #[test]
 fn terminal_receipts_reconcile_instead_of_overriding_task_status() {
     assert_eq!(
-        coordinator_action(receipt(OperationOutcome::ParticipationTerminalReceipt)),
+        coordinator_action(receipt(OperationOutcome::NodeExecutionTerminalReceipt)),
         CoordinatorAction::StopSendingAndReconcile
     );
     assert_eq!(

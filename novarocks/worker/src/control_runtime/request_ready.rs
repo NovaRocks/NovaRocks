@@ -36,10 +36,10 @@ use std::{
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Address {
     Control(InputId),
-    // A Participation's actual registration owns its scope-local Work addresses.
+    // A NodeExecution's actual registration owns its scope-local Work addresses.
     // The registered actor ID selects its FIFO; the stored original witness
     // qualifies every fill/pop. Neither numeric field grants Work or access.
-    Participation { actor: ActorId, work: ScopedWorkRef },
+    NodeExecution { actor: ActorId, work: ScopedWorkRef },
 }
 struct RegisteredSlot {
     original: Weak<RequestReadySlot>,
@@ -49,7 +49,7 @@ struct RegisteredSlot {
 struct ReadyState {
     slots: BTreeMap<Address, RegisteredSlot>,
     control_ready: BTreeMap<u64, InputId>,
-    participation_ready: BTreeMap<ActorId, BTreeMap<u64, ScopedWorkRef>>,
+    node_execution_ready: BTreeMap<ActorId, BTreeMap<u64, ScopedWorkRef>>,
     next_ready: u64,
     capacity: BTreeMap<ActorId, capacity::CapacityWaiters>,
 }
@@ -76,7 +76,7 @@ impl ControlRequestReady {
                 state: Mutex::new(ReadyState {
                     slots: BTreeMap::new(),
                     control_ready: BTreeMap::new(),
-                    participation_ready: BTreeMap::new(),
+                    node_execution_ready: BTreeMap::new(),
                     next_ready: 0,
                     capacity: BTreeMap::new(),
                 }),
@@ -110,7 +110,7 @@ impl ControlRequestReady {
         self.bind_source_capacity_owner(owner)?;
         self.register(Address::Control(input), owner, None)
     }
-    pub(crate) fn register_participation(
+    pub(crate) fn register_node_execution(
         &self,
         author: &novarocks_control_runtime::obligation::WorkObligation,
         owner: &ActorRegistration,
@@ -121,7 +121,7 @@ impl ControlRequestReady {
             .map_err(ControlRequestError::ActorTurn)?;
         let work = author.reference();
         self.register(
-            Address::Participation {
+            Address::NodeExecution {
                 actor: owner.actor(),
                 work,
             },
@@ -182,14 +182,14 @@ impl ControlRequestReady {
                 Address::Control(_) => {
                     state.control_ready.remove(&ordinal);
                 }
-                Address::Participation { actor, .. } => {
+                Address::NodeExecution { actor, .. } => {
                     let entries = state
-                        .participation_ready
+                        .node_execution_ready
                         .get_mut(&actor)
-                        .expect("original Participation ready FIFO");
+                        .expect("original NodeExecution ready FIFO");
                     entries.remove(&ordinal);
                     if entries.is_empty() {
-                        state.participation_ready.remove(&actor);
+                        state.node_execution_ready.remove(&actor);
                     }
                 }
             }
@@ -217,26 +217,26 @@ impl ControlRequestReady {
         registered.queued = None;
         Some(input)
     }
-    /// Consume only this original Participation's next Work address. Actor fairness
-    /// belongs to the Common host queue; one Participation cannot steal a sibling's
+    /// Consume only this original NodeExecution's next Work address. Actor fairness
+    /// belongs to the Common host queue; one NodeExecution cannot steal a sibling's
     /// pending return or mistake an old registration for its successor.
-    pub(crate) fn next_participation_ready(
+    pub(crate) fn next_node_execution_ready(
         &self,
         owner: &ActorRegistration,
     ) -> Option<ScopedWorkRef> {
         let mut state = self.shared.state.lock().expect("request ready index");
         let (&ordinal, &work) = state
-            .participation_ready
+            .node_execution_ready
             .get(&owner.actor())?
             .first_key_value()?;
-        let address = Address::Participation {
+        let address = Address::NodeExecution {
             actor: owner.actor(),
             work,
         };
         let registered = state
             .slots
             .get_mut(&address)
-            .expect("original queued Participation slot");
+            .expect("original queued NodeExecution slot");
         if !registered.owner.same_registration(owner) {
             return None;
         }
@@ -247,12 +247,12 @@ impl ControlRequestReady {
         );
         registered.queued = None;
         let entries = state
-            .participation_ready
+            .node_execution_ready
             .get_mut(&owner.actor())
-            .expect("original Participation ready FIFO");
+            .expect("original NodeExecution ready FIFO");
         entries.remove(&ordinal);
         if entries.is_empty() {
-            state.participation_ready.remove(&owner.actor());
+            state.node_execution_ready.remove(&owner.actor());
         }
         Some(work)
     }
@@ -276,8 +276,8 @@ pub(crate) struct RequestReadySlot {
 }
 impl RequestReadySlot {
     /// The registered original consumer, never a reconstructed actor author.
-    pub(crate) fn participation_owner(self: &Arc<Self>) -> Option<ActorRegistration> {
-        self.participation_author()?;
+    pub(crate) fn node_execution_owner(self: &Arc<Self>) -> Option<ActorRegistration> {
+        self.node_execution_author()?;
         let shared = self.shared.upgrade()?;
         let state = shared.state.lock().expect("original request ready owner");
         let registered = state.slots.get(&self.address)?;
@@ -292,9 +292,9 @@ impl RequestReadySlot {
             .is_some_and(|original| original.same_scope(scope))
     }
     /// Immutable original address only; it grants no Work or input authority.
-    pub(crate) fn participation_author(&self) -> Option<(ActorId, ScopedWorkRef)> {
+    pub(crate) fn node_execution_author(&self) -> Option<(ActorId, ScopedWorkRef)> {
         match self.address {
-            Address::Participation { actor, work } => Some((actor, work)),
+            Address::NodeExecution { actor, work } => Some((actor, work)),
             Address::Control(_) => None,
         }
     }
@@ -330,9 +330,9 @@ impl RequestReadySlot {
                 Address::Control(input) => {
                     state.control_ready.insert(ordinal, input);
                 }
-                Address::Participation { actor, work } => {
+                Address::NodeExecution { actor, work } => {
                     state
-                        .participation_ready
+                        .node_execution_ready
                         .entry(actor)
                         .or_default()
                         .insert(ordinal, work);

@@ -757,7 +757,7 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                 ensure!(
                     visibility.is_some() == is_v5
                         && name_mapping.is_none_or(|facts| is_v5 && !facts.is_empty()),
-                    "binding has missing or incompatible Provider occurrence evidence"
+                    "binding has missing or incompatible Connector occurrence evidence"
                 );
                 let mut read_paths = Vec::new();
                 if is_v5 {
@@ -770,7 +770,7 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                 if is_v5 {
                     ensure!(
                         read_paths.windows(2).all(|p| p[0].fields < p[1].fields),
-                        "B5 paths are repeated or not ordered by Provider field ID"
+                        "B5 paths are repeated or not ordered by Connector field ID"
                     );
                     let facts = [14, 9, 10, 11].map(|tag| required(&occurrence, tag));
                     let [occurrence_fact, object_fact, path_fact, type_fact] = facts;

@@ -301,7 +301,7 @@ impl ConnectorCommitFragmentEncoder for RoleBoundCommitFragmentEncoder {
 /// Canonical commit-fragment ingress for the single root aggregation.
 ///
 /// It validates the canonical envelope against the closed carrier vocabulary.
-/// Only the selected provider binding can decode the private artifact.
+/// Only the selected connector binding can decode the private artifact.
 // Design: ADR-0133 (docs/adr/ADR-0133-dataflow-connector-writer-and-frontend-commit.md)
 pub struct RootCommitFragmentCarrierValidator {
     #[cfg(novarocks_dev_controls)]
@@ -538,11 +538,10 @@ pub fn claim_write_fault(
 mod tests {
     use novarocks_connector_api::connector::ConnectorWriteFragmentWireEncoder;
     use novarocks_connector_api::connector::write_stack::{
-        ProviderWriteRuntime, WriteRuntimeAdapter,
+        TypedConnectorWriteRuntime, WriteRuntimeAdapter,
     };
     use novarocks_connector_types::{
-        CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId,
+        CatalogConnectorBinding, CatalogName, CatalogVersion, ConnectorErrorKind, ConnectorName,
     };
     use novarocks_execution::exec::node::table_write_relation::{
         ConnectorCommitFragmentCarrierValidator, ConnectorCommitFragmentEncoder,
@@ -668,7 +667,7 @@ mod tests {
             ) -> Result<Box<dyn ConnectorBatchWriter>, ConnectorError> {
                 assert_eq!(
                     request.context.identity(),
-                    &crate::typed_connector_test_support::test_support::operation_identity()
+                    &crate::connector_scan_test_support::test_support::operation_identity()
                 );
                 Ok(Box::new(InnerWriter(self.0.clone())))
             }
@@ -722,7 +721,7 @@ mod tests {
                         stop.view(),
                         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
                         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-                        crate::typed_connector_test_support::test_support::operation_identity(),
+                        crate::connector_scan_test_support::test_support::operation_identity(),
                     )
                     .unwrap(),
                 })
@@ -884,7 +883,7 @@ mod tests {
 
     fn catalog_handle() -> novarocks_connector_types::CatalogHandle {
         novarocks_connector_types::CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("write_test").expect("canonical instance id"),
+            CatalogName::try_from_canonical("write_test").expect("canonical catalog name"),
             CatalogVersion::from_bytes([5; 32]),
         )
     }
@@ -896,7 +895,7 @@ mod tests {
 
     #[derive(Debug)]
     struct StubWriteRuntime {
-        descriptor: ConnectorInstanceDescriptor,
+        descriptor: CatalogConnectorBinding,
         catalog_handle: novarocks_connector_types::CatalogHandle,
     }
 
@@ -904,21 +903,21 @@ mod tests {
         fn new() -> Self {
             let catalog_handle = catalog_handle();
             Self {
-                descriptor: ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").expect("provider id"),
-                    instance_id: catalog_handle.catalog_name().clone(),
+                descriptor: CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("iceberg").expect("connector name"),
+                    catalog_name: catalog_handle.catalog_name().clone(),
                 },
                 catalog_handle,
             }
         }
     }
 
-    impl ProviderWriteRuntime for StubWriteRuntime {
+    impl TypedConnectorWriteRuntime for StubWriteRuntime {
         type CommitSession = ();
         type WriterHandle = String;
         type CommitFragment = String;
 
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
@@ -960,7 +959,7 @@ mod tests {
                 })?;
             Ok(novarocks_connector_types::ConnectorEncodedPayload::new(
                 novarocks_connector_types::ConnectorEnvelopeHeader::new(
-                    ConnectorProviderId::parse("iceberg").expect("provider id"),
+                    ConnectorName::parse("iceberg").expect("connector name"),
                     catalog_handle(),
                     novarocks_connector_types::ConnectorCodecCategory::CommitFragment,
                 ),
@@ -978,14 +977,14 @@ mod tests {
 
         let payload = novarocks_connector_types::ConnectorEncodedPayload::new(
             novarocks_connector_types::ConnectorEnvelopeHeader::new(
-                ConnectorProviderId::parse("iceberg").expect("provider id"),
+                ConnectorName::parse("iceberg").expect("connector name"),
                 catalog_handle(),
                 novarocks_connector_types::ConnectorCodecCategory::CommitFragment,
             ),
             bytes::Bytes::copy_from_slice(path.as_bytes()),
         );
         dto::ConnectorCommitFragment {
-            provider_payload: Some(encode_connector_payload_message(&payload)),
+            connector_payload: Some(encode_connector_payload_message(&payload)),
         }
     }
 

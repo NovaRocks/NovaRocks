@@ -29,7 +29,7 @@ use novarocks_connector_api::connector::{
     DiscoveryColumnProjection, DiscoveryTableColumnsStage, DiscoveryTableColumnsUnavailable,
     read_stack::ConnectorReadSchemaCreation,
 };
-use novarocks_connector_types::{ConnectorErrorKind, PureProviderCompileError};
+use novarocks_connector_types::{ConnectorErrorKind, PureConnectorCompileError};
 use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -99,7 +99,7 @@ fn invalid_last_field_rejects_the_whole_definition_for_every_projection() {
                     ),
                 )
                 .unwrap_err();
-                let PureProviderCompileError::Provider(error) = error else {
+                let PureConnectorCompileError::Connector(error) = error else {
                     panic!("expected a definition failure")
                 };
                 assert_eq!(
@@ -212,6 +212,6 @@ fn storage_refusal_remains_a_control_failure_on_a_valid_definition() {
     assert!(refused);
     assert!(matches!(
         error,
-        PureProviderCompileError::Control(CompileControlError::ResourceExhausted)
+        PureConnectorCompileError::Control(CompileControlError::ResourceExhausted)
     ));
 }

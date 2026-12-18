@@ -29,11 +29,11 @@ use crate::typed_read::prepared_source_proof::{
     validate_prepared_endpoint, validate_referenced_specs, validate_window_lineage,
 };
 use novarocks_connector_api::connector::read_stack::adapter::{
-    ProviderReadRuntime, ProviderReadSplitOpenRequest, ProviderReadSplitSource,
+    TypedConnectorReadRuntime, TypedConnectorSplitOpenRequest, TypedConnectorSplitSource,
 };
 use novarocks_connector_api::connector::{
-    ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
-    ProviderMetadataCpuPort,
+    ConnectorMetadataCpuPort, ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard,
+    ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorReadSourceProjection;
 use std::{
@@ -42,7 +42,7 @@ use std::{
     task::{Context, Poll},
 };
 
-type SplitSource = Box<dyn ProviderReadSplitSource<IcebergTypedBoundary>>;
+type SplitSource = Box<dyn TypedConnectorSplitSource<IcebergTypedBoundary>>;
 type FreshLoader =
     Pin<Box<dyn Future<Output = Result<IcebergPhysicalTable, ConnectorError>> + Send>>;
 
@@ -104,7 +104,7 @@ pub(crate) struct PreparedSplitEndpoint {
 
 pub(crate) struct Work {
     boundary: Arc<IcebergTypedBoundary>,
-    request: Option<ProviderReadSplitOpenRequest<IcebergTypedBoundary>>,
+    request: Option<TypedConnectorSplitOpenRequest<IcebergTypedBoundary>>,
     receipt: PreparedSourceAccess,
     context: ConnectorRequestContext,
     original: ConnectorOriginalResultScope,
@@ -217,10 +217,10 @@ impl Work {
 /// opening. This packet carries the existing Root; it grants no new work.
 pub(crate) fn validate_prepared_split_request(
     boundary: &IcebergTypedBoundary,
-    request: &ProviderReadSplitOpenRequest<IcebergTypedBoundary>,
+    request: &TypedConnectorSplitOpenRequest<IcebergTypedBoundary>,
     receipt: &PreparedSourceAccess,
 ) -> Result<ConnectorRequestContext, ConnectorError> {
-    if receipt.source.owner.instance_id != boundary.descriptor().instance_id
+    if receipt.source.owner.catalog_name != boundary.descriptor().catalog_name
         || receipt.source.owner.incarnation != boundary.incarnation()
         || &receipt.source.catalog != boundary.catalog_handle()
     {
@@ -250,7 +250,7 @@ impl IcebergMetadataCpuOriginal {
     /// the returned driver and strongly retains the exact CPU packet to close.
     pub(crate) fn prepared_split_source(
         boundary: Arc<IcebergTypedBoundary>,
-        mut request: ProviderReadSplitOpenRequest<IcebergTypedBoundary>,
+        mut request: TypedConnectorSplitOpenRequest<IcebergTypedBoundary>,
         receipt: PreparedSourceAccess,
     ) -> Result<Arc<Self>, ConnectorError> {
         let context = validate_prepared_split_request(&boundary, &request, &receipt)?;
@@ -370,11 +370,11 @@ impl IcebergMetadataCpuOriginal {
     }
     async fn run_prepared_split_phase(
         self: &Arc<Self>,
-        cpu: &Arc<dyn ProviderMetadataCpuPort>,
+        cpu: &Arc<dyn ConnectorMetadataCpuPort>,
         phase: Phase,
     ) -> Result<(), ConnectorError> {
         self.prepare_split_phase(phase)?;
-        let completed = super::run_provider_metadata(cpu, self).await;
+        let completed = super::run_connector_metadata(cpu, self).await;
         if let Some(original) = self.selected_prepared_split_error() {
             return Err(original);
         }
@@ -383,7 +383,7 @@ impl IcebergMetadataCpuOriginal {
 
     pub(crate) async fn drive_prepared_split(
         self: &Arc<Self>,
-        cpu: &Arc<dyn ProviderMetadataCpuPort>,
+        cpu: &Arc<dyn ConnectorMetadataCpuPort>,
     ) -> Result<(), ConnectorError> {
         std::future::poll_fn(|cx| self.poll_prepared_split_observation(cx)).await?;
         {

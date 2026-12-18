@@ -23,7 +23,7 @@ use super::{
 };
 use novarocks_connector_api::connector::CredentialRenewalPath;
 use novarocks_connector_types::{
-    ConnectorInstanceId, StaticCredentialReference, StorageCredentialScopePrefix,
+    CatalogName, StaticCredentialReference, StorageCredentialScopePrefix,
 };
 use novarocks_dev_controls::scope::{ControlCancellation, GrantHandle, ProcessBinding};
 use sha2::{Digest, Sha256};
@@ -47,7 +47,7 @@ struct Grant {
 
 #[derive(Clone, Eq, PartialEq)]
 struct TargetIntent {
-    catalog: ConnectorInstanceId,
+    catalog: CatalogName,
     scope: StorageCredentialScopePrefix,
     capability: TargetCapability,
     endpoint: String,
@@ -89,7 +89,7 @@ impl TargetIntent {
             }
             _ => return Err("authority target intent capability is unsupported".into()),
         };
-        let catalog = ConnectorInstanceId::try_from_canonical(text("catalog")?)
+        let catalog = CatalogName::try_from_canonical(text("catalog")?)
             .map_err(|_| "authority target catalog is invalid")?;
         let scope = StorageCredentialScopePrefix::try_from_normalized(text("scope")?)
             .map_err(|_| "authority target scope is invalid")?;

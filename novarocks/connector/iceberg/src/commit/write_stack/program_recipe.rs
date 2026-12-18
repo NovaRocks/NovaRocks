@@ -28,7 +28,7 @@ use novarocks_connector_types::{
 };
 use novarocks_connector_types::{
     ConnectorWriteInputShape, ConnectorWriteLayoutRecipeDraft, ConnectorWriteRecipeDraft,
-    MAX_CONNECTOR_WRITER_HANDLE_BYTES, PureProviderCompileError,
+    MAX_CONNECTOR_WRITER_HANDLE_BYTES, PureConnectorCompileError,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
@@ -38,7 +38,7 @@ use crate::commit::frozen_write::{
     FrozenDataWriteFacts, FrozenWriteSchemaError, prepare_frozen_write_schema,
 };
 
-type Failure = PureProviderCompileError<ConnectorCodecError>;
+type Failure = PureConnectorCompileError<ConnectorCodecError>;
 const COPY_BYTES: usize = 1024;
 
 /// A pure installed definition, independent of a catalog runtime generation.
@@ -54,7 +54,7 @@ impl ConnectorWriteRecipeCompiler for IcebergWriteRecipeCompiler {
         draft: &ConnectorWriteRecipeDraft,
         control: &dyn PureCompileControl,
     ) -> Result<ConnectorWriteRecipeDraft, Failure> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         let result = compile(draft, control, &mut work);
         work.finish_result(result, Failure::Control)
     }
@@ -71,7 +71,7 @@ impl ConnectorWriteLayoutRecipeCompiler for IcebergWriteLayoutRecipeCompiler {
         draft: &ConnectorWriteLayoutRecipeDraft,
         control: &dyn PureCompileControl,
     ) -> Result<ConnectorWriteLayoutRecipeDraft, Failure> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         let result = (|| {
             for _ in draft.payload().payload().chunks(COPY_BYTES) {
                 work.step()?;
@@ -102,17 +102,17 @@ fn compile(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ConnectorWriteRecipeDraft, Failure> {
     let binding = draft.binding();
-    if binding.descriptor().provider_id.as_str() != crate::PROVIDER_ID {
+    if binding.descriptor().connector_name.as_str() != crate::CONNECTOR_NAME {
         return Err(invalid(
             "binding",
-            "Iceberg writer has another provider identity",
+            "Iceberg writer has another connector identity",
         ));
     }
     draft
         .payload()
         .header()
         .validate_expected::<ConnectorCodecError>(
-            &binding.descriptor().provider_id,
+            &binding.descriptor().connector_name,
             binding.catalog_handle(),
             ConnectorCodecCategory::WriteHandle,
         )
@@ -128,7 +128,7 @@ fn compile(
     let wire = crate::wire::write::decode_writer_handle(draft.payload().payload(), &mut context)
         .map_err(lift)?;
     context.flush_compile_control().map_err(lift)?;
-    let owner = copy_text(binding.descriptor().instance_id.as_str(), work)?;
+    let owner = copy_text(binding.descriptor().catalog_name.as_str(), work)?;
     let value = IcebergWriteValueCodec::new(Arc::<str>::from(owner))
         .decode_writer_handle_value(&wire, &mut context)
         .map_err(lift)?;
@@ -369,7 +369,7 @@ fn validate_data(
     };
     work.step()?;
     work.flush()?;
-    // The shared provider-owned algorithm retains exact type/ID/partition
+    // The shared connector-owned algorithm retains exact type/ID/partition
     // semantics. It cannot acquire FileIO or annotate from external metadata.
     prepare_frozen_write_schema(schema, &facts, control).map_err(|error| match error {
         FrozenWriteSchemaError::Control(error) => Failure::Control(error),
@@ -406,12 +406,12 @@ fn copy_text(value: &str, work: &mut CompileCheckpoints<'_>) -> Result<String, F
 fn lift(error: ConnectorCodecError) -> Failure {
     match error.compile_control_error() {
         Some(cause) => Failure::Control(cause.clone()),
-        None => Failure::Provider(error),
+        None => Failure::Connector(error),
     }
 }
 
 fn invalid(path: &'static str, message: impl AsRef<str>) -> Failure {
-    Failure::Provider(ConnectorCodecError::new(
+    Failure::Connector(ConnectorCodecError::new(
         ConnectorFieldPath::root("iceberg_writer").field(path),
         ConnectorCodecErrorKind::InvalidValue,
         message,

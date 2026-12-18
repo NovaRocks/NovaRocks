@@ -24,13 +24,13 @@ use crate::scan_model::IcebergSchemaFieldDef;
 use crate::wire::dto;
 use arrow::datatypes::{DataType, Field};
 use novarocks_connector_api::{
-    ConnectorWriteRecipe, ConnectorWriteRecipeCompileError, PureProviderManifestEntry,
-    PureProviderProgramCatalog, PureProviderProgramDefinition,
+    ConnectorWriteRecipe, ConnectorWriteRecipeCompileError, PureConnectorManifestEntry,
+    PureConnectorProgramCatalog, PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteBinding,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
 };
 use novarocks_scalar_types::CompileControlError;
 use parquet::{arrow::PARQUET_FIELD_ID_META_KEY, basic::Compression};
@@ -44,7 +44,7 @@ struct Control {
 }
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert_eq!(phase, CompilePhase::ProviderValidation);
+        assert_eq!(phase, CompilePhase::ConnectorValidation);
         assert!(units <= 256);
         let mut trace = self.trace.lock().unwrap();
         trace.push((phase, units));
@@ -198,25 +198,25 @@ fn draft(
     raw: &dto::IcebergWriterHandle,
     input: ConnectorWriteInputShape,
 ) -> ConnectorWriteRecipeDraft {
-    draft_with(raw.encode_to_vec(), input, crate::PROVIDER_ID)
+    draft_with(raw.encode_to_vec(), input, crate::CONNECTOR_NAME)
 }
 fn draft_with(
     bytes: Vec<u8>,
     input: ConnectorWriteInputShape,
-    provider: &str,
+    connector: &str,
 ) -> ConnectorWriteRecipeDraft {
-    let id = ConnectorInstanceId::try_from_canonical("lake").unwrap();
+    let id = CatalogName::try_from_canonical("lake").unwrap();
     let catalog = CatalogHandle::new(id.clone(), CatalogVersion::from_bytes([7; 32]));
-    let provider = ConnectorProviderId::parse(provider).unwrap();
+    let connector = ConnectorName::parse(connector).unwrap();
     let binding = ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: id,
+        CatalogConnectorBinding {
+            connector_name: connector.clone(),
+            catalog_name: id,
         },
         catalog.clone(),
     );
     let payload = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
+        ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
         bytes::Bytes::from(bytes),
     );
     ConnectorWriteRecipeDraft::try_new(binding, payload, input).unwrap()
@@ -225,7 +225,7 @@ fn compile(
     draft: &ConnectorWriteRecipeDraft,
     control: &Control,
 ) -> Result<ConnectorWriteRecipe, ConnectorWriteRecipeCompileError<ConnectorCodecError>> {
-    ConnectorWriteRecipe::try_compile_with_provider(draft, &IcebergWriteRecipeCompiler, control)
+    ConnectorWriteRecipe::try_compile_with_connector(draft, &IcebergWriteRecipeCompiler, control)
 }
 fn assert_unchanged(draft: &ConnectorWriteRecipeDraft) {
     let compiled = compile(draft, &Control::default()).unwrap();
@@ -246,13 +246,13 @@ fn assert_unchanged(draft: &ConnectorWriteRecipeDraft) {
         assert_eq!(actual.field().metadata(), original.field().metadata());
     }
 }
-fn assert_provider_failure(draft: &ConnectorWriteRecipeDraft, text: &str) {
+fn assert_connector_failure(draft: &ConnectorWriteRecipeDraft, text: &str) {
     match compile(draft, &Control::default()) {
-        Err(ConnectorWriteRecipeCompileError::Provider(error)) => {
+        Err(ConnectorWriteRecipeCompileError::Connector(error)) => {
             assert!(error.to_string().contains(text), "{error}");
             assert_eq!(error.compile_control_error(), None);
         }
-        other => panic!("expected provider refusal: {other:?}"),
+        other => panic!("expected connector refusal: {other:?}"),
     }
 }
 
@@ -333,7 +333,7 @@ fn data_identity_rejects_public_storage_permission_forgery_before_sdk_adaptation
         input(Some(8), true),
         input(Some(4), false),
     ] {
-        assert_provider_failure(&draft(&raw, forged), "frozen complete write input identity");
+        assert_connector_failure(&draft(&raw, forged), "frozen complete write input identity");
     }
     let nominal = ConnectorWriteFieldBinding::try_new_typed(
         ConnectorWriteFieldToken::from_bytes([7; 32]),
@@ -342,7 +342,7 @@ fn data_identity_rejects_public_storage_permission_forgery_before_sdk_adaptation
             .unwrap(),
     )
     .unwrap();
-    assert_provider_failure(
+    assert_connector_failure(
         &draft(
             &raw,
             ConnectorWriteInputShape::Data {
@@ -359,7 +359,7 @@ fn data_identity_rejects_public_storage_permission_forgery_before_sdk_adaptation
     .unwrap()
     .with_storage_type(FunctionValueType::new(DataType::FixedSizeBinary(4), true))
     .unwrap();
-    assert_provider_failure(
+    assert_connector_failure(
         &draft(
             &raw,
             ConnectorWriteInputShape::Data {
@@ -385,7 +385,7 @@ fn data_identity_binds_order_and_rejects_missing_or_malformed_private_seal() {
         unreachable!()
     };
     fields.reverse();
-    assert_provider_failure(
+    assert_connector_failure(
         &draft(&raw, reversed),
         "frozen complete write input identity",
     );
@@ -394,7 +394,7 @@ fn data_identity_binds_order_and_rejects_missing_or_malformed_private_seal() {
         malformed.data.as_mut().unwrap().write_input_identity = vec![0; size];
         assert!(matches!(
             compile(&draft(&malformed, data_input()), &Control::default()),
-            Err(ConnectorWriteRecipeCompileError::Provider(_))
+            Err(ConnectorWriteRecipeCompileError::Connector(_))
         ));
     }
 }
@@ -439,11 +439,11 @@ fn fixed_delete_recipes_require_their_signed_raw_or_shard_layout() {
         partition_source_fields: fields.clone(),
     };
     assert_unchanged(&draft(&puffin, shards.clone()));
-    assert_provider_failure(&draft(&parquet, shards), "public input shape");
+    assert_connector_failure(&draft(&parquet, shards), "public input shape");
 
     let mut wrong_width = fields;
     wrong_width[0] = field("driver", DataType::Int32, false, 710, 17);
-    assert_provider_failure(
+    assert_connector_failure(
         &draft(
             &puffin,
             ConnectorWriteInputShape::DeletionVector {
@@ -453,7 +453,7 @@ fn fixed_delete_recipes_require_their_signed_raw_or_shard_layout() {
         ),
         "wrong layout",
     );
-    assert_provider_failure(
+    assert_connector_failure(
         &draft(
             &puffin,
             ConnectorWriteInputShape::DeletionVector {
@@ -466,7 +466,7 @@ fn fixed_delete_recipes_require_their_signed_raw_or_shard_layout() {
 }
 
 #[test]
-fn equality_requires_exact_names_order_and_public_role_with_provider_target_types() {
+fn equality_requires_exact_names_order_and_public_role_with_connector_target_types() {
     let raw = equality_handle();
     assert_unchanged(&draft(&raw, equality_input()));
     let variants = [
@@ -492,10 +492,10 @@ fn equality_requires_exact_names_order_and_public_role_with_provider_target_type
         );
         assert!(matches!(
             compile(&candidate, &Control::default()),
-            Err(ConnectorWriteRecipeCompileError::Provider(_))
+            Err(ConnectorWriteRecipeCompileError::Connector(_))
         ));
     }
-    // Carrier type and nullable differences no longer replace provider target
+    // Carrier type and nullable differences no longer replace connector target
     // facts. The closed batch adapter checks actual values before file output.
     assert_unchanged(&draft(
         &raw,
@@ -512,7 +512,7 @@ fn equality_requires_exact_names_order_and_public_role_with_provider_target_type
             ],
         },
     ));
-    assert_provider_failure(
+    assert_connector_failure(
         &draft(
             &raw,
             ConnectorWriteInputShape::EqualityDelete {
@@ -521,8 +521,8 @@ fn equality_requires_exact_names_order_and_public_role_with_provider_target_type
         ),
         "names 2 columns",
     );
-    assert_provider_failure(&draft(&raw, data_input()), "public input shape");
-    assert_provider_failure(
+    assert_connector_failure(&draft(&raw, data_input()), "public input shape");
+    assert_connector_failure(
         &draft(&data_handle(Some(vec![source("k1", 1)])), equality_input()),
         "public input shape",
     );
@@ -530,11 +530,11 @@ fn equality_requires_exact_names_order_and_public_role_with_provider_target_type
 
 #[test]
 fn data_requires_real_private_source_and_keeps_shared_schema_refusals() {
-    assert_provider_failure(
+    assert_connector_failure(
         &draft(&data_handle(None), data_input()),
         "frozen input schema",
     );
-    assert_provider_failure(
+    assert_connector_failure(
         &draft(&data_handle(Some(vec![source("another", 1)])), data_input()),
         "absent from frozen target schema",
     );
@@ -549,7 +549,7 @@ fn data_requires_real_private_source_and_keeps_shared_schema_refusals() {
         )],
     };
     let dictionary_handle = data_handle_for(Some(vec![source("k1", 1)]), &dictionary);
-    assert_provider_failure(&draft(&dictionary_handle, dictionary), "unsupported");
+    assert_connector_failure(&draft(&dictionary_handle, dictionary), "unsupported");
     raw.data.as_mut().unwrap().target_schema_json=Some(serde_json::json!({"type":"struct","schema-id":1,"fields":[{"id":1,"name":"k1","required":false,"type":"int"}]}).to_string());
     let narrow = ConnectorWriteInputShape::Data {
         fields: vec![field("k1", DataType::Int8, false, 900, 1)],
@@ -562,23 +562,23 @@ fn data_requires_real_private_source_and_keeps_shared_schema_refusals() {
 }
 
 #[test]
-fn private_wire_and_provider_identity_cannot_fall_back_to_validated_draft() {
+fn private_wire_and_connector_identity_cannot_fall_back_to_validated_draft() {
     let raw = data_handle(Some(vec![source("k1", 1)]));
-    assert_provider_failure(
+    assert_connector_failure(
         &draft_with(raw.encode_to_vec(), data_input(), "paimon"),
-        "another provider identity",
+        "another connector identity",
     );
     let mut malformed = raw.encode_to_vec();
     malformed.extend_from_slice(&[0x98, 0x06, 0]);
-    assert_provider_failure(
-        &draft_with(malformed, data_input(), crate::PROVIDER_ID),
+    assert_connector_failure(
+        &draft_with(malformed, data_input(), crate::CONNECTOR_NAME),
         "unknown",
     );
     let mut no_table = raw;
     no_table.table = None;
     assert!(matches!(
         compile(&draft(&no_table, data_input()), &Control::default()),
-        Err(ConnectorWriteRecipeCompileError::Provider(_))
+        Err(ConnectorWriteRecipeCompileError::Connector(_))
     ));
 }
 
@@ -640,7 +640,8 @@ fn actual_long_schema_and_copy_keep_original_entry_quantum_and_tail_causes() {
 fn actual_input_field_copy_refuses_before_publication_without_rechecking_control() {
     let draft = wide_data();
     let success = Control::default();
-    let mut work = CompileCheckpoints::try_new(&success, CompilePhase::ProviderValidation).unwrap();
+    let mut work =
+        CompileCheckpoints::try_new(&success, CompilePhase::ConnectorValidation).unwrap();
     super::input_schema(draft.input(), &mut work).unwrap();
     work.finish().unwrap();
     let trace = success.trace.lock().unwrap().clone();
@@ -653,7 +654,7 @@ fn actual_input_field_copy_refuses_before_publication_without_rechecking_control
             };
             let result = (|| {
                 let mut work =
-                    CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation)?;
+                    CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation)?;
                 super::input_schema(draft.input(), &mut work)?;
                 work.finish()?;
                 Ok::<(), Failure>(())
@@ -665,12 +666,12 @@ fn actual_input_field_copy_refuses_before_publication_without_rechecking_control
 }
 
 #[test]
-fn ordinary_source_failure_keeps_original_provider_fact_and_actual_control_prefix() {
+fn ordinary_source_failure_keeps_original_connector_fact_and_actual_control_prefix() {
     use novarocks_failure_types::FailureProjection;
     let draft = draft(&data_handle(None), data_input());
-    assert_provider_failure(&draft, "frozen input schema");
+    assert_connector_failure(&draft, "frozen input schema");
     let baseline = Control::default();
-    let Err(ConnectorWriteRecipeCompileError::Provider(original)) = compile(&draft, &baseline)
+    let Err(ConnectorWriteRecipeCompileError::Connector(original)) = compile(&draft, &baseline)
     else {
         panic!("original frozen input error required");
     };
@@ -691,7 +692,8 @@ fn ordinary_source_failure_keeps_original_provider_fact_and_actual_control_prefi
             refusal: Some((trace.len() + 1, cause)),
             ..Control::default()
         };
-        let Err(ConnectorWriteRecipeCompileError::Provider(actual)) = compile(&draft, &late) else {
+        let Err(ConnectorWriteRecipeCompileError::Connector(actual)) = compile(&draft, &late)
+        else {
             panic!("late callback replaced frozen input error");
         };
         assert_eq!(actual.failure_fact(), original.failure_fact());
@@ -704,16 +706,16 @@ fn ordinary_source_failure_keeps_original_provider_fact_and_actual_control_prefi
 
 #[test]
 fn installed_pure_write_attachment_uses_real_compiler_without_runtime_adapter() {
-    let provider = ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap();
+    let connector = ConnectorName::parse(crate::CONNECTOR_NAME).unwrap();
     let control = Control::default();
-    let catalogue = PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+    let catalogue = PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             false,
             true,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             None,
             Some(Arc::new(IcebergWriteRecipeCompiler)),
         )],

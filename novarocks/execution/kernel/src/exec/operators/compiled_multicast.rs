@@ -203,7 +203,7 @@ impl RetainedMulticast {
         self: &Arc<Self>,
         root_ordinals: Arc<[usize]>,
     ) -> Box<dyn OperatorFactory> {
-        Box::new(RetainedAppendFactory {
+        Box::new(RetainedAppendOperatorFactory {
             state: Arc::clone(self),
             root_ordinals,
         })
@@ -215,7 +215,7 @@ impl RetainedMulticast {
         edge: ExchangeEdgeId,
         retained_columns: usize,
     ) -> Box<dyn OperatorFactory> {
-        Box::new(RetainedSourceFactory {
+        Box::new(RetainedSourceOperatorFactory {
             state: Arc::clone(self),
             reader,
             edge,
@@ -228,11 +228,11 @@ impl RetainedMulticast {
     }
 }
 
-struct RetainedAppendFactory {
+struct RetainedAppendOperatorFactory {
     state: Arc<RetainedMulticast>,
     root_ordinals: Arc<[usize]>,
 }
-impl OperatorFactory for RetainedAppendFactory {
+impl OperatorFactory for RetainedAppendOperatorFactory {
     fn name(&self) -> &str {
         "CteRetainedAppend"
     }
@@ -242,7 +242,7 @@ impl OperatorFactory for RetainedAppendFactory {
     }
 
     fn create(&self, _: i32, driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(RetainedAppend {
+        Box::new(Transform::hydrating(RetainedAppendOperator {
             lane: self.state.lane(driver_id),
             root_ordinals: Arc::clone(&self.root_ordinals),
             construction: None,
@@ -253,7 +253,7 @@ impl OperatorFactory for RetainedAppendFactory {
     }
 }
 
-struct RetainedAppend {
+struct RetainedAppendOperator {
     lane: Arc<RetainedLane>,
     root_ordinals: Arc<[usize]>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
@@ -261,12 +261,12 @@ struct RetainedAppend {
     sealed: bool,
     exiting: bool,
 }
-impl InputEncodingPolicy for RetainedAppend {
+impl InputEncodingPolicy for RetainedAppendOperator {
     fn retains_encoded_path(&self, _: EncodedValueOccurrence<'_>) -> bool {
         true
     }
 }
-impl SinkKernel for RetainedAppend {
+impl SinkKernel for RetainedAppendOperator {
     fn control_observable(&self) -> Option<Arc<Observable>> {
         Some(self.lane.demand_events())
     }
@@ -308,7 +308,7 @@ impl SinkKernel for RetainedAppend {
         Ok(SinkStep::new(NextStep::Finished, 0))
     }
 }
-impl OperatorLifecycle for RetainedAppend {
+impl OperatorLifecycle for RetainedAppendOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -358,13 +358,13 @@ impl OperatorLifecycle for RetainedAppend {
     }
 }
 
-struct RetainedSourceFactory {
+struct RetainedSourceOperatorFactory {
     state: Arc<RetainedMulticast>,
     reader: usize,
     edge: ExchangeEdgeId,
     retained_columns: usize,
 }
-impl OperatorFactory for RetainedSourceFactory {
+impl OperatorFactory for RetainedSourceOperatorFactory {
     fn name(&self) -> &str {
         "CteRetainedSource"
     }
@@ -374,7 +374,7 @@ impl OperatorFactory for RetainedSourceFactory {
     }
 
     fn create(&self, _: i32, driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Source::new(RetainedSource {
+        Box::new(Source::new(RetainedSourceOperator {
             lane: self.state.lane(driver_id),
             reader: self.reader,
             diagnostics: RetainedDiagnostics::new(
@@ -389,14 +389,14 @@ impl OperatorFactory for RetainedSourceFactory {
     }
 }
 
-struct RetainedSource {
+struct RetainedSourceOperator {
     lane: Arc<RetainedLane>,
     reader: usize,
     diagnostics: RetainedDiagnostics,
     pending: Option<RetainedPosition>,
     exiting: bool,
 }
-impl SourceKernel for RetainedSource {
+impl SourceKernel for RetainedSourceOperator {
     fn source_drain(&mut self) -> ExecutionResult<crate::exec::pipeline::shape::SourceDrain> {
         if self.pending.is_some() {
             return Ok(crate::exec::pipeline::shape::SourceDrain::Settle);
@@ -443,7 +443,7 @@ impl SourceKernel for RetainedSource {
         })
     }
 }
-impl OperatorLifecycle for RetainedSource {
+impl OperatorLifecycle for RetainedSourceOperator {
     fn name(&self) -> &str {
         "CteRetainedSource"
     }

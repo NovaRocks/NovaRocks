@@ -21,9 +21,9 @@ use crate::testkit::unit_fixture::DefinitionFixture;
 use crate::*;
 use arrow_schema::DataType;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding,
+    ConnectorReadRelationKind, ConnectorReadRelationPayload,
 };
 
 pub fn version() -> PlanVersionId {
@@ -184,15 +184,15 @@ pub fn connector_binding() -> ConnectorReadBinding {
     connector_binding_for("lakehouse")
 }
 
-pub fn connector_binding_for(instance: &str) -> ConnectorReadBinding {
-    let provider_id = ConnectorProviderId::parse("iceberg").unwrap();
-    let instance_id = ConnectorInstanceId::parse(instance).unwrap();
+pub fn connector_binding_for(selected_catalog_name: &str) -> ConnectorReadBinding {
+    let connector_name = ConnectorName::parse("iceberg").unwrap();
+    let catalog_name = CatalogName::parse(selected_catalog_name).unwrap();
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id,
-            instance_id: instance_id.clone(),
+        CatalogConnectorBinding {
+            connector_name,
+            catalog_name: catalog_name.clone(),
         },
-        CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
     )
 }
 
@@ -203,7 +203,7 @@ pub fn encoded(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.descriptor().connector_name.clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -213,11 +213,11 @@ pub fn encoded(
 
 pub fn metadata_relation(
     binding: &ConnectorReadBinding,
-    column: ProviderColumnReference,
+    column: ConnectorColumnReference,
 ) -> Relation {
     Relation::Metadata(MetadataRelation {
         kind: MetadataRelationKind::try_new("iceberg.manifest.entries").unwrap(),
-        read: ProviderReadReference {
+        read: ConnectorReadReference {
             binding: binding.clone(),
             input_version: ExactInputVersion::try_new(vec![9]).unwrap(),
             relation: ConnectorReadRelationPayload::new(
@@ -242,14 +242,14 @@ pub fn finish_scan_relation(relation: Relation) -> Result<Fragment, ValidationEr
     finish_scan_relation_at(
         relation,
         FragmentId::new(91),
-        ProviderReadOccurrenceId::new(0),
+        ConnectorReadOccurrenceId::new(0),
     )
 }
 
 pub fn finish_scan_relation_at(
     relation: Relation,
     fragment_id: FragmentId,
-    occurrence: ProviderReadOccurrenceId,
+    occurrence: ConnectorReadOccurrenceId,
 ) -> Result<Fragment, ValidationErrors> {
     let column = relation.schema()[0].column.clone();
     let output_properties = relation.provided_properties().clone();
@@ -258,7 +258,7 @@ pub fn finish_scan_relation_at(
     let value = builder
         .add_value(
             relation.schema()[0].ty.clone(),
-            ValueOrigin::ProviderField {
+            ValueOrigin::ConnectorField {
                 scan_node: scan,
                 field: column.clone(),
             },
@@ -278,7 +278,7 @@ pub fn finish_scan_relation_at(
             kind: NodeKind::Scan {
                 occurrence,
                 relation: Box::new(relation),
-                provider_outputs: Box::from([(column, value)]),
+                connector_outputs: Box::from([(column, value)]),
                 residuals: Box::default(),
             },
         })

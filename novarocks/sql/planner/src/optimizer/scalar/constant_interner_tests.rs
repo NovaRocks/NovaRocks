@@ -205,7 +205,7 @@ fn root_source_metadata_is_independent_and_authored_logical_domains_remain_ident
         )
         .expect("valid temporary legacy value projection");
         let field = Arc::new(ty.try_to_field("literal").unwrap().with_metadata(
-            std::collections::HashMap::from([("provider.fact".into(), metadata.into())]),
+            std::collections::HashMap::from([("connector.fact".into(), metadata.into())]),
         ));
         cv(
             Arc::new(LargeBinaryArray::from(vec![b"\x02\x44\x01x".as_slice()])),

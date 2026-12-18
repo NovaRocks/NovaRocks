@@ -58,7 +58,7 @@ fn bind<'a>(
     bind_trino_table_execute(
         source,
         statement,
-        &ConnectorProviderId::parse("iceberg").unwrap(),
+        &ConnectorName::parse("iceberg").unwrap(),
         constants,
         "iceberg",
         &SqlCompileControl::unbounded(),

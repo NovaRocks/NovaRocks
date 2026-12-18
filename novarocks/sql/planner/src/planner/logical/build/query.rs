@@ -952,7 +952,7 @@ mod constant_identity_tests {
             constant(
                 Arc::new(Float64Array::from(vec![0.0, f64::from_bits(bits)])),
                 1,
-                &[("provider", "left")],
+                &[("connector", "left")],
             ),
             903,
         );
@@ -961,7 +961,7 @@ mod constant_identity_tests {
                 constant(
                     Arc::new(Float64Array::from(vec![f64::from_bits(bits)])),
                     0,
-                    &[("provider", "left")],
+                    &[("connector", "left")],
                 ),
                 true,
                 true,
@@ -970,7 +970,7 @@ mod constant_identity_tests {
                 constant(
                     Arc::new(Float64Array::from(vec![f64::from_bits(bits + 1)])),
                     0,
-                    &[("provider", "left")],
+                    &[("connector", "left")],
                 ),
                 false,
                 true,
@@ -979,7 +979,7 @@ mod constant_identity_tests {
                 constant(
                     Arc::new(Float64Array::from(vec![f64::from_bits(bits)])),
                     0,
-                    &[("provider", "right")],
+                    &[("connector", "right")],
                 ),
                 true,
                 false,

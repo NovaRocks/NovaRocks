@@ -69,7 +69,7 @@ impl Reconciler {
                     .and_then(|s| s.mv.as_ref())
                     .and_then(|m| m.index.clone()),
                 application: host.catalog_application_port(),
-                controls: host.typed_connector_control(),
+                controls: host.connector_control_host(),
                 index,
                 wake,
             },

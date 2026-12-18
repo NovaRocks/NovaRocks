@@ -1615,7 +1615,7 @@ async fn run_logical_role(
         Ok(stage) => stage,
         Err(error) => return fail_uninstalled_start(pending_owner, reply, work_error(error)),
     };
-    let participations = schedule.participations().to_vec();
+    let node_executions = schedule.node_executions().to_vec();
     let logical_exit = match original_exit.upgrade() {
         Some(source) => source,
         None => {
@@ -1631,7 +1631,7 @@ async fn run_logical_role(
     };
     let mut reservation = match registry.reserve_with_original_exit(
         initial_execution,
-        participations.clone(),
+        node_executions.clone(),
         Some(logical_exit),
     ) {
         Ok(reservation) => reservation,
@@ -1722,7 +1722,7 @@ async fn run_logical_role(
         },
         first_attempt: InitialAttempt {
             activation,
-            participations: participations.into_boxed_slice(),
+            node_executions: node_executions.into_boxed_slice(),
         },
         statement_deadline: cancellation
             .deadline()

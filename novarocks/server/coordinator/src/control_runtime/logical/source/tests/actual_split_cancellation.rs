@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Real LP/AP Core and Source cancellation while the original Provider call
-//! owns its paid CPU work. The empty Provider does not model a BE split ACK.
+//! Real LP/AP Core and Source cancellation while the original Connector call
+//! owns its paid CPU work. The empty Connector does not model a BE split ACK.
 use crate::control_runtime::{CoordinatorAttemptRuntime, actor::CoordinatorEffect};
 use crate::fixtures::{
     history::{CapturedHistory, InputDisposition, WorkExpectation},
@@ -330,8 +330,8 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
     )
     .await;
     assert_eq!(
-        held.participation,
-        original.logical.probe.participations.lock().unwrap()[0]
+        held.node_execution,
+        original.logical.probe.node_executions.lock().unwrap()[0]
     );
     assert_eq!(held.result_actor, actor);
     assert_eq!(held.result_work.scope, child);
@@ -399,7 +399,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
     );
     assert_eq!(observed.closes.load(Ordering::Acquire), 0);
     assert_eq!(observed.drops.load(Ordering::Acquire), 0);
-    // Stop has reached the actual AP, but this SAME Provider F and its
+    // Stop has reached the actual AP, but this SAME Connector F and its
     // responsibility remain live. Releasing a caller borrow proves no exit.
     assert_eq!(admission.held(), Some(held));
     assert_eq!(admission.additional_matches(), 0);
@@ -519,17 +519,17 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
                     ) {
                         Ok(D::CreateTask(original)) => (
                             "Create",
-                            Some(original.request().participation()),
+                            Some(original.request().node_execution()),
                             Some(original.request().identity()),
                         ),
                         Ok(D::UpdateTask(original)) => {
                             ("UpdateTask", None, Some(original.request().identity()))
                         }
-                        Ok(D::ReleaseParticipation(original)) => {
-                            ("Release", Some(original.participation()), None)
+                        Ok(D::ReleaseNodeExecution(original)) => {
+                            ("Release", Some(original.node_execution()), None)
                         }
-                        Ok(D::AbortParticipation(original)) => {
-                            ("Abort", Some(original.participation()), None)
+                        Ok(D::AbortNodeExecution(original)) => {
+                            ("Abort", Some(original.node_execution()), None)
                         }
                         Ok(D::CancelTask(original)) => {
                             ("CancelTask", None, Some(original.identity()))
@@ -545,24 +545,24 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
         "original split cancellation frontier: activation={activation:?}, same_completion={original_completion:?}, actual_rpc_kinds={original_rpc_kinds:?}, original_abort_observed={}",
         run.peer.as_ref().unwrap().single_root_abort_observed()
     );
-    let same_participation = {
-        let participations = original.logical.probe.participations.lock().unwrap();
-        assert_eq!(participations.len(), 1);
-        participations[0]
+    let same_node_execution = {
+        let node_executions = original.logical.probe.node_executions.lock().unwrap();
+        assert_eq!(node_executions.len(), 1);
+        node_executions[0]
     };
     let (completion_activation, _, closure) = original_completion.as_ref().unwrap();
     assert_eq!(*completion_activation, activation);
     assert_eq!(
         closure,
         &novarocks_coordination_types::AttemptConvergenceClosure::Evidence(vec![(
-            same_participation,
-            novarocks_coordination_types::AttemptParticipationConvergence::NeverEstablished,
+            same_node_execution,
+            novarocks_coordination_types::AttemptNodeExecutionConvergence::NeverEstablished,
         )]),
         "the original current-ticket completion supplies positive closure",
     );
     assert_eq!(
         original_rpc_kinds.as_slice(),
-        &[("Abort", Some(same_participation), None)],
+        &[("Abort", Some(same_node_execution), None)],
     );
     let applied = run.peer.as_ref().unwrap().applied_requests();
     let aborts = applied
@@ -576,14 +576,14 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
             .unwrap()
         })
         .filter_map(|operation| match operation {
-            novarocks_rpc_codec::operation::DecodedOperation::AbortParticipation(abort) => {
+            novarocks_rpc_codec::operation::DecodedOperation::AbortNodeExecution(abort) => {
                 Some(abort)
             }
             _ => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(aborts.len(), 1);
-    assert_eq!(aborts[0].participation(), same_participation);
+    assert_eq!(aborts[0].node_execution(), same_node_execution);
     assert_eq!(
         aborts[0].cause(),
         novarocks_execution_types::AbortCause::QueryFailed

@@ -16,7 +16,7 @@
 // under the License.
 
 //! Selected owned relations through the original receiving grammar. No
-//! provider interpretation or unchecked Relation clone is introduced here.
+//! connector interpretation or unchecked Relation clone is introduced here.
 
 use super::*;
 

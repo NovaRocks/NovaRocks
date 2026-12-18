@@ -152,7 +152,7 @@ pub(crate) struct StatisticsComputationOutput {
 pub(crate) struct ReadyStatisticsComputation {
     pub(crate) _binding: QueryResultCapacityBinding,
     pub(crate) artifacts: Vec<StatisticsArtifactDraft>,
-    // The original publication owner keeps this credit while the Provider
+    // The original publication owner keeps this credit while the Connector
     // borrows or moves the admitted directory into its publication session.
     _artifact_index: Option<ConnectorPayloadRetentionGuard>,
     pub(crate) _credentials: Option<Arc<AttemptCredentialStorage>>,

@@ -34,8 +34,8 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorError,
+    ConnectorName,
 };
 
 use crate::commit::dependency::ValidationInputs;
@@ -149,12 +149,12 @@ fn arrive_rewrite(
 async fn real_writer_fragment(
     metadata: &TableMetadata,
 ) -> (IcebergWriteAdapter, IcebergCommitFragment) {
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-        instance_id: ConnectorInstanceId::parse("lineage").unwrap(),
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("iceberg").unwrap(),
+        catalog_name: CatalogName::parse("lineage").unwrap(),
     };
     let catalog = CatalogHandle::new(
-        descriptor.instance_id.clone(),
+        descriptor.catalog_name.clone(),
         CatalogVersion::from_bytes([9; 32]),
     );
     let adapter = build_write_adapter(descriptor, catalog.clone());

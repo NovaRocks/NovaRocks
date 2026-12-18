@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-private declarations over Iceberg's scalar INT storage carrier.
+//! Connector-private declarations over Iceberg's scalar INT storage carrier.
 //! The field-ID property survives rename/drop; it is not an Arrow type override.
 
 use crate::iceberg::spec::{PrimitiveType, Schema, Type};
@@ -789,7 +789,7 @@ mod tests {
         let base = crate::schema_mapping::sql_read_schema_from_iceberg(&storage).unwrap();
         let mut fields = base.fields().iter().cloned().collect::<Vec<_>>();
         let mut annotations = fields[0].metadata().clone();
-        annotations.insert("provider.annotation".to_string(), "retained".to_string());
+        annotations.insert("connector.annotation".to_string(), "retained".to_string());
         annotations.insert("default.annotation".to_string(), "0102".to_string());
         fields[0] = Arc::new(
             fields[0]
@@ -806,7 +806,7 @@ mod tests {
                 true,
             )
             .with_metadata(HashMap::from([(
-                "provider.dictionary".into(),
+                "connector.dictionary".into(),
                 "retained".into(),
             )])),
         );

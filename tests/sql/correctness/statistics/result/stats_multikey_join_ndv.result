@@ -39,9 +39,9 @@ PLAN FRAGMENT 2
   5:HASH JOIN (BROADCAST, INNER, eq: [l.k1 = r.k1, l.k2 = r.k2]) bcast_verdict=feasible stats={rows=293}
     6:SCAN ${case_db}.oq12_stats_mj_l (alias=l) stats={rows=810}
          TABLE: ${case_db}.oq12_stats_mj_l
-         provider-filter scan=pr0 disposition=pruning-only
-           provider-constraint occurrence=0 column=k1 ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-           provider-constraint occurrence=1 column=k2 ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+         connector-filter scan=cr0 disposition=pruning-only
+           connector-constraint occurrence=0 column=k1 ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+           connector-constraint occurrence=1 column=k2 ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: k1, k2
          min-max stats
          predicates: l.k1 IS NOT NULL AND l.k2 IS NOT NULL
@@ -56,9 +56,9 @@ PLAN FRAGMENT 3
     PARTITION: BROADCAST
 8:SCAN ${case_db}.oq12_stats_mj_r (alias=r) stats={rows=81}
      TABLE: ${case_db}.oq12_stats_mj_r
-     provider-filter scan=pr1 disposition=pruning-only
-       provider-constraint occurrence=0 column=k1 ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       provider-constraint occurrence=1 column=k2 ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     connector-filter scan=cr1 disposition=pruning-only
+       connector-constraint occurrence=0 column=k1 ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=1 column=k2 ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k1, k2
      min-max stats
      predicates: r.k1 IS NOT NULL AND r.k2 IS NOT NULL

@@ -23,7 +23,7 @@
 //! known-uncommitted release, and `reconcile_write` resolves an unknown
 //! outcome by read-only adjudication against a durable snapshot marker.
 //!
-//! The commit verdicts are the provider's existing ones and are deliberately
+//! The commit verdicts are the connector's existing ones and are deliberately
 //! not softened here:
 //!
 //! * a definite catalog refusal is `KnownUncommitted` and authorizes cleanup;
@@ -69,10 +69,10 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::StatisticsScanColumn;
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{
-    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorWriteFieldBinding,
-    ConnectorWriteFieldRequest, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-    ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogHandle, ConnectorError, ConnectorErrorKind,
+    ConnectorMutationOperationId, ConnectorWriteFieldBinding, ConnectorWriteFieldRequest,
+    ConnectorWriteFieldToken, ConnectorWriteInputShape, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -228,7 +228,7 @@ pub(crate) fn decode_write_recovery_facts_for_test(
     evidence: &ExternalMutationEvidence,
 ) -> Result<serde_json::Value, ConnectorError> {
     let payload: IcebergWriteSessionEvidenceV5 =
-        serde_json::from_slice(evidence.provider_payload().as_ref())
+        serde_json::from_slice(evidence.connector_payload().as_ref())
             .map_err(|error| corrupt(error.to_string()))?;
     serde_json::to_value(payload).map_err(|error| corrupt(error.to_string()))
 }
@@ -238,8 +238,8 @@ pub(crate) fn decode_write_recovery_facts_for_test(
 pub struct IcebergWriteSessionControl {
     #[cfg(novarocks_dev_controls)]
     observation_slot: Option<crate::test_observation::IcebergObservationSlot>,
-    key: ConnectorProviderBindingKey,
-    descriptor: ConnectorInstanceDescriptor,
+    key: LocalConnectorBindingKey,
+    descriptor: CatalogConnectorBinding,
     adapter: IcebergWriteAdapter,
     runtime: Arc<IcebergMetadataContext>,
 }
@@ -293,13 +293,13 @@ impl IcebergWriteSessionControl {
     }
 
     pub fn new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         catalog_handle: CatalogHandle,
         runtime: Arc<IcebergMetadataContext>,
     ) -> Self {
-        let key = ConnectorProviderBindingKey {
-            instance_id: descriptor.instance_id.clone(),
+        let key = LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name.clone(),
             incarnation,
         };
         let adapter = crate::commit::write_stack::runtime::build_write_adapter(
@@ -316,7 +316,7 @@ impl IcebergWriteSessionControl {
         }
     }
 
-    pub const fn binding_key(&self) -> &ConnectorProviderBindingKey {
+    pub const fn binding_key(&self) -> &LocalConnectorBindingKey {
         &self.key
     }
 
@@ -1138,7 +1138,7 @@ impl IcebergWriteSessionControl {
             ));
         }
         let payload: IcebergWriteSessionEvidenceV5 =
-            serde_json::from_slice(evidence.provider_payload().as_ref())
+            serde_json::from_slice(evidence.connector_payload().as_ref())
                 .map_err(|error| corrupt(error.to_string()))?;
         payload.validate(&self.descriptor, self.key.incarnation, handle)?;
         if handle.recovery_evidence()? != *evidence {
@@ -1293,8 +1293,8 @@ pub(super) fn empty_write_needed(
 
 #[cfg(test)]
 pub(crate) fn release_session_state(
-    _descriptor: &ConnectorInstanceDescriptor,
-    _incarnation: ProviderBindingEpoch,
+    _descriptor: &CatalogConnectorBinding,
+    _incarnation: LocalConnectorBindingEpoch,
     handle: &IcebergWriteCommitSession,
 ) -> Result<ConnectorWriteAbortOutcome, ConnectorError> {
     let (observed, _) = handle.claim_release_state(ConnectorWriteAbortProduction::Unproven)?;
@@ -1992,7 +1992,7 @@ fn reconciled_known_committed_outcome(
     }
 }
 
-/// Assemble the neutral session plan from the provider's sealed targets.
+/// Assemble the neutral session plan from the connector's sealed targets.
 ///
 /// A branch's routing facts travel with it; its writer recipe stays opaque. The
 /// two are deliberately separate: the recipe is what a backend executes, and the
@@ -2294,7 +2294,7 @@ fn resolve_statistics_field_with_declaration(
             field.name()
         )));
     }
-    // Provider preparation has already paired this immutable declaration with
+    // Connector preparation has already paired this immutable declaration with
     // the source field. Statistics pins reuse it; attributes never re-sign it.
     Ok(Some((iceberg_field.id, value_type.clone())))
 }
@@ -2350,7 +2350,7 @@ impl std::ops::Deref for IcebergAdmissionStatisticsMetadata {
 }
 
 // Design: ADR-0333 (docs/adr/ADR-0333-verify-materialized-view-refreshes-within-the-statement.md)
-/// Validate the provider's own original base before classifying a moved main.
+/// Validate the connector's own original base before classifying a moved main.
 /// A malformed token or a token from another object/ref is not a race.
 fn validate_publication_base(
     metadata: &TableMetadata,
@@ -2534,7 +2534,7 @@ impl IcebergWriteSessionControl {
                 frozen.validate_owner(&self.key)?;
                 let content = frozen
                     .value::<crate::distributed_rewrite::FrozenRewritePlanContent>(
-                        self.key.instance_id.as_str(),
+                        self.key.catalog_name.as_str(),
                     )?;
                 if content.namespace != namespace
                     || content.table != table_name
@@ -2561,11 +2561,11 @@ impl IcebergWriteSessionControl {
             _ => None,
         };
         // A staged target is likewise absent from the catalog until its
-        // owning publication commits. Both flavors carry provider-authored
+        // owning publication commits. Both flavors carry connector-authored
         // immutable facts to the session admission boundary.
         let staged = match &request.flavor {
             ConnectorWriteSessionFlavor::StagedCreate(target) => Some(
-                crate::metadata::staged_target_metadata(&self.key.instance_id, target)?,
+                crate::metadata::staged_target_metadata(&self.key.catalog_name, target)?,
             ),
             _ => None,
         };
@@ -2638,7 +2638,7 @@ impl IcebergWriteSessionControl {
             let admitted_target = declaration.admission().target();
             if admitted_target.namespace.as_ref() != namespace
                 || admitted_target.table.as_ref() != table_name
-                || admitted_target.instance_id != self.key.instance_id
+                || admitted_target.catalog_name != self.key.catalog_name
                 || declaration.admission().owner() != &self.key
                 || declaration.admission().catalog_handle()
                     != self.adapter.binding().catalog_handle()
@@ -2733,7 +2733,7 @@ impl IcebergWriteSessionControl {
                 let denied = match &request.input {
                     ConnectorWriteInputRequest::Data { .. } => {
                         let target_fqn =
-                            format!("{}.{}", self.key.instance_id.as_str(), request.table);
+                            format!("{}.{}", self.key.catalog_name.as_str(), request.table);
                         crate::commit::write_preparation::insert_intent_support_denial(
                             &metadata,
                             request.intent,
@@ -3040,7 +3040,7 @@ impl IcebergWriteSessionControl {
                     Some(equality_delete_recipe(
                         writer_metadata,
                         equality_fields,
-                        &format!("{}.{}", self.key.instance_id.as_str(), request.table),
+                        &format!("{}.{}", self.key.catalog_name.as_str(), request.table),
                     )?)
                 }
                 _ => None,
@@ -3249,7 +3249,7 @@ fn flavor_for(request: &ConnectorWriteBeginRequest) -> Result<IcebergWriteFlavor
     Ok(flavor)
 }
 
-/// Sign the caller's requested fields into a provider-owned input shape.
+/// Sign the caller's requested fields into a connector-owned input shape.
 ///
 /// The token is preparation-local and derived from the exact table generation,
 /// so a binding minted for one session cannot be replayed into another.
@@ -3535,7 +3535,7 @@ impl novarocks_connector_api::connector::write_stack::session::ConnectorWriteCon
         self.runtime.metadata_action_initial_dependencies()
     }
 
-    fn rewrite_begin_cpu_author(&self) -> Option<(ConnectorProviderBindingKey, std::any::TypeId)> {
+    fn rewrite_begin_cpu_author(&self) -> Option<(LocalConnectorBindingKey, std::any::TypeId)> {
         Some((
             self.key.clone(),
             std::any::TypeId::of::<rewrite_begin::RewriteBeginOriginal>(),
@@ -3552,7 +3552,7 @@ impl novarocks_connector_api::connector::write_stack::session::ConnectorWriteCon
         rewrite_begin::prepare_in(self, request, original, receiving)
     }
 
-    fn binding_key(&self) -> &ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &LocalConnectorBindingKey {
         &self.key
     }
 
@@ -5066,15 +5066,12 @@ mod eager_attempt_io_tests {
         let journal = PublicationJournal::new(token);
         let evidence = ExternalMutationEvidence::try_new(
             2,
-            ConnectorInstanceDescriptor {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+            CatalogConnectorBinding {
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: novarocks_connector_types::CatalogName::parse("eager-io-fixture")
                     .unwrap(),
-                instance_id: novarocks_connector_types::ConnectorInstanceId::parse(
-                    "eager-io-fixture",
-                )
-                .unwrap(),
             },
-            ProviderBindingEpoch::from_bytes([4; 16]),
+            LocalConnectorBindingEpoch::from_bytes([4; 16]),
             ConnectorMutationOperationId::from_bytes(token.to_bytes()),
             "eager_io_fixture",
             Bytes::from_static(b"{}"),
@@ -5376,13 +5373,12 @@ mod terminal_finalization_tests {
             crate::write_codec::connector_write_receipt_with_partitioning(77, None, None).unwrap();
         let evidence = ExternalMutationEvidence::try_new(
             2,
-            ConnectorInstanceDescriptor {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                    .unwrap(),
-                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("terminal-test")
+            CatalogConnectorBinding {
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: novarocks_connector_types::CatalogName::parse("terminal-test")
                     .unwrap(),
             },
-            ProviderBindingEpoch::from_bytes([1; 16]),
+            LocalConnectorBindingEpoch::from_bytes([1; 16]),
             novarocks_connector_types::ConnectorMutationOperationId::from_bytes(token.to_bytes()),
             "write_session",
             bytes::Bytes::from_static(b"original finite-context fixture"),
@@ -5576,15 +5572,14 @@ mod terminal_finalization_tests {
                 message: "validation failed".into(),
             })
             .unwrap();
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: novarocks_connector_types::ConnectorInstanceId::parse("terminal-test")
-                .unwrap(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: novarocks_connector_types::CatalogName::parse("terminal-test").unwrap(),
         };
         let ConnectorWriteAbortOutcome::KnownUncommitted { cleanup: actual } =
             release_session_state(
                 &descriptor,
-                ProviderBindingEpoch::from_bytes([1; 16]),
+                LocalConnectorBindingEpoch::from_bytes([1; 16]),
                 &handle,
             )
             .unwrap()
@@ -5620,13 +5615,12 @@ mod terminal_finalization_tests {
         .unwrap();
         let evidence = ExternalMutationEvidence::try_new(
             2,
-            ConnectorInstanceDescriptor {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                    .unwrap(),
-                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("terminal-test")
+            CatalogConnectorBinding {
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: novarocks_connector_types::CatalogName::parse("terminal-test")
                     .unwrap(),
             },
-            ProviderBindingEpoch::from_bytes([1; 16]),
+            LocalConnectorBindingEpoch::from_bytes([1; 16]),
             novarocks_connector_types::ConnectorMutationOperationId::from_bytes(token.to_bytes()),
             "write_session",
             bytes::Bytes::from_static(b"independent fixture request"),
@@ -5724,10 +5718,9 @@ mod terminal_finalization_tests {
                     needed: Arc::clone(&needed),
                 })
                 .unwrap();
-            let descriptor = ConnectorInstanceDescriptor {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                    .unwrap(),
-                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("terminal-test")
+            let descriptor = CatalogConnectorBinding {
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: novarocks_connector_types::CatalogName::parse("terminal-test")
                     .unwrap(),
             };
             for _ in 0..2 {
@@ -5735,7 +5728,7 @@ mod terminal_finalization_tests {
                     needed: released, ..
                 } = release_session_state(
                     &descriptor,
-                    ProviderBindingEpoch::from_bytes([1; 16]),
+                    LocalConnectorBindingEpoch::from_bytes([1; 16]),
                     &handle,
                 )
                 .unwrap()
@@ -5757,7 +5750,7 @@ mod terminal_finalization_tests {
                 cleanup,
             } = release_session_state(
                 &descriptor,
-                ProviderBindingEpoch::from_bytes([1; 16]),
+                LocalConnectorBindingEpoch::from_bytes([1; 16]),
                 &handle,
             )
             .unwrap()
@@ -5799,17 +5792,16 @@ mod terminal_finalization_tests {
                 ),
             })
             .unwrap();
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: novarocks_connector_types::ConnectorInstanceId::parse("terminal-test")
-                .unwrap(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: novarocks_connector_types::CatalogName::parse("terminal-test").unwrap(),
         };
         let ConnectorWriteAbortOutcome::KnownCommitted {
             cleanup: actual_cleanup,
             needed,
         } = release_session_state(
             &descriptor,
-            ProviderBindingEpoch::from_bytes([1; 16]),
+            LocalConnectorBindingEpoch::from_bytes([1; 16]),
             &handle,
         )
         .unwrap()

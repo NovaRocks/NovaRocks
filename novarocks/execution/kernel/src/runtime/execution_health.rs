@@ -17,7 +17,7 @@
 //! Neutral exit observations. A local execution owns its own first fault.
 //! A Worker routes observations to the exact original Task without owning it.
 
-use novarocks_execution_types::{ParticipationRef, TaskFailurePhase, TaskIdentity};
+use novarocks_execution_types::{NodeExecutionRef, TaskFailurePhase, TaskIdentity};
 use novarocks_failure_types::FailureFact;
 use std::{
     collections::BTreeMap,
@@ -33,7 +33,7 @@ pub enum ExecutionExitOrigin {
     },
     Local,
     TaskWithoutPhase(TaskIdentity),
-    Participation(ParticipationRef),
+    NodeExecution(NodeExecutionRef),
 }
 
 impl fmt::Display for ExecutionExitOrigin {
@@ -56,8 +56,8 @@ impl fmt::Display for ExecutionExitOrigin {
             }
             Self::Local => formatter.write_str("local"),
             Self::TaskWithoutPhase(task) => write!(formatter, "task({task})"),
-            Self::Participation(participation) => {
-                write!(formatter, "participation({participation})")
+            Self::NodeExecution(node_execution) => {
+                write!(formatter, "node_execution({node_execution})")
             }
         }
     }
@@ -170,8 +170,8 @@ impl ExecutionHealth {
         let identity = match origin {
             ExecutionExitOrigin::Task { identity, .. }
             | ExecutionExitOrigin::TaskWithoutPhase(identity) => identity,
-            // Participation failures use the original Participation notice.
-            ExecutionExitOrigin::Participation(_) | ExecutionExitOrigin::Local => return,
+            // NodeExecution failures use the original NodeExecution notice.
+            ExecutionExitOrigin::NodeExecution(_) | ExecutionExitOrigin::Local => return,
         };
         let notice = self
             .routes

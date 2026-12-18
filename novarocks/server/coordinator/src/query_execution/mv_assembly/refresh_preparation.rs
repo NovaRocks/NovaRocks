@@ -67,9 +67,7 @@ use crate::query_execution::mv_assembly::refresh_handoff::{
     MvRefreshPreparationRequest, PreparedMvRefresh, PreparedMvRefreshWork, PreparedMvRefreshWrite,
 };
 use novarocks_connector_api::connector::ConnectorManagedPartitionSpecPreviewRequest;
-use novarocks_connector_types::{
-    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorTableObjectId,
-};
+use novarocks_connector_types::{CatalogName, ConnectorTableObjectId, LocalConnectorBindingKey};
 use novarocks_mv::persistence::exact_revision::persist_exact_connector_revision;
 use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_mv::product::MvRefreshAttemptIdentity;
@@ -104,8 +102,8 @@ pub(crate) fn validate_retained_target_identity(
         .map_err(|error| error.to_string())?
         .identity;
     let expected_instance =
-        ConnectorInstanceId::parse(&target.catalog).map_err(|error| error.to_string())?;
-    if identity.instance_id != expected_instance
+        CatalogName::parse(&target.catalog).map_err(|error| error.to_string())?;
+    if identity.catalog_name != expected_instance
         || identity.namespace.as_ref() != target.namespace
         || identity.view.as_ref() != target.table
     {
@@ -119,9 +117,9 @@ pub(crate) fn validate_retained_target_identity(
 
 fn execution_binding_key_for_target(
     lease: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
-) -> ConnectorProviderBindingKey {
-    ConnectorProviderBindingKey {
-        instance_id: lease.binding().descriptor().instance_id.clone(),
+) -> LocalConnectorBindingKey {
+    LocalConnectorBindingKey {
+        catalog_name: lease.binding().descriptor().catalog_name.clone(),
         incarnation: lease.binding().incarnation(),
     }
 }

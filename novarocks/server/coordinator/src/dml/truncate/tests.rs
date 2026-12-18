@@ -119,8 +119,8 @@ impl TruncateEngine for FakeTruncateEngine {
                     TruncateTarget::Main => "main".into(),
                     TruncateTarget::WholeBranch(name) => name,
                 },
-                provider_id: "iceberg".to_string(),
-                instance_id: "ice".to_string(),
+                connector_name: "iceberg".to_string(),
+                catalog_name: "ice".to_string(),
                 incarnation: [1; 16],
                 mutation_operation_id: request.mutation_operation_id,
                 request_digest: [2; 32],
@@ -157,8 +157,8 @@ fn facts() -> TruncatePlanFacts {
         namespace: "db".to_string(),
         table: "orders".to_string(),
         target_ref: "main".to_string(),
-        provider_id: "iceberg".to_string(),
-        instance_id: "ice".to_string(),
+        connector_name: "iceberg".to_string(),
+        catalog_name: "ice".to_string(),
         incarnation: [1; 16],
         mutation_operation_id: [0; 16],
         request_digest: [2; 32],
@@ -174,8 +174,8 @@ fn facts() -> TruncatePlanFacts {
 
 fn receipt(facts: &TruncatePlanFacts) -> TruncateReceipt {
     TruncateReceipt {
-        provider_id: facts.provider_id.clone(),
-        instance_id: facts.instance_id.clone(),
+        connector_name: facts.connector_name.clone(),
+        catalog_name: facts.catalog_name.clone(),
         incarnation: facts.incarnation,
         mutation_operation_id: facts.mutation_operation_id,
         operation_kind: "truncate".to_string(),

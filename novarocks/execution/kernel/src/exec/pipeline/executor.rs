@@ -44,7 +44,7 @@ use super::global_driver_executor::{
     DriverBatch, DriverGroupCompletion, DriverGroupStoppedFact, DriverRunner,
 };
 use super::operator_factory::OperatorFactory;
-use super::pipeline::Pipeline;
+use super::pipeline::DriverFactory;
 use super::task_context::TaskContext;
 use crate::runtime::endpoint::RuntimeEndpoint;
 use crate::runtime::task::io::TaskEventSink;
@@ -195,7 +195,7 @@ impl PreparedPipelineExecution {
             };
         } else {
             // Cancellation runs on the original slots; it does not activate
-            // ordinary provider work or turn a failed publication into success.
+            // ordinary connector work or turn a failed publication into success.
             tasks.drain(false);
         }
 
@@ -568,7 +568,7 @@ fn prepare_pipeline_execution_from_graph(
             .ok_or_else(|| {
                 crate::exec::fragment::error::program_binding_failure(
                     crate::exec::fragment::error::FragmentBindingErrorKind::MissingAssignment,
-                    "pipeline driver inventory overflows address space",
+                    "driver inventory overflows address space",
                 )
             })?;
         let scheduler = ctx.event_scheduler();
@@ -611,13 +611,13 @@ fn prepare_pipeline_execution_from_graph(
             ));
         }
 
-        let pipeline = Pipeline::new(pipeline_plan.id, factories, pipeline_plan.dop)
+        let driver_factory = DriverFactory::new(pipeline_plan.id, factories, pipeline_plan.dop)
             .with_work_pages(graph.work_pages);
         let drivers = match schema_preparation.as_mut() {
             Some(observer) => {
-                pipeline.instantiate_drivers_with_schema_preparation(&ctx, Some(*observer))?
+                driver_factory.instantiate_drivers_with_schema_preparation(&ctx, Some(*observer))?
             }
-            None => pipeline.instantiate_drivers(&ctx)?,
+            None => driver_factory.instantiate_drivers(&ctx)?,
         };
         all_drivers.extend(drivers);
     }
@@ -661,7 +661,7 @@ fn prepare_pipeline_execution_from_graph(
     })
 }
 
-/// Run a provider-free compiled component through the real preparation and
+/// Run a connector-free compiled component through the real preparation and
 /// driver join. Integration tests supply the original runtime and tracker;
 /// the caller owns their shutdown. The collector only substitutes the external
 /// sink, so this proves component execution rather than delivery.
@@ -810,7 +810,7 @@ mod tests {
 
     use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory};
     use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
-    use crate::exec::pipeline::driver::PipelineDriver;
+    use crate::exec::pipeline::driver::Driver;
     use crate::exec::pipeline::global_driver_executor::{
         DriverBatch, DriverGroupCompletion, DriverRunner,
     };
@@ -967,7 +967,7 @@ mod tests {
     }
 
     fn manually_prepared_execution(
-        driver: PipelineDriver,
+        driver: Driver,
         runtime_state: Arc<RuntimeState>,
         query_id: Option<QueryId>,
     ) -> PreparedPipelineExecution {
@@ -1027,11 +1027,11 @@ mod tests {
         error: ExecutionFailure,
         during_activation: bool,
     ) -> ExecutionFailure {
-        use crate::exec::operators::NoopSinkFactory;
+        use crate::exec::operators::NoopSinkOperatorFactory;
         use crate::exec::pipeline::operator_factory::OperatorFactory;
         let runtime_state = test_runtime_state();
         let failure_signals = Arc::new(AtomicUsize::new(0));
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             7,
             vec![
                 Box::new(crate::exec::pipeline::shape::Source::new(
@@ -1041,7 +1041,7 @@ mod tests {
                         failure_signals: Arc::clone(&failure_signals),
                     },
                 )),
-                NoopSinkFactory::new().create(1, 7),
+                NoopSinkOperatorFactory::new().create(1, 7),
             ],
             None,
             vec![],
@@ -1096,7 +1096,7 @@ mod tests {
             )),
         ));
         let cancels = Arc::new(AtomicUsize::new(0));
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             1,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 ParkedSourceOperator {
@@ -1268,7 +1268,7 @@ mod tests {
     }
     #[test]
     fn typed_failure_real_pipeline_preparation_and_binding_preserve_original_kernel_cause() {
-        use crate::exec::pipeline::pipeline::Pipeline;
+        use crate::exec::pipeline::pipeline::DriverFactory;
         for in_bind in [false, true] {
             let original: ExecutionFailure =
                 novarocks_functions::KernelFailure::ResourceExhausted.into();
@@ -1280,7 +1280,7 @@ mod tests {
                 None,
                 None,
             ));
-            let pipeline = Pipeline::new(
+            let driver_factory = DriverFactory::new(
                 41,
                 vec![Box::new(PrepareFailureFactory {
                     error: original.clone(),
@@ -1288,7 +1288,7 @@ mod tests {
                 })],
                 1,
             );
-            let error = pipeline
+            let error = driver_factory
                 .instantiate_drivers(&context)
                 .err()
                 .expect("actual preparation failed");
@@ -1517,7 +1517,7 @@ mod tests {
         bindings.insert(crate::runtime::task::scan::compiled_fixture::SCAN_NODE, op);
         prepare_compiled_program_pipeline_execution_with_profiler(
             program,
-            Box::new(crate::exec::operators::NoopSinkFactory::new()),
+            Box::new(crate::exec::operators::NoopSinkOperatorFactory::new()),
             ExchangeBindings::default(),
             bindings,
             crate::runtime::task::CompiledWriterBindings::default(),
@@ -1889,7 +1889,7 @@ mod tests {
         let runtime_state = test_runtime_state();
         let activations = Arc::new(AtomicUsize::new(0));
         let cancels = Arc::new(AtomicUsize::new(0));
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             1,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 ActivationProbe {
@@ -1922,7 +1922,7 @@ mod tests {
         let observable = Arc::new(Observable::try_bounded(1).unwrap());
         let ready = Arc::new(AtomicBool::new(false));
         let cancel_calls = Arc::new(AtomicUsize::new(0));
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             1,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 ParkedSourceOperator {
@@ -2012,7 +2012,7 @@ mod tests {
         let observable = Arc::new(Observable::try_bounded(1).unwrap());
         let ready = Arc::new(AtomicBool::new(false));
         let cancel_calls = Arc::new(AtomicUsize::new(0));
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             3,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 ParkedSourceOperator {
@@ -2098,7 +2098,7 @@ mod tests {
             None,
             Some(test_execution_runtime()),
         ));
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             2,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 PanicOperator,
@@ -2236,7 +2236,7 @@ mod tests {
         control.set_error(original);
         let polls = Arc::new(AtomicUsize::new(0));
         let drops = Arc::new(AtomicUsize::new(0));
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             912,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 StartKernelProbe {

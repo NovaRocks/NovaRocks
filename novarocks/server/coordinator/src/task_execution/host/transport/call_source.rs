@@ -140,13 +140,13 @@ impl BoundAttemptCall {
             AttemptCallOwner::Process(observer) => {
                 let EffectBody::ObserveProcess {
                     request,
-                    participation,
+                    node_execution,
                 } = effect.protocol.body
                 else {
                     unreachable!("same original Process effect");
                 };
                 let sample = observer
-                    .read(request, participation)
+                    .read(request, node_execution)
                     .map_err(|error| Box::new(error) as Box<dyn std::any::Any + Send>)?;
                 Ok(AttemptCallReply::Input {
                     input: AttemptInput::Executor(sample),
@@ -471,7 +471,7 @@ impl AttemptCallSource {
                     CoordinatorEffect::Attempt(effect),
                 ) => {
                     let EffectBody::ConfirmReadState {
-                        participation,
+                        node_execution,
                         generation,
                         ..
                     } = effect.protocol.body
@@ -479,7 +479,7 @@ impl AttemptCallSource {
                         unreachable!("original read confirmation effect");
                     };
                     Some(ingress.borrow_read_confirmation(StreamKey {
-                        participation,
+                        node_execution,
                         generation,
                     }))
                 }

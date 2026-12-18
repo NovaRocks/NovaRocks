@@ -25,17 +25,17 @@ use novarocks_connector_types::{
 };
 use novarocks_connector_types::{
     ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadRelationRecipeDraft,
-    FrozenConnectorRead, PureProviderCompileError,
+    FrozenConnectorRead, PureConnectorCompileError,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
-use crate::provider_types::IcebergReadTypes;
+use crate::connector_types::IcebergReadTypes;
 use crate::typed_read::{
     IcebergRuntimeRelation,
     read_static_facts::{ReadStaticFactsError, iceberg_final_static_facts_for_compile},
 };
 
-type Failure = PureProviderCompileError<ConnectorCodecError>;
+type Failure = PureConnectorCompileError<ConnectorCodecError>;
 
 /// Pure validation of the complete frozen Iceberg read.
 #[derive(Clone, Copy, Debug, Default)]
@@ -49,7 +49,7 @@ impl ConnectorReadProgramCompiler for IcebergReadRecipeCompiler {
         frozen: &FrozenConnectorRead,
         control: &dyn PureCompileControl,
     ) -> Result<ConnectorReadRelationRecipeDraft, Failure> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         let result = compile(frozen, control, &mut work);
         work.finish_result(result, Failure::Control)
     }
@@ -62,10 +62,10 @@ fn compile(
 ) -> Result<ConnectorReadRelationRecipeDraft, Failure> {
     let scan = frozen.scan();
     let draft = scan.recipe();
-    if draft.binding().descriptor().provider_id.as_str() != crate::PROVIDER_ID {
+    if draft.binding().descriptor().connector_name.as_str() != crate::CONNECTOR_NAME {
         return Err(invalid(
             "binding",
-            "Iceberg read has another provider identity",
+            "Iceberg read has another connector identity",
         ));
     }
     work.step()?;
@@ -101,7 +101,7 @@ fn compile(
             |error| match error {
                 ReadStaticFactsError::Control(error) => Failure::Control(error),
                 ReadStaticFactsError::Source(error) => {
-                    Failure::Provider(ConnectorCodecError::from_domain(
+                    Failure::Connector(ConnectorCodecError::from_domain(
                         ConnectorFieldPath::root("iceberg_read").field("source"),
                         error,
                     ))
@@ -152,7 +152,7 @@ fn compile(
     if !matching_distribution || !matching_ordering {
         return Err(invalid(
             "source",
-            "Iceberg frozen read properties differ from its provider guarantee",
+            "Iceberg frozen read properties differ from its connector guarantee",
         ));
     }
     match &relation {
@@ -195,7 +195,7 @@ fn compile(
             |bytes, context| codecs.decode_column(bytes, context),
         )
         .map_err(|error| match error {
-            Failure::Provider(error) => Failure::Provider(
+            Failure::Connector(error) => Failure::Connector(
                 error.with_path(
                     ConnectorFieldPath::root("iceberg_read")
                         .field("columns")
@@ -233,7 +233,7 @@ fn decode<T>(
     payload
         .header()
         .validate_expected::<ConnectorCodecError>(
-            &binding.descriptor().provider_id,
+            &binding.descriptor().connector_name,
             binding.catalog_handle(),
             category,
         )
@@ -301,11 +301,11 @@ fn bytes_equal(a: &[u8], b: &[u8], work: &mut CompileCheckpoints<'_>) -> Result<
 fn lift(error: ConnectorCodecError) -> Failure {
     match error.compile_control_error() {
         Some(cause) => Failure::Control(cause.clone()),
-        None => Failure::Provider(error),
+        None => Failure::Connector(error),
     }
 }
 fn invalid(path: &'static str, message: impl AsRef<str>) -> Failure {
-    Failure::Provider(ConnectorCodecError::new(
+    Failure::Connector(ConnectorCodecError::new(
         ConnectorFieldPath::root("iceberg_read").field(path),
         ConnectorCodecErrorKind::InconsistentFields,
         message,

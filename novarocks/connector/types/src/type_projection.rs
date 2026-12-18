@@ -16,8 +16,8 @@
 // under the License.
 
 //! Pure schema projection for public connector assignments. No Arrow array or
-//! runtime capability is admitted here. Provider logical identities (such as
-//! UUID) must still be supplied explicitly and checked by the provider owner.
+//! runtime capability is admitted here. Connector logical identities (such as
+//! UUID) must still be supplied explicitly and checked by the connector owner.
 
 use crate::ConnectorValueType;
 
@@ -58,7 +58,7 @@ pub fn connector_type_for_arrow(data_type: &arrow_schema::DataType) -> Option<Co
         DataType::Binary | DataType::BinaryView => Some(ConnectorValueType::Varbinary),
         // Preserve the admitted connector predicate carrier mapping. This is
         // not a logical VARIANT/JSON identity: public logical facts and the
-        // provider's pure compiler must prove those independently.
+        // connector's pure compiler must prove those independently.
         DataType::LargeBinary => Some(ConnectorValueType::NonComparable),
         DataType::FixedSizeBinary(length) if *length >= 0 => Some(ConnectorValueType::Fixed {
             length: *length as u32,

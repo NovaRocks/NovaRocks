@@ -152,7 +152,7 @@ fn actual_literal_table_and_window_limits_precede_late_lowering_control() {
             Arc::new(
                 arrow::datatypes::Field::new(format!("component-{at}"), DataType::Int64, true)
                     .with_metadata(std::collections::HashMap::from([(
-                        "provider.id".into(),
+                        "connector.id".into(),
                         at.to_string(),
                     )])),
             )

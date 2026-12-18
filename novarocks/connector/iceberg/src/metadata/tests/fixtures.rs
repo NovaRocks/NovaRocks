@@ -35,12 +35,12 @@ use crate::typed_boundary::IcebergTypedBoundary;
 use crate::typed_read::HiveTransactionHandle;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorPreparedSourceRead, ConnectorReadDynamicFilterSnapshot, ConnectorReadRequestControl,
-    ConnectorReadSplitOpenRequest, ConnectorReadSplitPreparation, ConnectorReadSplitSource,
-    ConnectorSession,
+    ConnectorReadSplitPreparation, ConnectorSession, ConnectorSplitOpenRequest,
+    ConnectorSplitSource,
 };
 use novarocks_connector_api::connector::{
-    ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis, ConnectorOriginalResultScope,
-    ConnectorProcessLocalPayload, ProviderMetadataCpuPort,
+    ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis, ConnectorMetadataCpuPort,
+    ConnectorOriginalResultScope, ConnectorProcessLocalPayload,
 };
 use novarocks_connector_types::ConnectorReadSourceProjection;
 use novarocks_connector_types::TupleDomain;
@@ -159,10 +159,10 @@ impl NovaRocksCatalog for ObservationCatalog {
 }
 
 pub(in crate::metadata) struct Fixture {
-    pub(in crate::metadata) provider: IcebergMetadata,
+    pub(in crate::metadata) connector: IcebergMetadata,
     pub(in crate::metadata) catalog: Arc<ObservationCatalog>,
     pub(in crate::metadata) io: Arc<IoFixture>,
-    pub(in crate::metadata) cpu: Arc<dyn ProviderMetadataCpuPort>,
+    pub(in crate::metadata) cpu: Arc<dyn ConnectorMetadataCpuPort>,
     pub(in crate::metadata) cpu_calls: Arc<PhasePort>,
     pub(in crate::metadata) original: ConnectorOriginalResultScope,
     pub(in crate::metadata) read: ConnectorReadRequestControl,
@@ -335,7 +335,8 @@ async fn build_fixture(
         original.runtime.resources().clone(),
         catalog.clone(),
     ));
-    let provider = IcebergMetadata::new(original.descriptor.clone(), original.incarnation, runtime);
+    let connector =
+        IcebergMetadata::new(original.descriptor.clone(), original.incarnation, runtime);
     let active = Arc::new(AtomicBool::new(false));
     let io = Arc::new(IoFixture {
         in_cpu: active.clone(),
@@ -343,18 +344,18 @@ async fn build_fixture(
     });
     let phase = Arc::new(PhasePort {
         in_cpu: active,
-        descriptor: provider.descriptor.clone(),
-        incarnation: provider.incarnation,
+        descriptor: connector.descriptor.clone(),
+        incarnation: connector.incarnation,
         calls: AtomicUsize::new(0),
     });
-    let cpu: Arc<dyn ProviderMetadataCpuPort> = phase.clone();
+    let cpu: Arc<dyn ConnectorMetadataCpuPort> = phase.clone();
     let context = context().with_io_admission(io.clone());
     let scope =
         ConnectorOriginalResultScope::from_original(Arc::new(OriginalScope(context.deadline())));
     let observed =
-        prepared_source_fixture_metadata(&provider, "prepared_execution", &context).await;
+        prepared_source_fixture_metadata(&connector, "prepared_execution", &context).await;
     let request = prepared_source_fixture_window(
-        &provider,
+        &connector,
         &observed,
         "prepared_execution",
         snapshots[0],
@@ -387,16 +388,16 @@ async fn build_fixture(
     };
     let facts = request.observed_source_facts().value::<
         crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts
-    >(provider.descriptor.instance_id.as_str()).unwrap();
+    >(connector.descriptor.catalog_name.as_str()).unwrap();
     let physical = facts
         .access
         .reacquired_request_scoped(
-            provider
+            connector
                 .runtime
                 .resources()
                 .planning_binding()
                 .for_request(context.clone()),
-            provider
+            connector
                 .runtime
                 .resources()
                 .catalog_runtime()
@@ -404,7 +405,7 @@ async fn build_fixture(
                 .clone(),
         )
         .unwrap();
-    let read = prepared_source_fixture_control(&provider, &context);
+    let read = prepared_source_fixture_control(&connector, &context);
     let metadata = read.metadata();
     let session = session();
     let mut owner = None;
@@ -436,7 +437,7 @@ async fn build_fixture(
     drop(owner);
     catalog.reads.lock().unwrap().clear();
     Fixture {
-        provider,
+        connector,
         catalog,
         io,
         cpu,
@@ -574,12 +575,12 @@ impl Fixture {
     pub(in crate::metadata) fn opening(
         &self,
         projection: ConnectorReadSourceProjection,
-        cpu: Arc<dyn ProviderMetadataCpuPort>,
+        cpu: Arc<dyn ConnectorMetadataCpuPort>,
         owner: &mut Option<ConnectorProcessLocalPayload>,
-    ) -> novarocks_connector_api::connector::read_stack::ConnectorReadSplitOpenFuture {
+    ) -> novarocks_connector_api::connector::read_stack::ConnectorSplitOpenFuture {
         let table = self.table(projection);
         self.read.splits().get_splits(
-            ConnectorReadSplitOpenRequest::new(
+            ConnectorSplitOpenRequest::new(
                 self.session.clone(),
                 table,
                 Vec::new(),
@@ -608,21 +609,18 @@ impl Fixture {
         IcebergTypedBoundary,
     > {
         Arc::new(IcebergTypedBoundary::new(
-            self.provider.descriptor.clone(),
-            self.provider.incarnation,
+            self.connector.descriptor.clone(),
+            self.connector.incarnation,
             CatalogHandle::new(
-                self.provider.descriptor.instance_id.clone(),
+                self.connector.descriptor.catalog_name.clone(),
                 CatalogVersion::from_bytes([0x65; 32]),
             ),
             HiveTransactionHandle::new(true, [0x71; 16]),
-            self.provider.runtime.clone(),
+            self.connector.runtime.clone(),
         ))
         .read_runtime_adapter()
     }
-    pub(in crate::metadata) fn paths(
-        &self,
-        source: &mut dyn ConnectorReadSplitSource,
-    ) -> Vec<String> {
+    pub(in crate::metadata) fn paths(&self, source: &mut dyn ConnectorSplitSource) -> Vec<String> {
         let adapter = self.adapter();
         let mut paths = Vec::new();
         loop {
@@ -648,9 +646,9 @@ impl Fixture {
     }
     pub(in crate::metadata) async fn close_source(
         &self,
-        mut source: Box<dyn ConnectorReadSplitSource>,
+        mut source: Box<dyn ConnectorSplitSource>,
         mut owner: Option<ConnectorProcessLocalPayload>,
-        cpu: &Arc<dyn ProviderMetadataCpuPort>,
+        cpu: &Arc<dyn ConnectorMetadataCpuPort>,
     ) {
         source.close().unwrap();
         drop(source);

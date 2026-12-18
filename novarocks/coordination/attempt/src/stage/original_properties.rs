@@ -29,7 +29,7 @@ use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
 
 use novarocks_execution_types::{
     CreateTaskReceipt, DomainProgression, EdgeOpenVersion, ExchangeDeliveryRequirement,
-    OperationOutcome, ParticipationRef, TaskDomainReceipt, TaskStatus, UpdateTaskReceipt,
+    NodeExecutionRef, OperationOutcome, TaskDomainReceipt, TaskStatus, UpdateTaskReceipt,
     descriptor::FragmentNodeId, operation::OperationResult,
 };
 use std::num::NonZeroU64;
@@ -71,7 +71,7 @@ fn multicast(width: u32) -> Multicast {
             FrozenTask {
                 initial_splits: Box::new([]),
                 identity,
-                participation: ParticipationRef::new(
+                node_execution: NodeExecutionRef::new(
                     execution,
                     coordinator,
                     identity.worker_process_id(),

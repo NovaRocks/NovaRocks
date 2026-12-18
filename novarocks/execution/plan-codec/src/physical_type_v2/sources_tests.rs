@@ -64,7 +64,7 @@ fn finish_lookup<T>(
 fn source_token_retains_exact_root_identity_full_facts_and_sparse_namespaces() {
     let child = Arc::new(
         Field::new("child", DataType::Int32, false)
-            .with_metadata(HashMap::from([("provider.id".into(), "original".into())])),
+            .with_metadata(HashMap::from([("connector.id".into(), "original".into())])),
     );
     let nested = DataType::Struct(vec![child].into());
     let root = Arc::new(
@@ -126,7 +126,7 @@ fn source_token_retains_exact_root_identity_full_facts_and_sparse_namespaces() {
     let DataType::Struct(children) = field.data_type() else {
         panic!("original nested source");
     };
-    assert_eq!(children[0].metadata()["provider.id"], "original");
+    assert_eq!(children[0].metadata()["connector.id"], "original");
     assert!(!children[0].is_nullable());
     let field = finish_lookup(&Control::default(), |work| {
         encoded.source_field_observed(u32::MAX, work)
@@ -165,7 +165,7 @@ fn source_token_retains_exact_root_identity_full_facts_and_sparse_namespaces() {
             && facts
                 .metadata
                 .iter()
-                .any(|entry| entry.key == "provider.id" && entry.value == "original")
+                .any(|entry| entry.key == "connector.id" && entry.value == "original")
     }));
 }
 #[test]

@@ -18,14 +18,14 @@
 // Verify the SQL completion protocol with private compiler inputs.
 mod system_keys;
 
-fn collect_provider_test_needs(
+fn collect_connector_test_needs(
     plan: PhysicalPlanNode,
     next_need_ordinal: u32,
     offer_predicates: bool,
     row_mutation_match: Option<crate::binding::SqlTableBindingId>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> Result<(PhysicalPlanNode, Box<[ProviderReadNeed]>), SqlCompileError> {
-    collect_provider_needs(
+) -> Result<(PhysicalPlanNode, Box<[ConnectorReadNeed]>), SqlCompileError> {
+    collect_connector_needs(
         plan,
         next_need_ordinal,
         offer_predicates,
@@ -43,24 +43,23 @@ use std::time::{Duration, Instant};
 use arrow::datatypes::DataType;
 use novarocks_connector_types::ConnectorReadBinding;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadRelationPayload,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadRelationPayload,
 };
 use novarocks_physical_plan::ValueType;
 use novarocks_physical_plan::{
-    ExactInputVersion, NodeKind, PredicateGuaranteeKind, ProviderColumnReference,
-    ProviderReadReference,
+    ConnectorColumnReference, ConnectorReadReference, ExactInputVersion, NodeKind,
+    PredicateGuaranteeKind,
 };
 
 use super::*;
 use crate::catalog::ResolvedAnalyzerTable;
 use crate::compiler::{
-    CatalogRelationFact, CatalogRelationNeed, DEFAULT_COMPLETION_LIMITS, MaterializedViewFact,
-    ProviderReadColumnFact, ProviderReadFact, ProviderReadLimitFact, ProviderReadPredicateFact,
-    ProviderReadProperties, ProviderReadRequestBinding, SessionOptimizerSettings,
-    SqlCancellationObservation, SqlCompilation, SqlCompileProgress, SqlCompileProgressError,
-    SqlFactBatch, StatisticsFact,
+    CatalogRelationFact, CatalogRelationNeed, ConnectorReadColumnFact, ConnectorReadFact,
+    ConnectorReadLimitFact, ConnectorReadPredicateFact, ConnectorReadRequestBinding,
+    DEFAULT_COMPLETION_LIMITS, MaterializedViewFact, ProjectedReadProperties,
+    SessionOptimizerSettings, SqlCancellationObservation, SqlCompilation, SqlCompileProgress,
+    SqlCompileProgressError, SqlFactBatch, StatisticsFact,
 };
 use crate::planner::table::{
     ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector,
@@ -165,7 +164,7 @@ fn query_observation_timing_reports_only_stages_the_original_compiler_enters() {
     }
 }
 
-fn provider_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode {
+fn connector_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode {
     use crate::analysis::OutputColumn;
     use crate::binding::SqlTableBindingScopeId;
     use crate::column_id::ColumnId;
@@ -233,13 +232,13 @@ fn provider_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode {
 }
 
 #[test]
-fn provider_completion_keeps_source_uuid_and_rejects_same_carrier_root_forgery() {
+fn connector_completion_keeps_source_uuid_and_rejects_same_carrier_root_forgery() {
     use novarocks_scalar_types::ValueLogicalType;
     for logical in [ValueLogicalType::Uuid, ValueLogicalType::Physical] {
         let value_type =
             ValueType::try_with_logical_type(DataType::FixedSizeBinary(16), true, logical).unwrap();
-        let plan = provider_type_scan(value_type.clone(), 1);
-        let (_, needs) = collect_provider_test_needs(
+        let plan = connector_type_scan(value_type.clone(), 1);
+        let (_, needs) = collect_connector_test_needs(
             plan.clone(),
             7,
             false,
@@ -261,14 +260,14 @@ fn provider_completion_keeps_source_uuid_and_rejects_same_carrier_root_forgery()
             )
             .unwrap();
         assert!(matches!(
-            collect_provider_test_needs(forged, 7, false, None, &SqlCompileControl::unbounded()),
+            collect_connector_test_needs(forged, 7, false, None, &SqlCompileControl::unbounded()),
             Err(SqlCompileError::Compilation(_))
         ));
     }
 }
 
 #[test]
-fn provider_completion_controls_actual_work_and_never_returns_partial_needs() {
+fn connector_completion_controls_actual_work_and_never_returns_partial_needs() {
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     struct Owner {
         observations: std::sync::Mutex<Vec<u32>>,
@@ -277,7 +276,7 @@ fn provider_completion_controls_actual_work_and_never_returns_partial_needs() {
     }
     impl PureCompileControl for Owner {
         fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            assert_eq!(phase, CompilePhase::ProviderValidation);
+            assert_eq!(phase, CompilePhase::ConnectorValidation);
             let mut observations = self.observations.lock().unwrap();
             observations.push(units);
             if observations.len() == self.fail_at
@@ -288,13 +287,13 @@ fn provider_completion_controls_actual_work_and_never_returns_partial_needs() {
             Ok(())
         }
     }
-    let plan = provider_type_scan(ValueType::new(DataType::Int32, false), 320);
+    let plan = connector_type_scan(ValueType::new(DataType::Int32, false), 320);
     let owner = Owner {
         observations: Default::default(),
         failure: None,
         fail_at: usize::MAX,
     };
-    let (_, needs) = collect_provider_test_needs(plan.clone(), 0, false, None, &owner).unwrap();
+    let (_, needs) = collect_connector_test_needs(plan.clone(), 0, false, None, &owner).unwrap();
     assert_eq!(needs[0].columns().len(), 320);
     let observations = owner.observations.lock().unwrap().clone();
     assert_eq!(observations[0], 0);
@@ -313,7 +312,7 @@ fn provider_completion_controls_actual_work_and_never_returns_partial_needs() {
                 failure: Some(error.clone()),
                 fail_at,
             };
-            let result = collect_provider_test_needs(plan.clone(), 0, false, None, &owner);
+            let result = collect_connector_test_needs(plan.clone(), 0, false, None, &owner);
             assert!(
                 matches!(result, Err(actual) if actual == SqlCompileError::from(error.clone()))
             );
@@ -323,7 +322,7 @@ fn provider_completion_controls_actual_work_and_never_returns_partial_needs() {
 }
 
 #[test]
-fn provider_completion_controls_interior_of_one_nested_column_comparison() {
+fn connector_completion_controls_interior_of_one_nested_column_comparison() {
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     struct Owner {
         failure: CompileControlError,
@@ -332,7 +331,7 @@ fn provider_completion_controls_interior_of_one_nested_column_comparison() {
     }
     impl PureCompileControl for Owner {
         fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            assert_eq!(phase, CompilePhase::ProviderValidation);
+            assert_eq!(phase, CompilePhase::ConnectorValidation);
             let mut observations = self.observations.lock().unwrap();
             observations.push(units);
             if observations.len() == self.fail_at {
@@ -352,7 +351,7 @@ fn provider_completion_controls_interior_of_one_nested_column_comparison() {
         ),
         false,
     );
-    let mut plan = provider_type_scan(value_type, 1);
+    let mut plan = connector_type_scan(value_type, 1);
     let crate::planner::physical::PhysicalPlanKind::Scan(scan) = &mut plan.kind else {
         panic!("scan fixture");
     };
@@ -373,7 +372,7 @@ fn provider_completion_controls_interior_of_one_nested_column_comparison() {
     };
     let mut preflight_work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &counter,
-        CompilePhase::ProviderValidation,
+        CompilePhase::ConnectorValidation,
     )
     .unwrap();
     for value_type in [
@@ -381,7 +380,7 @@ fn provider_completion_controls_interior_of_one_nested_column_comparison() {
         &scan.columns[0].value_type,
         &plan.output_columns[0].value_type,
     ] {
-        super::preflight_provider_value_type(value_type, &mut preflight_work).unwrap();
+        super::preflight_connector_value_type(value_type, &mut preflight_work).unwrap();
     }
     preflight_work.finish().unwrap();
     let preflight_units = counter.observations.lock().unwrap().iter().sum::<u32>() as usize;
@@ -399,7 +398,7 @@ fn provider_completion_controls_interior_of_one_nested_column_comparison() {
             observations: Default::default(),
         };
         assert!(
-            matches!(collect_provider_test_needs(plan.clone(), 0, false, None, &owner),
+            matches!(collect_connector_test_needs(plan.clone(), 0, false, None, &owner),
             Err(actual) if actual == SqlCompileError::from(failure))
         );
         let observations = owner.observations.lock().unwrap();
@@ -408,13 +407,14 @@ fn provider_completion_controls_interior_of_one_nested_column_comparison() {
         assert!(observations[1..].iter().all(|units| *units == 256));
     }
     let (_, needs) =
-        collect_provider_test_needs(plan, 0, false, None, &SqlCompileControl::unbounded()).unwrap();
+        collect_connector_test_needs(plan, 0, false, None, &SqlCompileControl::unbounded())
+            .unwrap();
     assert_eq!(needs.len(), 1);
     assert_eq!(needs[0].columns().len(), 1);
 }
 
 #[test]
-fn provider_completion_uses_complete_types_without_source_attribute_identity() {
+fn connector_completion_uses_complete_types_without_source_attribute_identity() {
     let near = ValueType::new(
         DataType::Struct(
             vec![arrow::datatypes::Field::new(
@@ -429,15 +429,15 @@ fn provider_completion_uses_complete_types_without_source_attribute_identity() {
     for length in [1, (16 * 1024) + 1] {
         let source = arrow::datatypes::Field::new("nested", DataType::Int32, false).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                "provider.attribute".into(),
+                "connector.attribute".into(),
                 "v".repeat(length),
             )]),
         );
         let same = ValueType::new(DataType::Struct(vec![source.clone()].into()), false);
         assert_eq!(same, near);
-        assert_eq!(source.metadata()["provider.attribute"].len(), length);
-        let (_, needs) = collect_provider_test_needs(
-            provider_type_scan(same, 1),
+        assert_eq!(source.metadata()["connector.attribute"].len(), length);
+        let (_, needs) = collect_connector_test_needs(
+            connector_type_scan(same, 1),
             0,
             false,
             None,
@@ -458,7 +458,7 @@ fn provider_completion_uses_complete_types_without_source_attribute_identity() {
         false,
     );
     for position in 0..3 {
-        let mut plan = provider_type_scan(near.clone(), 1);
+        let mut plan = connector_type_scan(near.clone(), 1);
         let crate::planner::physical::PhysicalPlanKind::Scan(scan) = &mut plan.kind else {
             panic!("scan fixture")
         };
@@ -469,7 +469,7 @@ fn provider_completion_uses_complete_types_without_source_attribute_identity() {
             _ => unreachable!(),
         }
         assert!(matches!(
-            collect_provider_test_needs(plan, 0, false, None, &SqlCompileControl::unbounded()),
+            collect_connector_test_needs(plan, 0, false, None, &SqlCompileControl::unbounded()),
             Err(SqlCompileError::Compilation(_))
         ));
     }
@@ -562,14 +562,14 @@ pub(super) fn resolved_table(need: &CatalogRelationNeed) -> ResolvedAnalyzerTabl
 }
 
 fn connector_binding() -> ConnectorReadBinding {
-    let provider_id = ConnectorProviderId::parse("iceberg").expect("provider id");
-    let instance_id = ConnectorInstanceId::parse("lakehouse").expect("instance id");
+    let connector_name = ConnectorName::parse("iceberg").expect("connector name");
+    let catalog_name = CatalogName::parse("lakehouse").expect("catalog name");
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id,
-            instance_id: instance_id.clone(),
+        CatalogConnectorBinding {
+            connector_name,
+            catalog_name: catalog_name.clone(),
         },
-        CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
     )
 }
 
@@ -579,7 +579,7 @@ fn encoded(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.descriptor().connector_name.clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -587,17 +587,17 @@ fn encoded(
     )
 }
 
-pub(super) fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract {
+pub(super) fn connector_contract(need: &ConnectorReadNeed) -> ConnectorReadStaticContract {
     let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
         PredicateGuaranteeKind::Exact
     } else {
         PredicateGuaranteeKind::PruningOnly
     };
     let binding = connector_binding();
-    ProviderReadStaticContract {
+    ConnectorReadStaticContract {
         sql_binding: need.binding(),
-        request: ProviderReadRequestBinding::from_need(need),
-        read: ProviderReadReference {
+        request: ConnectorReadRequestBinding::from_need(need),
+        read: ConnectorReadReference {
             binding: binding.clone(),
             input_version: ExactInputVersion::try_new([9]).expect("input version"),
             relation: ConnectorReadRelationPayload::new(
@@ -608,7 +608,7 @@ pub(super) fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticCo
         },
         metadata_kind: matches!(
             need.relation(),
-            crate::compiler::ProviderReadRelationNeed::Metadata { .. }
+            crate::compiler::ConnectorReadRelationNeed::Metadata { .. }
         )
         .then(|| {
             novarocks_connector_types::ConnectorReadMetadataKind::try_new("$fixture-metadata")
@@ -619,9 +619,9 @@ pub(super) fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticCo
             .columns()
             .iter()
             .map(|column| {
-                ProviderReadColumnFact::new(
+                ConnectorReadColumnFact::new(
                     column.ordinal(),
-                    ProviderColumnReference {
+                    ConnectorColumnReference {
                         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn),
                     },
                     column.engine_type().clone(),
@@ -632,17 +632,17 @@ pub(super) fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticCo
         predicates: need
             .predicates()
             .iter()
-            .map(|predicate| ProviderReadPredicateFact::new(predicate.occurrence(), guarantee))
+            .map(|predicate| ConnectorReadPredicateFact::new(predicate.occurrence(), guarantee))
             .collect::<Vec<_>>()
             .into_boxed_slice(),
         limit: need.limit().map_or(
-            ProviderReadLimitFact::NotRequested,
-            ProviderReadLimitFact::Exact,
+            ConnectorReadLimitFact::NotRequested,
+            ConnectorReadLimitFact::Exact,
         ),
-        provided_properties: ProviderReadProperties::unconstrained(),
+        provided_properties: ProjectedReadProperties::unconstrained(),
         coverage_evidence: if matches!(
             need.relation(),
-            crate::compiler::ProviderReadRelationNeed::Metadata { .. }
+            crate::compiler::ConnectorReadRelationNeed::Metadata { .. }
         ) {
             Box::from(*b"fixture-metadata-coverage")
         } else {
@@ -688,7 +688,7 @@ pub(crate) fn complete_with_catalog_for_test(
             SqlCompileProgress::Incomplete(compilation) => {
                 progress = match compilation.needs() {
                     SqlNeedBatch::Statistics(_) => answer_statistics(compilation),
-                    SqlNeedBatch::ProviderReads(_) => answer_provider(compilation),
+                    SqlNeedBatch::ConnectorReads(_) => answer_connector(compilation),
                     other => panic!("unexpected observation for {sql}: {other:?}"),
                 };
             }
@@ -729,27 +729,28 @@ pub(super) fn answer_statistics(compilation: SqlCompilation) -> SqlCompileProgre
     .expect("statistics round")
 }
 
-pub(super) fn answer_provider(compilation: SqlCompilation) -> SqlCompileProgress {
+pub(super) fn answer_connector(compilation: SqlCompilation) -> SqlCompileProgress {
     let needs = match compilation.needs() {
-        SqlNeedBatch::ProviderReads(needs) => needs.to_vec(),
-        other => panic!("expected provider needs, got {other:?}"),
+        SqlNeedBatch::ConnectorReads(needs) => needs.to_vec(),
+        other => panic!("expected connector needs, got {other:?}"),
     };
     let facts = needs
         .iter()
         .map(|need| {
-            ProviderReadFact::negotiated(need, provider_contract(need)).expect("provider read fact")
+            ConnectorReadFact::negotiated(need, connector_contract(need))
+                .expect("connector read fact")
         })
         .collect::<Vec<_>>();
     SqlCompiler::finish(
         compilation,
-        SqlFactBatch::ProviderReads(facts.into_boxed_slice()),
+        SqlFactBatch::ConnectorReads(facts.into_boxed_slice()),
         &SqlCompileControl::unbounded(),
     )
-    .expect("provider round")
+    .expect("connector round")
 }
 
 #[test]
-fn ordinary_provider_read_offers_folded_bigint_bound_and_keeps_pruning_residual() {
+fn ordinary_connector_read_offers_folded_bigint_bound_and_keeps_pruning_residual() {
     use novarocks_connector_types::{Bound, ConnectorValue};
 
     let control = SqlCompileControl::unbounded();
@@ -768,15 +769,15 @@ fn ordinary_provider_read_offers_folded_bigint_bound_and_keeps_pruning_residual(
     let seed = request.try_into_completion().unwrap();
     let catalog = incomplete(SqlCompiler::start(seed, &control).unwrap());
     let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_statistics(statistics));
-    let SqlNeedBatch::ProviderReads(needs) = provider.needs() else {
+    let connector = incomplete(answer_statistics(statistics));
+    let SqlNeedBatch::ConnectorReads(needs) = connector.needs() else {
         panic!("expected the ordinary table read");
     };
     let [read] = needs.as_ref() else {
-        panic!("expected one provider read");
+        panic!("expected one connector read");
     };
     let [predicate] = read.predicates() else {
-        panic!("BIGINT comparison lost its folded bound before provider negotiation");
+        panic!("BIGINT comparison lost its folded bound before connector negotiation");
     };
     assert!(predicate.exact_eligible());
     assert_eq!(predicate.occurrence().get(), 0);
@@ -791,15 +792,15 @@ fn ordinary_provider_read_offers_folded_bigint_bound_and_keeps_pruning_residual(
     );
     assert_eq!(range.high(), &Bound::Unbounded);
 
-    let mut offer = provider_contract(read);
-    offer.predicates = Box::from([ProviderReadPredicateFact::new(
+    let mut offer = connector_contract(read);
+    offer.predicates = Box::from([ConnectorReadPredicateFact::new(
         predicate.occurrence(),
         PredicateGuaranteeKind::PruningOnly,
     )]);
-    let fact = ProviderReadFact::negotiated(read, offer).unwrap();
+    let fact = ConnectorReadFact::negotiated(read, offer).unwrap();
     let completed = SqlCompiler::finish(
-        provider,
-        SqlFactBatch::ProviderReads(Box::from([fact])),
+        connector,
+        SqlFactBatch::ConnectorReads(Box::from([fact])),
         &control,
     )
     .unwrap()
@@ -825,7 +826,7 @@ fn ordinary_provider_read_offers_folded_bigint_bound_and_keeps_pruning_residual(
 }
 
 #[test]
-fn explain_delta_projection_requests_exact_provider_window_without_private_action() {
+fn explain_delta_projection_requests_exact_connector_window_without_private_action() {
     for (from, to) in [(0, 0), (7, 11)] {
         let seed = request(installed![Value],
             &format!("SELECT order_key FROM TABLE(__nr_ivm_delta('iceberg.db.orders', {from}, {to})) WHERE order_key > 0"),
@@ -862,17 +863,17 @@ fn explain_delta_projection_requests_exact_provider_window_without_private_actio
                     .expect("catalog round must admit the ordinary delta TVF")
                 }
                 SqlNeedBatch::Statistics(_) => answer_statistics(compilation),
-                SqlNeedBatch::ProviderReads(needs) => {
+                SqlNeedBatch::ConnectorReads(needs) => {
                     let [need] = needs.as_ref() else {
-                        panic!("one original Delta scan must request provider facts")
+                        panic!("one original Delta scan must request connector facts")
                     };
                     assert!(
-                        matches!(need.relation(), crate::compiler::ProviderReadRelationNeed::Delta { from_snapshot_id, to_snapshot_id, .. } if (*from_snapshot_id, *to_snapshot_id) == (from, to))
+                        matches!(need.relation(), crate::compiler::ConnectorReadRelationNeed::Delta { from_snapshot_id, to_snapshot_id, .. } if (*from_snapshot_id, *to_snapshot_id) == (from, to))
                     );
                     assert_eq!(need.columns().len(), 1);
                     assert_eq!(need.columns()[0].name(), "order_key");
                     // Even EXPLAIN cannot become Ready until its exact
-                    // provider window is admitted. In particular, 0..0
+                    // connector window is admitted. In particular, 0..0
                     // is not an optimizer-authored empty/no-op window.
                     break;
                 }
@@ -907,7 +908,7 @@ fn metadata_count_uses_unconstrained_scan_and_plan_dop_with_global_gather() {
                 progress = match compilation.needs() {
                     SqlNeedBatch::CatalogRelations(_) => answer_catalog(compilation),
                     SqlNeedBatch::Statistics(_) => answer_statistics(compilation),
-                    SqlNeedBatch::ProviderReads(_) => answer_provider(compilation),
+                    SqlNeedBatch::ConnectorReads(_) => answer_connector(compilation),
                     other => panic!("unexpected metadata count need {other:?}"),
                 };
             }
@@ -1031,11 +1032,11 @@ fn complete_root_intrinsic_fixture(
                 progress = match compilation.needs() {
                     SqlNeedBatch::CatalogRelations(_) => answer_catalog(compilation),
                     SqlNeedBatch::Statistics(_) => answer_statistics(compilation),
-                    SqlNeedBatch::ProviderReads(_) => answer_provider(compilation),
+                    SqlNeedBatch::ConnectorReads(_) => answer_connector(compilation),
                     SqlNeedBatch::MaterializedViews(_) => {
                         panic!("fixture disabled optional MV discovery")
                     }
-                    SqlNeedBatch::ProviderInputs { .. } => {
+                    SqlNeedBatch::ConnectorInputs { .. } => {
                         panic!("root intrinsic fixture has no system tables")
                     }
                     SqlNeedBatch::TableSequenceArguments(_) | SqlNeedBatch::TableChanges(_) => {
@@ -1306,8 +1307,8 @@ fn complete_base_query_with_counters(
                 answer_catalog(compilation)
             }
             SqlNeedBatch::Statistics(_) => answer_statistics(compilation),
-            SqlNeedBatch::ProviderReads(_) => answer_provider(compilation),
-            SqlNeedBatch::ProviderInputs { .. } => {
+            SqlNeedBatch::ConnectorReads(_) => answer_connector(compilation),
+            SqlNeedBatch::ConnectorInputs { .. } => {
                 panic!("base query fixture has no system tables")
             }
             SqlNeedBatch::TableSequenceArguments(_) | SqlNeedBatch::TableChanges(_) => {
@@ -1448,7 +1449,7 @@ fn stored_unsupported_definition_never_requests_optional_target_catalog() {
     .unwrap();
     let definition = SqlMvRewriteDefinitionFacts::try_new(
         crate::compiler::MvIdentity::new(
-            novarocks_connector_types::ConnectorInstanceId::parse("iceberg").unwrap(),
+            novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
             [91; 16],
         ),
         [11; 32],
@@ -1527,8 +1528,8 @@ fn materialized_view_enabled_external_read_completes_in_four_exact_rounds() {
         )
         .expect("MV round"),
     );
-    let provider = incomplete(answer_statistics(statistics));
-    let completed = answer_provider(provider);
+    let connector = incomplete(answer_statistics(statistics));
+    let completed = answer_connector(connector);
     assert!(matches!(completed, SqlCompileProgress::Complete(_)));
 }
 
@@ -1546,15 +1547,15 @@ fn materialized_view_disabled_external_read_completes_in_three_exact_rounds() {
             .expect("catalog need"),
     );
     let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_statistics(statistics));
+    let connector = incomplete(answer_statistics(statistics));
 
-    let completed = answer_provider(provider);
+    let completed = answer_connector(connector);
 
     assert!(matches!(completed, SqlCompileProgress::Complete(_)));
 }
 
 #[test]
-fn self_join_preserves_two_occurrences_for_one_provider_reference() {
+fn self_join_preserves_two_occurrences_for_one_connector_reference() {
     let seed = request(
         installed![Value],
         "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
@@ -1567,35 +1568,35 @@ fn self_join_preserves_two_occurrences_for_one_provider_reference() {
             .expect("catalog need"),
     );
     let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_statistics(statistics));
-    let provider_needs = match provider.needs() {
-        SqlNeedBatch::ProviderReads(needs) => needs,
-        other => panic!("expected provider needs, got {other:?}"),
+    let connector = incomplete(answer_statistics(statistics));
+    let connector_needs = match connector.needs() {
+        SqlNeedBatch::ConnectorReads(needs) => needs,
+        other => panic!("expected connector needs, got {other:?}"),
     };
-    assert_eq!(provider_needs.len(), 2);
-    assert_eq!(provider_needs[0].binding(), provider_needs[1].binding());
+    assert_eq!(connector_needs.len(), 2);
+    assert_eq!(connector_needs[0].binding(), connector_needs[1].binding());
     assert_ne!(
-        provider_needs[0].occurrence(),
-        provider_needs[1].occurrence(),
+        connector_needs[0].occurrence(),
+        connector_needs[1].occurrence(),
         "self-join reads need distinct query-local occurrence identities"
     );
-    let replayed_occurrences = match provider.needs() {
-        SqlNeedBatch::ProviderReads(needs) => needs
+    let replayed_occurrences = match connector.needs() {
+        SqlNeedBatch::ConnectorReads(needs) => needs
             .iter()
-            .map(ProviderReadNeed::occurrence)
+            .map(ConnectorReadNeed::occurrence)
             .collect::<Vec<_>>(),
-        other => panic!("expected provider needs on replay, got {other:?}"),
+        other => panic!("expected connector needs on replay, got {other:?}"),
     };
     assert_eq!(
         replayed_occurrences,
-        provider_needs
+        connector_needs
             .iter()
-            .map(ProviderReadNeed::occurrence)
+            .map(ConnectorReadNeed::occurrence)
             .collect::<Vec<_>>(),
         "replaying the same continuation must preserve occurrence identities"
     );
 
-    let completed = answer_provider(provider)
+    let completed = answer_connector(connector)
         .into_complete()
         .expect("repeated relation completes");
     let scans = completed
@@ -1616,12 +1617,12 @@ fn self_join_preserves_two_occurrences_for_one_provider_reference() {
     assert_ne!(scans[0].0, scans[1].0);
     assert_eq!(
         scans[0].1, scans[1].1,
-        "occurrence identity must not split a reusable provider relation identity"
+        "occurrence identity must not split a reusable connector relation identity"
     );
 }
 
 #[test]
-fn finalized_provider_reads_reject_one_occurrence_across_distinct_bindings() {
+fn finalized_connector_reads_reject_one_occurrence_across_distinct_bindings() {
     let seed = request(
         installed![Identity],
         "select order_key from orders",
@@ -1634,12 +1635,12 @@ fn finalized_provider_reads_reject_one_occurrence_across_distinct_bindings() {
             .expect("catalog need"),
     );
     let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_statistics(statistics));
-    let original = match provider.needs() {
-        SqlNeedBatch::ProviderReads(needs) => needs[0].clone(),
-        other => panic!("expected provider needs, got {other:?}"),
+    let connector = incomplete(answer_statistics(statistics));
+    let original = match connector.needs() {
+        SqlNeedBatch::ConnectorReads(needs) => needs[0].clone(),
+        other => panic!("expected connector needs, got {other:?}"),
     };
-    let conflicting = ProviderReadNeed::try_new(
+    let conflicting = ConnectorReadNeed::try_new(
         CompileNeedId::new(99),
         original.occurrence(),
         SqlTableBindingId::new_for_test(99),
@@ -1650,12 +1651,12 @@ fn finalized_provider_reads_reject_one_occurrence_across_distinct_bindings() {
     )
     .expect("conflicting test need");
     let original_fact =
-        ProviderReadFact::negotiated(&original, provider_contract(&original)).unwrap();
+        ConnectorReadFact::negotiated(&original, connector_contract(&original)).unwrap();
     let conflicting_fact =
-        ProviderReadFact::negotiated(&conflicting, provider_contract(&conflicting)).unwrap();
+        ConnectorReadFact::negotiated(&conflicting, connector_contract(&conflicting)).unwrap();
 
     assert!(matches!(
-        FinalizedProviderReadSet::try_from_facts([
+        FinalizedConnectorReadSet::try_from_facts([
             original_fact,
             conflicting_fact,
         ]),
@@ -1817,8 +1818,8 @@ pub(super) fn complete_with_exact_statistics(
         .expect("catalog need"),
     );
     let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_exact_statistics(statistics, rows));
-    answer_provider(provider)
+    let connector = incomplete(answer_exact_statistics(statistics, rows));
+    answer_connector(connector)
         .into_complete()
         .expect("completed plan")
 }
@@ -1827,7 +1828,7 @@ pub(super) fn complete_with_exact_statistics(
 // The oracle is the existing complete-group/sequence contract, rather than
 // an optimizer node count. Inputs are the original nullable Int8/Int16
 // columns and DOP 2; row count 30_004 follows the original fixture inserts,
-// while uncollected column metrics remain explicitly Missing. Provider
+// while uncollected column metrics remain explicitly Missing. Connector
 // properties are unconstrained. This pure component owns no external
 // resources, needs no cleanup, and runs in the short SQL owner test lane
 // whenever DISTINCT/TopN planning changes. The offset query below is a
@@ -1899,17 +1900,17 @@ fn distinct_rows_topn_sequence_fixture(
     };
     *label = "iceberg.db.all_numbers_t0".into();
     *statistics_columns = columns;
-    let provider = incomplete(answer_frozen_statistics(statistics, frozen));
-    let SqlNeedBatch::ProviderReads(needs) = provider.needs() else {
-        panic!("expected provider needs");
+    let connector = incomplete(answer_frozen_statistics(statistics, frozen));
+    let SqlNeedBatch::ConnectorReads(needs) = connector.needs() else {
+        panic!("expected connector needs");
     };
     let facts = needs
         .iter()
-        .map(|need| ProviderReadFact::negotiated(need, provider_contract(need)).unwrap())
+        .map(|need| ConnectorReadFact::negotiated(need, connector_contract(need)).unwrap())
         .collect::<Vec<_>>();
     SqlCompiler::finish(
-        provider,
-        SqlFactBatch::ProviderReads(facts.into_boxed_slice()),
+        connector,
+        SqlFactBatch::ConnectorReads(facts.into_boxed_slice()),
         &control,
     )
 }
@@ -2080,7 +2081,7 @@ fn grouped_state_topn_sequence_fixture_with_options(
                     column: column.into(),
                 },
                 StatisticsMetricValue::F64(ndv),
-                StatisticsMetricSource::ProviderArtifact,
+                StatisticsMetricSource::ConnectorArtifact,
                 StatisticsNumericNature::TwoSidedApproximate,
             ),
         ] {
@@ -2103,17 +2104,17 @@ fn grouped_state_topn_sequence_fixture_with_options(
         metrics,
     )
     .unwrap();
-    let provider = incomplete(answer_frozen_statistics(statistics, frozen));
-    let SqlNeedBatch::ProviderReads(needs) = provider.needs() else {
-        panic!("expected provider needs");
+    let connector = incomplete(answer_frozen_statistics(statistics, frozen));
+    let SqlNeedBatch::ConnectorReads(needs) = connector.needs() else {
+        panic!("expected connector needs");
     };
     let facts = needs
         .iter()
-        .map(|need| ProviderReadFact::negotiated(need, provider_contract(need)).unwrap())
+        .map(|need| ConnectorReadFact::negotiated(need, connector_contract(need)).unwrap())
         .collect::<Vec<_>>();
     SqlCompiler::finish(
-        provider,
-        SqlFactBatch::ProviderReads(facts.into_boxed_slice()),
+        connector,
+        SqlFactBatch::ConnectorReads(facts.into_boxed_slice()),
         &control,
     )
 }
@@ -2643,8 +2644,8 @@ fn missing_and_source_free_statistics_are_never_fabricated() {
         .expect("catalog"),
     );
     let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_statistics(statistics));
-    let completed = answer_provider(provider)
+    let connector = incomplete(answer_statistics(statistics));
+    let completed = answer_connector(connector)
         .into_complete()
         .expect("completed");
     let provenance = frozen_table_statistics(completed.plan());
@@ -2687,8 +2688,10 @@ fn final_broadcast_annotation_uses_the_same_frozen_cardinality_and_byte_formula(
         .expect("catalog"),
     );
     let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_exact_statistics(statistics, 10));
-    let completed = answer_provider(provider).into_complete().expect("complete");
+    let connector = incomplete(answer_exact_statistics(statistics, 10));
+    let completed = answer_connector(connector)
+        .into_complete()
+        .expect("complete");
     let provenance = frozen_table_statistics(completed.plan());
     assert_eq!(provenance.len(), 2);
     assert!(
@@ -2752,13 +2755,15 @@ fn final_broadcast_consumes_supplied_approximate_width_and_keeps_exact_row_prove
             .expect("catalog"),
         );
         let statistics = incomplete(answer_catalog(catalog));
-        let provider = incomplete(answer_frozen_statistics(
+        let connector = incomplete(answer_frozen_statistics(
             statistics,
             available_statistics_evidence_with_average_size(10, supplied_width),
         ));
         // The owned continuation is the only remaining statistics holder.
         // No catalog object or mutable external evidence exists at finish.
-        let completed = answer_provider(provider).into_complete().expect("complete");
+        let completed = answer_connector(connector)
+            .into_complete()
+            .expect("complete");
         let provenance = frozen_table_statistics(completed.plan());
         assert_eq!(provenance.len(), 2);
         assert!(
@@ -2841,7 +2846,7 @@ fn expression_join_keys_allow_checked_arithmetic_and_casts() {
         let completed = SqlCompiler::start(request.try_into_completion().expect("seed"), &control)
             .expect("source-free compilation")
             .into_complete()
-            .expect("no catalog/statistics/provider needs");
+            .expect("no catalog/statistics/connector needs");
         let text = crate::explain::completed_tree::render_completed_plan_tree(
             completed.plan(),
             crate::explain::ExplainLevel::Normal,
@@ -2894,7 +2899,7 @@ fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
         )
         .expect("source-free compilation")
         .into_complete()
-        .expect("no catalog/statistics/provider needs");
+        .expect("no catalog/statistics/connector needs");
         assert!(frozen_table_statistics(completed.plan()).is_empty());
         let text = crate::explain::completed_tree::render_completed_plan_tree(
             completed.plan(),

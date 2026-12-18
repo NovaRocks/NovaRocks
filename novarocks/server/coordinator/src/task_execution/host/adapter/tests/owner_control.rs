@@ -86,7 +86,7 @@ struct Fixture {
     failure_payer: ReservationObligation,
     sources: AttemptSources,
     activation: AttemptActivationIdentity,
-    participation: novarocks_execution_types::ParticipationRef,
+    node_execution: novarocks_execution_types::NodeExecutionRef,
     roles: Vec<StandingInputObligation<CoordinatorActor>>,
     owners: [Owner; 2],
     backend_inputs: Vec<InputId>,
@@ -136,13 +136,13 @@ impl Fixture {
         start.sources.owner = AttemptSourceId(positive(11));
         let sources = start.sources;
         let activation = start.activation.identity;
-        let participation = *start.plan.headers.keys().next().unwrap();
+        let node_execution = *start.plan.headers.keys().next().unwrap();
         let members: Arc<[FrozenMember]> = start
             .plan
             .headers
             .keys()
-            .map(|&participation| FrozenMember {
-                participation,
+            .map(|&node_execution| FrozenMember {
+                node_execution,
                 endpoint: novarocks_execution_types::RuntimeEndpoint::new("127.0.0.1", 19091)
                     .unwrap(),
                 observation: None,
@@ -168,7 +168,7 @@ impl Fixture {
                     assert_eq!(members.len(), 1);
                     let streams =
                         super::confirmed_streams(&mut core, sources, MonotonicInstant::ORIGIN);
-                    assert!(streams.contains_key(&members[0].participation));
+                    assert!(streams.contains_key(&members[0].node_execution));
                 }
                 Ok(core)
             },
@@ -255,7 +255,7 @@ impl Fixture {
             failure_payer,
             sources,
             activation,
-            participation,
+            node_execution,
             roles: vec![author, root_reply],
             owners,
             backend_inputs: Vec::new(),
@@ -539,13 +539,13 @@ impl Fixture {
     }
     fn park_process(&mut self) {
         use novarocks_attempt::input::{MembershipObservation, MembershipView};
-        let participation = self.participation;
+        let node_execution = self.node_execution;
         self.fill(
             self.sources.membership,
             AttemptInput::Membership(MembershipView {
                 revision: 1,
                 processes: [(
-                    participation,
+                    node_execution,
                     MembershipObservation::ExactReplacement(
                         novarocks_cluster_types::testkit::worker_process_id(),
                     ),

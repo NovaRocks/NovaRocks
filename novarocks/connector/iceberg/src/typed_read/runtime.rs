@@ -21,14 +21,14 @@
 //! protobuf representation.  The codec is the only place that converts them
 //! to or from the central closed wire family.
 
-use novarocks_connector_api::connector::read_stack::adapter::ProviderReadRuntime;
+use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadRuntime;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorMergeTableHandle as _, ConnectorSession, ConnectorSplit, ConnectorTableHandle as _,
     HostAddress, SchemaTableName, SessionPropertyValue, SplitWeight,
 };
 use novarocks_connector_types::ConnectorReadRelationKind;
 use novarocks_connector_types::{
-    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
+    CatalogConnectorBinding, CatalogHandle, ConnectorError, ConnectorErrorKind,
 };
 
 use crate::catalog_config::{
@@ -217,14 +217,14 @@ pub enum IcebergReadSplit {
 /// catalog client, table cache, or any other coordinator planning authority.
 #[derive(Clone, Debug)]
 pub struct IcebergExecutionReadRuntime {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     catalog_handle: CatalogHandle,
     transaction: super::HiveTransactionHandle,
 }
 
 impl IcebergExecutionReadRuntime {
     pub const fn new(
-        descriptor: ConnectorInstanceDescriptor,
+        descriptor: CatalogConnectorBinding,
         catalog_handle: CatalogHandle,
         transaction: super::HiveTransactionHandle,
     ) -> Self {
@@ -235,7 +235,7 @@ impl IcebergExecutionReadRuntime {
         }
     }
 
-    pub const fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub const fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
@@ -244,14 +244,14 @@ impl IcebergExecutionReadRuntime {
     }
 }
 
-impl ProviderReadRuntime for IcebergExecutionReadRuntime {
+impl TypedConnectorReadRuntime for IcebergExecutionReadRuntime {
     type Table = IcebergRuntimeRelation;
     type Execution = IcebergReadExecution;
     type Column = super::IcebergColumnHandle;
     type Transaction = super::HiveTransactionHandle;
     type Split = IcebergReadSplit;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
@@ -323,18 +323,17 @@ impl ConnectorSplit for IcebergReadSplit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{CatalogName, CatalogVersion, ConnectorName};
 
     #[test]
     fn execution_runtime_retains_the_full_catalog_version() {
         let catalog_handle = CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("lake.analytics")
-                .expect("canonical catalog name"),
+            CatalogName::try_from_canonical("lake.analytics").expect("canonical catalog name"),
             CatalogVersion::from_bytes(std::array::from_fn(|index| index as u8)),
         );
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("static provider"),
-            instance_id: catalog_handle.catalog_name().clone(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").expect("static connector"),
+            catalog_name: catalog_handle.catalog_name().clone(),
         };
         let runtime = IcebergExecutionReadRuntime::new(
             descriptor,

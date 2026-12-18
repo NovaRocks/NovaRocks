@@ -25,19 +25,19 @@ use novarocks_execution::runtime::{
     execution_health::ExecutionHealth, task::ExecutionFailure, task_control::TaskExecutionControl,
 };
 use novarocks_execution_types::{
-    AbortCause, AbortParticipation, CancelReason, CancelTask, CodecOwnedContent,
+    AbortCause, AbortNodeExecution, CancelReason, CancelTask, CodecOwnedContent,
     ConfidentialContent, ContentFingerprint, CreateTask, CreationContent, CredentialDomainId,
-    CredentialEpoch, CredentialUpdate, ExchangeTopology, FrozenBytes, OperationOutcome,
-    ParticipationCreationHeader, ParticipationRef, TaskCreationInput, TaskDescriptor,
-    TaskDomainUpdate, TaskFailureCategory, TaskIdentity, TaskOperationId,
+    CredentialEpoch, CredentialUpdate, ExchangeTopology, FrozenBytes, NodeExecutionCreationHeader,
+    NodeExecutionRef, OperationOutcome, TaskCreationInput, TaskDescriptor, TaskDomainUpdate,
+    TaskFailureCategory, TaskIdentity, TaskOperationId,
 };
 use novarocks_worker::{
-    FinalParticipationEvidence, HostRejection, ManualClock, NodeControlConfig, NodeGeometry,
-    NodeGeometryInputs, NodeParticipationCoreConfig, NodeWorkers, ParticipationHostFactory,
-    ParticipationHostInstance, PreparationControlLoan, PreparedTaskInstallation, RunnableTask,
+    FinalNodeExecutionEvidence, HostRejection, ManualClock, NodeControlConfig, NodeExecutionConfig,
+    NodeExecutionHostFactory, NodeExecutionHostInstance, NodeGeometry, NodeGeometryInputs,
+    NodeWorkers, PreparationControlLoan, PreparedTaskInstallation, RunnableTask,
     SharedFactsRequest, TaskExecutionHost, TaskIngressRetirement, TaskPreparationContext,
     TaskPreparationView, TaskStatusReporter, WorkerControlReplyBody, WorkerCreateReply,
-    WorkerNodeConfig, WorkerNodeRuntime, WorkerParticipationReplyBody, WorkerTaskControl,
+    WorkerNodeConfig, WorkerNodeExecutionReplyBody, WorkerNodeRuntime, WorkerTaskControl,
     control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits},
 };
 use std::{
@@ -102,7 +102,7 @@ pub struct RpcNodeFixture {
 impl RpcNodeFixture {
     pub fn start(
         backend: novarocks_cluster_types::WorkerProcessId,
-        factory: Arc<dyn ParticipationHostFactory>,
+        factory: Arc<dyn NodeExecutionHostFactory>,
         execution: Arc<dyn TaskExecutionHost>,
         health: Arc<ExecutionHealth>,
         preparing: usize,
@@ -111,13 +111,13 @@ impl RpcNodeFixture {
     }
     pub fn start_observed(
         backend: novarocks_cluster_types::WorkerProcessId,
-        factory: Arc<dyn ParticipationHostFactory>,
+        factory: Arc<dyn NodeExecutionHostFactory>,
         execution: Arc<dyn TaskExecutionHost>,
         health: Arc<ExecutionHealth>,
         preparing: usize,
         history: Option<novarocks_worker::WorkerHistoryCapture>,
     ) -> Self {
-        // The fixture declares its actual owners: one Participation, one loader and
+        // The fixture declares its actual owners: one NodeExecution, one loader and
         // one preparation body; cleanup and protocol polling remain independent.
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
             ordinary_running: 1,
@@ -135,7 +135,7 @@ impl RpcNodeFixture {
             observation: crate::worker_node_projection::observation_projection(),
             backend,
             clock: clock.clone(),
-            participation_factory: factory,
+            node_execution_factory: factory,
             execution,
             execution_ports: crate::task_execution_observation::worker_task_execution_ports(
                 novarocks_execution::runtime::termination::Termination::worker(
@@ -150,7 +150,7 @@ impl RpcNodeFixture {
             control: NodeControlConfig {
                 info_max_age: Duration::from_secs(300),
             },
-            participation: NodeParticipationCoreConfig {
+            node_execution: NodeExecutionConfig {
                 client_timeout: Duration::from_secs(120),
                 info_max_age: Duration::from_secs(300),
                 metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
@@ -158,8 +158,8 @@ impl RpcNodeFixture {
             geometry,
             workers: NodeWorkers {
                 pollers: nz(1),
-                participation_materialization: nz(1),
-                participation_cleanup: nz(1),
+                node_execution_materialization: nz(1),
+                node_execution_cleanup: nz(1),
                 establish_getters: nz(1),
                 establish_cleanup: nz(1),
                 loading: nz(1),
@@ -230,10 +230,10 @@ impl RpcNodeFixture {
     }
     pub fn status(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: TaskIdentity,
     ) -> novarocks_execution_types::TaskStatus {
-        self.wait_status(participation, task, Duration::from_secs(10), |_| true)
+        self.wait_status(node_execution, task, Duration::from_secs(10), |_| true)
     }
     pub fn next_subscription_generation(&self) -> u64 {
         self.subscription_generation
@@ -241,7 +241,7 @@ impl RpcNodeFixture {
     }
     pub fn wait_status(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: TaskIdentity,
         budget: Duration,
         accepted: impl Fn(&novarocks_execution_types::TaskStatus) -> bool,
@@ -250,7 +250,7 @@ impl RpcNodeFixture {
         let mut source = self
             .control
             .begin_status_subscription(
-                participation,
+                node_execution,
                 novarocks_execution_types::testkit::task_operation_id(),
                 self.deadline(),
                 self.next_subscription_generation(),
@@ -275,7 +275,7 @@ impl RpcNodeFixture {
                 drop(original);
                 panic!("the actual selected frame was not accepted")
             });
-            // The source covers the whole Participation. Deliver every
+            // The source covers the whole NodeExecution. Deliver every
             // selected frame while waiting for this exact Task.
             if let Some(status) = status
                 && status.identity() == task
@@ -285,10 +285,10 @@ impl RpcNodeFixture {
             }
         }
     }
-    pub fn establish(&self, participation: ParticipationRef) {
+    pub fn establish(&self, node_execution: NodeExecutionRef) {
         self.establish_with(
-            participation,
-            ParticipationContents {
+            node_execution,
+            NodeExecutionContents {
                 catalog: Arc::new(Content),
                 filters: Arc::new(Content),
                 options: Arc::new(Content),
@@ -300,11 +300,15 @@ impl RpcNodeFixture {
             },
         );
     }
-    pub fn establish_with(&self, participation: ParticipationRef, contents: ParticipationContents) {
+    pub fn establish_with(
+        &self,
+        node_execution: NodeExecutionRef,
+        contents: NodeExecutionContents,
+    ) {
         let result = await_original(self.control.establish(
-            ParticipationCreationHeader::new(
+            NodeExecutionCreationHeader::new(
                 novarocks_execution_types::testkit::task_operation_id(),
-                participation,
+                node_execution,
                 contents.catalog,
                 contents.filters,
                 contents.options,
@@ -315,7 +319,7 @@ impl RpcNodeFixture {
         ))
         .unwrap();
         assert!(
-            matches!(result.body(), WorkerControlReplyBody::Participation(ack)
+            matches!(result.body(), WorkerControlReplyBody::NodeExecution(ack)
             if ack.outcome == OperationOutcome::Accepted),
             "{:?}",
             result.body()
@@ -359,7 +363,7 @@ impl Drop for RpcNodeFixture {
     }
 }
 
-pub struct ParticipationContents {
+pub struct NodeExecutionContents {
     pub catalog: Arc<dyn CodecOwnedContent>,
     pub filters: Arc<dyn CodecOwnedContent>,
     pub options: Arc<dyn CodecOwnedContent>,
@@ -399,84 +403,84 @@ impl CreationContent for Assignment {
     }
 }
 pub fn factory_from_host(
-    host: Arc<dyn novarocks_worker::ParticipationHost>,
-) -> Arc<dyn ParticipationHostFactory> {
-    struct Factory(Arc<dyn novarocks_worker::ParticipationHost>);
+    host: Arc<dyn novarocks_worker::NodeExecutionHost>,
+) -> Arc<dyn NodeExecutionHostFactory> {
+    struct Factory(Arc<dyn novarocks_worker::NodeExecutionHost>);
     struct Instance {
-        participation: ParticipationRef,
-        original: Arc<dyn novarocks_worker::ParticipationHost>,
+        node_execution: NodeExecutionRef,
+        original: Arc<dyn novarocks_worker::NodeExecutionHost>,
     }
-    impl ParticipationHostFactory for Factory {
+    impl NodeExecutionHostFactory for Factory {
         fn create_instance(
             self: Arc<Self>,
-            participation: ParticipationRef,
-            grant: novarocks_worker::ParticipationInstanceGrant,
-        ) -> Result<Arc<dyn ParticipationHostInstance>, HostRejection> {
+            node_execution: NodeExecutionRef,
+            grant: novarocks_worker::NodeExecutionInstanceGrant,
+        ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
             Ok(grant
                 .bind_test_instance(Arc::new(Instance {
-                    participation,
+                    node_execution,
                     original: self.0.clone(),
                 }))
                 .expect("fixture binds its exact original instance"))
         }
     }
-    impl ParticipationHostInstance for Instance {
-        fn participation(&self) -> ParticipationRef {
-            self.participation
+    impl NodeExecutionHostInstance for Instance {
+        fn node_execution(&self) -> NodeExecutionRef {
+            self.node_execution
         }
         fn materialize(
             &self,
             request: SharedFactsRequest<'_>,
-            _control: &dyn novarocks_worker::ParticipationMaterializationControl,
+            _control: &dyn novarocks_worker::NodeExecutionMaterializationControl,
         ) -> Result<(), HostRejection> {
-            assert_eq!(request.participation(), self.participation);
+            assert_eq!(request.node_execution(), self.node_execution);
             self.original.materialize(request)
         }
-        fn release(&self) -> FinalParticipationEvidence {
-            self.original.release(self.participation)
+        fn release(&self) -> FinalNodeExecutionEvidence {
+            self.original.release(self.node_execution)
         }
         fn advance_shared_domain(
             &self,
-            domain: &novarocks_execution_types::ParticipationDomainUpdate,
+            domain: &novarocks_execution_types::NodeExecutionDomainUpdate,
         ) -> Result<(), HostRejection> {
             self.original
-                .advance_shared_domain(self.participation, domain)
+                .advance_shared_domain(self.node_execution, domain)
         }
     }
     Arc::new(Factory(host))
 }
 
 struct MetadataFactory;
-struct MetadataParticipationHost(ParticipationRef);
-impl ParticipationHostFactory for MetadataFactory {
+struct MetadataNodeExecutionHost(NodeExecutionRef);
+impl NodeExecutionHostFactory for MetadataFactory {
     fn create_instance(
         self: Arc<Self>,
-        participation: ParticipationRef,
-        grant: novarocks_worker::ParticipationInstanceGrant,
-    ) -> Result<Arc<dyn ParticipationHostInstance>, HostRejection> {
+        node_execution: NodeExecutionRef,
+        grant: novarocks_worker::NodeExecutionInstanceGrant,
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
         Ok(grant
-            .bind_test_instance(Arc::new(MetadataParticipationHost(participation)))
+            .bind_test_instance(Arc::new(MetadataNodeExecutionHost(node_execution)))
             .expect("fixture binds its exact original metadata instance"))
     }
 }
-impl ParticipationHostInstance for MetadataParticipationHost {
-    fn participation(&self) -> ParticipationRef {
+impl NodeExecutionHostInstance for MetadataNodeExecutionHost {
+    fn node_execution(&self) -> NodeExecutionRef {
         self.0
     }
     fn materialize(
         &self,
         request: SharedFactsRequest<'_>,
-        _control: &dyn novarocks_worker::ParticipationMaterializationControl,
+        _control: &dyn novarocks_worker::NodeExecutionMaterializationControl,
     ) -> Result<(), HostRejection> {
-        assert_eq!(request.participation(), self.0);
+        assert_eq!(request.node_execution(), self.0);
         Ok(())
     }
-    fn release(&self) -> FinalParticipationEvidence {
-        FinalParticipationEvidence::none()
+    fn release(&self) -> FinalNodeExecutionEvidence {
+        FinalNodeExecutionEvidence::none()
     }
     fn advance_shared_domain(
         &self,
-        _: &novarocks_execution_types::ParticipationDomainUpdate,
+        _: &novarocks_execution_types::NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
         unreachable!("metadata fixture has no domain update")
     }
@@ -512,9 +516,9 @@ struct PreparationGate {
 }
 struct MetadataExecution(BTreeMap<TaskIdentity, Arc<PreparationGate>>);
 impl TaskExecutionHost for MetadataExecution {
-    fn close_participation_admission(&self, _: ParticipationRef) {}
+    fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
 
-    fn forget_participation_admission(&self, _: ParticipationRef) {}
+    fn forget_node_execution_admission(&self, _: NodeExecutionRef) {}
     fn install_receiver(
         &self,
         descriptor: &TaskDescriptor,
@@ -588,20 +592,20 @@ pub struct RpcNodePreparation {
     gate: Arc<PreparationGate>,
     node: Rc<RpcNodeFixture>,
     task: TaskIdentity,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     writer: novarocks_worker::TaskDynamicFilterWriter,
 }
 impl RpcNodePreparation {
     pub fn new(task: TaskIdentity) -> Self {
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             task.query_execution_id(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             task.worker_process_id(),
         );
-        Self::with_participation(
-            participation,
+        Self::with_node_execution(
+            node_execution,
             Arc::new(MetadataFactory),
-            ParticipationContents {
+            NodeExecutionContents {
                 catalog: Arc::new(Content),
                 filters: Arc::new(Content),
                 options: Arc::new(Content),
@@ -616,21 +620,21 @@ impl RpcNodePreparation {
         .pop()
         .unwrap()
     }
-    pub fn with_participation(
-        participation: ParticipationRef,
-        factory: Arc<dyn ParticipationHostFactory>,
-        contents: ParticipationContents,
+    pub fn with_node_execution(
+        node_execution: NodeExecutionRef,
+        factory: Arc<dyn NodeExecutionHostFactory>,
+        contents: NodeExecutionContents,
         tasks: &[TaskIdentity],
     ) -> Vec<Self> {
-        Self::with_participation_each(participation, factory, contents, tasks, |_, _| {})
+        Self::with_node_execution_each(node_execution, factory, contents, tasks, |_, _| {})
     }
     /// Each Task enters its own actual preparation callback. The observer
     /// borrows that Task's original writer while its unique gate is held;
     /// then that callback may return before the next same-scope body runs.
-    pub fn with_participation_each(
-        participation: ParticipationRef,
-        factory: Arc<dyn ParticipationHostFactory>,
-        contents: ParticipationContents,
+    pub fn with_node_execution_each(
+        node_execution: NodeExecutionRef,
+        factory: Arc<dyn NodeExecutionHostFactory>,
+        contents: NodeExecutionContents,
         tasks: &[TaskIdentity],
         mut observe: impl FnMut(usize, &Self),
     ) -> Vec<Self> {
@@ -639,19 +643,19 @@ impl RpcNodePreparation {
             .iter()
             .copied()
             .map(|task| {
-                task.verify_participation(participation).unwrap();
+                task.verify_node_execution(node_execution).unwrap();
                 (task, Arc::new(PreparationGate::default()))
             })
             .collect();
         assert_eq!(gates.len(), tasks.len());
         let node = Rc::new(RpcNodeFixture::start(
-            participation.worker_process_id(),
+            node_execution.worker_process_id(),
             factory,
             Arc::new(MetadataExecution(gates.clone())),
             Arc::new(ExecutionHealth::default()),
             tasks.len(),
         ));
-        node.establish_with(participation, contents);
+        node.establish_with(node_execution, contents);
         let mut originals = Vec::new();
         for (ordinal, &task) in tasks.iter().enumerate() {
             let descriptor = TaskDescriptor::try_new(
@@ -668,7 +672,7 @@ impl RpcNodePreparation {
             let request = Arc::new(
                 CreateTask::try_new(
                     novarocks_execution_types::testkit::task_operation_id(),
-                    participation,
+                    node_execution,
                     descriptor,
                     vec![],
                 )
@@ -688,7 +692,7 @@ impl RpcNodePreparation {
             assert!(
                 matches!(
                     delivery.reply(),
-                    WorkerCreateReply::Participation(WorkerParticipationReplyBody::Create {
+                    WorkerCreateReply::NodeExecution(WorkerNodeExecutionReplyBody::Create {
                         outcome: OperationOutcome::Accepted,
                         ..
                     })
@@ -718,7 +722,7 @@ impl RpcNodePreparation {
                 gate,
                 node: node.clone(),
                 task,
-                participation,
+                node_execution,
                 writer,
             });
             let original = originals.last().unwrap();
@@ -735,14 +739,14 @@ impl RpcNodePreparation {
         originals
     }
     pub fn status(&self) -> novarocks_execution_types::TaskStatus {
-        self.node.status(self.participation, self.task)
+        self.node.status(self.node_execution, self.task)
     }
     pub fn wait_status(
         &self,
         accepted: impl Fn(&novarocks_execution_types::TaskStatus) -> bool,
     ) -> novarocks_execution_types::TaskStatus {
         self.node.wait_status(
-            self.participation,
+            self.node_execution,
             self.task,
             Duration::from_secs(10),
             accepted,
@@ -750,7 +754,7 @@ impl RpcNodePreparation {
     }
     pub fn dynamic_filters(&self) -> novarocks_worker::WorkerTaskReadDelivery {
         await_original(self.node.control.get_dynamic_filters(
-            self.participation,
+            self.node_execution,
             novarocks_execution_types::FetchTaskDynamicFilters::new(
                 novarocks_execution_types::testkit::task_operation_id(),
                 self.task,
@@ -763,27 +767,27 @@ impl RpcNodePreparation {
     pub fn dynamic_filter_writer(&self) -> novarocks_worker::TaskDynamicFilterWriter {
         self.writer.clone()
     }
-    pub fn release_participation(originals: &[Self]) {
+    pub fn release_node_execution(originals: &[Self]) {
         let first = originals
             .first()
-            .expect("the original Participation members");
+            .expect("the original NodeExecution members");
         for original in originals {
-            assert_eq!(original.participation, first.participation);
+            assert_eq!(original.node_execution, first.node_execution);
             assert!(Rc::ptr_eq(&original.node, &first.node));
             let mut state = original.gate.state.lock().unwrap();
             state.2 = true;
             original.gate.changed.notify_all();
         }
         let release = await_original(first.node.control.release(
-            novarocks_execution_types::ReleaseParticipation::new(
+            novarocks_execution_types::ReleaseNodeExecution::new(
                 novarocks_execution_types::testkit::task_operation_id(),
-                first.participation,
+                first.node_execution,
             ),
             first.node.deadline(),
         ))
         .unwrap();
         match release.body() {
-            WorkerParticipationReplyBody::Release {
+            WorkerNodeExecutionReplyBody::Release {
                 release:
                     novarocks_execution_types::ReleaseOutcome::Released
                     | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
@@ -843,9 +847,9 @@ impl RpcNodePreparation {
             PreparationStop::Abort(cause) => {
                 drop(
                     await_original(self.node.control.abort(
-                        AbortParticipation::new(
+                        AbortNodeExecution::new(
                             novarocks_execution_types::testkit::task_operation_id(),
-                            self.participation,
+                            self.node_execution,
                             cause,
                         ),
                         self.node.deadline(),
@@ -876,18 +880,19 @@ struct InspectInstall {
     foreign_descriptor: Option<TaskDescriptor>,
 }
 impl TaskExecutionHost for InspectInstall {
-    fn close_participation_admission(&self, participation: ParticipationRef) {
-        self.original.close_participation_admission(participation)
+    fn close_node_execution_admission(&self, node_execution: NodeExecutionRef) {
+        self.original.close_node_execution_admission(node_execution)
     }
-    fn abort_participation_admission(&self, participation: ParticipationRef) {
-        self.original.abort_participation_admission(participation)
+    fn abort_node_execution_admission(&self, node_execution: NodeExecutionRef) {
+        self.original.abort_node_execution_admission(node_execution)
     }
 
-    fn forget_participation_admission(&self, participation: ParticipationRef) {
-        self.original.forget_participation_admission(participation)
+    fn forget_node_execution_admission(&self, node_execution: NodeExecutionRef) {
+        self.original
+            .forget_node_execution_admission(node_execution)
     }
-    fn retains_normal_close(&self, participation: ParticipationRef) -> bool {
-        self.original.retains_normal_close(participation)
+    fn retains_normal_close(&self, node_execution: NodeExecutionRef) -> bool {
+        self.original.retains_normal_close(node_execution)
     }
     fn install_receiver(
         &self,
@@ -932,7 +937,7 @@ impl TaskExecutionHost for InspectInstall {
     ) -> Result<Arc<dyn RunnableTask>, HostRejection> {
         // This fixture inspects installation only. Its explicit refusal lets
         // the original preparation owner drain the real dormant kernel and
-        // receiver without racing provider activation after the assertion.
+        // receiver without racing connector activation after the assertion.
         Err(HostRejection::from_domain(
             TaskFailureCategory::Execution,
             MetadataTurnFinished,
@@ -952,7 +957,7 @@ impl TaskExecutionHost for InspectInstall {
 
 pub fn inspect_install(
     original: Arc<dyn TaskExecutionHost>,
-    factory: Arc<dyn ParticipationHostFactory>,
+    factory: Arc<dyn NodeExecutionHostFactory>,
     health: Arc<ExecutionHealth>,
     descriptor: TaskDescriptor,
     input: TaskCreationInput,
@@ -973,16 +978,16 @@ pub fn inspect_install(
         health,
         1,
     );
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         task.query_execution_id(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         task.worker_process_id(),
     );
-    node.establish(participation);
+    node.establish(node_execution);
     let result = node.create(
         CreateTask::try_new(
             novarocks_execution_types::testkit::task_operation_id(),
-            participation,
+            node_execution,
             descriptor,
             vec![],
         )
@@ -992,7 +997,7 @@ pub fn inspect_install(
     assert!(
         matches!(
             result.reply(),
-            WorkerCreateReply::Participation(WorkerParticipationReplyBody::Create {
+            WorkerCreateReply::NodeExecution(WorkerNodeExecutionReplyBody::Create {
                 outcome: OperationOutcome::Accepted,
                 ..
             })

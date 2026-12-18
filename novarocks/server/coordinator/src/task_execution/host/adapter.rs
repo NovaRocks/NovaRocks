@@ -71,7 +71,7 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
 };
 use novarocks_coordination_types::{LogicalToAttemptBody, MonotonicClock, MonotonicInstant};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use std::{
     collections::{BTreeMap, VecDeque},
     num::NonZeroU64,
@@ -186,7 +186,7 @@ pub(crate) struct AttemptTransportBinding {
 /// borrowed constructor frame or losing the Backend pending originals.
 pub(crate) struct AttemptPortSourceBinding {
     pub(crate) endpoints: Arc<super::port::AttemptPortEndpoints>,
-    pub(crate) establish: Arc<super::transport::AttemptEstablishMaterial>,
+    pub(crate) creation_header: Arc<super::transport::AttemptCreationHeaderMaterial>,
     pub(crate) receipts: Arc<super::port::abort::AbortReceiptTable>,
     pub(crate) reader: super::port::control::ControlReaderObligation,
     pub(crate) residual: super::failure_residual::FailureResidualReceiveObligation,
@@ -417,7 +417,7 @@ impl AttemptActorRegistration {
         let mut positions = Vec::with_capacity(self.failure_members.len());
         for member in &*self.failure_members {
             match self.reserve_standing(runtime, logical.actor(), InputClass::Control, work) {
-                Ok(position) => positions.push((member.participation, position)),
+                Ok(position) => positions.push((member.node_execution, position)),
                 Err(error) => {
                     for (_, mut position) in positions {
                         position
@@ -636,7 +636,7 @@ impl AttemptActorRegistration {
         let contexts = subscriptions
             .endpoints
             .iter()
-            .map(|(participation, endpoint)| {
+            .map(|(node_execution, endpoint)| {
                 let context = super::transport::SendContext {
                     registration: self.original.clone(),
                     ledger: inputs.ledger.clone(),
@@ -648,7 +648,7 @@ impl AttemptActorRegistration {
                     clock: inputs.clock.clone(),
                     observer: inputs.observer,
                 };
-                (participation.worker_process_id(), context)
+                (node_execution.worker_process_id(), context)
             })
             .collect();
         Ok((Arc::new(contexts), idle))
@@ -875,7 +875,7 @@ impl AttemptActorRegistration {
         } = transport;
         let AttemptPortSourceBinding {
             endpoints,
-            establish,
+            creation_header,
             receipts,
             reader,
             residual,
@@ -938,7 +938,7 @@ impl AttemptActorRegistration {
         .with_counter(counter)
         .with_pumps(pumps, diagnostics, next_payload)
         .with_failure_residual(residual, self.root_control.activation())
-        .with_ports(endpoints, establish, receipts, reader, logical, link)
+        .with_ports(endpoints, creation_header, receipts, reader, logical, link)
         .with_original_observation(observation);
         let source = match originals {
             Some(originals) => source.with_backend_originals(originals),
@@ -994,13 +994,13 @@ impl AttemptActorRegistration {
     }
 
     /// Reserve one stable Ordinary notification role for each frozen
-    /// participation on the same original observation Source.
+    /// node execution on the same original observation Source.
     pub(crate) fn bind_read_progress(
         &mut self,
         runtime: &ActorRuntime<CoordinatorActor>,
         observation_work: &WorkObligation,
         backing: Option<&ObservationBackingPin>,
-    ) -> Result<BTreeMap<ParticipationRef, ReadProgressInput>, ObservationError> {
+    ) -> Result<BTreeMap<NodeExecutionRef, ReadProgressInput>, ObservationError> {
         if self.read_progress_roles.is_some() || self.startup_reserved {
             return Err(ObservationError::Busy);
         }
@@ -1026,8 +1026,8 @@ impl AttemptActorRegistration {
                 }
             };
             roles.insert(
-                member.participation,
-                ReadProgressInput::new(&self.original, member.participation, standing)
+                member.node_execution,
+                ReadProgressInput::new(&self.original, member.node_execution, standing)
                     .with_backing(backing.cloned()),
             );
         }
@@ -1036,17 +1036,20 @@ impl AttemptActorRegistration {
     }
 
     pub(crate) fn observation_resources(
-        participants: usize,
+        node_execution_count: usize,
     ) -> Result<ReservationResources, ObservationError> {
-        Self::observation_resources_with_budget(ObservationBudget::for_task_attempt(), participants)
+        Self::observation_resources_with_budget(
+            ObservationBudget::for_task_attempt(),
+            node_execution_count,
+        )
     }
 
     // This is the same quote and original reservation recipe for both callers.
     pub(in crate::task_execution::host) fn observation_resources_with_budget(
         budget: ObservationBudget,
-        participants: usize,
+        node_execution_count: usize,
     ) -> Result<ReservationResources, ObservationError> {
-        let backing = ObservationBackingQuote::new(budget, participants)?;
+        let backing = ObservationBackingQuote::new(budget, node_execution_count)?;
         let quota = budget
             .byte_window()
             .and_then(|window| Ok(window.checked_add(backing.quota())?))
@@ -1394,11 +1397,11 @@ impl AttemptActor {
         let membership_source = runtime_source(start.sources.membership);
         if !members
             .iter()
-            .map(|row| &row.participation)
+            .map(|row| &row.node_execution)
             .eq(start.plan.headers.keys())
         {
             return Err(AttemptRegistrationError::InvalidConfig(
-                "attempt membership roster differs from the frozen participations",
+                "attempt membership roster differs from the frozen node executions",
             ));
         }
         let activation = start.activation.identity;
@@ -1460,7 +1463,7 @@ impl AttemptActor {
             members: Some(members.clone()),
             failure_members: members.clone(),
             failure_lifecycle: Some(FailureLifecycle::freeze(
-                members.iter().map(|member| member.participation),
+                members.iter().map(|member| member.node_execution),
             )),
             failure_publications,
             failure_work: failure_work.reference(),

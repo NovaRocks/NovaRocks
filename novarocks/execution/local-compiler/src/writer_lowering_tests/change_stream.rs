@@ -139,7 +139,7 @@ fn edge(
         id,
         role,
         delivery: DeliveryRequirement::MustDrain,
-        kind: if matches!(role, OutputRole::ProviderRoute { .. }) {
+        kind: if matches!(role, OutputRole::ConnectorRoute { .. }) {
             EdgeKind::ChangeStreamRouter
         } else {
             EdgeKind::Stream
@@ -518,7 +518,7 @@ fn packages_with_content(
                     ConnectorRowMutationEffect::Delete,
                 ])
             },
-            // Two distinct provider targets intentionally read one root value.
+            // Two distinct connector targets intentionally read one root value.
             input_mapping: drafts[index]
                 .input()
                 .fields_iter()
@@ -638,7 +638,7 @@ fn packages_with_content(
         plan.add_fragment(fragment).unwrap();
         edges.push(edge(
             ROUTES[index],
-            OutputRole::ProviderRoute {
+            OutputRole::ConnectorRoute {
                 target: ordinals[index],
             },
             ROUTER,
@@ -881,14 +881,14 @@ fn packages_with_content(
 }
 
 #[test]
-fn router_has_independent_summary_and_occurrence_preserving_provider_branches() {
+fn router_has_independent_summary_and_occurrence_preserving_connector_branches() {
     for mode in [Colocation::None, Colocation::Singleton, Colocation::ByKey] {
         let mut packages = packages(mode, false);
         let program = compile(&Arc::new(packages.remove(&ROUTER).unwrap()), 4, None).unwrap();
         let graph = program.graph();
         let root = &graph.nodes()[graph.root().index()];
         let ProgramNodeKind::Project { input, exprs, .. } = root.kind() else {
-            panic!("provider occurrences have an actual subordinate Project")
+            panic!("connector occurrences have an actual subordinate Project")
         };
         let input_slots = graph.nodes()[input.index()].output_layout().slots();
         let projection_slots = root.output_layout().slots();
@@ -897,7 +897,7 @@ fn router_has_independent_summary_and_occurrence_preserving_provider_branches() 
             projection_slots
                 .iter()
                 .all(|slot| !input_slots.contains(slot)),
-            "every subordinate prefix and provider alias has a fresh identity"
+            "every subordinate prefix and connector alias has a fresh identity"
         );
         for (ordinal, expected) in input_slots.iter().enumerate() {
             assert!(
@@ -949,7 +949,7 @@ fn router_has_independent_summary_and_occurrence_preserving_provider_branches() 
             assert!(!columns.contains(effect_slot));
             assert_eq!(
                 branch.contract().role,
-                ProgramOutputRole::ProviderRoute {
+                ProgramOutputRole::ConnectorRoute {
                     target: WriteTargetOrdinal::try_new(index as u32).unwrap()
                 }
             );
@@ -1036,7 +1036,7 @@ fn router_has_independent_summary_and_occurrence_preserving_provider_branches() 
             let (node, facts) = writer.exchange_inputs().iter().next().unwrap();
             assert!(matches!(
                 facts.role,
-                ProgramOutputRole::ProviderRoute { .. }
+                ProgramOutputRole::ConnectorRoute { .. }
             ));
             let branch = &branches[route.branch as usize];
             assert_eq!(facts.role, branch.contract().role);
@@ -1249,10 +1249,10 @@ fn router_and_logical_finish_keep_every_original_control_refusal_prefix() {
     let functions = functions();
     for fragment in [ROUTER, FINISH] {
         let source = Arc::new(packages[&fragment].clone());
-        let providers = providers();
+        let connectors = connectors();
         let invoke = |control: &dyn PureCompileControl| {
             let checked =
-                validate_fragment_providers(source.clone(), &providers, &FixtureControl).unwrap();
+                validate_fragment_connectors(source.clone(), &connectors, &FixtureControl).unwrap();
             compile_fragment(
                 checked,
                 &functions,

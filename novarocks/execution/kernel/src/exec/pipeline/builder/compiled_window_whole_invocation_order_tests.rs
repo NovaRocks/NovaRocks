@@ -126,12 +126,9 @@ fn whole_invocation_probe(step: usize, later_root_error: bool) {
     let chunk_schema =
         ChunkSchema::from_compiled_layout(program.graph().nodes()[input.index()].output_layout())
             .unwrap();
-    let factory = CompiledWindowProcessorFactory::try_new(
-        program,
-        node,
-        Arc::new(RuntimeErrorState::default()),
-    )
-    .unwrap();
+    let factory =
+        WindowOperatorFactory::try_new(program, node, Arc::new(RuntimeErrorState::default()))
+            .unwrap();
     let mut operator = factory.create(1, 0);
     let tracker = LayoutProbe::new("original function-major BY probe");
     tracker.reject_above(64 * 1024 * 1024);

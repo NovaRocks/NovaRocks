@@ -311,7 +311,7 @@ pub(crate) fn recorded_access(access: &FsAccessHandle, receipts: &RangeReceipts)
 
 #[test]
 fn retags_equivalent_physical_string_buffers_without_reencoding() {
-    let source: ArrayRef = Arc::new(StringArray::from(vec!["iceberg", "provider"]));
+    let source: ArrayRef = Arc::new(StringArray::from(vec!["iceberg", "connector"]));
     let retagged = retag_iceberg_array(&source, &DataType::Binary).expect("retag utf8");
 
     assert_eq!(retagged.data_type(), &DataType::Binary);

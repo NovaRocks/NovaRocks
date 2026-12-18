@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_types::{
-    ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorTableObjectId, ConnectorViewIdentity,
+    CatalogName, ConnectorControlRuntimeId, ConnectorTableObjectId, ConnectorViewIdentity,
 };
 use novarocks_sql::compiler::MvIdentity;
 
@@ -87,7 +87,7 @@ impl Candidate {
     }
 
     pub fn identity(&self) -> MvIdentity {
-        MvIdentity::new(self.public_name.instance_id.clone(), self.view_uuid)
+        MvIdentity::new(self.public_name.catalog_name.clone(), self.view_uuid)
     }
 }
 
@@ -175,7 +175,7 @@ impl Partition {
 
 #[derive(Default)]
 struct IndexState {
-    partitions: HashMap<ConnectorInstanceId, Partition>,
+    partitions: HashMap<CatalogName, Partition>,
     sequence: u64,
     // Only changes visible to a pending installer need a revision, including
     // clearing an absent name and removing the last edge for a deleted name.
@@ -204,7 +204,7 @@ impl IndexState {
     /// Only ordinary admitted writers can replace a runtime partition.
     fn partition(
         &mut self,
-        catalog: &ConnectorInstanceId,
+        catalog: &CatalogName,
         writer: ConnectorControlRuntimeId,
     ) -> &mut Partition {
         if self
@@ -224,7 +224,8 @@ impl IndexState {
 
     fn write(&mut self, writer: ConnectorControlRuntimeId, candidate: Candidate) -> u64 {
         let name = candidate.public_name.clone();
-        self.partition(&name.instance_id, writer).replace(candidate);
+        self.partition(&name.catalog_name, writer)
+            .replace(candidate);
         self.changed(&name)
     }
 
@@ -234,7 +235,7 @@ impl IndexState {
         name: &ConnectorViewIdentity,
         uuid: [u8; 16],
     ) -> u64 {
-        let partition = self.partition(&name.instance_id, writer);
+        let partition = self.partition(&name.catalog_name, writer);
         if partition
             .by_name
             .get(name)
@@ -277,8 +278,8 @@ impl RewriteIndex {
         hits.sort_unstable_by(|a, b| {
             let left = &a.candidate.public_name;
             let right = &b.candidate.public_name;
-            (&left.instance_id, &left.namespace, &left.view).cmp(&(
-                &right.instance_id,
+            (&left.catalog_name, &left.namespace, &left.view).cmp(&(
+                &right.catalog_name,
                 &right.namespace,
                 &right.view,
             ))
@@ -315,7 +316,7 @@ impl RewriteIndex {
         uuid: [u8; 16],
         new: &ConnectorViewIdentity,
     ) -> Option<InstallTicket> {
-        if current != Some(writer) || old.instance_id != new.instance_id {
+        if current != Some(writer) || old.catalog_name != new.catalog_name {
             return None;
         }
         let mut state = self.lock();
@@ -336,7 +337,7 @@ impl RewriteIndex {
     ) -> bool {
         let name = &original.public_name;
         let mut state = self.lock();
-        let Some(partition) = state.partitions.get_mut(&name.instance_id) else {
+        let Some(partition) = state.partitions.get_mut(&name.catalog_name) else {
             return false;
         };
         if current != Some(partition.runtime)
@@ -432,8 +433,8 @@ pub struct Coverage {
 
 pub struct RewriteRound {
     ticket: InstallTicket,
-    starts: HashMap<ConnectorInstanceId, ConnectorControlRuntimeId>,
-    prepared: HashMap<ConnectorInstanceId, Partition>,
+    starts: HashMap<CatalogName, ConnectorControlRuntimeId>,
+    prepared: HashMap<CatalogName, Partition>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -445,7 +446,7 @@ pub struct PartitionChange {
 
 /// Keep the ticket and displaced maps alive until the caller leaves the stop gate.
 pub struct Publication {
-    pub changes: HashMap<ConnectorInstanceId, PartitionChange>,
+    pub changes: HashMap<CatalogName, PartitionChange>,
     _round: RewriteRound,
     _displaced: Vec<Partition>,
 }
@@ -465,7 +466,7 @@ impl RewriteIndex {
     }
 
     #[cfg(novarocks_dev_controls)]
-    pub fn observed_entries(&self, catalog: &ConnectorInstanceId) -> Vec<RewriteHit> {
+    pub fn observed_entries(&self, catalog: &CatalogName) -> Vec<RewriteHit> {
         self.lock()
             .partitions
             .get(catalog)
@@ -479,7 +480,7 @@ impl RewriteIndex {
             .collect()
     }
 
-    pub fn partition_counts(&self) -> Vec<(ConnectorInstanceId, ConnectorControlRuntimeId, usize)> {
+    pub fn partition_counts(&self) -> Vec<(CatalogName, ConnectorControlRuntimeId, usize)> {
         self.lock()
             .partitions
             .iter()
@@ -489,7 +490,7 @@ impl RewriteIndex {
 }
 
 impl RewriteRound {
-    pub fn starts(&self) -> &HashMap<ConnectorInstanceId, ConnectorControlRuntimeId> {
+    pub fn starts(&self) -> &HashMap<CatalogName, ConnectorControlRuntimeId> {
         &self.starts
     }
 
@@ -497,14 +498,14 @@ impl RewriteRound {
     /// Only explicit failures inherit an old reference, within the same runtime.
     pub fn prepare(
         &mut self,
-        catalog: ConnectorInstanceId,
+        catalog: CatalogName,
         runtime: ConnectorControlRuntimeId,
         coverage: Coverage,
     ) -> Result<(), String> {
         let mut graph = Partition::new(runtime);
         for candidate in coverage.candidates {
             let name = &candidate.public_name;
-            if name.instance_id != catalog
+            if name.catalog_name != catalog
                 || coverage.failed_namespaces.contains(&name.namespace)
                 || coverage.failed_views.contains(name)
                 || graph.by_name.contains_key(name)
@@ -542,7 +543,7 @@ impl RewriteRound {
     // Design: ADR-0344 (docs/adr/ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md)
     /// All admission checks have already run. Decide against one live snapshot
     /// before advancing any revision, including revisions for retired names.
-    pub fn publish(mut self, current: &HashMap<ConnectorInstanceId, CatalogStatus>) -> Publication {
+    pub fn publish(mut self, current: &HashMap<CatalogName, CatalogStatus>) -> Publication {
         let mut changes = HashMap::with_capacity(current.len());
         let mut displaced = Vec::with_capacity(current.len());
         let mut state = self.ticket.index.lock();
@@ -566,7 +567,7 @@ impl RewriteRound {
         }
         // Include tombstones and names which did not exist in either scan.
         for name in state.revisions.keys() {
-            let catalog = &name.instance_id;
+            let catalog = &name.catalog_name;
             if changes.get(catalog).is_some_and(|change| change.adopted)
                 && state.changed_since(name, self.ticket.start)
             {

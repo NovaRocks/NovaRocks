@@ -30,7 +30,7 @@ use arrow_schema::DataType;
 /// Whether the hidden Iceberg Theta aggregate has an exact canonical encoding
 /// for this Arrow input type.
 ///
-/// Planning and runtime both call this single table so a provider can never
+/// Planning and runtime both call this single table so a connector can never
 /// advertise an overload that the kernel later refuses.
 pub fn supports_theta_input_type(data_type: &DataType) -> bool {
     canonical::CanonicalKind::from_data_type(data_type).is_ok()

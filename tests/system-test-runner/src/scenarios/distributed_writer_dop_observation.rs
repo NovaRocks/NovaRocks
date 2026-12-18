@@ -630,16 +630,16 @@ fn reader_inventory(
             continue;
         };
         binding.context("reader CLOSE lacks its authenticated execution binding")?;
-        let provider = field(&fields, "provider")?;
-        let instance = field(&fields, "instance")?;
+        let connector_name = field(&fields, "connector_name")?;
+        let catalog_name = field(&fields, "catalog_name")?;
         let catalog_version = field(&fields, "catalog_version")?;
         let sequence = number::<u64>(&fields, "scheduled_split_sequence_id")?;
         anyhow::ensure!(
-            provider == "iceberg" && sequence > 0,
-            "one old Iceberg file observation names another provider or invalid split"
+            connector_name == "iceberg" && sequence > 0,
+            "one old Iceberg file observation names another connector or invalid split"
         );
         anyhow::ensure!(
-            sources.insert((provider, instance, catalog_version, sequence)),
+            sources.insert((connector_name, catalog_name, catalog_version, sequence)),
             "one original reader split closed more than once in this execution window"
         );
         rows = rows
@@ -767,7 +767,7 @@ mod tests {
     }
     fn reader(sequence: u64, rows: u64, batches: u64) -> String {
         format!(
-            "{READER_CLOSE} provider=iceberg instance=original-catalog catalog_version=ab12 scheduled_split_sequence_id={sequence} rows_decoded={rows} batches_delivered={batches}\n"
+            "{READER_CLOSE} connector_name=iceberg catalog_name=original-catalog catalog_version=ab12 scheduled_split_sequence_id={sequence} rows_decoded={rows} batches_delivered={batches}\n"
         )
     }
     #[test]
@@ -786,7 +786,7 @@ mod tests {
     fn reader_close_without_actual_batch_metrics_is_not_cross_batch_evidence() {
         let binding = binding();
         let old = format!(
-            "{READER_CLOSE} provider=iceberg instance=original-catalog catalog_version=ab12 scheduled_split_sequence_id=1\n"
+            "{READER_CLOSE} connector_name=iceberg catalog_name=original-catalog catalog_version=ab12 scheduled_split_sequence_id=1\n"
         );
         assert!(reader_inventory("", &old, Some(&binding)).is_err());
         let (_, rows, batches) =

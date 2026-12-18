@@ -22,7 +22,7 @@ use super::*;
 use crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal;
 use crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::raw_read_failure;
 use novarocks_connector_api::connector::{
-    ConnectorMaxCompactableDataFilesSource, ProviderMetadataCpuInput, ProviderMetadataCpuPort,
+    ConnectorMaxCompactableDataFilesSource, ConnectorMetadataCpuInput, ConnectorMetadataCpuPort,
 };
 
 const IMMUTABLE_SIZE_CHANGED: &str = "immutable compaction manifest size changed during read";
@@ -220,7 +220,7 @@ impl CompactionWork {
 }
 
 struct Body {
-    input: Option<ProviderMetadataCpuInput>,
+    input: Option<ConnectorMetadataCpuInput>,
     submitted: bool,
     io: Option<IoFuture>,
     in_foreign: bool,
@@ -230,7 +230,7 @@ struct Body {
 pub(crate) struct ObservationSource {
     engine: Arc<MaintenanceEngine>,
     context: ConnectorRequestContext,
-    cpu: Arc<dyn ProviderMetadataCpuPort>,
+    cpu: Arc<dyn ConnectorMetadataCpuPort>,
     original: Arc<IcebergMetadataCpuOriginal>,
     weak: Weak<Self>,
     body: Mutex<Option<Body>>,
@@ -263,7 +263,7 @@ impl ObservationSource {
     pub(crate) fn new(
         engine: Arc<MaintenanceEngine>,
         request: ConnectorMaxCompactableDataFilesRequest,
-        cpu: Arc<dyn ProviderMetadataCpuPort>,
+        cpu: Arc<dyn ConnectorMetadataCpuPort>,
     ) -> Arc<Self> {
         let original = IcebergMetadataCpuOriginal::compaction_source(
             engine.descriptor.clone(),
@@ -319,7 +319,7 @@ impl ConnectorMaxCompactableDataFilesSource for ObservationSource {
                     return Poll::Ready(body.result.as_ref().unwrap().clone());
                 }
                 if body.input.is_none() {
-                    body.input = Some(ProviderMetadataCpuInput(self.original.clone()));
+                    body.input = Some(ConnectorMetadataCpuInput(self.original.clone()));
                 }
                 body.in_foreign = true;
                 let submitted = self.cpu.submit_metadata_in(&mut body.input);

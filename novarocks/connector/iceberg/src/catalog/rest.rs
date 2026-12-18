@@ -317,7 +317,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         &self,
         request: super::catalog_request::FrozenCatalogPublication,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
         document: super::catalog_request::CatalogResponseDocument,
         _read_binding: crate::access_binding::IcebergReadBinding,
@@ -429,7 +429,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
 
     fn bind_publication_generation(
         &self,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     ) -> Result<(), ConnectorError> {
         self.endpoints.publication_generation.bind(generation)
     }
@@ -440,7 +440,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         operation: super::admission::CatalogOperation,
         staged_expectation: Option<super::StagedPublicationExpectation>,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> super::publication_send::PreparationResult<super::publication_send::PreparedPublication>
     {
@@ -704,7 +704,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
     async fn list_views_with_metadata_cpu(
         &self,
         source: Arc<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>,
-        cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> Result<Vec<novarocks_connector_types::ConnectorViewIdentity>, ConnectorError> {
         let context = source.view_listing_context();
         // This is the SAME original eight-position whole-listing owner. The
@@ -1682,8 +1682,8 @@ mod tests {
             ConnectorWriteTargetRef,
         };
         use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-            ConnectorProviderId, ConnectorWriteFieldRequest,
+            CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorName,
+            ConnectorWriteFieldRequest,
         };
         let response = serde_json::json!({
             "metadata-location": "file:///tmp/novarocks-insert-admission/metadata.json",
@@ -1724,14 +1724,14 @@ mod tests {
             )
             .expect("metadata owner"),
         );
-        let instance_id = ConnectorInstanceId::parse("ice").expect("instance");
+        let catalog_name = CatalogName::parse("ice").expect("instance");
         let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-                instance_id: instance_id.clone(),
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").expect("connector"),
+                catalog_name: catalog_name.clone(),
             },
-            novarocks_connector_types::testkit::provider_binding_epoch(),
-            CatalogHandle::new(instance_id, CatalogVersion::from_bytes([1; 32])),
+            novarocks_connector_types::testkit::local_connector_binding_epoch(),
+            CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([1; 32])),
             runtime,
         );
         let result = control.begin_write(ConnectorWriteBeginRequest {
@@ -1852,15 +1852,14 @@ mod tests {
         .to_string()
     }
 
-    fn existence_provider(
+    fn existence_connector(
         server: &PagedTablesServer,
     ) -> (tokio::runtime::Runtime, crate::metadata::IcebergMetadata) {
         use crate::access_binding::IcebergReadBinding;
         use crate::catalog_control::IcebergCatalogControlState;
         use crate::resources::IcebergMetadataResources;
         use novarocks_connector_types::{
-            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-            ProviderBindingEpoch,
+            CatalogConnectorBinding, CatalogName, ConnectorName, LocalConnectorBindingEpoch,
         };
         let executor = tokio::runtime::Runtime::new().unwrap();
         // This real REST owner deliberately has no StorageFactory. A SDK
@@ -1890,15 +1889,15 @@ mod tests {
             IcebergMetadataResources::new(binding, executor.handle().clone()),
             owner,
         );
-        let provider = crate::metadata::IcebergMetadata::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+        let connector = crate::metadata::IcebergMetadata::new(
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("ice").unwrap(),
             },
-            ProviderBindingEpoch::from_bytes([9; 16]),
+            LocalConnectorBindingEpoch::from_bytes([9; 16]),
             Arc::new(runtime),
         );
-        (executor, provider)
+        (executor, connector)
     }
 
     #[test]
@@ -1912,7 +1911,7 @@ mod tests {
         use novarocks_connector_types::{
             ConnectorColumnDefinition, ConnectorDataType, CreatePolicy, DropPolicy,
         };
-        use novarocks_connector_types::{ConnectorProviderBindingKey, ConnectorTableIdentity};
+        use novarocks_connector_types::{ConnectorTableIdentity, LocalConnectorBindingKey};
         let response = existence_response();
         let server = PagedTablesServer::start_http_response(move |request| {
             assert!(
@@ -1932,9 +1931,9 @@ mod tests {
                 (404, commit_response(404))
             }
         });
-        let (_executor, provider) = existence_provider(&server);
+        let (_executor, connector) = existence_connector(&server);
         let table = |name: &str| ConnectorTableIdentity {
-            instance_id: provider.descriptor().instance_id.clone(),
+            catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: Arc::from("db"),
             table: Arc::from(name),
         };
@@ -1982,13 +1981,13 @@ mod tests {
             )
             .unwrap();
             let outcome = ConnectorCatalogMutation::execute(
-                &provider,
+                &connector,
                 ConnectorCatalogMutationRequest {
                     operation_id:
                         novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                    target: ConnectorProviderBindingKey {
-                        instance_id: provider.descriptor().instance_id.clone(),
-                        incarnation: provider.incarnation(),
+                    target: LocalConnectorBindingKey {
+                        catalog_name: connector.descriptor().catalog_name.clone(),
+                        incarnation: connector.incarnation(),
                     },
                     operation,
                     context,
@@ -2083,7 +2082,7 @@ mod evidence_tests {
         Option<Vec<u8>>,
     ) {
         use novarocks_connector_api::connector::*;
-        use novarocks_connector_types::ProviderBindingEpoch;
+        use novarocks_connector_types::LocalConnectorBindingEpoch;
         let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = request.freeze(operation.to_bytes()).unwrap();
         let context = ConnectorRequestContext::try_new(
@@ -2107,7 +2106,7 @@ mod evidence_tests {
             Arc::new(owner),
             request,
             operation,
-            ProviderBindingEpoch::from_bytes([66; 16]),
+            LocalConnectorBindingEpoch::from_bytes([66; 16]),
             context,
             binding,
         )
@@ -2195,15 +2194,15 @@ mod evidence_tests {
             .unwrap();
             let result = crate::catalog::admission_test_support::publish_frozen(
                 owner,
-                novarocks_connector_types::ConnectorInstanceDescriptor {
-                    provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                novarocks_connector_types::CatalogConnectorBinding {
+                    connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
                         .unwrap(),
-                    instance_id: novarocks_connector_types::ConnectorInstanceId::parse(
+                    catalog_name: novarocks_connector_types::CatalogName::parse(
                         "rest-owner-fixture",
                     )
                     .unwrap(),
                 },
-                novarocks_connector_types::ProviderBindingEpoch::from_bytes([66; 16]),
+                novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([66; 16]),
                 frozen_append(20),
                 super::super::admission::CatalogOperation::Append,
                 context,
@@ -2697,15 +2696,15 @@ mod evidence_tests {
             .unwrap();
             let result = crate::catalog::admission_test_support::publish_frozen(
                 Arc::new(owner(&server).await),
-                novarocks_connector_types::ConnectorInstanceDescriptor {
-                    provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                novarocks_connector_types::CatalogConnectorBinding {
+                    connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
                         .unwrap(),
-                    instance_id: novarocks_connector_types::ConnectorInstanceId::parse(
+                    catalog_name: novarocks_connector_types::CatalogName::parse(
                         "ctas-owner-fixture",
                     )
                     .unwrap(),
                 },
-                novarocks_connector_types::ProviderBindingEpoch::from_bytes([66; 16]),
+                novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([66; 16]),
                 frozen,
                 super::super::admission::CatalogOperation::CreateTable(
                     super::super::CatalogCreateIntent::CreateTableAsSelect,

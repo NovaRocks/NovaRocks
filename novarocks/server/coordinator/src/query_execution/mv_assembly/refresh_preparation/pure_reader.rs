@@ -152,13 +152,13 @@ async fn prepare_refresh_inner(
         .catalog
         .as_deref()
         .ok_or_else(|| "Iceberg MV refresh target has no connector catalog".to_string())?;
-    let instance_id = ConnectorInstanceId::parse(catalog)
-        .map_err(|error| PreparationError::user(error.to_string()))?;
+    let catalog_name =
+        CatalogName::parse(catalog).map_err(|error| PreparationError::user(error.to_string()))?;
     let observed_binding = match retained_repartition_target.as_ref() {
         Some(retained) => execution_binding_key_for_target(retained.binding.planning_pin()),
         None => source
             .connector_control()
-            .observe_current_binding(&instance_id)
+            .observe_current_binding(&catalog_name)
             .map_err(PreparationError::from)?,
     };
     if input.session_properties.is_some() && observed_binding != refresh.target_binding {
@@ -520,7 +520,7 @@ pub(crate) async fn capture_visible_refresh_analysis(
             &captured_catalog.bindings,
         )?;
     }
-    let analysis = crate::mv::domain::analysis_adapter::analyze_mv_select_with_provider(
+    let analysis = crate::mv::domain::analysis_adapter::analyze_mv_select_with_connector(
         current_catalog,
         captured_catalog.catalog.provider(),
         current_database,
@@ -657,7 +657,7 @@ async fn prepare_managed_repartition_transition(
         crate::query_execution::planning::sql_compile_control_from_connector_request(
             connector_context,
         );
-    let analysis = crate::mv::domain::analysis_adapter::analyze_mv_select_with_provider(
+    let analysis = crate::mv::domain::analysis_adapter::analyze_mv_select_with_connector(
         current_catalog,
         captured_catalog.catalog.provider(),
         current_database,
@@ -676,7 +676,7 @@ async fn prepare_managed_repartition_transition(
     }
 
     // Both the prior specification and the physical field IDs come from the
-    // one retained target observation. Canonical L keeps provider-opaque
+    // one retained target observation. Canonical L keeps connector-opaque
     // partition identities and typed transforms; none are decoded here.
     let prior_partition = retained_target.binding.partition();
     let prior_fields = prior_partition
@@ -866,7 +866,7 @@ async fn prepare_coordinator_first_refresh_write(
     current_database: &str,
     target_facts: FirstRefreshTargetFacts<'_, '_, '_, '_, '_>,
     attempt: &MvRefreshAttemptIdentity,
-    observed_binding: ConnectorProviderBindingKey,
+    observed_binding: LocalConnectorBindingKey,
     connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<(PreparedMvFirstRefreshWrite, AdmittedMvDataPublication), PreparationError> {
     let FirstRefreshTargetFacts {
@@ -898,7 +898,7 @@ async fn prepare_coordinator_first_refresh_write(
     let write_lease = planning_pin
         .derive_write_lease()
         .map_err(PreparationError::from)?;
-    if !write_lease.matches_provider_binding_key(&observed_binding) {
+    if !write_lease.matches_local_connector_binding_key(&observed_binding) {
         return Err(
             "MV first-refresh target connector generation changed during admission"
                 .to_string()
@@ -947,7 +947,7 @@ async fn prepare_coordinator_first_refresh_write(
         // The retained binding already proved this is the exact installed
         // generation: `validate_projection_target` compared L's own
         // partition-spec version against it. There is no descriptor left to
-        // compare, and the replacement carries the provider's expected prior
+        // compare, and the replacement carries the connector's expected prior
         // specification itself.
         retained_repartition_target.ok_or_else(|| {
             "MV repartition preparation lost its retained target binding".to_string()
@@ -1000,7 +1000,7 @@ async fn prepare_coordinator_first_refresh_write(
     let target_write_fields = target_binding.write_input_fields()?;
     let target_field_ids = target_binding.observation().field_ids().to_vec();
     // `validate_projection_target` already proved this observation carries L's
-    // exact partition-spec version; the numeric spec ID below is the provider's
+    // exact partition-spec version; the numeric spec ID below is the connector's
     // own fact from that same observation, never a decode of the opaque bytes.
     let partition_spec_id = target_binding.partition().target_spec_id;
     let target_contract =
@@ -1076,7 +1076,7 @@ async fn prepare_coordinator_first_refresh_write(
         ).await?;
         let table = target_binding.handle().clone();
         let request = MvFirstRefreshWriteRequest::try_new(
-            physical.instance_id.as_str().to_owned(),
+            physical.catalog_name.as_str().to_owned(),
             physical.namespace.to_string(),
             physical.table.to_string(),
             current_catalog.map(str::to_string),
@@ -1197,7 +1197,7 @@ async fn prepare_coordinator_first_refresh_write(
         .build()?;
     let table = target_binding.handle().clone();
     let request = MvFirstRefreshWriteRequest::try_new(
-        physical.instance_id.as_str().to_owned(),
+        physical.catalog_name.as_str().to_owned(),
         physical.namespace.to_string(),
         physical.table.to_string(),
         current_catalog.map(str::to_string),
@@ -1245,7 +1245,7 @@ async fn coordinator_refresh_publication_intent(
         base_table_object_ids,
         previous_sources,
         mv_definition_fingerprint(select_sql),
-        storage.target.instance_id.as_str().to_owned(),
+        storage.target.catalog_name.as_str().to_owned(),
         storage.target.namespace.to_string(),
         storage.target.table.to_string(),
     )
@@ -1403,7 +1403,7 @@ pub(crate) async fn prepare_aggregate_result(
     .await?;
     let identity = state.identity();
     let table = novarocks_catalog_types::naming::TableIdentity::new(
-        identity.instance_id.as_str(),
+        identity.catalog_name.as_str(),
         &identity.namespace,
         &identity.table,
     );
@@ -1460,7 +1460,7 @@ async fn prepare_aggregate_metadata_publication(
     private: &crate::mv::domain::iceberg_refresh::async_preparation::PlannedPrivateAggregateRefresh,
     contract: &RefreshPlanContract,
     attempt: &MvRefreshAttemptIdentity,
-    observed_binding: &ConnectorProviderBindingKey,
+    observed_binding: &LocalConnectorBindingKey,
     base_table_object_ids: &BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
     state_snapshot: i64,
     context: &ConnectorRequestContext,
@@ -1521,7 +1521,7 @@ async fn prepare_aggregate_result_admission(
         technique,
         bases,
         definition_fingerprint.clone(),
-        storage.instance_id.as_str().to_owned(),
+        storage.catalog_name.as_str().to_owned(),
         storage.namespace.to_string(),
         storage.table.to_string(),
     )?
@@ -1562,7 +1562,7 @@ async fn prepare_metadata_only_publication(
     contract: &RefreshPlanContract,
     projection: &MvKeyedDocumentProjection,
     attempt: &MvRefreshAttemptIdentity,
-    observed_binding: &novarocks_connector_types::ConnectorProviderBindingKey,
+    observed_binding: &novarocks_connector_types::LocalConnectorBindingKey,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     base_table_object_ids: &BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
 ) -> Result<(PreparedMvMetadataOnlyWrite, AdmittedMvDataPublication), PreparationError> {
@@ -1607,7 +1607,7 @@ async fn prepare_metadata_only_publication(
         base_table_object_ids,
         previous_sources,
         definition_fingerprint.clone(),
-        storage.instance_id.as_str().to_owned(),
+        storage.catalog_name.as_str().to_owned(),
         storage.namespace.to_string(),
         storage.table.to_string(),
     )
@@ -2052,7 +2052,7 @@ async fn prepare_coordinator_incremental_write(
     canonical_query: &novarocks_sql_parser::ast::Query,
     attempt: &MvRefreshAttemptIdentity,
     can_incrementally_refresh: bool,
-    observed_binding: ConnectorProviderBindingKey,
+    observed_binding: LocalConnectorBindingKey,
 ) -> Result<PreparedIncrementalRefreshWork, PreparationError> {
     let source = &input.source;
     let current_catalog = input.current_catalog.as_deref();
@@ -2152,7 +2152,7 @@ async fn prepare_coordinator_incremental_write(
     validate_retained_target_identity(&target, &target_binding)?;
     let physical = target_binding.identity();
     let target = IcebergMvTarget {
-        catalog: physical.instance_id.as_str().to_owned(),
+        catalog: physical.catalog_name.as_str().to_owned(),
         namespace: physical.namespace.to_string(),
         table: physical.table.to_string(),
     };
@@ -2635,7 +2635,7 @@ async fn prepare_canonical_incremental_write(
     attempt: &MvRefreshAttemptIdentity,
     current_database: &str,
     target_snapshot_id: Option<i64>,
-    observed_binding: ConnectorProviderBindingKey,
+    observed_binding: LocalConnectorBindingKey,
     connector_context: ConnectorRequestContext,
     mode: MvIncrementalWriteMode,
     evidence: MvIncrementalRewriteEvidence,

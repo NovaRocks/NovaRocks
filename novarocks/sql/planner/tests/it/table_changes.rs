@@ -18,7 +18,7 @@
 use arrow::datatypes::DataType;
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_connector_types::{ConnectorProviderBinding, ConnectorProviderId};
+use novarocks_connector_types::{ConnectorName, LocalConnectorBinding};
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_sql::{
@@ -32,17 +32,17 @@ use novarocks_sql::{
     sql_mode::{SqlSemanticSettings, StatementSessionEnvironment},
 };
 
-pub(super) fn qualifications(provider: &str) -> CatalogQualifications {
-    let provider = ConnectorProviderId::parse(provider).unwrap();
+pub(super) fn qualifications(connector: &str) -> CatalogQualifications {
+    let connector = ConnectorName::parse(connector).unwrap();
     let descriptor =
-        ConnectorProviderBinding::try_new(provider.clone(), "ice", [17; 16], "fixture-selection")
+        LocalConnectorBinding::try_new(connector.clone(), "ice", [17; 16], "fixture-selection")
             .unwrap();
     let binding = descriptor.binding_key().clone();
     let mut qualified = CatalogQualifications::default();
     qualified
         .record(
-            binding.instance_id.clone(),
-            CatalogQualification::Ready { provider, binding },
+            binding.catalog_name.clone(),
+            CatalogQualification::Ready { connector, binding },
         )
         .unwrap();
     qualified
@@ -50,7 +50,7 @@ pub(super) fn qualifications(provider: &str) -> CatalogQualifications {
 
 fn start(
     sql: &str,
-    provider: &str,
+    connector: &str,
     control: &SqlCompileControl,
 ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
     let semantics = SqlSemanticSettings::default().with_statement_session(Some(
@@ -68,7 +68,7 @@ fn start(
         session,
         control,
     )
-    .with_catalog_qualifications(qualifications(provider));
+    .with_catalog_qualifications(qualifications(connector));
     SqlCompiler::start(request.try_into_completion()?, control)
 }
 
@@ -119,9 +119,9 @@ fn table_changes_has_no_statistics_request_and_binds_duplicate_columns_by_occurr
         TABLE(system.table_changes('fixture', 'events', 1, 2)) AS e(business_type, event_type, ordinal)";
     let SqlCompileProgress::Incomplete(compilation) = finish_description(sql, &control).unwrap()
     else {
-        panic!("expected provider read request");
+        panic!("expected connector read request");
     };
-    let SqlNeedBatch::ProviderReads(needs) = compilation.needs() else {
+    let SqlNeedBatch::ConnectorReads(needs) = compilation.needs() else {
         panic!(
             "event source must never request ordinary snapshot statistics, received {:?}",
             compilation.needs()

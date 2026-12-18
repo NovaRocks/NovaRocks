@@ -22,7 +22,7 @@ use novarocks_connector_api::connector::{
     StorageAccessRequest, VendedS3CredentialLeaseContribution,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorName,
     ConnectorRangeScope,
 };
 use novarocks_fs::{
@@ -268,10 +268,10 @@ async fn cleanup_projection_preserves_original_scope_capabilities_and_restrictio
     let range = ConnectorRangeScope::for_test(1, 2, 3, 4, 5, 6).unwrap();
     let properties = CatalogProperties::new(
         CatalogHandle::new(
-            ConnectorInstanceId::parse("cleanup").unwrap(),
+            CatalogName::parse("cleanup").unwrap(),
             CatalogVersion::from_bytes([7; 32]),
         ),
-        ConnectorProviderId::parse("iceberg").unwrap(),
+        ConnectorName::parse("iceberg").unwrap(),
         1,
         vec![],
         vec![],

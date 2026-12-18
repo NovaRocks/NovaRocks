@@ -23,9 +23,9 @@ use crate::testkit::unit_fixture::DefinitionFixture;
 use crate::*;
 use arrow_schema::DataType;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding,
+    ConnectorReadRelationKind, ConnectorReadRelationPayload,
 };
 use novarocks_scalar_types::{
     CompilePhase, PureCompileControl, owned_resources::copy::copy_string,
@@ -225,30 +225,30 @@ fn malformed_duplicate_node_identity_preserves_last_original_winner_and_occurren
 }
 
 fn scan_fixture(count: usize) -> Fragment {
-    let instance = ConnectorInstanceId::parse("index-source").unwrap();
+    let selected_catalog_name = CatalogName::parse("index-source").unwrap();
     let binding = ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: instance.clone(),
+        CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: selected_catalog_name.clone(),
         },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
     );
     let encoded = |category| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
+                binding.descriptor().connector_name.clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),
             vec![1].into(),
         )
     };
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(ConnectorCodecCategory::ReadColumn),
     };
     let relation = Relation::Metadata(MetadataRelation {
         kind: MetadataRelationKind::try_new("iceberg.manifest.entries").unwrap(),
-        read: ProviderReadReference {
+        read: ConnectorReadReference {
             binding: binding.clone(),
             input_version: ExactInputVersion::try_new(vec![9]).unwrap(),
             relation: ConnectorReadRelationPayload::new(
@@ -269,9 +269,9 @@ fn scan_fixture(count: usize) -> Fragment {
     });
     let mut scan = node(0, &[], &[42]);
     scan.kind = NodeKind::Scan {
-        occurrence: ProviderReadOccurrenceId::new(0),
+        occurrence: ConnectorReadOccurrenceId::new(0),
         relation: Box::new(relation),
-        provider_outputs: std::iter::once((column.clone(), ValueId::new(7)))
+        connector_outputs: std::iter::once((column.clone(), ValueId::new(7)))
             .chain((0..count).map(|ordinal| {
                 (
                     column.clone(),
@@ -286,7 +286,7 @@ fn scan_fixture(count: usize) -> Fragment {
     parts.into()
 }
 #[test]
-fn scan_provider_occurrences_create_their_own_shared_port_and_real_quantum() {
+fn scan_connector_occurrences_create_their_own_shared_port_and_real_quantum() {
     let fragment = scan_fixture(320);
     let control = Control::default();
     let (borrowed, _) = run(&fragment, &control).unwrap();

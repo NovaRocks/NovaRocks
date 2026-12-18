@@ -102,7 +102,7 @@ fn fixture(
             Box::new(DataType::Int8),
             Box::new(DataType::Utf8),
         )),
-        provider(),
+        connector(),
     );
     let roots = [(0, value.ty.clone())];
     let types = encode_type_table_sources(&roots, &[], type_limits(), &control).unwrap();
@@ -158,7 +158,7 @@ fn check_original_value_namespace_geometry(caps: Option<ValueProjectionLimits>) 
                 [expected(
                     u32::MAX,
                     0,
-                    wire::value_origin::Kind::ProviderField(wire::ProviderFieldOrigin {
+                    wire::value_origin::Kind::ConnectorField(wire::ConnectorFieldOrigin {
                         scan_node_id: Some(0),
                         column_payload_id: Some(0)
                     })

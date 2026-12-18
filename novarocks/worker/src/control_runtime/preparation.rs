@@ -36,7 +36,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 use novarocks_execution_types::{
-    ParticipationRef, TaskCreationInput, TaskFailurePhase, TaskIdentity,
+    NodeExecutionRef, TaskCreationInput, TaskFailurePhase, TaskIdentity,
     failure::{FailureClass, FailureFact},
 };
 use std::{
@@ -309,8 +309,8 @@ impl PreparationCustody {
         binding: PreparationBinding,
     ) -> Result<(Self, PreparationJob), (PreparationAdoptionError, TaskCreationInput)> {
         let (task, reservation) = match &ticket.effect {
-            WorkerAction::Participation(
-                novarocks_worker_decisions::participation::ParticipationEffect::EnqueuePreparation {
+            WorkerAction::NodeExecution(
+                novarocks_worker_decisions::node_execution::NodeExecutionEffect::EnqueuePreparation {
                     task,
                     reservation,
                     ..
@@ -516,7 +516,7 @@ impl PreparationCustody {
             .clone()
     }
     /// The live host owns this transition after actual installation and its
-    /// ordered Installed publication. Provider adoption transfers runtime
+    /// ordered Installed publication. Connector adoption transfers runtime
     /// custody; only the original preparation metadata holder exits here.
     /// The caller's commit action runs outside every runtime/custody lock.
     pub(crate) fn adopt_host_runtime<F: FnOnce()>(&self, commit: F) -> Result<bool, F> {
@@ -622,7 +622,7 @@ impl PreparationCustody {
         !state.unresolved && state.body_exited && state.captures_exited
     }
     /// Only the actual preparation call, its captures and its registered
-    /// provider-host holders. This read cannot invoke a provider or publish an
+    /// connector-host holders. This read cannot invoke a connector or publish an
     /// exit report. Source aliases and report consumption retain their own
     /// independent whole-preparation/capacity retirement obligations.
     pub(crate) fn host_borrowers_exited(&self) -> bool {
@@ -867,12 +867,12 @@ impl Drop for PreparationJob {
 }
 
 /// Fairness is scheduling metadata, never a Scope capability or Work identity.
-/// An ingress RPC has its own paid source scope but shares the Participation's
-/// physical-worker limit with every other RPC for that exact Participation.
+/// An ingress RPC has its own paid source scope but shares the NodeExecution's
+/// physical-worker limit with every other RPC for that exact NodeExecution.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum HostFairnessGroup {
     Scope(ScopeId),
-    Participation(ParticipationRef),
+    NodeExecution(NodeExecutionRef),
 }
 pub(crate) trait QueuedPreparation: Send + 'static {
     /// Read-only metadata, called before taking the queue lock.

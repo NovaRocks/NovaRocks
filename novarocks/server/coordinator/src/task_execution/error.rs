@@ -30,13 +30,13 @@ use std::time::Duration;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::task_execution::{DescriptorError, RequestError};
 #[cfg(test)]
-use novarocks_execution::task_execution::{DomainConflict, OperationKind, ParticipationRef};
+use novarocks_execution::task_execution::{DomainConflict, NodeExecutionRef, OperationKind};
 
 /// Why a task-status subscription can no longer represent its frozen
-/// participant. Identity violations are not transport uncertainty and must
+/// node execution. Identity violations are not transport uncertainty and must
 /// never select attempt recovery.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum ParticipantObservationFailure {
+pub enum NodeExecutionObservationFailure {
     Transport(&'static str),
     /// Original typed connection loss survived the bounded covered reconnect.
     #[cfg(test)]
@@ -44,7 +44,7 @@ pub enum ParticipantObservationFailure {
     IdentityViolation(&'static str),
 }
 
-impl ParticipantObservationFailure {
+impl NodeExecutionObservationFailure {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Transport(state) | Self::IdentityViolation(state) => state,
@@ -59,7 +59,7 @@ impl ParticipantObservationFailure {
 pub enum TaskExecutionError {
     Workload(novarocks_workload_control::WorkError),
     /// A local owner has already projected its own fact and safe detail.
-    SplitAssignment(crate::query_execution::split_assignment::SplitAssignmentDriverError),
+    SplitAssignment(crate::query_execution::split_assignment::SplitAssignmentSchedulerError),
     /// The static schedule cannot be turned into a legal task graph.
     Schedule(String),
     /// A descriptor built from the static schedule is not a legal value.
@@ -68,9 +68,9 @@ pub enum TaskExecutionError {
     Request(RequestError),
     /// A backend's status subscription settled somewhere resubscribing cannot
     /// repair, so this attempt has no observation of that backend left.
-    ParticipantUnobservable {
+    NodeExecutionUnobservable {
         backend: WorkerProcessId,
-        state: ParticipantObservationFailure,
+        state: NodeExecutionObservationFailure,
     },
 }
 
@@ -91,9 +91,9 @@ impl fmt::Display for TaskExecutionError {
                 "task protocol request is not a legal value: {error}"
             ),
 
-            Self::ParticipantUnobservable { backend, state } => write!(
+            Self::NodeExecutionUnobservable { backend, state } => write!(
                 formatter,
-                "backend {backend} is no longer observable: task status subscription {}",
+                "node execution on worker {backend} is no longer observable: task status subscription {}",
                 state.as_str()
             ),
         }
@@ -172,16 +172,16 @@ impl TaskExecutionError {
                 );
             }
             #[cfg(test)]
-            Self::ParticipantUnobservable {
+            Self::NodeExecutionUnobservable {
                 backend,
-                state: ParticipantObservationFailure::ConnectionLost,
+                state: NodeExecutionObservationFailure::ConnectionLost,
             } => (
                 QueryFailureReason::BackendLost,
                 ExecutionFailureSite::Backend { process: *backend },
             ),
-            Self::ParticipantUnobservable {
+            Self::NodeExecutionUnobservable {
                 backend,
-                state: ParticipantObservationFailure::Transport(_),
+                state: NodeExecutionObservationFailure::Transport(_),
             } => (
                 QueryFailureReason::ObservationLost,
                 ExecutionFailureSite::Backend { process: *backend },

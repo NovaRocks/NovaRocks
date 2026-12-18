@@ -22,7 +22,7 @@ use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_local_program::SlotId;
 
 use super::super::{Chunk, ChunkSchema};
-use crate::exec::pipeline::async_writer::tests::provider_chunk_with_original_token;
+use crate::exec::pipeline::async_writer::tests::connector_chunk_with_original_token;
 use crate::runtime::layout_probe::LayoutProbe;
 
 fn input() -> RecordBatch {
@@ -68,9 +68,9 @@ fn capture_keeps_original_charge_until_last_cross_thread_drop() {
 }
 
 #[test]
-fn provider_capture_keeps_original_token_until_last_cross_thread_drop() {
-    let tracker = LayoutProbe::new("provider-source-capture");
-    let (chunk, bytes) = provider_chunk_with_original_token(input(), &tracker);
+fn connector_capture_keeps_original_token_until_last_cross_thread_drop() {
+    let tracker = LayoutProbe::new("connector-source-capture");
+    let (chunk, bytes) = connector_chunk_with_original_token(input(), &tracker);
     let captured = chunk.source_authority().capture().unwrap();
     let last = captured.clone();
     assert_eq!(chunk.source_authority().strong_counts(), (None, Some(3)));
@@ -86,11 +86,11 @@ fn provider_capture_keeps_original_token_until_last_cross_thread_drop() {
 }
 
 #[test]
-fn borrow_does_not_change_or_provider_exclusivity() {
+fn borrow_does_not_change_or_connector_exclusivity() {
     let tracker = LayoutProbe::new("borrow-exclusivity");
     let accounted = chunk(&tracker);
-    let (provider, _) = provider_chunk_with_original_token(input(), &tracker);
-    for mut chunk in [accounted, provider] {
+    let (connector, _) = connector_chunk_with_original_token(input(), &tracker);
+    for mut chunk in [accounted, connector] {
         let before = chunk.source_authority().strong_counts();
         let borrowed = chunk.source_authority();
         assert!(borrowed.is_attached());
@@ -180,9 +180,9 @@ fn source_authority_direct_capture_is_held_by_last_cross_thread_buffer() {
 }
 
 #[test]
-fn source_authority_direct_provider_capture_is_held_by_last_cross_thread_buffer() {
-    let tracker = LayoutProbe::new("direct provider input");
-    let (chunk, stock) = provider_chunk_with_original_token(input(), &tracker);
+fn source_authority_direct_connector_capture_is_held_by_last_cross_thread_buffer() {
+    let tracker = LayoutProbe::new("direct connector input");
+    let (chunk, stock) = connector_chunk_with_original_token(input(), &tracker);
     direct_capture_last_buffer(chunk, tracker, stock as i64);
 }
 
@@ -191,10 +191,10 @@ fn source_authority_direct_constructor_refusal_preserves_the_paid_raw_source_ali
     use crate::exec::operators::compiled_expression::RuntimeKernelControl;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use novarocks_functions::{EvaluationCheckpoints, SourceBackingOwner};
-    for provider in [false, true] {
+    for connector in [false, true] {
         let tracker = LayoutProbe::new("failed capture original input");
-        let chunk = if provider {
-            provider_chunk_with_original_token(input(), &tracker).0
+        let chunk = if connector {
+            connector_chunk_with_original_token(input(), &tracker).0
         } else {
             chunk(&tracker)
         };

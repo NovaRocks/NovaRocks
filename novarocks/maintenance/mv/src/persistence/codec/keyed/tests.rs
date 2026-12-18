@@ -44,7 +44,7 @@ fn binding_and_compact_publication_roundtrip_with_exact_fact_identities() {
 #[test]
 fn historical_binding_preserves_exact_nested_iceberg_source_type() {
     use novarocks_connector_types::{
-        IcebergSourcePrimitive as Primitive, IcebergSourceTypeNode as Node, ProviderSourceType,
+        ConnectorSourceType, IcebergSourcePrimitive as Primitive, IcebergSourceTypeNode as Node,
     };
 
     // A format-v2 binding carries an independently encoded source-type v1 fact.
@@ -70,7 +70,7 @@ fn historical_binding_preserves_exact_nested_iceberg_source_type() {
     let mut binding = fixture().0;
     let old = proto::BindingDocument::decode(bytes.as_slice()).unwrap();
     let path = &mut binding.occurrences[0].paths[0];
-    path.leaf_type = ProviderSourceType::from_canonical_bytes(
+    path.leaf_type = ConnectorSourceType::from_canonical_bytes(
         old.occurrences[0].paths[0].leaf_type.as_deref().unwrap(),
     )
     .unwrap();
@@ -81,7 +81,7 @@ fn historical_binding_preserves_exact_nested_iceberg_source_type() {
     binding = decode_binding(&bytes).unwrap();
     let path = &binding.occurrences[0].paths[0];
     assert!(path.nodes[0].required);
-    let ProviderSourceType::Iceberg(source) = &path.leaf_type;
+    let ConnectorSourceType::Iceberg(source) = &path.leaf_type;
     assert_eq!(
         source.nodes(),
         &[

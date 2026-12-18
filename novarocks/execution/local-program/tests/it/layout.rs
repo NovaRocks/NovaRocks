@@ -179,7 +179,7 @@ fn typed_constructor_refuses_duplicate_slots_annotations_and_null_contract_confl
         field
             .clone()
             .with_metadata(std::collections::HashMap::<String, String>::from([(
-                "provider".into(),
+                "connector".into(),
                 "source".into(),
             )])),
     ] {
@@ -199,7 +199,7 @@ fn typed_constructor_refuses_duplicate_slots_annotations_and_null_contract_confl
         ));
     }
     let mut spare = std::collections::HashMap::with_capacity(8);
-    spare.insert("provider".to_owned(), "source".to_owned());
+    spare.insert("connector".to_owned(), "source".to_owned());
     spare.clear();
     let result = StaticLayout::try_new_typed_for_compile(
         Arc::new(Schema::new(vec![field.with_metadata(spare)])),
@@ -570,7 +570,7 @@ fn wide_layout_input(count: u32) -> (SchemaRef, Arc<[SlotId]>) {
 #[test]
 fn compile_layout_preserves_projection_schema_and_known_absence() {
     let mut metadata = std::collections::HashMap::new();
-    metadata.insert("provider".to_string(), "exact-source".to_string());
+    metadata.insert("connector".to_string(), "exact-source".to_string());
     let original_source = Arc::new(Schema::new_with_metadata(
         vec![
             Field::new("a", DataType::Int64, false),

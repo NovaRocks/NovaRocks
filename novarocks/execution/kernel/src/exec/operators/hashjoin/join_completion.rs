@@ -20,7 +20,7 @@
 use super::build_state::build_contract;
 use crate::{
     exec::{
-        operators::local_exchanger::LocalExchanger,
+        operators::local_exchange::LocalExchange,
         pipeline::operator::InputConstructionOwner,
         shared_stage::stage_completion::{StageCompletion, StageParticipants},
     },
@@ -59,7 +59,7 @@ impl JoinParticipants {
 
 pub(super) fn new_join_completion<A>(
     participants: JoinParticipants,
-    handoff: Option<Arc<LocalExchanger>>,
+    handoff: Option<Arc<LocalExchange>>,
     changed: Arc<Observable>,
     owner: &dyn InputConstructionOwner,
     control: &dyn KernelEvaluationControl,

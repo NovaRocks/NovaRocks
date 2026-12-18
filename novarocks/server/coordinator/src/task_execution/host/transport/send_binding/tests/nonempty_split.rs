@@ -20,7 +20,7 @@
 
 use super::*;
 use crate::query_execution::{
-    connector_domain::{PlanNodeAssignmentState, Split, TaskUpdateRequest},
+    connector_domain::{PlanNodeAssignmentState, Split, TaskSplitAssignments},
     split_assignment::{
         AssignmentTarget, SplitAssignmentStop, TaskUpdateOutcome, TaskUpdateTransport,
         TaskUpdateTransportErrorKind,
@@ -58,17 +58,17 @@ impl read::ConnectorSplit for Unit {
         1
     }
 }
-struct Provider {
-    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+struct Connector {
+    descriptor: novarocks_connector_types::CatalogConnectorBinding,
     catalog: novarocks_connector_types::CatalogHandle,
 }
-impl read::adapter::ProviderReadRuntime for Provider {
+impl read::adapter::TypedConnectorReadRuntime for Connector {
     type Table = ();
     type Execution = ();
     type Column = Column;
     type Transaction = ();
     type Split = Unit;
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         &self.descriptor
     }
     fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
@@ -123,27 +123,27 @@ impl spi::ConnectorReadWireEncoder for Encoder {
         ))
     }
 }
-fn original_request(target: &AssignmentTarget, node: PlanNodeId) -> TaskUpdateRequest {
-    let instance =
-        novarocks_connector_types::ConnectorInstanceId::parse("original.nonempty").unwrap();
+fn original_request(target: &AssignmentTarget, node: PlanNodeId) -> TaskSplitAssignments {
+    let selected_catalog_name =
+        novarocks_connector_types::CatalogName::parse("original.nonempty").unwrap();
     let catalog = novarocks_connector_types::CatalogHandle::new(
-        instance.clone(),
+        selected_catalog_name.clone(),
         novarocks_connector_types::CatalogVersion::from_bytes([0x29; 32]),
     );
-    let descriptor = novarocks_connector_types::ConnectorInstanceDescriptor {
-        provider_id: novarocks_connector_types::ConnectorProviderId::parse("original-nonempty")
+    let descriptor = novarocks_connector_types::CatalogConnectorBinding {
+        connector_name: novarocks_connector_types::ConnectorName::parse("original-nonempty")
             .unwrap(),
-        instance_id: instance,
+        catalog_name: selected_catalog_name,
     };
     let payload = novarocks_connector_types::ConnectorEncodedPayload::new(
         novarocks_connector_types::ConnectorEnvelopeHeader::new(
-            descriptor.provider_id.clone(),
+            descriptor.connector_name.clone(),
             catalog.clone(),
             novarocks_connector_types::ConnectorCodecCategory::ReadSplit,
         ),
         vec![0x42].into(),
     );
-    let adapter = read::adapter::ReadRuntimeAdapter::new(Arc::new(Provider {
+    let adapter = read::adapter::ReadRuntimeAdapter::new(Arc::new(Connector {
         descriptor,
         catalog,
     }));
@@ -157,7 +157,7 @@ fn original_request(target: &AssignmentTarget, node: PlanNodeId) -> TaskUpdateRe
         .unwrap();
     assert_eq!(assignment.splits().len(), 1);
     assert!(assignment.no_more_splits());
-    TaskUpdateRequest::new(target.task_key, vec![assignment])
+    TaskSplitAssignments::new(target.task_key, vec![assignment])
 }
 
 /// A finite frozen component graph author, rather than guessed destinations
@@ -190,7 +190,7 @@ fn original_graph(node: PlanNodeId) -> TaskGraph {
             FrozenTask {
                 initial_splits: Box::new([]),
                 identity,
-                participation: ParticipationRef::new(
+                node_execution: NodeExecutionRef::new(
                     execution,
                     coordinator,
                     identity.worker_process_id(),
@@ -266,7 +266,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
         }));
         let pump = PayloadRef(NonZeroU64::new(71).unwrap());
         let foreign = AssignmentTarget {
-            backend_idx: 0,
+            worker_index: 0,
             task_key: UniqueId::new(999, 592),
         };
         let refusal = records
@@ -277,7 +277,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
         for (index, task) in targets.iter().enumerate() {
             assert_eq!(task.fragment_id(), 1);
             let target = AssignmentTarget {
-                backend_idx: index,
+                worker_index: index,
                 task_key: task.task_key(),
             };
             let request = original_request(&target, node);

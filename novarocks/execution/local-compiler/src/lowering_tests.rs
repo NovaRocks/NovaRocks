@@ -418,11 +418,11 @@ fn package_with_case(
     )
 }
 
-fn providers(package: Arc<FragmentPackage>) -> ProviderValidatedFragment {
+fn connectors(package: Arc<FragmentPackage>) -> ConnectorValidatedFragment {
     let catalog =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
-    validate_fragment_providers(package, &catalog, &FixtureControl).unwrap()
+    validate_fragment_connectors(package, &catalog, &FixtureControl).unwrap()
 }
 
 #[test]
@@ -430,7 +430,7 @@ fn scalar_result_lowering_preserves_one_empty_row_sparse_sources_and_full_owner(
     let functions = rng_subset();
     let source = package(&functions, 2);
     let program = compile_fragment(
-        providers(source.clone()),
+        connectors(source.clone()),
         &functions,
         options(1),
         &FixtureControl,
@@ -518,7 +518,7 @@ impl KernelEvaluationControl for EvaluationControl {
 fn lowered_rand_templates_create_real_independent_instances_and_run_two_batches() {
     let functions = rng_subset();
     let program = compile_fragment(
-        providers(package(&functions, 2)),
+        connectors(package(&functions, 2)),
         &functions,
         options(1),
         &FixtureControl,
@@ -625,7 +625,7 @@ fn actual_fragment_lowering_entry_control_is_typed_without_retry() {
     let source = package(&functions, 2);
     for cause in causes() {
         let control = RefusingControl::new(cause.clone(), Stop::Entry);
-        let result = compile_fragment(providers(source.clone()), &functions, options(1), &control);
+        let result = compile_fragment(connectors(source.clone()), &functions, options(1), &control);
         assert!(matches!(result, Err(FragmentCompileError::Control(actual)) if actual == cause));
         assert_eq!(
             *control.trace.lock().unwrap(),
@@ -640,7 +640,7 @@ fn wide_actual_rand_project_observes_interior_quantum_and_returns_no_partial_pro
     let source = package(&functions, 320);
     for cause in causes() {
         let control = RefusingControl::new(cause.clone(), Stop::Quantum);
-        let result = compile_fragment(providers(source.clone()), &functions, options(1), &control);
+        let result = compile_fragment(connectors(source.clone()), &functions, options(1), &control);
         assert!(matches!(result, Err(FragmentCompileError::Control(actual)) if actual == cause));
         let trace = control.trace.lock().unwrap();
         assert_eq!(trace.last().unwrap().1, 256);
@@ -654,7 +654,7 @@ fn physical_dop_domain_refusal_observes_ordinary_error_tail() {
     let source = package(&functions, 2);
     assert!(matches!(
         compile_fragment(
-            providers(source.clone()),
+            connectors(source.clone()),
             &functions,
             options(2),
             &FixtureControl
@@ -665,7 +665,7 @@ fn physical_dop_domain_refusal_observes_ordinary_error_tail() {
     ));
     for cause in causes() {
         let control = RefusingControl::new(cause.clone(), Stop::Positive);
-        let result = compile_fragment(providers(source.clone()), &functions, options(2), &control);
+        let result = compile_fragment(connectors(source.clone()), &functions, options(2), &control);
         assert!(matches!(result, Err(FragmentCompileError::Control(actual)) if actual == cause));
         assert_eq!(control.trace.lock().unwrap().last().unwrap().1, 1);
     }
@@ -676,7 +676,7 @@ fn admitted_non_power_of_two_dop_and_wide_result_sink_are_refused() {
     let functions = rng_subset();
     let source = package_with_case(&functions, 2, PackageCase::PowerOfTwoDomain);
     assert!(matches!(
-        compile_fragment(providers(source), &functions, options(3), &FixtureControl),
+        compile_fragment(connectors(source), &functions, options(3), &FixtureControl),
         Err(FragmentCompileError::Invalid(
             "DOP is outside physical domain"
         ))
@@ -685,7 +685,7 @@ fn admitted_non_power_of_two_dop_and_wide_result_sink_are_refused() {
     wide_sink.root_sink_dop = Some(NonZeroUsize::new(2).unwrap());
     assert!(matches!(
         compile_fragment(
-            providers(package(&functions, 2)),
+            connectors(package(&functions, 2)),
             &functions,
             wide_sink,
             &FixtureControl
@@ -705,7 +705,7 @@ fn duplicate_produced_value_refuses_and_multiple_empty_source_rows_preserve_card
     assert_eq!(project.output.columns[0], project.output.columns[2]);
     assert!(matches!(
         compile_fragment(
-            providers(duplicate),
+            connectors(duplicate),
             &functions,
             options(1),
             &FixtureControl
@@ -715,8 +715,13 @@ fn duplicate_produced_value_refuses_and_multiple_empty_source_rows_preserve_card
         ))
     ));
     let two_rows = package_with_case(&functions, 2, PackageCase::TwoEmptyRows);
-    let program =
-        compile_fragment(providers(two_rows), &functions, options(1), &FixtureControl).unwrap();
+    let program = compile_fragment(
+        connectors(two_rows),
+        &functions,
+        options(1),
+        &FixtureControl,
+    )
+    .unwrap();
     let ProgramNodeKind::Values { values } = program.graph().nodes()[0].kind() else {
         panic!("actual Values source");
     };
@@ -737,7 +742,7 @@ fn frozen_rand_claims_and_missing_installed_function_fail_exact_preparation() {
     let functions = rng_subset();
     let forged = package_with_case(&functions, 2, PackageCase::ForgedEffects);
     assert!(matches!(
-        compile_fragment(providers(forged), &functions, options(1), &FixtureControl),
+        compile_fragment(connectors(forged), &functions, options(1), &FixtureControl),
         Err(FragmentCompileError::Owner {
             phase: "expressions",
             ..
@@ -745,7 +750,7 @@ fn frozen_rand_claims_and_missing_installed_function_fail_exact_preparation() {
     ));
     let missing = package_with_case(&functions, 2, PackageCase::MissingFunction);
     assert!(matches!(
-        compile_fragment(providers(missing), &functions, options(1), &FixtureControl),
+        compile_fragment(connectors(missing), &functions, options(1), &FixtureControl),
         Err(FragmentCompileError::Owner {
             phase: "expressions",
             ..
@@ -758,15 +763,20 @@ fn every_actual_small_fragment_callback_preserves_primary_control_and_exact_pref
     let functions = rng_subset();
     let source = package(&functions, 2);
     let recorder = RefusingControl::new(CompileControlError::Cancelled, Stop::Call(usize::MAX));
-    let _program =
-        compile_fragment(providers(source.clone()), &functions, options(1), &recorder).unwrap();
+    let _program = compile_fragment(
+        connectors(source.clone()),
+        &functions,
+        options(1),
+        &recorder,
+    )
+    .unwrap();
     let successful = recorder.trace.lock().unwrap().clone();
     assert!(successful.iter().any(|(_, units)| *units > 0));
     for index in 1..=successful.len() {
         for cause in causes() {
             let control = RefusingControl::new(cause.clone(), Stop::Call(index));
             let result =
-                compile_fragment(providers(source.clone()), &functions, options(1), &control);
+                compile_fragment(connectors(source.clone()), &functions, options(1), &control);
             assert!(
                 matches!(result, Err(FragmentCompileError::Control(actual)) if actual == cause),
                 "callback {index} must preserve {cause:?}"

@@ -22,7 +22,7 @@
 
 use super::*;
 use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-use crate::exec::operators::LimitProcessorFactory;
+use crate::exec::operators::LimitOperatorFactory;
 use crate::exec::pipeline::input::PreparedInput;
 use crate::exec::pipeline::operator::{
     ConstructionFailure, ExitFailure, ExitObservation, InputEncodingPolicy, OperatorLifecycle,
@@ -251,7 +251,7 @@ fn limit_retires_undemanded_input_but_drains_its_last_output_before_eos_and_actu
         let mut pages = Pages::new(owner.clone(), [first, second]);
         pages.exit_failure = late_failure.clone();
         let source = Source::new(pages);
-        let mut limit = LimitProcessorFactory::new(1, Some(1), 0).create(1, 0);
+        let mut limit = LimitOperatorFactory::new(1, Some(1), 0).create(1, 0);
         let profiles = OperatorProfiles::new(RuntimeProfile::new("demand limit"));
         limit.set_profiles(profiles.clone());
         limit.set_construction_factory(crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
@@ -269,7 +269,7 @@ fn limit_retires_undemanded_input_but_drains_its_last_output_before_eos_and_actu
             values: values.clone(),
             finishes: finishes.clone(),
         });
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![Box::new(source), limit, Box::new(collector)],
             None,
@@ -334,12 +334,12 @@ fn limit_retires_undemanded_input_but_drains_its_last_output_before_eos_and_actu
 }
 
 fn limit_driver(
-    factory: &LimitProcessorFactory,
+    factory: &LimitOperatorFactory,
     driver_id: i32,
     pages: Pages,
     values: Arc<Mutex<Vec<i32>>>,
     state: Arc<RuntimeState>,
-) -> PipelineDriver {
+) -> Driver {
     let mut limit = factory.create(2, driver_id);
     let construction = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -353,7 +353,7 @@ fn limit_driver(
         values,
         finishes: Arc::new(AtomicUsize::new(0)),
     });
-    PipelineDriver::new(
+    Driver::new(
         driver_id,
         vec![Box::new(Source::new(pages)), limit, Box::new(collector)],
         None,
@@ -372,7 +372,7 @@ fn zero_limit_driver_retires_its_direct_source_before_any_pull() {
         owner.exited.store(true, Ordering::Release);
         let values = Arc::new(Mutex::new(Vec::new()));
         let mut driver = limit_driver(
-            &LimitProcessorFactory::new(1, Some(limit), offset),
+            &LimitOperatorFactory::new(1, Some(limit), offset),
             0,
             Pages::new(owner.clone(), [integer(7).0]),
             values.clone(),
@@ -394,7 +394,7 @@ fn zero_limit_driver_retires_its_direct_source_before_any_pull() {
 fn shared_limit_wakes_a_parked_sibling_without_requesting_another_input() {
     let state = Arc::new(RuntimeState::default());
     let values = Arc::new(Mutex::new(Vec::new()));
-    let factory = LimitProcessorFactory::new(1, Some(2), 0);
+    let factory = LimitOperatorFactory::new(1, Some(2), 0);
     let first_owner = Arc::new(SourceOwner::default());
     first_owner.exited.store(true, Ordering::Release);
     let mut first = limit_driver(
@@ -445,7 +445,7 @@ fn shared_limit_wakes_a_parked_sibling_without_requesting_another_input() {
 fn shared_limit_keeps_the_original_error_from_an_already_admitted_pull() {
     let state = Arc::new(RuntimeState::default());
     let values = Arc::new(Mutex::new(Vec::new()));
-    let factory = LimitProcessorFactory::new(1, Some(1), 0);
+    let factory = LimitOperatorFactory::new(1, Some(1), 0);
     let first_owner = Arc::new(SourceOwner::default());
     first_owner.exited.store(true, Ordering::Release);
     let mut first = limit_driver(
@@ -484,8 +484,8 @@ fn shared_limit_keeps_the_original_error_from_an_already_admitted_pull() {
 
 #[test]
 fn shared_limit_preserves_cast_errors_in_requested_batches() {
-    use crate::exec::operators::NoopSinkFactory;
-    use crate::exec::operators::compiled_expression::CompiledFilterProcessorFactory;
+    use crate::exec::operators::NoopSinkOperatorFactory;
+    use crate::exec::operators::compiled_expression::FilterOperatorFactory;
     use arrow::array::StringArray;
     use novarocks_failure_types::FailureProjection;
     use novarocks_local_program::ProgramNodeKind;
@@ -522,7 +522,7 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
 
     for sibling_exhausted in [false, true] {
         let state = Arc::new(RuntimeState::default().with_test_query_memory());
-        let factory = LimitProcessorFactory::new(1, Some(1), 0);
+        let factory = LimitOperatorFactory::new(1, Some(1), 0);
         let construction =
             crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -533,10 +533,9 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
         let mut limit = factory.create(2, 1);
         limit.set_construction_factory(construction.clone());
         limit.prepare().unwrap();
-        let mut filter =
-            CompiledFilterProcessorFactory::try_new(program.clone(), node, state.error_state())
-                .unwrap()
-                .create(2, 1);
+        let mut filter = FilterOperatorFactory::try_new(program.clone(), node, state.error_state())
+            .unwrap()
+            .create(2, 1);
         filter.bind_runtime_state(&state).unwrap();
 
         let source_owner = Arc::new(SourceOwner::default());
@@ -556,13 +555,13 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
             .unwrap()
         };
         let pages = Pages::new(source_owner.clone(), [chunk]);
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![
                 Box::new(Source::new(pages)),
                 filter,
                 limit,
-                NoopSinkFactory::new().create(2, 1),
+                NoopSinkOperatorFactory::new().create(2, 1),
             ],
             None,
             vec![],
@@ -697,7 +696,7 @@ fn intermediate_control_withdrawal_retires_raw_custody_without_spending_a_data_t
             values: Arc::new(Mutex::new(Vec::new())),
             finishes: finishes.clone(),
         });
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![Box::new(source), Box::new(receiver), Box::new(collector)],
             None,

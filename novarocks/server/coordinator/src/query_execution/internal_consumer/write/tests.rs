@@ -878,7 +878,7 @@ impl ActualWriteRun {
                         .unwrap()
                         .finish,
                     0,
-                    "Ready is original union custody, not Provider publication"
+                    "Ready is original union custody, not Connector publication"
                 );
                 assert_eq!(
                     self.session_fixture
@@ -1237,7 +1237,7 @@ fn arrival_refusal() -> novarocks_connector_types::ConnectorError {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     ConnectorError::from_domain(
         ConnectorErrorKind::ResourceExhausted,
-        novarocks_workload_control::WorkError::Capacity("original Provider arrival refusal"),
+        novarocks_workload_control::WorkError::Capacity("original Connector arrival refusal"),
     )
 }
 
@@ -1622,7 +1622,7 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
         let session = Arc::clone(&fixture.session);
         let properties = CatalogProperties::new(
             session.catalog_properties().handle().clone(),
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+            novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
             1,
             vec![],
             vec![

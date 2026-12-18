@@ -45,7 +45,7 @@ fn prepared_recursive_writer_snapshot_emits_original_fields_bits_and_ordinals() 
     let values: ArrayRef = Arc::new(Float64Array::from_iter_values(bits.map(f64::from_bits)));
     let item = Arc::new(
         Field::new("original-item", DataType::Float64, false).with_metadata(HashMap::from([(
-            "nested-provider".into(),
+            "nested-connector".into(),
             "original".into(),
         )])),
     );

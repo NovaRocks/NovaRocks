@@ -553,7 +553,7 @@ fn check_acquisition_failure(
         "Storage statement lost its acquisition cause: {snapshot:?}"
     );
     ensure!(
-        snapshot.worker_participations_converged,
+        snapshot.worker_node_executions_converged,
         "Storage failure was not an original converged attempt: {snapshot:?}"
     );
     let Some(QueryLifecycleFailureSite::Task { identity, phase }) = &snapshot.failure_site else {

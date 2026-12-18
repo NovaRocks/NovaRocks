@@ -25,15 +25,15 @@
 
 pub mod connector;
 
-mod provider_failure;
+mod connector_failure;
 mod pure_catalogue;
 mod read_program;
 mod write_layout;
 mod write_recipe;
 
 pub use pure_catalogue::{
-    PureProviderCatalogError, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition, PureProviderProgramError,
+    PureConnectorCatalogError, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+    PureConnectorProgramDefinition, PureConnectorProgramError,
 };
 pub use read_program::{
     ConnectorReadProgramCompileError, ConnectorReadProgramCompiler, ConnectorReadProgramRecipe,
@@ -44,4 +44,4 @@ pub use write_recipe::{
 };
 
 #[cfg(test)]
-mod provider_compile_tests;
+mod connector_compile_tests;

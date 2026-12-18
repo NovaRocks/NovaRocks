@@ -17,7 +17,7 @@
 
 //! SQL-owned DML syntax and planning entrypoints.
 //!
-//! Application code may retain provider leases, write fences, and execution
+//! Application code may retain connector leases, write fences, and execution
 //! lifecycle state, but it must not reach into parser or optimizer internals.
 //! This submodule is the deliberately narrow handoff for those DML-specific
 //! facts.  Its module hook is installed by the SQL facade integration wave.
@@ -86,7 +86,7 @@ impl DmlStatisticsSnapshot {
 
     /// Seal admission-frozen connector evidence into the compiler's private
     /// statistics representation. The public input is immutable data only;
-    /// provider handles, leases, and resolver callbacks cannot cross this
+    /// connector handles, leases, and resolver callbacks cannot cross this
     /// boundary.
     pub fn with_mv_scan_volumes(
         mut self,
@@ -183,9 +183,9 @@ pub(super) fn evidence_to_base_statistics(
 
     fn metric_source(source: &StatisticsMetricSource) -> StatsSource {
         match source {
-            StatisticsMetricSource::ProviderArtifact => StatsSource::IcebergPuffin,
+            StatisticsMetricSource::ConnectorArtifact => StatsSource::IcebergPuffin,
             StatisticsMetricSource::CurrentManifest => StatsSource::IcebergManifest,
-            StatisticsMetricSource::VisibleRowScan | StatisticsMetricSource::Provider(_) => {
+            StatisticsMetricSource::VisibleRowScan | StatisticsMetricSource::Connector(_) => {
                 StatsSource::ConnectorEstimate
             }
         }
@@ -347,7 +347,7 @@ pub(super) fn evidence_to_base_statistics(
 }
 
 /// The SQL-visible kind of terminal row-mutation writer.  This maps one
-/// provider-signed Arrow input shape to its immutable SQL write contract.
+/// connector-signed Arrow input shape to its immutable SQL write contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DmlWriteSinkMode {
     Data,
@@ -369,7 +369,7 @@ impl From<DmlWriteSinkMode> for crate::planner::distributed::write::contract::Sq
     }
 }
 
-/// One provider-signed input field retained in a SQL terminal contract.
+/// One connector-signed input field retained in a SQL terminal contract.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DmlWriteTargetField {
     pub storage_type: Option<novarocks_scalar_types::FunctionValueType>,
@@ -379,7 +379,7 @@ pub struct DmlWriteTargetField {
 }
 
 /// Immutable SQL facts for an already admitted write target.  The binding is
-/// only an opaque request-local token; no provider table or writer handle can
+/// only an opaque request-local token; no connector table or writer handle can
 /// cross into this value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DmlWriteTarget {
@@ -396,7 +396,7 @@ pub struct DmlWriteTarget {
 #[derive(Clone, Debug)]
 pub struct DmlWritePlanInput(crate::planner::distributed::write::contract::SqlWritePlanInput);
 
-/// One provider-sealed write target admitted for final plan completion.
+/// One connector-sealed write target admitted for final plan completion.
 pub struct DmlFinalizedWriteTarget {
     pub ordinal: novarocks_connector_types::WriteTargetOrdinal,
     pub handle: novarocks_connector_types::ConnectorEncodedPayload,
@@ -425,26 +425,26 @@ impl DmlFinalizedWriteTargetSet {
     }
 }
 
-/// Closed provider-read fact set consumed exactly once by final lowering.
-pub struct DmlFinalizedProviderReadSet(crate::compiler::FinalizedProviderReadSet);
+/// Closed connector-read fact set consumed exactly once by final lowering.
+pub struct DmlFinalizedConnectorReadSet(crate::compiler::FinalizedConnectorReadSet);
 
-impl DmlFinalizedProviderReadSet {
+impl DmlFinalizedConnectorReadSet {
     pub fn try_new(
-        reads: impl IntoIterator<Item = crate::compiler::ProviderReadFact>,
+        reads: impl IntoIterator<Item = crate::compiler::ConnectorReadFact>,
     ) -> Result<Self, String> {
-        crate::compiler::FinalizedProviderReadSet::try_from_facts(reads)
+        crate::compiler::FinalizedConnectorReadSet::try_from_facts(reads)
             .map(Self)
             .map_err(|error| error.to_string())
     }
 
     pub fn empty() -> Self {
         Self(
-            crate::compiler::FinalizedProviderReadSet::try_from_facts([])
-                .expect("an empty finalized provider-read set is valid"),
+            crate::compiler::FinalizedConnectorReadSet::try_from_facts([])
+                .expect("an empty finalized connector-read set is valid"),
         )
     }
 
-    fn into_optional(self) -> Option<crate::compiler::FinalizedProviderReadSet> {
+    fn into_optional(self) -> Option<crate::compiler::FinalizedConnectorReadSet> {
         (!self.0.is_empty()).then_some(self.0)
     }
 }
@@ -454,19 +454,19 @@ impl DmlFinalizedProviderReadSet {
 pub struct DmlFinalPlanContext {
     version: novarocks_physical_plan::PlanVersionId,
     dop_domain: novarocks_physical_plan::PipelineDopDomain,
-    provider_reads: DmlFinalizedProviderReadSet,
+    connector_reads: DmlFinalizedConnectorReadSet,
 }
 
 impl DmlFinalPlanContext {
     pub fn new(
         version: novarocks_physical_plan::PlanVersionId,
         dop_domain: novarocks_physical_plan::PipelineDopDomain,
-        provider_reads: DmlFinalizedProviderReadSet,
+        connector_reads: DmlFinalizedConnectorReadSet,
     ) -> Self {
         Self {
             version,
             dop_domain,
-            provider_reads,
+            connector_reads,
         }
     }
 
@@ -475,18 +475,18 @@ impl DmlFinalPlanContext {
     ) -> (
         novarocks_physical_plan::PlanVersionId,
         novarocks_physical_plan::PipelineDopDomain,
-        Option<crate::compiler::FinalizedProviderReadSet>,
+        Option<crate::compiler::FinalizedConnectorReadSet>,
     ) {
         (
             self.version,
             self.dop_domain,
-            self.provider_reads.into_optional(),
+            self.connector_reads.into_optional(),
         )
     }
 }
 
 /// Complete immutable application contribution for one final write plan.
-/// Static provider reads and write handles are consumed together so no SQL
+/// Static connector reads and write handles are consumed together so no SQL
 /// write constructor can publish a plan before either contract is closed.
 pub struct DmlFinalWritePlanContext {
     plan: DmlFinalPlanContext,
@@ -509,7 +509,7 @@ impl DmlWritePlanInput {
         self
     }
 
-    /// Carry the Provider route's original placement preference into planning.
+    /// Carry the Connector route's original placement preference into planning.
     pub fn with_write_layout(
         mut self,
         layout: novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference,
@@ -562,7 +562,7 @@ impl DmlWritePlanInput {
             control,
         )?)))
     }
-    /// Original signed field facts, borrowed without recovering a Provider
+    /// Original signed field facts, borrowed without recovering a Connector
     /// declaration from the source expression or an Arrow carrier.
     pub fn write_field_declarations(
         &self,
@@ -582,7 +582,7 @@ impl DmlWritePlanInput {
         })
     }
 
-    /// Bind this final shard writer to the Provider's exact raw contribution group.
+    /// Bind this final shard writer to the Connector's exact raw contribution group.
     pub fn with_position_materialization(
         mut self,
         group: novarocks_connector_api::connector::write_stack::ConnectorMutationContributionGroup,
@@ -591,12 +591,12 @@ impl DmlWritePlanInput {
         self
     }
 
-    /// What the provider calls each field this target accepts, by the token it
+    /// What the connector calls each field this target accepts, by the token it
     /// issued for it.
     ///
     /// The plan names a written field by its token, because a name is the
-    /// provider's and a plan restating it is a second place for it to be
-    /// wrong. The provider matches its own schema by name, so the pairing is
+    /// connector's and a plan restating it is a second place for it to be
+    /// wrong. The connector matches its own schema by name, so the pairing is
     /// read back here -- from the same contract the plan's tokens come from,
     /// rather than from a second description of the same target.
     pub fn accepted_field_names(&self) -> Vec<([u8; 32], Box<str>)> {
@@ -690,7 +690,7 @@ fn final_plan_construction_error(
 
 /// Build the final write contract for one already-frozen connector source.
 ///
-/// The source reads exactly one provider-frozen cohort, so the occurrence the
+/// The source reads exactly one connector-frozen cohort, so the occurrence the
 /// plan addresses that scan by is the one occurrence the finalized read set
 /// accounts for. Taking it from anywhere else would let the plan name a read
 /// nothing was frozen for.
@@ -714,14 +714,14 @@ pub fn build_final_frozen_connector_write_plan(
     let functions = crate::compiler::admit_owned_function_catalog(functions, &sealed_functions);
     let scan_occurrence = final_write
         .plan
-        .provider_reads
+        .connector_reads
         .0
         .single_occurrence()
         .map_err(|error| error.to_string())?;
     let physical = source
-        .finalize_provider_read_occurrence(scan_occurrence)
+        .finalize_connector_read_occurrence(scan_occurrence)
         .map_err(|error| format!("finalize frozen connector scan occurrence: {error}"))?;
-    // This input is one provider-frozen rewrite group, not one independent
+    // This input is one connector-frozen rewrite group, not one independent
     // writer per scan split. Gather its rows through the existing exchange so
     // one streaming writer can coalesce files while retaining normal backpressure.
     // Scan placement remains ScanWork and can use every admitted backend.
@@ -783,7 +783,7 @@ pub fn build_final_frozen_connector_write_plan(
 /// One write, optimized and waiting for the reads it states.
 ///
 /// A write is not driven need-by-need the way a statement is: the owner that
-/// sealed its target compiles it itself. It still performs ordinary provider
+/// sealed its target compiles it itself. It still performs ordinary connector
 /// reads, and the plan addresses each scan by the occurrence that read will be
 /// accounted for under, so the two halves are separated here -- the needs
 /// leave, the facts come back, and the plan is lowered against them.
@@ -799,7 +799,7 @@ pub struct DmlWriteCompletion {
     auxiliary: crate::planner::distributed::write::auxiliary::WriterAuxiliaryPlan,
 }
 
-/// Optimize one admitted write and state the provider reads it performs.
+/// Optimize one admitted write and state the connector reads it performs.
 pub fn begin_final_connector_write_plan(
     request: crate::compiler::SqlOptimizeRequest<'_>,
     sink: DmlWritePlanInput,
@@ -808,7 +808,10 @@ pub fn begin_final_connector_write_plan(
     settings: &crate::compiler::SessionOptimizerSettings,
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> Result<
-    (DmlWriteCompletion, Box<[crate::compiler::ProviderReadNeed]>),
+    (
+        DmlWriteCompletion,
+        Box<[crate::compiler::ConnectorReadNeed]>,
+    ),
     crate::compiler::SqlCompileError,
 > {
     let constant_policy = request.constant_policy();
@@ -837,7 +840,7 @@ pub fn begin_final_connector_write_plan(
         &control,
     )?;
     // Runtime filters are placed before the reads are stated, because a filter
-    // a scan applies is part of what that scan asks its provider for.
+    // a scan applies is part of what that scan asks its connector for.
     let mut physical = physical;
     let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
         functions: Some(compiled.function_catalog.as_ref()),
@@ -848,7 +851,7 @@ pub fn begin_final_connector_write_plan(
         settings,
         &effects,
     )?;
-    let (physical, needs, system_needs) = crate::compiler::collect_provider_inputs(
+    let (physical, needs, system_needs) = crate::compiler::collect_connector_inputs(
         physical,
         0,
         settings.connector_static_predicate_pushdown_enabled(),
@@ -877,7 +880,7 @@ impl DmlWriteCompletion {
         &self.system_needs
     }
     /// Install this optimized producer's own system snapshots without repeating
-    /// optimization, runtime-filter placement or provider occurrence allocation.
+    /// optimization, runtime-filter placement or connector occurrence allocation.
     pub fn install_system_tables(
         &mut self,
         facts: Box<[crate::compiler::SystemTableSnapshotFact]>,
@@ -896,7 +899,7 @@ impl DmlWriteCompletion {
         self,
         version: novarocks_physical_plan::PlanVersionId,
         dop_domain: novarocks_physical_plan::PipelineDopDomain,
-        reads: DmlFinalizedProviderReadSet,
+        reads: DmlFinalizedConnectorReadSet,
         targets: DmlFinalizedWriteTargetSet,
         control: &crate::compiler::SqlCompileControl,
     ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
@@ -1048,8 +1051,8 @@ pub struct DmlSourceColumn {
 }
 
 impl DmlSourceColumn {
-    /// Bind byte and temporal values to the provider's complete writer declaration.
-    pub fn uses_provider_write_projection(&self) -> bool {
+    /// Bind byte and temporal values to the connector's complete writer declaration.
+    pub fn uses_connector_write_projection(&self) -> bool {
         fn needs_projection(value: &novarocks_scalar_types::ValueTypeRef) -> bool {
             value.temporal().is_some()
                 || value.kind().ordinary_byte_execution_layout().is_some()
@@ -1154,7 +1157,10 @@ pub fn begin_final_ctas_connector_write_plan(
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<
-    (DmlWriteCompletion, Box<[crate::compiler::ProviderReadNeed]>),
+    (
+        DmlWriteCompletion,
+        Box<[crate::compiler::ConnectorReadNeed]>,
+    ),
     crate::compiler::SqlCompileError,
 > {
     bind_ctas_write_projection(source, &mut sink.0, control)?;
@@ -1186,7 +1192,7 @@ pub fn begin_final_ctas_connector_write_plan(
         settings,
         &effects,
     )?;
-    let (physical, needs, system_needs) = crate::compiler::collect_provider_inputs(
+    let (physical, needs, system_needs) = crate::compiler::collect_connector_inputs(
         physical,
         0,
         settings.connector_static_predicate_pushdown_enabled(),
@@ -1262,7 +1268,7 @@ fn bind_ctas_write_projection(
     Ok(())
 }
 
-/// Provider route facts that SQL binds to a change-stream producer. Exact
+/// Connector route facts that SQL binds to a change-stream producer. Exact
 /// producer-output occurrences are frozen upstream; neither SQL nor the
 /// application reconstructs identity from display names.
 #[derive(Clone, Debug)]
@@ -1273,7 +1279,7 @@ pub struct DmlChangeStreamRoute {
     /// downstream recovers a cohort, an operation, or a placement from it.
     pub write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
     pub accepted_effects: Vec<novarocks_connector_types::ConnectorRowMutationEffect>,
-    /// Provider-signed bindings from target-field token to the exact producer
+    /// Connector-signed bindings from target-field token to the exact producer
     /// output occurrence. SQL validates these ordinals against the completed
     /// producer; it never recovers them from display names.
     pub input_ordinals: Vec<novarocks_connector_api::connector::ConnectorMutationRouteInput>,
@@ -1283,7 +1289,7 @@ pub struct DmlChangeStreamRoute {
     pub sink: DmlWritePlanInput,
 }
 
-/// Provider-selected ordinary aggregate requirements for exactly one routed
+/// Connector-selected ordinary aggregate requirements for exactly one routed
 /// change-stream write target. The target key is explicit so SQL can prove
 /// that the requirements cover the same closed target set as the router.
 #[derive(Clone, Debug)]
@@ -1327,7 +1333,7 @@ pub struct DmlPreExpandKeyedAssert {
 }
 
 /// A request that consumes one immutable compile input and a fully admitted,
-/// provider-signed SQL write route set.
+/// connector-signed SQL write route set.
 pub struct DmlChangeStreamCompileRequest<'a> {
     pub optimize_request: crate::compiler::SqlOptimizeRequest<'a>,
     pub kind: DmlChangeStreamKind,
@@ -1400,7 +1406,7 @@ pub struct DmlFinalChangeStreamPlan {
     writer_routes: Vec<DmlFinalChangeStreamWriterRoute>,
 }
 
-/// An optimized change stream whose provider reads have been stated but not
+/// An optimized change stream whose connector reads have been stated but not
 /// frozen. The application supplies their exact facts before lowering.
 pub struct DmlChangeStreamCompletion {
     required_repair_scope:
@@ -1481,7 +1487,7 @@ pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
 ) -> Result<
     (
         DmlChangeStreamCompletion,
-        Box<[crate::compiler::ProviderReadNeed]>,
+        Box<[crate::compiler::ConnectorReadNeed]>,
     ),
     crate::compiler::SqlCompileError,
 > {
@@ -1529,7 +1535,7 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
 ) -> Result<
     (
         DmlChangeStreamCompletion,
-        Box<[crate::compiler::ProviderReadNeed]>,
+        Box<[crate::compiler::ConnectorReadNeed]>,
     ),
     crate::compiler::SqlCompileError,
 > {
@@ -1588,7 +1594,7 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
         &settings,
         &effects,
     )?;
-    let (physical, needs) = crate::compiler::collect_provider_needs(
+    let (physical, needs) = crate::compiler::collect_connector_needs(
         physical,
         0,
         settings.connector_static_predicate_pushdown_enabled(),
@@ -1637,15 +1643,15 @@ impl DmlFinalChangeStreamPlan {
     }
 }
 
-/// Optimize a generated change stream and state every provider read before
-/// its writer graph is lowered against the frozen provider facts.
+/// Optimize a generated change stream and state every connector read before
+/// its writer graph is lowered against the frozen connector facts.
 pub fn begin_final_dml_change_stream(
     request: DmlChangeStreamCompileRequest<'_>,
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
 ) -> Result<
     (
         DmlChangeStreamCompletion,
-        Box<[crate::compiler::ProviderReadNeed]>,
+        Box<[crate::compiler::ConnectorReadNeed]>,
     ),
     crate::compiler::SqlCompileError,
 > {
@@ -2689,7 +2695,7 @@ fn allocate_change_outputs(
         .map(|column| {
             // The catalog declaration, rather than its Arrow carrier, owns
             // every root/nested domain. Event rows may leave this occurrence
-            // unassigned; provider NOT NULL remains the writer's row obligation.
+            // unassigned; connector NOT NULL remains the writer's row obligation.
             let declared = column.declared_value_type_observed::<
                 crate::planner::distributed::build::ContractLoweringError,
             >(|| {
@@ -2731,7 +2737,7 @@ fn change_output_columns(
     last_sequence: &crate::analysis::OutputColumn,
     effect: &crate::analysis::OutputColumn,
 ) -> Vec<crate::analysis::OutputColumn> {
-    // The order is the provider's signed input shape: a row-lineage input is
+    // The order is the connector's signed input shape: a row-lineage input is
     // its data fields -- the target's own columns and the v3 lineage they
     // carry forward -- and then the `_file`/`_pos` row identity. Each branch
     // names its columns by their position in that shape and the router reads
@@ -2877,7 +2883,7 @@ fn max_physical_column_id(node: &crate::optimizer::OptimizedOperatorNode) -> u32
 ///
 /// The relation is named, not synthetic: a collection measures one real table
 /// at one exact version, and `version_ordinal` is that version. The binding was
-/// admitted by Core from an exact provider lease pinned to the same version, so
+/// admitted by Core from an exact connector lease pinned to the same version, so
 /// SQL only turns these facts into a sealed statistics distributed plan.
 #[derive(Clone, Debug)]
 pub struct StatisticsConnectorScan {
@@ -2889,32 +2895,32 @@ pub struct StatisticsConnectorScan {
     pub columns: Vec<novarocks_connector_types::StatisticsScanColumn>,
 }
 
-/// The provider-read occurrence one ANALYZE attempt scans.
+/// The connector-read occurrence one ANALYZE attempt scans.
 ///
 /// A collection reads exactly one relation, so the occurrence that addresses
 /// it is a constant rather than something an allocator has to hand out.
-pub const STATISTICS_SCAN_OCCURRENCE: novarocks_physical_plan::ProviderReadOccurrenceId =
-    novarocks_physical_plan::ProviderReadOccurrenceId::new(0);
+pub const STATISTICS_SCAN_OCCURRENCE: novarocks_physical_plan::ConnectorReadOccurrenceId =
+    novarocks_physical_plan::ConnectorReadOccurrenceId::new(0);
 
-/// State what one ANALYZE attempt needs from the provider it measures.
+/// State what one ANALYZE attempt needs from the connector it measures.
 ///
 /// The projection is the collection's own scan projection in order, and the
 /// version is the one the evidence will be stamped with -- the same two facts
 /// the plan is built from, so the read that is frozen and the scan that is
 /// planned cannot describe different relations.
-pub fn statistics_provider_read_need(
+pub fn statistics_connector_read_need(
     scan: &StatisticsConnectorScan,
-) -> Result<crate::compiler::ProviderReadNeed, String> {
-    crate::compiler::ProviderReadNeed::for_program(
+) -> Result<crate::compiler::ConnectorReadNeed, String> {
+    crate::compiler::ConnectorReadNeed::for_program(
         STATISTICS_SCAN_OCCURRENCE,
         scan.binding,
-        crate::compiler::ProviderReadRelationNeed::Data {
+        crate::compiler::ConnectorReadRelationNeed::Data {
             relation: novarocks_catalog_types::naming::TableIdentity::new(
                 &scan.catalog,
                 &scan.namespace,
                 &scan.table,
             ),
-            version: crate::compiler::ProviderReadVersionNeed::Snapshot(scan.version_ordinal),
+            version: crate::compiler::ConnectorReadVersionNeed::Snapshot(scan.version_ordinal),
         },
         scan.columns
             .iter()
@@ -2923,12 +2929,12 @@ pub fn statistics_provider_read_need(
     .map_err(|error| error.to_string())
 }
 
-/// Build the final ANALYZE contract from one exact provider-read occurrence.
+/// Build the final ANALYZE contract from one exact connector-read occurrence.
 ///
 /// This deliberately constructs the complete physical shape directly. An
-/// ANALYZE attempt is not user SQL: the provider says what must be measured,
+/// ANALYZE attempt is not user SQL: the connector says what must be measured,
 /// so there is no logical aggregate for the optimizer to discover and no
-/// provider-specific sink for the distributed planner to install. The shape
+/// connector-specific sink for the distributed planner to install. The shape
 /// is always
 ///
 /// `Scan -> Local Aggregate -> Gather -> Global Aggregate -> Unpivot -> Result`
@@ -2962,7 +2968,7 @@ pub fn build_final_statistics_connector_plan(
     control.check()?;
     let (version, dop_domain, reads) = final_context.into_parts();
     let reads = reads.ok_or_else(|| {
-        "ANALYZE final planning requires exactly one finalized provider read".to_string()
+        "ANALYZE final planning requires exactly one finalized connector read".to_string()
     })?;
     let scan_occurrence = reads
         .single_occurrence()
@@ -2984,7 +2990,7 @@ pub fn build_final_statistics_connector_plan(
             control,
         },
     )?;
-    let draft = crate::planner::distributed::build::lower_final_physical_plan_with_provider_reads(
+    let draft = crate::planner::distributed::build::lower_final_physical_plan_with_connector_reads(
         &physical,
         version,
         dop_domain,
@@ -3004,7 +3010,7 @@ fn build_statistics_connector_physical(
     scan: StatisticsConnectorScan,
     required: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     functions: &dyn crate::compiler::SqlFunctionCatalog,
-    scan_occurrence: novarocks_physical_plan::ProviderReadOccurrenceId,
+    scan_occurrence: novarocks_physical_plan::ConnectorReadOccurrenceId,
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -3039,7 +3045,7 @@ fn build_statistics_connector_physical(
         .map(|(index, column)| (column.ordinal(), index))
         .collect::<std::collections::BTreeMap<_, _>>();
     if scan_index_by_ordinal.len() != scan.columns.len() {
-        return Err("ANALYZE scan contains duplicate provider column ordinals"
+        return Err("ANALYZE scan contains duplicate connector column ordinals"
             .to_string()
             .into());
     }
@@ -3089,7 +3095,7 @@ fn build_statistics_connector_physical(
         }
         .into();
     let physical_scan = physical_scan
-        .finalize_provider_read_occurrence(scan_occurrence)
+        .finalize_connector_read_occurrence(scan_occurrence)
         .map_err(|error| format!("finalize ANALYZE scan occurrence: {error}"))?;
     let scan = crate::planner::physical::PhysicalPlanNode {
         kind: crate::planner::physical::PhysicalPlanKind::Scan(physical_scan),
@@ -4067,7 +4073,7 @@ mod tests {
         assert_eq!(output.value_type, padded);
         assert!(
             !columns[1].nullable,
-            "provider obligation is not widened by event padding"
+            "connector obligation is not widened by event padding"
         );
         assert_eq!(columns[1].declared_value_type().unwrap(), required);
         let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &expanded.op
@@ -4154,7 +4160,7 @@ mod tests {
     }
 
     #[test]
-    fn statistics_provider_need_preserves_uuid_and_physical_fixed16_identity() {
+    fn statistics_connector_need_preserves_uuid_and_physical_fixed16_identity() {
         use novarocks_connector_types::ConnectorValueType;
         use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
         for (value_type, connector_type) in [
@@ -4173,7 +4179,7 @@ mod tests {
             ),
         ] {
             let scan = statistics_scan_with_type(value_type.clone());
-            let need = super::statistics_provider_read_need(&scan).unwrap();
+            let need = super::statistics_connector_read_need(&scan).unwrap();
             assert_eq!(need.columns()[0].engine_type(), &value_type);
             assert_eq!(need.columns()[0].connector_type(), connector_type);
         }
@@ -4209,7 +4215,7 @@ mod tests {
             scan,
             &[requirement],
             &functions,
-            novarocks_physical_plan::ProviderReadOccurrenceId::new(37),
+            novarocks_physical_plan::ConnectorReadOccurrenceId::new(37),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -4227,52 +4233,52 @@ mod tests {
         use novarocks_connector_types::ConnectorReadBinding;
         use novarocks_connector_types::ConnectorValueType;
         use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-            ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-            ConnectorProviderId, ConnectorReadRelationPayload,
+            CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
+            ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
+            ConnectorName, ConnectorReadRelationPayload,
         };
         use novarocks_physical_plan::{
-            ExactInputVersion, PipelineDopDomain, PlanVersionId, ProviderColumnReference,
-            ProviderReadReference, ValueType,
+            ConnectorColumnReference, ConnectorReadReference, ExactInputVersion, PipelineDopDomain,
+            PlanVersionId, ValueType,
         };
 
         let sql_binding = crate::binding::SqlTableBindingId::new_for_test(1);
-        let need = crate::compiler::ProviderReadNeed::exact_projection_for_test(
+        let need = crate::compiler::ConnectorReadNeed::exact_projection_for_test(
             sql_binding,
-            crate::compiler::ProviderReadRelationNeed::Data {
+            crate::compiler::ConnectorReadRelationNeed::Data {
                 relation: novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "t"),
-                version: crate::compiler::ProviderReadVersionNeed::Snapshot(42),
+                version: crate::compiler::ConnectorReadVersionNeed::Snapshot(42),
             },
-            Box::from([crate::compiler::ProviderReadColumnNeed::for_test(
+            Box::from([crate::compiler::ConnectorReadColumnNeed::for_test(
                 0,
                 "id",
                 ValueType::new(arrow::datatypes::DataType::Int64, true),
                 ConnectorValueType::BigInt,
             )]),
         );
-        let provider_id = ConnectorProviderId::parse("iceberg").expect("provider id");
-        let instance_id = ConnectorInstanceId::parse("statistics").expect("instance id");
+        let connector_name = ConnectorName::parse("iceberg").expect("connector name");
+        let catalog_name = CatalogName::parse("statistics").expect("catalog name");
         let binding = ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id,
-                instance_id: instance_id.clone(),
+            CatalogConnectorBinding {
+                connector_name,
+                catalog_name: catalog_name.clone(),
             },
-            CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
+            CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
         );
         let encoded = |category| {
             ConnectorEncodedPayload::new(
                 ConnectorEnvelopeHeader::new(
-                    binding.descriptor().provider_id.clone(),
+                    binding.descriptor().connector_name.clone(),
                     binding.catalog_handle().clone(),
                     category,
                 ),
                 vec![category as u8 + 1].into(),
             )
         };
-        let contract = crate::compiler::ProviderReadStaticContract {
+        let contract = crate::compiler::ConnectorReadStaticContract {
             sql_binding,
-            request: crate::compiler::ProviderReadRequestBinding::from_need(&need),
-            read: ProviderReadReference {
+            request: crate::compiler::ConnectorReadRequestBinding::from_need(&need),
+            read: ConnectorReadReference {
                 binding: binding.clone(),
                 input_version: ExactInputVersion::try_new([9]).expect("input version"),
                 relation: ConnectorReadRelationPayload::new(
@@ -4283,23 +4289,23 @@ mod tests {
             },
             metadata_kind: matches!(
                 need.relation(),
-                crate::compiler::ProviderReadRelationNeed::Metadata { .. }
+                crate::compiler::ConnectorReadRelationNeed::Metadata { .. }
             )
             .then(|| {
                 novarocks_connector_types::ConnectorReadMetadataKind::try_new("$fixture-metadata")
                     .expect("fixture metadata kind")
             }),
             selection_digest: [8; 32],
-            schema: Box::from([crate::compiler::ProviderReadColumnFact::new(
+            schema: Box::from([crate::compiler::ConnectorReadColumnFact::new(
                 0,
-                ProviderColumnReference {
+                ConnectorColumnReference {
                     column_payload: encoded(ConnectorCodecCategory::ReadColumn),
                 },
                 need.columns()[0].engine_type().clone(),
             )]),
             predicates: Box::default(),
-            limit: crate::compiler::ProviderReadLimitFact::NotRequested,
-            provided_properties: crate::compiler::ProviderReadProperties::unconstrained(),
+            limit: crate::compiler::ConnectorReadLimitFact::NotRequested,
+            provided_properties: crate::compiler::ProjectedReadProperties::unconstrained(),
             coverage_evidence: Box::default(),
         };
         super::DmlFinalPlanContext::new(
@@ -4309,10 +4315,10 @@ mod tests {
                 max: 8,
                 requires_power_of_two: true,
             },
-            super::DmlFinalizedProviderReadSet(
-                crate::compiler::FinalizedProviderReadSet::single_for_test(
+            super::DmlFinalizedConnectorReadSet(
+                crate::compiler::FinalizedConnectorReadSet::single_for_test(
                     sql_binding,
-                    novarocks_physical_plan::ProviderReadOccurrenceId::new(37),
+                    novarocks_physical_plan::ConnectorReadOccurrenceId::new(37),
                     contract,
                 ),
             ),
@@ -4326,8 +4332,8 @@ mod tests {
         use super::*;
         use arrow::datatypes::{DataType, Field, Schema};
         use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-            ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+            CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+            ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
             ConnectorWriteFieldToken,
         };
         use novarocks_physical_plan::{Distribution, NodeKind, StagePlacementPolicy};
@@ -4368,9 +4374,9 @@ mod tests {
         let ordinal = novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap();
         let handle = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                ConnectorProviderId::parse("iceberg").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
                 CatalogHandle::new(
-                    ConnectorInstanceId::parse("statistics").unwrap(),
+                    CatalogName::parse("statistics").unwrap(),
                     CatalogVersion::from_bytes([3; 32]),
                 ),
                 ConnectorCodecCategory::WriteHandle,
@@ -4429,7 +4435,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(edge.partitioning.destination, Distribution::Singleton);
-        assert!(scan.nodes().values().any(|node| matches!(node.kind, NodeKind::Scan { occurrence, .. } if occurrence == novarocks_physical_plan::ProviderReadOccurrenceId::new(37))));
+        assert!(scan.nodes().values().any(|node| matches!(node.kind, NodeKind::Scan { occurrence, .. } if occurrence == novarocks_physical_plan::ConnectorReadOccurrenceId::new(37))));
     }
 
     #[test]
@@ -4548,7 +4554,7 @@ mod tests {
             scan_source.clone(),
             std::slice::from_ref(&requirement),
             &functions,
-            novarocks_physical_plan::ProviderReadOccurrenceId::new(37),
+            novarocks_physical_plan::ConnectorReadOccurrenceId::new(37),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -4727,8 +4733,8 @@ mod tests {
                         scan += 1;
                         assert_eq!(
                             *occurrence,
-                            novarocks_physical_plan::ProviderReadOccurrenceId::new(37),
-                            "ANALYZE must preserve the occurrence frozen by its provider fact"
+                            novarocks_physical_plan::ConnectorReadOccurrenceId::new(37),
+                            "ANALYZE must preserve the occurrence frozen by its connector fact"
                         );
                     }
                     NodeKind::Aggregate { calls, .. }

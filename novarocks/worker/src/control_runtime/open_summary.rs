@@ -22,7 +22,7 @@
 #[cfg(test)]
 use super::source_positions::ReapedPosition;
 use super::{
-    actors::{ParticipationMessage, WorkerActor, WorkerMessage},
+    actors::{NodeExecutionMessage, WorkerActor, WorkerMessage},
     failure::ScopePublicationsDrained,
     lifecycle_read::TaskLifetime,
 };
@@ -39,7 +39,7 @@ use novarocks_control_runtime_core::{
     identity::{ActorId, Generation, InputId, ScopedWorkRef},
 };
 use novarocks_execution_types::TaskIdentity;
-use novarocks_worker_decisions::{participation::ParticipationInput, proposal_summary::SourceId};
+use novarocks_worker_decisions::{node_execution::NodeExecutionInput, proposal_summary::SourceId};
 use std::{mem::ManuallyDrop, sync::Arc};
 
 /// The original Task lifetime funds this one reusable neutral input. It owns
@@ -48,7 +48,7 @@ pub(crate) const OPEN_SUMMARY_STORAGE: crate::control_runtime_policy::StorageNee
     crate::control_runtime_policy::StorageNeed {
         inputs: 1,
         batches: 1,
-        effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
+        effects: crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
         cuts: 0,
         replies: 0,
         completions: 0,
@@ -168,10 +168,10 @@ impl TaskOpenSummaryInbox {
         assert!(candidates.next().is_none(), "two fixed source candidates");
         // End the borrowed candidate iterator before moving the same summary.
         drop(candidates);
-        let message = WorkerMessage::Participation(ParticipationMessage::Command {
+        let message = WorkerMessage::NodeExecution(NodeExecutionMessage::Command {
             work: self.work,
             request: None,
-            command: ParticipationInput::Summary {
+            command: NodeExecutionInput::Summary {
                 task: self.task,
                 generation: local_key(generation.get()),
                 cut: None,
@@ -589,7 +589,7 @@ mod tests {
         // events; the actual preparation reservation still belongs to the
         // fixture's admitted job until its real child exit at teardown.
         for command in [
-            ParticipationInput::Loaded {
+            NodeExecutionInput::Loaded {
                 task,
                 result: Ok(CreationCost {
                     input_retained_bytes: 1,
@@ -597,7 +597,7 @@ mod tests {
                     structural_bytes: 1,
                 }),
             },
-            ParticipationInput::Installed { task },
+            NodeExecutionInput::Installed { task },
         ] {
             let input = f.send(command, None, InputClass::Lifecycle, 2);
             f.runtime.poll_one(Tick(1)).unwrap();
@@ -626,7 +626,7 @@ mod tests {
             &resources.host_calls,
             &f.ledger,
         );
-        // This unissued disposal is the original Participation child, outside Task join.
+        // This unissued disposal is the original NodeExecution child, outside Task join.
         let mut disposal_retired = false;
         for _ in 0..64 {
             if resources.disposal.retire_unused(&f.ledger).unwrap() {
@@ -764,7 +764,7 @@ mod tests {
             scope::WorkKind,
         };
         use novarocks_execution_types::AbortCause;
-        use novarocks_worker_decisions::participation::{ParticipationEffect, TaskCloseIntent};
+        use novarocks_worker_decisions::node_execution::{NodeExecutionEffect, TaskCloseIntent};
 
         fn commit(
             f: &mut Fixture,
@@ -853,7 +853,7 @@ mod tests {
         assert_eq!(open.observe_core().unwrap(), Consumption::Consumed);
         let effects = f.drain(origin_input);
         assert!(effects.iter().any(|effect| matches!(effect,
-            super::super::actors::WorkerAction::Participation(ParticipationEffect::PublishConclusion { source: Some(id), .. }) if *id == source)));
+            super::super::actors::WorkerAction::NodeExecution(NodeExecutionEffect::PublishConclusion { source: Some(id), .. }) if *id == source)));
         open.finish_delivery().unwrap();
         assert!(
             !ingress
@@ -884,10 +884,10 @@ mod tests {
             roles
         );
 
-        // The real Participation decision schedules a close generation. This
+        // The real NodeExecution decision schedules a close generation. This
         // original finite close author pays for its cut and input positions.
         let fenced = f.send(
-            ParticipationInput::OwnerFenced,
+            NodeExecutionInput::OwnerFenced,
             None,
             InputClass::Lifecycle,
             2,
@@ -896,8 +896,8 @@ mod tests {
         let fenced_effects = f.drain(fenced);
         let selected_close = |effects: &[super::super::actors::WorkerAction]| {
             effects.iter().find_map(|effect| match effect {
-                super::super::actors::WorkerAction::Participation(
-                    ParticipationEffect::ApplyTaskClose {
+                super::super::actors::WorkerAction::NodeExecution(
+                    NodeExecutionEffect::ApplyTaskClose {
                         task: original,
                         generation,
                         intent,
@@ -926,7 +926,7 @@ mod tests {
                         work_headers: 1,
                         inputs: 2,
                         batches: 2,
-                        effects: 2 * super::super::actors::ParticipationActor::BATCH_SLOTS,
+                        effects: 2 * super::super::actors::NodeExecutionActor::BATCH_SLOTS,
                         replies: 1,
                         ..OwnedSlotNeed::default()
                     },
@@ -1242,10 +1242,10 @@ mod tests {
         assert_eq!(open.retire_unclaimed(), Err(OpenSummaryError::Busy));
         assert!(open.input.in_flight().unwrap().is_none());
         let rejected = open.delivered.as_ref().unwrap().rejected.as_ref().unwrap();
-        let WorkerMessage::Participation(ParticipationMessage::Command {
+        let WorkerMessage::NodeExecution(NodeExecutionMessage::Command {
             work,
             command:
-                ParticipationInput::Summary {
+                NodeExecutionInput::Summary {
                     task,
                     generation: epoch,
                     cut,

@@ -47,7 +47,7 @@ pub type OptionalCommandFuture = Pin<
 /// cancellation state, but it never receives the statement's root owner. The
 /// SQL protocol retains that owner until it has a terminal protocol outcome.
 /// The connector context is frozen at the same admission boundary, so a
-/// consumer cannot rebuild provider requests with a default deadline or a
+/// consumer cannot rebuild connector requests with a default deadline or a
 /// detached cancellation source.
 #[derive(Clone)]
 pub struct CommandContext {
@@ -142,7 +142,7 @@ pub enum CommandErrorKind {
 }
 
 /// Knowledge of an original statement's external effect. This is independent
-/// of provider identity, domain receipts, failure cause, and actual exit.
+/// of connector identity, domain receipts, failure cause, and actual exit.
 /// None at the observation boundary means no effect fact has been supplied;
 /// it must not be interpreted as evidence of non-commit or safe retry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -430,7 +430,7 @@ impl CatalogTableReadBinding {
         table: ConnectorTableIdentity,
         planning: ConnectorControlPlanningPin,
     ) -> Result<Self, CommandError> {
-        if table.instance_id != planning.binding().descriptor().instance_id {
+        if table.catalog_name != planning.binding().descriptor().catalog_name {
             return Err(CommandError::from_failure_cause(
                 novarocks_failure_types::SharedFailureCause::new(
                     novarocks_connector_types::ConnectorError::new(
@@ -469,7 +469,7 @@ impl CatalogTablePropertyBinding {
         table: ConnectorTableIdentity,
         planning: ConnectorControlPlanningPin,
     ) -> Result<Self, CommandError> {
-        if table.instance_id != planning.binding().descriptor().instance_id {
+        if table.catalog_name != planning.binding().descriptor().catalog_name {
             return Err(CommandError::from_failure_cause(
                 novarocks_failure_types::SharedFailureCause::new(
                     novarocks_connector_types::ConnectorError::new(
@@ -525,7 +525,7 @@ impl CatalogNamespacePropertyBinding {
         planning: ConnectorControlPlanningPin,
     ) -> Result<Self, CommandError> {
         use novarocks_failure_types::SharedFailureCause;
-        if namespace.instance_id != planning.binding().descriptor().instance_id {
+        if namespace.catalog_name != planning.binding().descriptor().catalog_name {
             return Err(CommandError::from_failure_cause(SharedFailureCause::new(
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::Internal,
@@ -578,7 +578,7 @@ pub trait CatalogCommandConsumer: Send + Sync + 'static {
         ))
     }
 
-    /// Acquire the actual target and one retained provider generation for
+    /// Acquire the actual target and one retained connector generation for
     /// property preparation under this immutable admitted request.
     fn acquire_table_property_binding(
         &self,

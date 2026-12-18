@@ -25,8 +25,8 @@ use novarocks_connector_types::{CatalogHandle, CatalogProperties};
 use novarocks_execution_types::CatalogManagementMode;
 
 /// The exact uncredentialed definitions for one admitted development
-/// Participation. Validate the entire set before acquiring any Ready lease or
-/// calling a Provider for a cold binding.
+/// NodeExecution. Validate the entire set before acquiring any Ready lease or
+/// calling a Connector for a cold binding.
 pub struct DevMemoryCatalogDefinitions(BTreeMap<CatalogHandle, DevMemoryCatalogDefinition>);
 
 impl DevMemoryCatalogDefinitions {
@@ -100,7 +100,7 @@ mod tests {
     #[cfg(novarocks_dev_controls)]
     fn properties(version: u8, poison: bool) -> CatalogProperties {
         use novarocks_connector_types::{
-            CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+            CatalogName, CatalogProperty, CatalogVersion, ConnectorName,
         };
         let mut properties = vec![
             CatalogProperty::new("iceberg.catalog.type", "rest").unwrap(),
@@ -111,10 +111,10 @@ mod tests {
         }
         CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse("shared-name").unwrap(),
+                CatalogName::parse("shared-name").unwrap(),
                 CatalogVersion::from_bytes([version; 32]),
             ),
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             1,
             properties,
             Vec::new(),

@@ -73,8 +73,8 @@ pub(crate) fn plan_prepared_source_partitions(
     direct: Option<&MvDirectOutputSources>,
 ) -> Result<AffectedTargetPartitions, ConnectorError> {
     prepared.request().observed_source_facts().validate_owner(
-        &novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: planning.binding().descriptor().instance_id.clone(),
+        &novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: planning.binding().descriptor().catalog_name.clone(),
             incarnation: planning.binding().incarnation(),
         },
     )?;
@@ -100,7 +100,7 @@ pub(crate) fn plan_prepared_source_partitions(
                 "partition impact names no D occurrence",
             )
         })?;
-    if occurrence.catalog_at_binding != source.table().instance_id.as_str()
+    if occurrence.catalog_at_binding != source.table().catalog_name.as_str()
         || !novarocks_mv::persistence::exact_revision::persisted_object_names(
             &occurrence.object_id,
             source.table_object_id(),
@@ -197,7 +197,7 @@ fn derive_prepared_partition_impact(
 
 /// Derive one target key only when D's output lineage and L's exact partition
 /// binding prove that each target field is the same source field and transform
-/// as the provider's per-file impact. Any weaker relation requires a full scan.
+/// as the connector's per-file impact. Any weaker relation requires a full scan.
 fn map_partition_fields(
     projection: &MvKeyedDocumentProjection,
     source_occurrence_id: u32,
@@ -298,7 +298,7 @@ fn source_partition_fields(
         .iter()
         .find(|occurrence| occurrence.occurrence_id == source_occurrence_id)
         .ok_or("connector partition impact names no D source occurrence")?;
-    if occurrence.catalog_at_binding != source_observation.table().instance_id.as_str()
+    if occurrence.catalog_at_binding != source_observation.table().catalog_name.as_str()
         || !novarocks_mv::persistence::exact_revision::persisted_object_names(
             &occurrence.object_id,
             source_observation.table_object_id(),
@@ -408,10 +408,10 @@ mod tests {
         ConnectorChangePartition, ConnectorChangePartitionField, ConnectorRequestContext,
         MvObservedSourceField,
     };
+    use novarocks_connector_types::{CatalogName, ConnectorTableIdentity};
     use novarocks_connector_types::{
         ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
     };
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
     use novarocks_mv::persistence::codec::{
         PhysicalFieldLogicalIdentity, SourceFieldReference, TargetPartitionFieldBinding,
     };
@@ -450,7 +450,7 @@ mod tests {
         crate::mv::domain::storage_observation::source_schema_from_spi(
             novarocks_connector_api::connector::MvSourceSchemaObservation::try_new(
                 ConnectorTableIdentity {
-                    instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+                    catalog_name: CatalogName::parse("ice").unwrap(),
                     namespace: Arc::from("sales"),
                     table: Arc::from("orders"),
                 },

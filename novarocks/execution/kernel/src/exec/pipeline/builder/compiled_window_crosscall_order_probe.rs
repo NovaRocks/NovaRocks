@@ -109,12 +109,9 @@ fn by_window_compiled_nan_keys_are_disfavored_across_partitions() {
     let chunk_schema =
         ChunkSchema::from_compiled_layout(program.graph().nodes()[input.index()].output_layout())
             .unwrap();
-    let factory = CompiledWindowProcessorFactory::try_new(
-        program,
-        node,
-        Arc::new(RuntimeErrorState::default()),
-    )
-    .unwrap();
+    let factory =
+        WindowOperatorFactory::try_new(program, node, Arc::new(RuntimeErrorState::default()))
+            .unwrap();
     let mut operator = factory.create(1, 0);
     let tracker = LayoutProbe::new("original function-major BY probe");
     tracker.reject_above(64 * 1024 * 1024);

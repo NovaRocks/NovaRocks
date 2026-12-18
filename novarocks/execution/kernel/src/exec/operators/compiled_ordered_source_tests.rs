@@ -20,7 +20,7 @@
 //! original operation-exit fence. This component is not distributed qualification.
 use super::*;
 use crate::exec::node::scan::{ScanChunkStream, ScanOp, ScanOutputStream, ScanStreamSource};
-use crate::exec::operators::scan::StreamScanSourceFactory;
+use crate::exec::operators::scan::StreamScanSourceOperatorFactory;
 use crate::exec::pipeline::OperatorInstance;
 use crate::exec::pipeline::driver_step::{DriverStep, DriverTurn};
 use crate::exec::pipeline::operator::FinishWatch;
@@ -179,7 +179,7 @@ impl ScanOp for BoundOp {
 struct SourceCase {
     consumer: Consumer,
     source: Arc<Source>,
-    _factory: StreamScanSourceFactory,
+    _factory: StreamScanSourceOperatorFactory,
     operator: OperatorInstance,
     turn: DriverTurn,
 }
@@ -209,14 +209,14 @@ impl SourceCase {
             "one actual checked Scan residual owner"
         );
         let residual = residuals.first().map(|&node| {
-            crate::exec::operators::compiled_expression::CompiledFilterProcessorFactory::try_new(
+            crate::exec::operators::compiled_expression::FilterOperatorFactory::try_new(
                 consumer.fixture.program.clone(),
                 node,
                 consumer.state.error_state(),
             )
             .unwrap()
         });
-        let factory = StreamScanSourceFactory::new_compiled_ordered(
+        let factory = StreamScanSourceOperatorFactory::new_compiled_ordered(
             7,
             Arc::new(BoundOp(source.clone())),
             None,

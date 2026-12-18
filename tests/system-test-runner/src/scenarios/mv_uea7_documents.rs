@@ -42,7 +42,7 @@ pub(super) fn install_document_diagnostics(
 ) -> Result<()> {
     // Use the existing FE file-log owner, isolated under this scenario's
     // collected artifacts. Public SQL errors never carry document keys.
-    let diagnostics = root.join("provider-diagnostics");
+    let diagnostics = root.join("connector-diagnostics");
     fs::create_dir_all(&diagnostics)?;
     let path = diagnostics
         .canonicalize()?
@@ -65,7 +65,7 @@ impl DocumentDiagnostics {
     pub(super) fn capture(context: &ScenarioContext) -> Result<Self> {
         let diagnostic_path = context
             .scenario_root()
-            .join("provider-diagnostics/mv-document-consistent.log");
+            .join("connector-diagnostics/mv-document-consistent.log");
         let prior_diagnostics = fs::read_to_string(&diagnostic_path).with_context(|| {
             format!("read original FE warning log {}", diagnostic_path.display())
         })?;
@@ -166,7 +166,7 @@ impl Scenario for Documents {
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(3)
-            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
                 "Authorize the selected document publication phase",
             ))

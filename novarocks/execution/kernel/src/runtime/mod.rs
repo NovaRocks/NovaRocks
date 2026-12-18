@@ -15,10 +15,10 @@ pub mod layout_probe;
 #[cfg(test)]
 pub(crate) mod local_completion;
 
+pub mod node_execution_resources;
 pub mod node_memory;
 pub mod observable;
-pub mod operator_statistics;
-pub mod participation_resources;
+pub mod operator_stats;
 pub mod preparation_memory;
 pub mod preparation_metadata;
 pub mod profile;

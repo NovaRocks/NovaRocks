@@ -703,7 +703,7 @@ mod tests {
             ConstantValue::from_i64(
                 Arc::new(ty.try_to_field("literal").unwrap().with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "provider.fact".to_owned(),
+                        "connector.fact".to_owned(),
                         fact.to_owned(),
                     )]),
                 )),

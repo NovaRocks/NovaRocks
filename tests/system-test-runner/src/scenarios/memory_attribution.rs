@@ -380,7 +380,7 @@ fn cancel_during_regexp(
             .await_query_lifecycle_statement_observation(&observation, false, deadline)?;
         ensure!(
             terminal.execution_id.as_deref() == Some(&execution)
-                && terminal.worker_participations_converged,
+                && terminal.worker_node_executions_converged,
             "regexp cancellation did not converge on the observed Execution: {terminal:?}"
         );
         let (stage, task, stop_offset) =

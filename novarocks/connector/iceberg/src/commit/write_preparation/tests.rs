@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorWriteTargetRef};
-use novarocks_connector_types::{ConnectorInstanceId, ProviderBindingEpoch};
+use novarocks_connector_types::{CatalogName, LocalConnectorBindingEpoch};
 
 use crate::iceberg::spec::{
     FormatVersion, NestedField, PartitionSpec, PrimitiveType, Schema, SortOrder,
@@ -41,10 +41,10 @@ fn context() -> ConnectorRequestContext {
     .expect("context")
 }
 
-fn owner() -> ConnectorProviderBindingKey {
-    ConnectorProviderBindingKey {
-        instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
-        incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+fn owner() -> LocalConnectorBindingKey {
+    LocalConnectorBindingKey {
+        catalog_name: CatalogName::parse("ice").expect("instance"),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
     }
 }
 
@@ -102,18 +102,18 @@ fn table_payload(table_info: Option<IcebergTableInfo>) -> IcebergTablePayload {
 }
 
 fn table_handle(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     payload: &IcebergTablePayload,
 ) -> ConnectorTableHandle {
     ConnectorTableHandle::try_new(
-        owner.instance_id.clone(),
+        owner.catalog_name.clone(),
         Bytes::from(serde_json::to_vec(payload).expect("table payload")),
     )
     .expect("table handle")
 }
 
 fn data_request(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     payload: &IcebergTablePayload,
     purpose: ConnectorWriteAdmissionPurpose,
 ) -> ConnectorWritePreparationRequest {
@@ -132,11 +132,11 @@ fn data_request(
     }
 }
 
-/// `ALTER TABLE ... ADD EQUALITY DELETE` as it reaches the provider: the
+/// `ALTER TABLE ... ADD EQUALITY DELETE` as it reaches the connector: the
 /// `RowDelta` intent it declares plus the equality-delete input shape that
 /// only this statement produces.
 fn equality_delete_request(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     payload: &IcebergTablePayload,
 ) -> ConnectorWritePreparationRequest {
     ConnectorWritePreparationRequest {
@@ -156,9 +156,9 @@ fn equality_delete_request(
 }
 
 /// A target column exactly as preparation signs it. Signed fields are the
-/// provider's frozen fields, so they carry the Iceberg field-id annotation
+/// connector's frozen fields, so they carry the Iceberg field-id annotation
 /// the frozen schema authors; a request field only selects the column.
-fn provider_field(name: &str, data_type: DataType, nullable: bool, field_id: i32) -> Field {
+fn connector_field(name: &str, data_type: DataType, nullable: bool, field_id: i32) -> Field {
     Field::new(name, data_type, nullable).with_metadata(HashMap::from([(
         parquet::arrow::PARQUET_FIELD_ID_META_KEY.to_string(),
         field_id.to_string(),
@@ -471,7 +471,7 @@ fn spi5m_add_equality_delete_on_an_unpartitioned_v2_table_is_admitted() {
             .iter()
             .map(|binding| binding.field().clone())
             .collect::<Vec<_>>(),
-        vec![provider_field("id", DataType::Int64, false, 1)]
+        vec![connector_field("id", DataType::Int64, false, 1)]
     );
 }
 
@@ -585,8 +585,8 @@ fn data_write_preparation_signs_the_exact_frozen_schema() {
             .map(|binding| binding.field().clone())
             .collect::<Vec<_>>(),
         vec![
-            provider_field("id", DataType::Int64, false, 1),
-            provider_field("name", DataType::Utf8View, true, 2),
+            connector_field("id", DataType::Int64, false, 1),
+            connector_field("name", DataType::Utf8View, true, 2),
         ]
     );
 
@@ -613,7 +613,7 @@ fn data_write_preparation_signs_the_exact_frozen_schema() {
 }
 
 #[test]
-fn deletion_vector_preparation_adds_the_provider_owned_partition_projection() {
+fn deletion_vector_preparation_adds_the_connector_owned_partition_projection() {
     let owner = owner();
     let schema = Schema::builder()
         .with_fields(vec![
@@ -724,8 +724,8 @@ fn a_row_lineage_after_image_may_carry_the_reserved_lineage_columns() {
             .map(|binding| binding.field().clone())
             .collect::<Vec<_>>(),
         vec![
-            provider_field("id", DataType::Int64, false, 1),
-            provider_field("name", DataType::Utf8View, true, 2),
+            connector_field("id", DataType::Int64, false, 1),
+            connector_field("name", DataType::Utf8View, true, 2),
             Field::new("_row_id", DataType::Int64, true),
             Field::new("_last_updated_sequence_number", DataType::Int64, true),
         ]
@@ -1026,8 +1026,8 @@ fn write_input_column_outside_the_frozen_schema_is_rejected() {
 #[test]
 fn a_table_owned_by_another_instance_is_rejected_before_decoding() {
     let owner = owner();
-    let other = ConnectorProviderBindingKey {
-        instance_id: ConnectorInstanceId::parse("other").expect("instance"),
+    let other = LocalConnectorBindingKey {
+        catalog_name: CatalogName::parse("other").expect("instance"),
         incarnation: owner.incarnation,
     };
     let metadata = metadata();
@@ -1352,7 +1352,7 @@ fn session_role_index_preserves_reordering_subsets_ascii_first_match_and_empty_p
     };
     let authored = ConnectorWriteInputRequest::PositionDelete {
         identity_fields: vec![field("_pos", DataType::Int64)],
-        partition_source_fields: vec![field("provider_partition", DataType::Int64)],
+        partition_source_fields: vec![field("connector_partition", DataType::Int64)],
     };
     validate_session_write_input_request(&proposed, &authored, &context()).unwrap();
 }

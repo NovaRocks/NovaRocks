@@ -161,32 +161,32 @@ fn exchange_json_requires_the_original_runtime_and_reports_its_exact_limits() {
 
 struct UnusedPreparationHost;
 
-impl novarocks_worker::ParticipationHost for UnusedPreparationHost {
+impl novarocks_worker::NodeExecutionHost for UnusedPreparationHost {
     fn materialize(
         &self,
         _: novarocks_worker::SharedFactsRequest<'_>,
     ) -> Result<(), novarocks_worker::HostRejection> {
-        panic!("metrics fixture must not materialize a participation")
+        panic!("metrics fixture must not materialize a node execution")
     }
     fn release(
         &self,
-        _: novarocks_execution_types::ParticipationRef,
-    ) -> novarocks_worker::FinalParticipationEvidence {
-        panic!("metrics fixture must not release a participation")
+        _: novarocks_execution_types::NodeExecutionRef,
+    ) -> novarocks_worker::FinalNodeExecutionEvidence {
+        panic!("metrics fixture must not release a node execution")
     }
     fn advance_shared_domain(
         &self,
-        _: novarocks_execution_types::ParticipationRef,
-        _: &novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate,
+        _: novarocks_execution_types::NodeExecutionRef,
+        _: &novarocks_execution_types::task_execution::operation::NodeExecutionDomainUpdate,
     ) -> Result<(), novarocks_worker::HostRejection> {
-        panic!("metrics fixture must not advance a participation")
+        panic!("metrics fixture must not advance a node execution")
     }
 }
 
 impl novarocks_worker::TaskExecutionHost for UnusedPreparationHost {
-    fn close_participation_admission(&self, _: novarocks_execution_types::ParticipationRef) {}
+    fn close_node_execution_admission(&self, _: novarocks_execution_types::NodeExecutionRef) {}
 
-    fn forget_participation_admission(&self, _: novarocks_execution_types::ParticipationRef) {}
+    fn forget_node_execution_admission(&self, _: novarocks_execution_types::NodeExecutionRef) {}
     fn install_receiver(
         &self,
         _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
@@ -337,7 +337,7 @@ fn preparation_without_owner_is_unavailable_in_both_formats() {
         .set(123);
     let text = render_metrics(&backend).unwrap();
     assert!(!text.contains("novarocks_protocol_retention{"));
-    for owner in ["participation", "control", "inbound"] {
+    for owner in ["node_execution", "control", "inbound"] {
         assert!(text.contains(&format!(
             "novarocks_protocol_retention_snapshot_available{{owner=\"{owner}\"}} 0"
         )));
@@ -465,8 +465,8 @@ fn worker_projection_and_unavailable_exchange_are_rendered_in_both_formats() {
         .with_inbound_retention(Arc::clone(&inbound));
     let rendered = render_metrics(&backend).expect("render Backend metrics");
     for (owner, resource) in [
-        ("participation", "compact_participations"),
-        ("participation", "failed_custodians"),
+        ("node_execution", "compact_node_executions"),
+        ("node_execution", "failed_custodians"),
         ("control", "directory_records"),
         ("inbound", "records"),
     ] {
@@ -493,7 +493,7 @@ fn worker_projection_and_unavailable_exchange_are_rendered_in_both_formats() {
         "preparing_tasks",
         "preparing_bytes",
         "requests",
-        "participations",
+        "node_executions",
     ] {
         assert!(
             rendered.contains(&format!(
@@ -526,7 +526,7 @@ fn worker_projection_and_unavailable_exchange_are_rendered_in_both_formats() {
         "preparing_tasks",
         "preparing_bytes",
         "requests",
-        "participations",
+        "node_executions",
     ] {
         assert!(
             rows.as_array()

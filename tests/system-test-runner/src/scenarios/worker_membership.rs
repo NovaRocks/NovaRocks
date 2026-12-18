@@ -62,16 +62,16 @@ mod worker_drain;
 const REQUIRED_BACKENDS: usize = 3;
 
 /// The task protocol's restart rendezvous: it holds one applied
-/// `ParticipationCreationHeader` open so the harness can replace that exact process.
+/// `NodeExecutionCreationHeader` open so the harness can replace that exact process.
 /// It replaces the retired protocol's `restart-after-init-ack` because
 /// creation header is the task protocol's first per-backend admission point.
-const RESTART_AFTER_PARTICIPATION_CREATION_HEADER: &str =
-    "restart-after-participation-creation-header";
+const RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER: &str =
+    "restart-after-node-execution-creation-header";
 
 /// Runner-side half of the header-before-restart handoff.
 ///
 /// The listener exists before the query starts. The backend sends the exact
-/// fault token after it applies ParticipationCreationHeader and keeps that RPC
+/// fault token after it applies NodeExecutionCreationHeader and keeps that RPC
 /// parked until the runner completes process replacement. A log marker proves
 /// the same event but cannot synchronize it: a polling runner can see the
 /// marker only after the backend has consumed the request boundary.
@@ -1105,7 +1105,7 @@ fn membership_order_rows(result: &StatementResult) -> Result<Vec<(i32, i64)>> {
 fn membership_statement(sql: &str) -> StatementSpec {
     StatementSpec {
         sql: sql.into(),
-        faults: vec![(0, RESTART_AFTER_PARTICIPATION_CREATION_HEADER)],
+        faults: vec![(0, RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER)],
         observations: vec![(
             0,
             novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
@@ -1223,7 +1223,7 @@ impl Scenario for PreReadyReadWorkerReplaced {
             }
         };
         context.action(format!(
-            "armed token-scoped restart after BE[{target}] ParticipationCreationHeader; old_process_id={old_process_id}"
+            "armed token-scoped restart after BE[{target}] NodeExecutionCreationHeader; old_process_id={old_process_id}"
         ));
         let actor = match MembershipActor::start(connection, pending, context.deadline()) {
             Ok(actor) => actor,
@@ -1253,7 +1253,7 @@ impl Scenario for PreReadyReadWorkerReplaced {
             let query = bound_header_query(&binding, &token, target, old_process_id)?;
             let marker = format!(
                 "{} execution_id={}:{}:1 backend_index={target} process_id={old_process_id} token={token}",
-                novarocks_observation_markers::PARTICIPATION_HEADER_OBSERVED,
+                novarocks_observation_markers::NODE_EXECUTION_HEADER_OBSERVED,
                 query.high(),
                 query.low()
             );
@@ -1283,7 +1283,7 @@ impl Scenario for PreReadyReadWorkerReplaced {
             context
                 .handle()
                 .restart_be_until(target, deadline)
-                .context("replace BE immediately after token-scoped ParticipationCreationHeader")?;
+                .context("replace BE immediately after token-scoped NodeExecutionCreationHeader")?;
             let replacement_process_id = context.handle().worker_process_id(target)?;
             ensure!(
                 replacement_process_id != old_process_id,
@@ -1474,7 +1474,7 @@ impl Scenario for PreReadyDmlNoRecovery {
             }
         };
         context.action(format!(
-            "armed token-scoped restart after BE[{target}] DML ParticipationCreationHeader; old_process_id={old_process_id}"
+            "armed token-scoped restart after BE[{target}] DML NodeExecutionCreationHeader; old_process_id={old_process_id}"
         ));
         let actor = match MembershipActor::start(connection, pending, context.deadline()) {
             Ok(actor) => actor,
@@ -1496,7 +1496,7 @@ impl Scenario for PreReadyDmlNoRecovery {
                 .handle()
                 .restart_be_until(target, deadline)
                 .context(
-                    "replace BE immediately after token-scoped DML ParticipationCreationHeader",
+                    "replace BE immediately after token-scoped DML NodeExecutionCreationHeader",
                 )?;
             let replacement_process_id = context.handle().worker_process_id(target)?;
             ensure!(
@@ -1575,7 +1575,7 @@ impl Scenario for PreReadyDmlNoRecovery {
                     "the client statement retry must publish exactly once, got {rows:?}"
                 );
                 context.action(format!(
-            "replaced BE[{target}] after DML ParticipationCreationHeader; the first attempt returned KnownUncommitted without published data, then an explicit client statement retry published once; new_process_id={replacement_process_id}"
+            "replaced BE[{target}] after DML NodeExecutionCreationHeader; the first attempt returned KnownUncommitted without published data, then an explicit client statement retry published once; new_process_id={replacement_process_id}"
         ));
                 Ok(())
             })();
@@ -1696,7 +1696,7 @@ mod binding_tests {
         assert_eq!(original.sql, PRE_READY_READ_SQL);
         assert_eq!(
             original.faults,
-            vec![(0, RESTART_AFTER_PARTICIPATION_CREATION_HEADER)]
+            vec![(0, RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER)]
         );
         assert_eq!(original.deadline, deadline);
         assert_eq!(resubmission.sql, original.sql);
@@ -1724,7 +1724,7 @@ mod binding_tests {
         assert_eq!(selected.sql, DML_SQL);
         assert_eq!(
             selected.faults,
-            vec![(0, RESTART_AFTER_PARTICIPATION_CREATION_HEADER)]
+            vec![(0, RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER)]
         );
         assert_eq!(selected.deadline, deadline);
         assert!(scenario.intent.take(0).is_err());

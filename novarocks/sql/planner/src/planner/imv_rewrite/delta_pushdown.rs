@@ -199,7 +199,7 @@ mod tests {
         (ctx, arena)
     }
 
-    /// A leaf scan. Pushdown does not care about provider metadata, so the
+    /// A leaf scan. Pushdown does not care about connector metadata, so the
     /// fixture uses the tokenized SQL scan source emitted by the compiler.
     fn leaf_scan() -> LogicalPlanNode {
         let column = ColumnDef {

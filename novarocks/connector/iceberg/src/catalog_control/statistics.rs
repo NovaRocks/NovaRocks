@@ -77,11 +77,11 @@ static STATISTICS_TRANSACTION_ADMISSIONS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
 impl StatisticsReader for IcebergMetadata {
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         self.descriptor()
     }
 
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
         self.incarnation()
     }
 
@@ -136,8 +136,8 @@ impl StatisticsReader for IcebergMetadata {
     ) -> Result<StatisticsDataVersion, ConnectorError> {
         let original = scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts::for_row_mutation_current(
             source,
-            &novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: self.descriptor().instance_id.clone(),
+            &novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: self.descriptor().catalog_name.clone(),
                 incarnation: self.incarnation(),
             },
         )?;
@@ -161,8 +161,8 @@ impl StatisticsReader for IcebergMetadata {
             validate_context(&request.context)?;
             let table = self.table_payload(&request.table)?;
             let table_info = base_table_info(&table, "statistics read")?;
-            let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: self.descriptor().instance_id.clone(),
+            let owner = novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: self.descriptor().catalog_name.clone(),
                 incarnation: self.incarnation(),
             };
             let manifest_volume = request
@@ -408,13 +408,13 @@ impl StatisticsReader for IcebergMetadata {
 
 pub(crate) fn original_statistics_pin<'a>(
     source: &'a novarocks_connector_api::connector::ConnectorProcessLocalPayload,
-    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
+    owner: &novarocks_connector_types::LocalConnectorBindingKey,
     table: &IcebergTablePayload,
 ) -> Result<(Option<i64>, &'a IcebergObservedSourceReadFacts), ConnectorError> {
     use crate::metadata::TableMetadataProjection;
 
     source.validate_owner(owner)?;
-    let original = source.value::<IcebergObservedSourceReadFacts>(owner.instance_id.as_str())?;
+    let original = source.value::<IcebergObservedSourceReadFacts>(owner.catalog_name.as_str())?;
     let info = base_table_info(table, "original statistics read")?;
     let access = &original.access;
     let ident = access.identifier();
@@ -573,7 +573,7 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
                 StatisticsMetricState::Available(StatisticsMetricObservation::new(
                     StatisticsMetricValue::F64(cap_ndv(resolved.ndv, row_count_ceiling)),
                     basis_version,
-                    StatisticsMetricSource::ProviderArtifact,
+                    StatisticsMetricSource::ConnectorArtifact,
                     // A Theta sketch estimates in both directions however
                     // complete its input was.
                     StatisticsNumericNature::TwoSidedApproximate,
@@ -739,11 +739,11 @@ impl StatisticsCollection for IcebergMetadata {
         Box::pin(self.begin_collection_original_async(request, cpu))
     }
 
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         self.descriptor()
     }
 
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
         self.incarnation()
     }
 
@@ -852,7 +852,7 @@ impl IcebergMetadata {
             .collect();
         let session = IcebergStatisticsCollectionSession {
             body: Arc::new(StatisticsSessionBody {
-                provider: self.clone(),
+                connector: self.clone(),
                 operation_id: request.operation_id,
                 table_payload: table_payload.clone(),
                 data_version: request.data_version.clone(),
@@ -924,7 +924,7 @@ impl std::ops::Deref for IcebergStatisticsCollectionSession {
     }
 }
 struct StatisticsSessionBody {
-    provider: IcebergMetadata,
+    connector: IcebergMetadata,
     operation_id: novarocks_connector_types::ConnectorMutationOperationId,
     table_payload: IcebergTablePayload,
     data_version: StatisticsDataVersion,
@@ -936,12 +936,12 @@ struct StatisticsSessionBody {
 }
 
 impl StatisticsCollectionSession for IcebergStatisticsCollectionSession {
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
-        self.provider.descriptor()
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
+        self.connector.descriptor()
     }
 
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
-        self.provider.incarnation()
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
+        self.connector.incarnation()
     }
 
     fn operation_id(&self) -> novarocks_connector_types::ConnectorMutationOperationId {
@@ -963,7 +963,7 @@ impl StatisticsCollectionSession for IcebergStatisticsCollectionSession {
             collection_revision(&this.data_version, this.operation_id, &this.expectations)?;
         if artifacts.is_empty() {
             return statistics_receipt(
-                &this.provider,
+                &this.connector,
                 this.operation_id,
                 this.data_version.clone(),
                 revision,
@@ -982,11 +982,11 @@ impl StatisticsCollectionSession for IcebergStatisticsCollectionSession {
 }
 
 impl AsyncStatisticsCollectionSession for IcebergStatisticsCollectionSession {
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
-        self.provider.descriptor()
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
+        self.connector.descriptor()
     }
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
-        self.provider.incarnation()
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
+        self.connector.incarnation()
     }
     fn operation_id(&self) -> novarocks_connector_types::ConnectorMutationOperationId {
         self.operation_id
@@ -1000,7 +1000,7 @@ impl AsyncStatisticsCollectionSession for IcebergStatisticsCollectionSession {
         novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
         ConnectorError,
     > {
-        <IcebergMetadata as StatisticsCollection>::io_profile(&self.provider)
+        <IcebergMetadata as StatisticsCollection>::io_profile(&self.connector)
     }
     fn prepare_publication_async<'a>(
         &'a mut self,
@@ -1079,7 +1079,7 @@ impl IcebergStatisticsCollectionSession {
                             ExternalMutationOutcome::KnownCommitted { .. }
                         )
                 ) {
-                    self.provider
+                    self.connector
                         .runtime()
                         .control_state()
                         .invalidate_table(&self.table_payload.namespace, &self.table_payload.table);
@@ -1129,7 +1129,7 @@ impl IcebergStatisticsCollectionSession {
                 ..
             }
         ) {
-            self.provider
+            self.connector
                 .runtime()
                 .control_state()
                 .invalidate_table(&self.table_payload.namespace, &self.table_payload.table);
@@ -1541,7 +1541,7 @@ fn compare_bound(
 }
 
 fn statistics_receipt(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     operation_id: novarocks_connector_types::ConnectorMutationOperationId,
     data_version: StatisticsDataVersion,
     revision: StatisticsEvidenceRevision,
@@ -1552,8 +1552,8 @@ fn statistics_receipt(
         cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
         effect,
         receipt: StatisticsReceipt::try_new(
-            provider.descriptor().clone(),
-            provider.incarnation(),
+            connector.descriptor().clone(),
+            connector.incarnation(),
             operation_id,
             data_version,
             revision,
@@ -1631,8 +1631,8 @@ mod tests {
         ConnectorMetadata, ConnectorRequestContext, ConnectorTableRequest, ConnectorTableResolution,
     };
     use novarocks_connector_types::{
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        ConnectorTableIdentity, ProviderBindingEpoch,
+        CatalogConnectorBinding, CatalogName, ConnectorName, ConnectorTableIdentity,
+        LocalConnectorBindingEpoch,
     };
 
     use crate::access_binding::IcebergReadBinding;
@@ -1676,10 +1676,10 @@ mod tests {
             )
             .map_err(crate::metadata::metadata_creation_error)
         })
-        .expect("provider complete type author")
+        .expect("connector complete type author")
     }
 
-    fn provider() -> (
+    fn connector() -> (
         tokio::runtime::Runtime,
         crate::testkit::rest_catalog::RestTestCatalog,
         IcebergMetadata,
@@ -1709,28 +1709,28 @@ mod tests {
             )
             .expect("control runtime"),
         );
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-            instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").expect("connector"),
+            catalog_name: CatalogName::parse("ice").expect("instance"),
         };
-        let provider = IcebergMetadata::new(
+        let connector = IcebergMetadata::new(
             descriptor,
-            ProviderBindingEpoch::from_bytes([4; 16]),
+            LocalConnectorBindingEpoch::from_bytes([4; 16]),
             runtime,
         );
-        (executor, warehouse, provider)
+        (executor, warehouse, connector)
     }
 
     #[test]
     fn empty_collection_requires_no_publication_preparation() {
-        let (executor, _warehouse, provider) = provider();
+        let (executor, _warehouse, connector) = connector();
         executor.block_on(async {
             use crate::catalog::CatalogNamespaceName;
             use crate::catalog::catalog_request::CatalogPublicationRequest;
             use crate::catalog::error::CatalogOutcome;
             let outcome = crate::catalog::admission_test_support::publish_catalog_fixture(
-                provider.runtime(),
-                provider.incarnation(),
+                connector.runtime(),
+                connector.incarnation(),
                 CatalogPublicationRequest::CreateNamespace {
                     namespace: CatalogNamespaceName::new("empty_stats"),
                     properties: HashMap::new(),
@@ -1751,8 +1751,8 @@ mod tests {
                 .build()
                 .unwrap();
             let outcome = crate::catalog::admission_test_support::publish_catalog_fixture(
-                provider.runtime(),
-                provider.incarnation(),
+                connector.runtime(),
+                connector.incarnation(),
                 CatalogPublicationRequest::CreateTable {
                     namespace: CatalogNamespaceName::new("empty_stats"),
                     creation: crate::iceberg::TableCreation::builder()
@@ -1770,7 +1770,7 @@ mod tests {
             );
         });
         let identity = ConnectorTableIdentity {
-            instance_id: provider.descriptor().instance_id.clone(),
+            catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: Arc::from("empty_stats"),
             table: Arc::from("t"),
         };
@@ -1782,7 +1782,7 @@ mod tests {
                 &mut request,
                 &mut work,
             );
-        let metadata = provider
+        let metadata = connector
             .load_table(
                 ConnectorTableRequest {
                     table: identity,
@@ -1798,7 +1798,7 @@ mod tests {
 
         STATISTICS_TRANSACTION_ADMISSIONS.store(0, std::sync::atomic::Ordering::Relaxed);
         let start = StatisticsCollection::begin_collection(
-            &provider,
+            &connector,
             StatisticsCollectionStartRequest {
                 operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 table: metadata.table,
@@ -2150,7 +2150,7 @@ mod tests {
                 .expect("draft"),
             ],
         )
-        .expect_err("provider-private artifact properties must be rejected");
+        .expect_err("connector-private artifact properties must be rejected");
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
     }
 

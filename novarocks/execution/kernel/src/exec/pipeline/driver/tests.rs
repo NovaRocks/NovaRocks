@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use super::{BlockedReason, DriverState, Observable, PipelineDriver};
+use super::{BlockedReason, Driver, DriverState, Observable};
 
 use crate::exec::pipeline::driver_step::DriverStep;
 use crate::exec::pipeline::input::PreparedInput;
@@ -190,7 +190,7 @@ fn retained_driver_outputs_follow_the_task_scope_until_final_release() {
             QueryExecutionId::new(QueryId::new(id, id), AttemptId::new(1).unwrap()).unwrap();
         let binding = QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap();
         let state = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![
                 Box::new(Source::new(EmittingSource {
@@ -532,7 +532,7 @@ fn driver_conversion_ends_before_backpressure_and_only_output_keeps_source_custo
             |_| Ok(()),
         )
         .unwrap();
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![
                 Box::new(Source::new(ConversionSource {
@@ -686,7 +686,7 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
         observations: observations.clone(),
     });
     sink.set_construction_factory(factory);
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         1,
         vec![
             Box::new(Source::new(ConversionSource {
@@ -735,7 +735,7 @@ fn clearing_pending_finish_does_not_skip_the_terminal_sink() {
     let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
     let sink = ScriptedSink::new(wait);
     let finishing_calls = Arc::clone(&sink.finalization_steps);
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         1,
         vec![
             Box::new(Source::new(PendingOnceSource {
@@ -788,7 +788,7 @@ fn a_parked_driver_is_re_readied_once_its_sink_can_push_the_output_it_owes() {
     let sink = ScriptedSink::new(Arc::clone(&wait));
     let calls = Arc::clone(&sink.finalization_steps);
     let sink_observable = Arc::clone(&sink.observable);
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         1,
         vec![
             Box::new(Source::new(FinishedSource)),
@@ -838,7 +838,7 @@ fn a_gate_open_during_finishing_cannot_park_output_owed_by_the_driver() {
     let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
     let sink = ScriptedSink::opening_during_first_finish(Arc::clone(&wait));
     let calls = Arc::clone(&sink.finalization_steps);
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         2,
         vec![
             Box::new(Source::new(FinishedSource)),
@@ -865,7 +865,7 @@ fn a_gate_open_after_finishing_check_cannot_park_output_owed_by_the_driver() {
     let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
     let sink = ScriptedSink::opening_after_first_wait_check(Arc::clone(&wait));
     let calls = Arc::clone(&sink.finalization_steps);
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         3,
         vec![
             Box::new(Source::new(FinishedSource)),
@@ -899,7 +899,7 @@ fn query_memory_step_tracks_only_its_task_and_keeps_the_original_owner_across_wa
     let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
     let sink = ScriptedSink::new(wait.clone());
     let observable = sink.observable.clone();
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         1,
         vec![
             Box::new(Source::new(FinishedSource)),

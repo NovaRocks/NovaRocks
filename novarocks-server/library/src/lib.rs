@@ -45,6 +45,7 @@ pub mod build_information;
 pub mod cgroup_memory;
 mod compiled_composition;
 pub mod composition;
+pub mod connector_manifest;
 pub mod deployment_config;
 pub mod launch;
 mod launcher;
@@ -52,7 +53,6 @@ pub mod logging;
 pub mod memory_limit;
 pub mod memory_observation;
 pub mod network;
-pub mod provider_manifest;
 pub mod roles;
 pub mod rpc_trust;
 pub mod scan_io;
@@ -60,7 +60,7 @@ pub mod static_plan;
 pub mod supervisor;
 
 #[cfg(novarocks_dev_controls)]
-pub mod provider_test_slots;
+pub mod connector_test_slots;
 
 // Refuse flags that would make capability reporting disagree with compiled seams.
 #[cfg(any(

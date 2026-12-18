@@ -237,7 +237,7 @@ fn check_sources(
                     .filter(|declared| declared.fields == *path)
                     .count()
                     == 1,
-                "B5 leaf does not resolve to one exact Provider field path"
+                "B5 leaf does not resolve to one exact Connector field path"
             );
         }
     }
@@ -297,7 +297,7 @@ pub(super) fn read_path(raw: &[u8]) -> Result<ReadPath<'_>> {
             && !required(&fields, 2)?.is_empty()
             && !declaration.is_empty()
             && whole_subtree <= 1,
-        "invalid B5 path or Provider read declaration"
+        "invalid B5 path or Connector read declaration"
     );
     Ok(ReadPath {
         fields: names,
@@ -332,7 +332,7 @@ impl Resolution {
         }
         self.count(paths.len());
         for path in paths {
-            // V4 requires this Provider read declaration to be present.
+            // V4 requires this Connector read declaration to be present.
             self.0.update([1]);
             self.bytes(path.declaration);
         }

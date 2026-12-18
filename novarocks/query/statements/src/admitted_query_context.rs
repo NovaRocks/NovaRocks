@@ -43,7 +43,7 @@ pub struct RequestAdmission {
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     presentation: Option<novarocks_result_types::ClientPresentationFamily>,
     property_inputs: SessionPropertyInputs,
-    node_query_memory_limit_bytes: Option<i64>,
+    query_memory_limit_per_node_bytes: Option<i64>,
 }
 
 impl RequestAdmission {
@@ -69,7 +69,7 @@ impl RequestAdmission {
             sql_semantics,
             presentation,
             property_inputs: SessionPropertyInputs::default(),
-            node_query_memory_limit_bytes: None,
+            query_memory_limit_per_node_bytes: None,
         }
     }
 
@@ -83,7 +83,7 @@ impl RequestAdmission {
         mut self,
         settings: &crate::sql::session::SessionExecutionSettings,
     ) -> Self {
-        self.node_query_memory_limit_bytes = settings.query_mem_limit_bytes();
+        self.query_memory_limit_per_node_bytes = settings.query_mem_limit_bytes();
         self
     }
 }
@@ -583,7 +583,7 @@ impl QueryResultCapacityBinding {
 #[derive(Clone)]
 pub struct QueryExecutionContext {
     session_properties: Arc<crate::sql::session::registry::SessionPropertyInputs>,
-    node_query_memory_limit_bytes: Option<i64>,
+    query_memory_limit_per_node_bytes: Option<i64>,
     prepared_parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
     #[cfg(novarocks_dev_controls)]
     test_statement_nomination:
@@ -641,7 +641,7 @@ impl QueryExecutionContext {
             test_statement_nomination: None,
             result_capacity: None,
             session_properties: Arc::default(),
-            node_query_memory_limit_bytes: None,
+            query_memory_limit_per_node_bytes: None,
             prepared_parameters: None,
             role,
             topology,
@@ -795,8 +795,8 @@ impl QueryExecutionContext {
         &self.session_properties
     }
 
-    pub const fn node_query_memory_limit_bytes(&self) -> Option<i64> {
-        self.node_query_memory_limit_bytes
+    pub const fn query_memory_limit_per_node_bytes(&self) -> Option<i64> {
+        self.query_memory_limit_per_node_bytes
     }
 
     /// Unbound requests have no caller. Only a background operation may
@@ -888,7 +888,8 @@ impl RequestContext {
             .session
             .with_property_inputs(admission.property_inputs);
         let mut request = statement.for_topology(admission.topology);
-        request.execution.node_query_memory_limit_bytes = admission.node_query_memory_limit_bytes;
+        request.execution.query_memory_limit_per_node_bytes =
+            admission.query_memory_limit_per_node_bytes;
         request
     }
 
@@ -1128,17 +1129,17 @@ mod tests {
 
     fn topology(revision: u64, backend_count: usize) -> WorkerTopologySnapshot {
         let targets = (0..backend_count)
-            .map(|backend_idx| {
+            .map(|worker_index| {
                 LiveWorkerTarget::new(
-                    backend_idx,
+                    worker_index,
                     WorkerProcessDescriptor::try_new(
                         novarocks_cluster_types::testkit::worker_process_id(),
                         RuntimeEndpoint::new(
                             "127.0.0.1",
-                            9030 + i32::try_from(backend_idx).expect("fixture backend index"),
+                            9030 + i32::try_from(worker_index).expect("fixture backend index"),
                         )
                         .expect("valid loopback endpoint"),
-                        RuntimeEndpoint::new(format!("control-{backend_idx}.test.invalid"), 19061)
+                        RuntimeEndpoint::new(format!("control-{worker_index}.test.invalid"), 19061)
                             .expect("valid control endpoint"),
                         "test-deployment",
                         "test-build",

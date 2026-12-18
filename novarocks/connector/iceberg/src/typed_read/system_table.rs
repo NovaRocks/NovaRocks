@@ -32,8 +32,8 @@ use std::sync::Arc;
 
 use crate::wire::dto;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorSplit, ConnectorSplitBatch, ConnectorSplitSource, DynamicFilterSnapshot, HostAddress,
-    SchemaTableName, SplitWeight, SystemTableUnitHint,
+    ConnectorSplit, ConnectorSplitBatch, ConnectorSplitEnumerator, DynamicFilterSnapshot,
+    HostAddress, SchemaTableName, SplitWeight, SystemTableUnitHint,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_rpc_codec::connector_read::{MAX_PATH_BYTES, MAX_SPLITS_PER_ASSIGNMENT};
@@ -928,14 +928,14 @@ impl ConnectorSplit for SystemRelationSplit {
 
 /// A lazily advancing enumerator over one pinned snapshot's manifests.
 #[derive(Debug)]
-pub struct SystemManifestSplitSource {
+pub struct SystemManifestSplitEnumerator {
     scan: SystemTableScan,
     manifests: VecDeque<TrinoManifestFile>,
     closed: bool,
     exhausted: bool,
 }
 
-impl SystemManifestSplitSource {
+impl SystemManifestSplitEnumerator {
     pub fn try_new(
         scan: &SystemTableScan,
         manifests: Vec<TrinoManifestFile>,
@@ -980,7 +980,7 @@ impl SystemManifestSplitSource {
     }
 }
 
-impl ConnectorSplitSource for SystemManifestSplitSource {
+impl ConnectorSplitEnumerator for SystemManifestSplitEnumerator {
     type Split = SystemManifestSplit;
     type Column = IcebergColumnHandle;
 
@@ -1098,16 +1098,16 @@ mod tests {
             .expect("system scan")
     }
 
-    fn split_source(
+    fn split_enumerator(
         manifests: Vec<TrinoManifestFile>,
-    ) -> Result<SystemManifestSplitSource, ConnectorError> {
-        SystemManifestSplitSource::try_new(
+    ) -> Result<SystemManifestSplitEnumerator, ConnectorError> {
+        SystemManifestSplitEnumerator::try_new(
             &scan(reference(IcebergSystemTableType::Files)),
             manifests,
         )
     }
 
-    fn drain(source: &mut SystemManifestSplitSource) -> Vec<SystemManifestSplit> {
+    fn drain(source: &mut SystemManifestSplitEnumerator) -> Vec<SystemManifestSplit> {
         let snapshot = DynamicFilterSnapshot::<IcebergColumnHandle>::all_complete();
         let mut splits = Vec::new();
         loop {
@@ -1173,7 +1173,7 @@ mod tests {
             IcebergSystemTableType::Entries,
         ] {
             assert_eq!(kind.unit_hint(), SystemTableUnitHint::ManyUnits);
-            let mut source = SystemManifestSplitSource::try_new(
+            let mut source = SystemManifestSplitEnumerator::try_new(
                 &scan(reference(kind)),
                 vec![manifest("m0.avro"), manifest("m1.avro")],
             )
@@ -1196,7 +1196,7 @@ mod tests {
             let split = SystemRelationSplit::try_new(reference(kind)).unwrap();
             assert_eq!(split.reference(), &reference(kind));
             assert!(
-                SystemManifestSplitSource::try_new(
+                SystemManifestSplitEnumerator::try_new(
                     &scan(reference(kind)),
                     vec![manifest("m0.avro")],
                 )
@@ -1212,7 +1212,7 @@ mod tests {
             manifest("m1.avro"),
             manifest("m2.avro"),
         ];
-        let mut source = split_source(manifests).expect("source");
+        let mut source = split_enumerator(manifests).expect("source");
         let splits = drain(&mut source);
         assert_eq!(splits.len(), 3);
         let paths = splits
@@ -1240,7 +1240,7 @@ mod tests {
             raw.snapshot_id = None;
             let reference = IcebergSystemTableReference::from_proto(&raw).unwrap();
             let mut source =
-                SystemManifestSplitSource::try_new(&scan(reference), Vec::new()).unwrap();
+                SystemManifestSplitEnumerator::try_new(&scan(reference), Vec::new()).unwrap();
             assert!(source.is_finished());
             assert!(drain(&mut source).is_empty());
         }
@@ -1248,7 +1248,7 @@ mod tests {
 
     #[test]
     fn a_snapshot_with_no_manifests_is_an_empty_relation_not_a_synthetic_split() {
-        let mut source = split_source(Vec::new()).expect("source");
+        let mut source = split_enumerator(Vec::new()).expect("source");
         assert!(source.is_finished());
         assert!(drain(&mut source).is_empty());
     }
@@ -1332,7 +1332,7 @@ mod tests {
             "s3://warehouse/db/t/metadata/00007-abc.metadata.json".to_string();
 
         // A snapshotless files/entries reference denotes zero manifest units;
-        // it does not select a later snapshot. The temporary provider-owned
+        // it does not select a later snapshot. The temporary connector-owned
         // partitions relation still needs a snapshot until P06 removes it.
         params.snapshot_id = None;
         assert!(IcebergSystemTableReference::try_new(params.clone()).is_ok());
@@ -1382,7 +1382,7 @@ mod tests {
         }
 
         let mut source =
-            split_source(vec![manifest("m0.avro"), manifest("m1.avro")]).expect("source");
+            split_enumerator(vec![manifest("m0.avro"), manifest("m1.avro")]).expect("source");
         for split in drain(&mut source) {
             let decoded =
                 SystemManifestSplit::from_proto(&split.to_proto()).expect("decoded split");
@@ -1418,7 +1418,7 @@ mod tests {
             key_metadata: Vec::new(),
         })
         .expect("manifest");
-        assert!(SystemManifestSplitSource::try_new(&scan, vec![foreign.clone()]).is_err());
+        assert!(SystemManifestSplitEnumerator::try_new(&scan, vec![foreign.clone()]).is_err());
         let split = SystemManifestSplit::try_new(scan.reference().clone(), foreign).unwrap();
         assert_eq!(
             scan.validate_manifest(&split).unwrap_err().kind(),
@@ -1428,7 +1428,7 @@ mod tests {
 
     #[test]
     fn an_unsatisfiable_dynamic_filter_finishes_without_a_split() {
-        let mut source = split_source(vec![manifest("m0.avro")]).expect("source");
+        let mut source = split_enumerator(vec![manifest("m0.avro")]).expect("source");
         let snapshot = DynamicFilterSnapshot::<IcebergColumnHandle>::new(TupleDomain::none(), true);
         let batch = source.next_batch(16, &snapshot).expect("batch");
         assert!(batch.is_empty());

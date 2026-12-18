@@ -194,7 +194,7 @@ fn start(actor: LogicalExecutionActorId) -> LogicalStart {
         },
         first_attempt: InitialAttempt {
             activation: AttemptActivationIdentity::from_parts(actor.get(), execution(), 1),
-            participations: Box::new([]),
+            node_executions: Box::new([]),
         },
         statement_deadline: None,
         id_seed: IdSeed::new(1, 1),
@@ -466,20 +466,20 @@ async fn successor_convergence_uses_exact_activation_beyond_initial_empty_roster
         let mut back = [tag; 16];
         back[6] = 0x71;
         back[8] = 0x81;
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             successor,
             CoordinatorProcessId::try_from_bytes(front).unwrap(),
             WorkerProcessId::try_from_bytes(back).unwrap(),
         );
         handle
-            .observe_participation_never_established(&installed._registration, participation)
+            .observe_node_execution_never_established(&installed._registration, node_execution)
             .await
             .unwrap();
     }
     {
         let state = port.state.lock().unwrap();
         assert_eq!(state.facts.len(), 2);
-        assert!(state.facts.iter().all(|fact| matches!(fact, LogicalHostFact::RegistryParticipation { activation: found, .. } if *found == activation)));
+        assert!(state.facts.iter().all(|fact| matches!(fact, LogicalHostFact::RegistryNodeExecution { activation: found, .. } if *found == activation)));
     }
     port.state.lock().unwrap().exit = Some(LogicalExit::Completed);
     let mut borrowed = LogicalExecutionRegistration {
@@ -577,24 +577,24 @@ async fn shutdown_during_reservation_reaches_same_installed_original() {
 fn install_for(
     handle: &LogicalExecutionRuntimeRegistryHandle,
     execution: QueryExecutionId,
-    participations: Vec<ParticipationRef>,
+    node_executions: Vec<NodeExecutionRef>,
 ) -> (Arc<LogicalExecutionRegistration>, Arc<Port>) {
-    install_for_original(handle, execution, participations, None)
+    install_for_original(handle, execution, node_executions, None)
 }
 fn install_for_original(
     handle: &LogicalExecutionRuntimeRegistryHandle,
     execution: QueryExecutionId,
-    participations: Vec<ParticipationRef>,
+    node_executions: Vec<NodeExecutionRef>,
     original: Option<Arc<OriginalLogicalExit>>,
 ) -> (Arc<LogicalExecutionRegistration>, Arc<Port>) {
     let reservation = handle
-        .reserve_with_original_exit(execution, participations.clone(), original)
+        .reserve_with_original_exit(execution, node_executions.clone(), original)
         .unwrap();
     let mut start = start(reservation.actor_instance());
     start.identity = execution.query_id();
     start.first_attempt.activation =
         AttemptActivationIdentity::from_parts(start.actor_instance.get(), execution, 1);
-    start.first_attempt.participations = participations.into_boxed_slice();
+    start.first_attempt.node_executions = node_executions.into_boxed_slice();
     let port = Arc::new(Port::default());
     port.state.lock().unwrap().readiness = Some(LogicalJoinReadiness::Ready);
     let installed = reservation
@@ -608,27 +608,27 @@ fn install_for_original(
 pub(in crate::coordination) fn install_backend_component_runtime(
     handle: &LogicalExecutionRuntimeRegistryHandle,
     execution: QueryExecutionId,
-    participations: Vec<ParticipationRef>,
+    node_executions: Vec<NodeExecutionRef>,
 ) -> (
     Arc<LogicalExecutionRegistration>,
     AttemptActivationIdentity,
     impl FnOnce() + Send + use<>,
 ) {
-    install_backend_component_runtime_for_original(handle, execution, participations, None)
+    install_backend_component_runtime_for_original(handle, execution, node_executions, None)
 }
 /// The same scripted commit seam may retain the exact original QA body. This
 /// helper still supplies no actual FA/AP resource-exit proof.
 pub(in crate::coordination) fn install_backend_component_runtime_for_original(
     handle: &LogicalExecutionRuntimeRegistryHandle,
     execution: QueryExecutionId,
-    participations: Vec<ParticipationRef>,
+    node_executions: Vec<NodeExecutionRef>,
     original: Option<Arc<OriginalLogicalExit>>,
 ) -> (
     Arc<LogicalExecutionRegistration>,
     AttemptActivationIdentity,
     impl FnOnce() + Send + use<>,
 ) {
-    let (registration, port) = install_for_original(handle, execution, participations, original);
+    let (registration, port) = install_for_original(handle, execution, node_executions, original);
     let activation = AttemptActivationIdentity::from_parts(registration.generation, execution, 1);
     port.state.lock().unwrap().allow_fact = true;
     (registration, activation, move || {
@@ -775,8 +775,8 @@ async fn runtime_receipt_refusal_returns_original_proof_and_stale_generation_is_
         .unwrap();
 }
 
-fn participation(execution: QueryExecutionId) -> ParticipationRef {
-    ParticipationRef::new(
+fn node_execution(execution: QueryExecutionId) -> NodeExecutionRef {
+    NodeExecutionRef::new(
         execution,
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
@@ -786,20 +786,20 @@ fn participation(execution: QueryExecutionId) -> ParticipationRef {
 fn return_only_backend(
     handle: &LogicalExecutionRuntimeRegistryHandle,
     registration: &LogicalExecutionRegistration,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
 ) -> crate::coordination::backend_active_custody::BackendActivationReturnObligation {
     // This component owns no physical Backend/AP work. Its actual runtime
     // result is supplied by the same scripted InstalledRuntime as before.
     let activation = AttemptActivationIdentity::from_parts(
         registration.generation,
-        participation.query_execution_id(),
+        node_execution.query_execution_id(),
         1,
     );
     let mut reservation = handle
         .reserve_active_backend_owner(
             registration,
-            participation.query_execution_id(),
-            &[participation],
+            node_execution.query_execution_id(),
+            &[node_execution],
         )
         .unwrap();
     let mut pending = None;
@@ -808,10 +808,10 @@ fn return_only_backend(
         crate::api::ActivatedAttempt::completion(activation),
     );
     let root = novarocks_execution_types::TaskIdentity::new(
-        participation.query_execution_id(),
+        node_execution.query_execution_id(),
         novarocks_execution_types::StageId::new(1).unwrap(),
         novarocks_execution_types::TaskId::new(1).unwrap(),
-        participation.worker_process_id(),
+        node_execution.worker_process_id(),
     );
     reservation
         .stage_activated_in(activation, root, &mut pending)
@@ -825,7 +825,7 @@ fn return_only_backend(
 async fn runtime_exit_and_ready_cannot_retire_held_original_backend_return() {
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();
-    let member = participation(execution());
+    let member = node_execution(execution());
     let source = OriginalLogicalExit::new();
     let observer =
         crate::coordination::original_exit::LogicalExecutionExitObserver::new(source.clone());
@@ -837,7 +837,7 @@ async fn runtime_exit_and_ready_cannot_retire_held_original_backend_return() {
     // Explicit component input tests the neutral fact delivery. A local
     // activation return never authors remote NeverEstablished evidence.
     handle
-        .observe_participation_never_established(&registration, member)
+        .observe_node_execution_never_established(&registration, member)
         .await
         .unwrap();
     assert_eq!(
@@ -872,7 +872,7 @@ async fn runtime_exit_and_ready_cannot_retire_held_original_backend_return() {
     drop(original);
     assert_eq!(handle.active_backend_custody_count(), 0);
     assert!(matches!(port.state.lock().unwrap().facts.as_slice(),
-        [LogicalHostFact::RegistryParticipation { participation: found, .. }] if *found == member));
+        [LogicalHostFact::RegistryNodeExecution { node_execution: found, .. }] if *found == member));
     registry
         .shutdown_until(Instant::now() + Duration::from_secs(1))
         .await

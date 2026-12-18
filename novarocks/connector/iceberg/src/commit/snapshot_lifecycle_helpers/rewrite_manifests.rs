@@ -818,8 +818,8 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
         // Preserve the original owner and peak for descriptor, marker and
         // retry-cache backing. The EXECUTE path also counts live lane buffers.
         use novarocks_connector_api::connector::{
+            MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES,
             MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES,
-            MAX_CONNECTOR_METADATA_MAINTENANCE_PROVIDER_PAYLOAD_BYTES,
         };
         let old = view
             .artifacts()
@@ -830,7 +830,7 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
             .and_then(|bytes| bytes.checked_mul(8))
             .and_then(|bytes| {
                 bytes.checked_add(
-                    2 * (MAX_CONNECTOR_METADATA_MAINTENANCE_PROVIDER_PAYLOAD_BYTES
+                    2 * (MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES
                         + MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES)
                         as u64,
                 )

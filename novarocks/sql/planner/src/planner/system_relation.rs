@@ -16,7 +16,7 @@
 // under the License.
 
 //! System-table leaves retain declarations through optimization; data arrives
-//! only in the provider completion round and keeps its original storage.
+//! only in the connector completion round and keeps its original storage.
 use crate::common::OutputColumn;
 use crate::system_table::{
     StatementSystemRelation, SystemTableDeclaration, SystemTableKeyConstraint,

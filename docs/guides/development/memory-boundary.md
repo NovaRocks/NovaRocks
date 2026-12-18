@@ -5,7 +5,7 @@
 ## 分层责任与增长
 
 Worker 的 `LocalMemoryManager` 维护唯一节点池、QueryId 弱注册表和冻结的节点上限。
-Query 汇总各 Task 与具名子级。一次 Participation 给所属 Task 和 RuntimeFilter 提供本次尝试的
+Query 汇总各 Task 与具名子级。一次 NodeExecution 给所属 Task 和 RuntimeFilter 提供本次尝试的
 首因槽。`QueryContext::open_memory_context` 打开可跨轮持有的 `MemoryTrackingContext`。
 `OperatorMemoryContext::context` 按需创建实例子上下文，后续调用复用第一次的结果。
 测量行通过 `observe()` 取得 `MemoryTrackingObservation`，可在实例退出后读取峰值。
@@ -40,7 +40,7 @@ Task 子树达到 1 MiB 的 driver 停止新摄取。登记后复查余量、保
 解绑后复核首因。原通知泵合并退款和扩容，在仅有 Task 重获保证时只唤醒相应等待者。
 源头可以推进已有工作、空队列结束和原尾批，不能趁排空接收新输入。
 
-`CompiledAggregateProcessor` 在状态列新块的唯一登记后、分配前可以让出。
+`AggregationOperator` 在状态列新块的唯一登记后、分配前可以让出。
 `drive` 从原列的初始化长度继续，保留组号、求值结果和原输入。同步键表仍在步界检查。
 聚合取消时销毁已初始化部分，退回未用余额。已发送的 Exchange 或 Root 数据按原引用退款。
 

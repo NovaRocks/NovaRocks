@@ -157,7 +157,7 @@ fn canonical_constant_creator_cases() {
                 true,
             )
             .with_metadata(std::collections::HashMap::<String, String>::from([(
-                "provider.fact".into(),
+                "connector.fact".into(),
                 "kept".into(),
             )])),
         );
@@ -396,9 +396,9 @@ fn canonical_root_source_annotations_need_no_wrapper_host() {
     ));
     let ty = FunctionValueType::new(array.data_type().clone(), false);
     let field = Arc::new(
-        Field::new("provider-root", array.data_type().clone(), false).with_metadata(
+        Field::new("connector-root", array.data_type().clone(), false).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                "provider.root".into(),
+                "connector.root".into(),
                 "must stay original".into(),
             )]),
         ),
@@ -446,7 +446,7 @@ fn canonical_root_source_annotations_need_no_wrapper_host() {
     assert_eq!(actual.ordinal(), 1);
     assert!(Arc::ptr_eq(actual.pool().array(), value.pool().array()));
     assert_eq!(
-        actual.field().metadata()["provider.root"],
+        actual.field().metadata()["connector.root"],
         "must stay original"
     );
 }

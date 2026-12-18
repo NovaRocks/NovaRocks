@@ -23,7 +23,7 @@
 
 /// Lifecycle state of one query context.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub enum ParticipationState {
+pub enum NodeExecutionState {
     /// No context has been installed for this exact identity.
     Absent,
     /// The creation gate owns the identity while shared facts are installed.
@@ -40,7 +40,7 @@ pub enum ParticipationState {
     Gone,
 }
 
-impl ParticipationState {
+impl NodeExecutionState {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Absent => "ABSENT",
@@ -54,7 +54,7 @@ impl ParticipationState {
     }
 }
 
-impl std::fmt::Display for ParticipationState {
+impl std::fmt::Display for NodeExecutionState {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.as_str())
     }
@@ -62,19 +62,19 @@ impl std::fmt::Display for ParticipationState {
 
 #[cfg(test)]
 mod tests {
-    use super::ParticipationState;
+    use super::NodeExecutionState;
 
     #[test]
     fn every_wire_state_has_a_stable_name() {
-        assert_eq!(ParticipationState::Absent.as_str(), "ABSENT");
-        assert_eq!(ParticipationState::Establishing.as_str(), "ESTABLISHING");
-        assert_eq!(ParticipationState::Active.as_str(), "ACTIVE");
-        assert_eq!(ParticipationState::Releasing.as_str(), "RELEASING");
-        assert_eq!(ParticipationState::Aborting.as_str(), "ABORTING");
+        assert_eq!(NodeExecutionState::Absent.as_str(), "ABSENT");
+        assert_eq!(NodeExecutionState::Establishing.as_str(), "ESTABLISHING");
+        assert_eq!(NodeExecutionState::Active.as_str(), "ACTIVE");
+        assert_eq!(NodeExecutionState::Releasing.as_str(), "RELEASING");
+        assert_eq!(NodeExecutionState::Aborting.as_str(), "ABORTING");
         assert_eq!(
-            ParticipationState::TerminalRetained.as_str(),
+            NodeExecutionState::TerminalRetained.as_str(),
             "TERMINAL_RETAINED"
         );
-        assert_eq!(ParticipationState::Gone.as_str(), "GONE");
+        assert_eq!(NodeExecutionState::Gone.as_str(), "GONE");
     }
 }

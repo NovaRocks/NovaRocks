@@ -17,14 +17,14 @@
 
 //! Runtime-filter plans built through the real physical builders, package
 //! extraction (whose cuts carry each fragment's slice of the plan-global
-//! binding numbering) and pure provider validation, then compiled into the
+//! binding numbering) and pure connector validation, then compiled into the
 //! final LocalProgram owner.
 
 use novarocks_expression::StaticExprKind;
 
 use super::scan_lowering_tests::{
-    FixtureControl, Trace, binding, functions, int64, options, package_admission, payload,
-    providers, public_schema,
+    FixtureControl, Trace, binding, connectors, functions, int64, options, package_admission,
+    payload, public_schema,
 };
 use super::*;
 use crate::test_units::PureUnitFixture;
@@ -191,27 +191,27 @@ fn relation_payload() -> ConnectorReadRelationPayload {
     )
 }
 
-/// The first `width` provider columns `c0, c1`, read as `v0, v1`.
-fn columns(width: usize) -> Vec<ProviderColumnReference> {
+/// The first `width` connector columns `c0, c1`, read as `v0, v1`.
+fn columns(width: usize) -> Vec<ConnectorColumnReference> {
     let binding = binding();
     [b"c0" as &'static [u8], b"c1"][..width]
         .iter()
-        .map(|bytes| ProviderColumnReference {
+        .map(|bytes| ConnectorColumnReference {
             column_payload: payload(&binding, ConnectorCodecCategory::ReadColumn, bytes),
         })
         .collect()
 }
 
 /// `SELECT v0, v1 FROM t`: one runtime-split read whose output is its two
-/// provider columns.
+/// connector columns.
 fn add_scan(builder: &mut FragmentBuilder, distribution: Distribution) -> [ValueId; 2] {
     let [v0, v1] = add_scan_columns(builder, distribution, 2)[..] else {
-        unreachable!("two provider columns")
+        unreachable!("two connector columns")
     };
     [v0, v1]
 }
 
-/// One runtime-split read whose output is its first `width` provider columns.
+/// One runtime-split read whose output is its first `width` connector columns.
 fn add_scan_columns(
     builder: &mut FragmentBuilder,
     distribution: Distribution,
@@ -230,7 +230,7 @@ fn add_scan_typed(
         distribution,
         types,
         SCAN,
-        ProviderReadOccurrenceId::new(0),
+        ConnectorReadOccurrenceId::new(0),
     )
 }
 
@@ -239,17 +239,17 @@ fn add_scan_typed_at(
     distribution: Distribution,
     types: &[ValueType],
     node: NodeId,
-    occurrence: ProviderReadOccurrenceId,
+    occurrence: ConnectorReadOccurrenceId,
 ) -> Vec<ValueId> {
     let columns = columns(types.len());
-    let provider = columns
+    let connector = columns
         .iter()
         .zip(types)
         .map(|(column, ty)| {
             builder
                 .add_value(
                     ty.clone(),
-                    ValueOrigin::ProviderField {
+                    ValueOrigin::ConnectorField {
                         scan_node: node,
                         field: column.clone(),
                     },
@@ -263,7 +263,7 @@ fn add_scan_typed_at(
             NodeKind::Scan {
                 occurrence,
                 relation: Box::new(Relation::Data(DataRelation {
-                    read: ProviderReadReference {
+                    read: ConnectorReadReference {
                         binding: binding(),
                         input_version: ExactInputVersion::try_new([9]).unwrap(),
                         relation: relation_payload(),
@@ -281,13 +281,13 @@ fn add_scan_typed_at(
                     predicate_guarantees: Box::default(),
                     provided_properties: properties(distribution, RowMultiplicity::SingleCopy),
                 })),
-                provider_outputs: columns.iter().cloned().zip(provider.clone()).collect(),
+                connector_outputs: columns.iter().cloned().zip(connector.clone()).collect(),
                 residuals: Box::default(),
             },
-            provider.clone().into_boxed_slice(),
+            connector.clone().into_boxed_slice(),
         )
         .unwrap();
-    provider
+    connector
 }
 
 /// The complete frozen read of the scan, whose dynamic filters name the
@@ -299,7 +299,7 @@ fn frozen_read(
     frozen_read_columns(singleton, 2, dynamic_filters)
 }
 
-/// The frozen read of a scan of the first `width` provider columns.
+/// The frozen read of a scan of the first `width` connector columns.
 fn frozen_read_columns(
     singleton: bool,
     width: usize,
@@ -779,14 +779,14 @@ fn packages(
     read: Option<FrozenConnectorRead>,
 ) -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
     let scans = read
-        .map(|read| BTreeMap::from([(ProviderReadOccurrenceId::new(0), read)]))
+        .map(|read| BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]))
         .unwrap_or_default();
     packages_with_reads(plan, scans)
 }
 
 fn packages_with_reads(
     plan: &PhysicalPlan,
-    scans: BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead>,
+    scans: BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
 ) -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
     let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
@@ -1052,7 +1052,7 @@ fn compile_with(
     control: &dyn PureCompileControl,
 ) -> Result<LocalProgram, FragmentCompileError> {
     let validated =
-        validate_fragment_providers(Arc::clone(package), &providers(), &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::clone(package), &connectors(), &FixtureControl).unwrap();
     compile_fragment(validated, &functions(), options(root_sink_dop), control)
 }
 
@@ -2112,7 +2112,7 @@ fn count_star_join() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
     let mut packages = extract_fragment_packages(
         &plan,
         &BTreeMap::from([(
-            ProviderReadOccurrenceId::new(0),
+            ConnectorReadOccurrenceId::new(0),
             frozen_read_columns(false, 1, vec![dynamic_filter()]),
         )]),
         &BTreeMap::new(),
@@ -2142,7 +2142,7 @@ fn a_runtime_filter_key_root_never_reuses_a_relational_call_use() {
         novarocks_scalar_types::RelationEffectRole::Call
     );
     let validated =
-        validate_fragment_providers(Arc::clone(&package), &providers(), &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::clone(&package), &connectors(), &FixtureControl).unwrap();
     let program = compile_fragment(validated, &catalog, options(None), &FixtureControl)
         .unwrap_or_else(|error| panic!("the COUNT(*) probe fragment compiles: {error}"));
     assert_producer(&program, 1, FilterNullSemantics::NeverMatches);

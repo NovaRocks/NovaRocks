@@ -121,7 +121,7 @@ fn prepare_resolved_intent(
     }
     let identity = RequestScopedMaintenanceEngine::target_identity(&target)
         .map_err(TerminalError::pre_effect_failed)?;
-    if planning.binding().descriptor().instance_id != identity.instance_id {
+    if planning.binding().descriptor().catalog_name != identity.catalog_name {
         return Err(TerminalError::pre_effect_failed(
             "direct Rewrite target differs from its retained generation",
         ));
@@ -134,7 +134,7 @@ fn prepare_resolved_intent(
         .planning_initial_dependencies()
         .map_err(TerminalError::from_original_cause)?;
     let write = kernel
-        .typed_connector_control()
+        .connector_control_host()
         .acquire_exact_write_stack(rewrite.planning_pin().control_runtime_id())
         .map_err(TerminalError::from_original_cause)?;
     extend_original_dependencies(

@@ -229,7 +229,7 @@ pub(super) fn rewrite_scoped_distinct_candidate(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "Separate original definition, provider scope, and function owners"
+    reason = "Separate original definition, connector scope, and function owners"
 )]
 pub(super) fn rewrite_scoped_extrema_candidate(
     input: &LogicalPlanNode,
@@ -262,7 +262,7 @@ pub(super) fn rewrite_scoped_extrema_candidate(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "Separate original definition, provider scope, and function owners"
+    reason = "Separate original definition, connector scope, and function owners"
 )]
 pub(super) fn rewrite_scoped_bigint_average_candidate(
     input: &LogicalPlanNode,

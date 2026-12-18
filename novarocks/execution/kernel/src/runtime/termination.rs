@@ -32,7 +32,7 @@ pub enum WorkKind {
     InternalCompute,
     Blocking,
     Task,
-    Participation,
+    NodeExecution,
     RootProducer,
 }
 
@@ -47,7 +47,7 @@ impl WorkKind {
             Self::InternalCompute => "internal_compute",
             Self::Blocking => "blocking",
             Self::Task => "task",
-            Self::Participation => "participation",
+            Self::NodeExecution => "node_execution",
             Self::RootProducer => "root_producer",
         }
     }
@@ -100,7 +100,7 @@ impl Termination {
 
     pub fn worker(timeout: Duration) -> Self {
         use WorkKind::*;
-        Self::new(timeout, &[Task, Participation, RootProducer])
+        Self::new(timeout, &[Task, NodeExecution, RootProducer])
     }
 
     fn new(timeout: Duration, kinds: &[WorkKind]) -> Self {

@@ -112,7 +112,7 @@ fn hosted_window_factory(
     error: Arc<RuntimeErrorState>,
     host: &mut Scope,
 ) -> ExecutionResult<Box<dyn crate::exec::pipeline::operator::Operator>> {
-    let factory = CompiledWindowProcessorFactory::try_new(program, node, error)?;
+    let factory = WindowOperatorFactory::try_new(program, node, error)?;
     let mut operator = factory.create(1, 0);
     let tracker = crate::runtime::layout_probe::LayoutProbe::new("Window schema observer fixture");
     tracker.reject_above(64 * 1024 * 1024);
@@ -181,10 +181,9 @@ fn analytic_schema_original_precheck_preserves_message_before_host() {
     let (program, _) = program();
     let missing = ProgramNodeId::new(usize::MAX);
     let error = Arc::new(RuntimeErrorState::default());
-    let direct =
-        CompiledWindowProcessorFactory::try_new(Arc::clone(&program), missing, Arc::clone(&error))
-            .err()
-            .unwrap();
+    let direct = WindowOperatorFactory::try_new(Arc::clone(&program), missing, Arc::clone(&error))
+        .err()
+        .unwrap();
     let mut host = scope(&program, None);
     let hosted = hosted_window_factory(Arc::clone(&program), missing, error, &mut host)
         .err()

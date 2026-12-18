@@ -48,14 +48,14 @@ use crate::{
 };
 use novarocks_coordination_types::{
     AttemptActionId as Action, AttemptActivationIdentity, AttemptConvergenceMode as Mode,
-    AttemptIssueSettlement as Settlement, AttemptParticipationConvergence as Evidence,
+    AttemptIssueSettlement as Settlement, AttemptNodeExecutionConvergence as Evidence,
     AttemptRequestToken as Token, AttemptRootFailure, AttemptRootProjection, CounterObservation,
     LogicalToAttemptBody as Command, MonotonicInstant as Time,
 };
 use novarocks_execution_types::{
-    AbortCause, AbortParticipation, OperationEnvelope, OperationKind as Kind, OperationOutcome,
-    OperationWaitCaps, ParticipationRef as Part, ReleaseParticipation, TaskIdentity as Task,
-    TaskOperationId as Op,
+    AbortCause, AbortNodeExecution, NodeExecutionRef as Part, OperationEnvelope,
+    OperationKind as Kind, OperationOutcome, OperationWaitCaps, ReleaseNodeExecution,
+    TaskIdentity as Task, TaskOperationId as Op,
 };
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -205,7 +205,7 @@ impl Core {
             .iter()
             .enumerate()
             .any(|(i, s)| distinct[..i].contains(s))
-            || !headers.keys().eq(graph.participations())
+            || !headers.keys().eq(graph.node_executions())
             || max_error_duration.is_zero()
             || initial_now
                 .since_origin()
@@ -255,7 +255,7 @@ impl Core {
             graph.tasks().map(|task| task.identity()),
         );
         let subscriptions = Subscriptions::new(
-            graph.participations().copied(),
+            graph.node_executions().copied(),
             ids,
             coordination.status_subscription_error_budget,
         )?;
@@ -284,7 +284,7 @@ impl Core {
         let mut projected = BTreeMap::new();
         for (p, material) in headers {
             let pending = execution
-                .participants_tasks(p)
+                .tasks_for_node_execution(p)
                 .iter()
                 .copied()
                 .collect::<BTreeSet<_>>();

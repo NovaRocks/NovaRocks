@@ -25,7 +25,7 @@ use crate::{
 use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_execution_types::{AbortCause, TerminationDetail, operation::OperationResult};
 use novarocks_execution_types::{
-    OperationKind, OperationOutcome, ParticipationRef, TaskOperationId,
+    NodeExecutionRef, OperationKind, OperationOutcome, TaskOperationId,
 };
 use std::num::NonZeroU64;
 fn now(ms: u64) -> MonotonicInstant {
@@ -40,8 +40,8 @@ fn backend(n: u64) -> WorkerProcessId {
 fn operation(n: u128) -> TaskOperationId {
     OperationIds::new(IdSeed::new(n, 1)).issue()
 }
-fn part() -> ParticipationRef {
-    crate::test_support::remote(1).participation()
+fn part() -> NodeExecutionRef {
+    crate::test_support::remote(1).node_execution()
 }
 fn host(n: u64) -> AttemptFailure {
     AttemptFailure::Host(HostProjectedFailure {
@@ -81,7 +81,7 @@ fn header_or_create_refusal(create: bool, prior_unknown: bool) -> AttemptFailure
         TaskExecutionError::OperationFailed {
             task: Some(crate::test_support::remote(1).identity()),
             create_rejected_without_custody: false,
-            participation: part(),
+            node_execution: part(),
             operation_id: operation(10),
             kind: OperationKind::CreateTask,
             rejection,
@@ -89,7 +89,7 @@ fn header_or_create_refusal(create: bool, prior_unknown: bool) -> AttemptFailure
     } else {
         TaskExecutionError::PreReadyHeaderRejected {
             prior_unknown,
-            participation: part(),
+            node_execution: part(),
             operation_id: operation(10),
             rejection,
         }
@@ -206,14 +206,14 @@ fn forced_failure_still_requires_actual_gate_preparation_before_publication() {
 #[test]
 fn only_typed_ordinary_observation_loss_yields_to_original_task_cause_even_when_gate_not_ready() {
     for state in [
-        ParticipantObservationFailure::ConnectionLost,
-        ParticipantObservationFailure::Transport("identity violation"),
+        NodeExecutionObservationFailure::ConnectionLost,
+        NodeExecutionObservationFailure::Transport("identity violation"),
     ] {
         let mut controller = TerminalController::new();
         let selected = task(false);
         controller
             .record_original_failure(AttemptFailure::TaskProtocol(Box::new(
-                TaskExecutionError::ParticipantUnobservable {
+                TaskExecutionError::NodeExecutionUnobservable {
                     backend: backend(1),
                     state,
                 },
@@ -235,9 +235,9 @@ fn only_typed_ordinary_observation_loss_yields_to_original_task_cause_even_when_
     let mut controller = TerminalController::new();
     let selected = task(false);
     let original =
-        AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::ParticipantUnobservable {
+        AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::NodeExecutionUnobservable {
             backend: backend(1),
-            state: ParticipantObservationFailure::IdentityViolation("connection_lost"),
+            state: NodeExecutionObservationFailure::IdentityViolation("connection_lost"),
         }));
     controller
         .record_original_failure(original.clone())

@@ -27,7 +27,7 @@ use novarocks_connector_api::connector::document_storage::{
 };
 use novarocks_connector_api::connector::write_stack::{
     ConnectorCommitFragment, ConnectorWriteCommitSession, ConnectorWriteProductionProof,
-    ConnectorWriterHandle, MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES, ProviderWriteRuntime,
+    ConnectorWriterHandle, MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES, TypedConnectorWriteRuntime,
     WriteRuntimeAdapter, WriteStatisticsArtifact, validate_write_fragment_targets,
 };
 use novarocks_connector_api::connector::{
@@ -40,16 +40,15 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::StatisticsScanColumn;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderBindingKey, ConnectorProviderId, StorageAccessDomainId,
-    StorageCredentialScopePrefix,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, LocalConnectorBindingKey,
+    StorageAccessDomainId, StorageCredentialScopePrefix,
 };
 use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
 
 use super::*;
 
-// ---- a minimal provider whose only job is to be recoverable -----------
+// ---- a minimal connector whose only job is to be recoverable -----------
 
 #[derive(Debug, Default)]
 struct FakeCommit(Mutex<FakeReceiving>);
@@ -79,17 +78,17 @@ struct FakeHandle(u32);
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct FakeFragment(u32, Option<bytes::Bytes>);
 
-struct FakeProvider {
-    descriptor: ConnectorInstanceDescriptor,
+struct FakeConnector {
+    descriptor: CatalogConnectorBinding,
     catalog_handle: CatalogHandle,
 }
 
-impl ProviderWriteRuntime for FakeProvider {
+impl TypedConnectorWriteRuntime for FakeConnector {
     type CommitSession = FakeCommit;
     type WriterHandle = FakeHandle;
     type CommitFragment = FakeFragment;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
@@ -100,7 +99,7 @@ impl ProviderWriteRuntime for FakeProvider {
 
 fn catalog_handle() -> CatalogHandle {
     CatalogHandle::new(
-        ConnectorInstanceId::parse("write_session_unit").expect("instance id"),
+        CatalogName::parse("write_session_unit").expect("catalog name"),
         CatalogVersion::from_bytes([3; 32]),
     )
 }
@@ -108,8 +107,7 @@ fn catalog_handle() -> CatalogHandle {
 fn catalog_properties() -> novarocks_connector_types::CatalogProperties {
     novarocks_connector_types::CatalogProperties::new(
         catalog_handle(),
-        novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-            .expect("static provider ID"),
+        novarocks_connector_types::ConnectorName::parse("iceberg").expect("static connector name"),
         1,
         Vec::new(),
         Vec::new(),
@@ -117,12 +115,12 @@ fn catalog_properties() -> novarocks_connector_types::CatalogProperties {
     .expect("test catalog properties")
 }
 
-fn adapter() -> WriteRuntimeAdapter<FakeProvider> {
+fn adapter() -> WriteRuntimeAdapter<FakeConnector> {
     let handle = catalog_handle();
-    WriteRuntimeAdapter::new(Arc::new(FakeProvider {
-        descriptor: ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("fake").expect("provider id"),
-            instance_id: handle.catalog_name().clone(),
+    WriteRuntimeAdapter::new(Arc::new(FakeConnector {
+        descriptor: CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("fake").expect("connector name"),
+            catalog_name: handle.catalog_name().clone(),
         },
         catalog_handle: handle,
     }))
@@ -134,7 +132,7 @@ fn encoded_payload(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("fake").expect("provider id"),
+            ConnectorName::parse("fake").expect("connector name"),
             catalog_handle(),
             category,
         ),
@@ -213,7 +211,7 @@ pub(crate) struct Recorded {
     pub(crate) decoded_fragment_charge: Option<usize>,
     row_change_payload: Option<bytes::Bytes>,
     /// What the last terminal request could actually read object storage
-    /// with. A real provider resolves this before it reloads table metadata
+    /// with. A real connector resolves this before it reloads table metadata
     /// or writes a manifest, so recording it here is recording whether the
     /// commit could have happened at all.
     pub(crate) terminal_storage: Option<Result<String, String>>,
@@ -221,8 +219,8 @@ pub(crate) struct Recorded {
 }
 
 struct FakeSession {
-    adapter: WriteRuntimeAdapter<FakeProvider>,
-    binding_key: ConnectorProviderBindingKey,
+    adapter: WriteRuntimeAdapter<FakeConnector>,
+    binding_key: LocalConnectorBindingKey,
     targets: usize,
     statistics: bool,
     recorded: Arc<Mutex<Recorded>>,
@@ -596,7 +594,7 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
         >,
     ) -> Result<(), ConnectorError> {
         let panic = self.recorded.lock().unwrap().panic_query_registration;
-        assert!(!panic, "scripted Provider query registration panic");
+        assert!(!panic, "scripted Connector query registration panic");
         let mut receiving = self.adapter.commit_session(commit)?.0.lock().unwrap();
         if receiving.closed || receiving.queries.contains_key(query) {
             return Err(ConnectorError::new(
@@ -716,7 +714,7 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
         })
     }
 
-    fn binding_key(&self) -> &ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &LocalConnectorBindingKey {
         &self.binding_key
     }
 
@@ -886,7 +884,7 @@ impl ConnectorWriteHandleWireEncoder for FakeEncoder {
 }
 
 struct FakeDecoder {
-    adapter: WriteRuntimeAdapter<FakeProvider>,
+    adapter: WriteRuntimeAdapter<FakeConnector>,
     recorded: Arc<Mutex<Recorded>>,
 }
 
@@ -925,7 +923,7 @@ impl ConnectorWriteFragmentWireDecoder for FakeDecoder {
 struct UnusedLegacyControl;
 
 impl LegacyWriteControl for UnusedLegacyControl {
-    fn binding_key(&self) -> &ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &LocalConnectorBindingKey {
         unreachable!("the legacy control is not exercised by the write session")
     }
 }
@@ -1036,7 +1034,7 @@ impl Fixture {
         &self,
         inspect: impl FnOnce(&[(WriteTargetOrdinal, ConnectorCommitFragment)]) -> R,
     ) -> R {
-        // Open the same provider generation for fixture-only custody assertions.
+        // Open the same connector generation for fixture-only custody assertions.
         let adapter = self.fake_adapter();
         let commit = adapter
             .commit_session(self.session.plan.commit_session())
@@ -1045,9 +1043,9 @@ impl Fixture {
         inspect(&receiving.fragments)
     }
 
-    fn fake_adapter(&self) -> WriteRuntimeAdapter<FakeProvider> {
+    fn fake_adapter(&self) -> WriteRuntimeAdapter<FakeConnector> {
         let binding = self.session.plan.commit_session().binding();
-        WriteRuntimeAdapter::new(Arc::new(FakeProvider {
+        WriteRuntimeAdapter::new(Arc::new(FakeConnector {
             descriptor: binding.descriptor().clone(),
             catalog_handle: binding.catalog_handle().clone(),
         }))
@@ -1057,7 +1055,7 @@ impl Fixture {
         self.with_received_fragments(<[_]>::len)
     }
 
-    pub(crate) async fn release_provider_direct(
+    pub(crate) async fn release_connector_direct(
         &self,
         context: ConnectorRequestContext,
     ) -> Result<ConnectorWriteAbortOutcome, ConnectorError> {
@@ -1088,7 +1086,7 @@ fn fixture(targets: usize, payload_bytes: usize) -> Fixture {
 }
 
 /// A write session on a scripted control, for tests in the statement flows
-/// that need a real session but no real provider.
+/// that need a real session but no real connector.
 pub(crate) fn fixture_with_outcome(
     targets: usize,
     payload_bytes: usize,
@@ -1140,9 +1138,9 @@ fn unopened_fixture_with_encoder(
     encoder: Arc<dyn ConnectorWriteHandleWireEncoder>,
 ) -> (ConnectorWriteStackPin, Arc<Mutex<Recorded>>) {
     let adapter = adapter();
-    let binding_key = ConnectorProviderBindingKey {
-        instance_id: catalog_handle().catalog_name().clone(),
-        incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+    let binding_key = LocalConnectorBindingKey {
+        catalog_name: catalog_handle().catalog_name().clone(),
+        incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
     };
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let session_control = Arc::new(FakeSession {
@@ -1175,9 +1173,9 @@ fn unopened_fixture_with_encoder(
 
 fn fixture_with_statistics(targets: usize) -> Fixture {
     let adapter = adapter();
-    let binding_key = ConnectorProviderBindingKey {
-        instance_id: catalog_handle().catalog_name().clone(),
-        incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+    let binding_key = LocalConnectorBindingKey {
+        catalog_name: catalog_handle().catalog_name().clone(),
+        incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
     };
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let session_control = Arc::new(FakeSession {
@@ -1253,16 +1251,16 @@ fn begin_request() -> ConnectorWriteBeginRequest {
 }
 
 struct FakeDocumentManagement {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: novarocks_connector_types::ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
 }
 
 impl ConnectorDocumentStorageManagement for FakeDocumentManagement {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
         self.incarnation
     }
 
@@ -1298,11 +1296,11 @@ fn application_document_publication_for(
         product::MvTarget,
     };
 
-    let instance_id = catalog_handle().catalog_name().clone();
-    let incarnation = novarocks_connector_types::ProviderBindingEpoch::from_bytes([8; 16]);
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").expect("provider id"),
-        instance_id: instance_id.clone(),
+    let catalog_name = catalog_handle().catalog_name().clone();
+    let incarnation = novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([8; 16]);
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("iceberg").expect("connector name"),
+        catalog_name: catalog_name.clone(),
     };
     let management = Arc::new(FakeDocumentManagement {
         descriptor: descriptor.clone(),
@@ -1311,10 +1309,11 @@ fn application_document_publication_for(
     let documents =
         ConnectorDocumentStorageBinding::try_new(descriptor, incarnation, None, Some(management))
             .expect("document storage binding");
-    let binding = novarocks_catalog::test_support::test_control_binding_for(instance_id.clone(), 8)
-        .with_catalog_properties(catalog_properties())
-        .and_then(|binding| binding.try_with_document_storage(Some(documents)))
-        .expect("control binding");
+    let binding =
+        novarocks_catalog::test_support::test_control_binding_for(catalog_name.clone(), 8)
+            .with_catalog_properties(catalog_properties())
+            .and_then(|binding| binding.try_with_document_storage(Some(documents)))
+            .expect("control binding");
     let documents = novarocks_connector_api::connector::ConnectorControlPlanningPin::new(
         Arc::new(binding),
         || {},
@@ -1325,12 +1324,12 @@ fn application_document_publication_for(
     let publication_id = novarocks_connector_types::testkit::lake_publication_id();
     let table = mv_storage_table_name(ConnectorMutationOperationId::from_bytes([17; 16]));
     let fixture = KeyedProjectionFixture::new(
-        MvTarget::from_parts(Some(instance_id.as_str()), "db", &table),
+        MvTarget::from_parts(Some(catalog_name.as_str()), "db", &table),
         Some(17),
     );
     let object_id = fixture.object_id.clone();
     let target = novarocks_connector_types::ConnectorTableIdentity {
-        instance_id,
+        catalog_name,
         namespace: Arc::from("db"),
         table: Arc::from(table),
     };
@@ -1417,13 +1416,13 @@ pub(crate) fn request_context() -> ConnectorRequestContext {
 
 // ---- the terminal storage capability ----------------------------------
 
-/// The table location the commit reads and writes through. The provider
+/// The table location the commit reads and writes through. The connector
 /// resolves object-store access for it before it can reload metadata or
 /// write a manifest.
 const TABLE_LOCATION: &str = "s3://warehouse/db/t/metadata/v2.metadata.json";
 const TABLE_PREFIX: &str = "s3://warehouse/db/t";
 
-/// What a provider does at commit time. A terminal request that cannot
+/// What a connector does at commit time. A terminal request that cannot
 /// answer this cannot commit, whatever else it carries.
 fn probe_vended_storage(context: &ConnectorRequestContext) -> Result<String, String> {
     let resolver = context
@@ -1552,12 +1551,12 @@ fn finalize_attempt_retaining_terminal_storage(
     accounting
 }
 
-/// A canonical provider-neutral commit-fragment envelope. The fake provider
+/// A canonical connector-neutral commit-fragment envelope. The fake connector
 /// owns the private payload and the session exercises the real outer codec.
 pub(crate) fn fragment_bytes(path: &str) -> Vec<u8> {
     use prost::Message;
     write_dto::ConnectorCommitFragment {
-        provider_payload: Some(encode_connector_payload_message(&encoded_payload(
+        connector_payload: Some(encode_connector_payload_message(&encoded_payload(
             ConnectorCodecCategory::CommitFragment,
             bytes::Bytes::copy_from_slice(path.as_bytes()),
         ))),
@@ -1572,11 +1571,11 @@ pub(crate) fn empty_prepared() -> DecodedPreparedWriteSet {
 fn evidence() -> ExternalMutationEvidence {
     ExternalMutationEvidence::try_new(
         1,
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("fake").expect("provider id"),
-            instance_id: catalog_handle().catalog_name().clone(),
+        CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("fake").expect("connector name"),
+            catalog_name: catalog_handle().catalog_name().clone(),
         },
-        novarocks_connector_types::testkit::provider_binding_epoch(),
+        novarocks_connector_types::testkit::local_connector_binding_epoch(),
         novarocks_connector_types::testkit::connector_mutation_operation_id(),
         "write",
         bytes::Bytes::new(),
@@ -1611,7 +1610,7 @@ pub(crate) fn commit_unknown() -> ExternalMutationOutcome<ConnectorWriteReceipt>
 }
 
 #[test]
-fn logical_row_projection_uses_provider_effect_without_committing_or_changing_affected_rows() {
+fn logical_row_projection_uses_connector_effect_without_committing_or_changing_affected_rows() {
     use novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange;
     let fixture = fixture_with_outcome(1, 16, known_committed());
     fixture
@@ -1940,7 +1939,7 @@ fn received_packet_and_last_buffer_alias_keep_only_the_original_receipts() {
         )
         .unwrap();
     // The canonical backing exited. Its one real outer copy remains in
-    // the Provider's actual Bytes, together with only that copy's receipt.
+    // the Connector's actual Bytes, together with only that copy's receipt.
     assert_eq!(observed.retained_payload_bytes(), encoded_bytes);
     fixture.recorded.lock().unwrap().row_change = Some(None);
     assert_eq!(
@@ -2017,9 +2016,9 @@ fn finish_sends_the_exact_application_publication_frozen_at_begin() {
 
 #[tokio::test]
 async fn pending_document_async_begin_retains_exact_declaration_and_one_late_bind() {
-    struct BindingOnlyControl(ConnectorProviderBindingKey);
+    struct BindingOnlyControl(LocalConnectorBindingKey);
     impl LegacyWriteControl for BindingOnlyControl {
-        fn binding_key(&self) -> &ConnectorProviderBindingKey {
+        fn binding_key(&self) -> &LocalConnectorBindingKey {
             &self.0
         }
     }
@@ -2228,7 +2227,7 @@ fn pending_application_publication_binds_once_after_execution_and_reaches_finish
 }
 
 #[test]
-fn pending_application_publication_refuses_finish_before_provider_invocation() {
+fn pending_application_publication_refuses_finish_before_connector_invocation() {
     let (declaration, publication) = application_document_publication();
     let (write_stack_pin, recorded) = unopened_fixture(1, 16, known_committed());
     let session = begin_pending_for_test(
@@ -2314,7 +2313,7 @@ fn ordinary_write_session_rejects_application_document_bind() {
 }
 
 #[test]
-fn ordinary_begin_rejects_an_application_document_flavor_before_provider_begin() {
+fn ordinary_begin_rejects_an_application_document_flavor_before_connector_begin() {
     let (declaration, _) = application_document_publication();
     let (write_stack_pin, recorded) = unopened_fixture(1, 16, known_committed());
 
@@ -2333,7 +2332,7 @@ fn ordinary_begin_rejects_an_application_document_flavor_before_provider_begin()
 }
 
 #[test]
-fn application_document_begin_rejects_an_ordinary_flavor_before_provider_begin() {
+fn application_document_begin_rejects_an_ordinary_flavor_before_connector_begin() {
     let (write_stack_pin, recorded) = unopened_fixture(1, 16, known_committed());
 
     let error = begin_pending_for_test(write_stack_pin, catalog_properties(), begin_request())
@@ -2347,7 +2346,7 @@ fn application_document_begin_rejects_an_ordinary_flavor_before_provider_begin()
 }
 
 #[test]
-fn pending_application_document_begin_rejects_an_ordinary_flavor_before_provider_begin() {
+fn pending_application_document_begin_rejects_an_ordinary_flavor_before_connector_begin() {
     let (write_stack_pin, recorded) = unopened_fixture(1, 16, known_committed());
 
     let error = begin_pending_for_test(write_stack_pin, catalog_properties(), begin_request())
@@ -2418,7 +2417,7 @@ fn session_encoding_and_sealing_retain_the_original_codec_cause() {
     let session = begin_for_test(write_stack_pin, catalog_properties(), begin_request()).unwrap();
     let payload_error = session
         .encode_writer_handle_payload(session.targets()[0].handle())
-        .expect_err("actual provider encoder refuses the payload");
+        .expect_err("actual connector encoder refuses the payload");
     let sealed_error = session
         .seal_write_targets()
         .expect_err("the same encoder refuses the sealed carrier");
@@ -2745,7 +2744,7 @@ fn finish_callback_retains_fragment_only_capacity_after_root_logical_exit() {
     fixture
         .session
         .publish_for_test(request_context())
-        .expect("provider callback returned");
+        .expect("connector callback returned");
     assert_eq!(fixture.recorded.lock().unwrap().finish, 1);
     drop(fixture);
     assert_eq!(capacity.snapshot().held_positions, [0; 4]);
@@ -2894,10 +2893,10 @@ fn a_following_terminal_action_keeps_vended_storage_until_its_context_drops() {
         .session
         .receive_for_test(DecodedPreparedWriteSet::for_test(7, Vec::new()))
         .unwrap();
-    // The scripted Provider returns this same retained capability through
+    // The scripted Connector returns this same retained capability through
     // its real finalization getter; a following context is not an effect.
-    let provider_context = fixture.session.terminal_context(request_context()).unwrap();
-    fixture.recorded.lock().unwrap().finalization_context = Some(Ok(Some(provider_context)));
+    let connector_context = fixture.session.terminal_context(request_context()).unwrap();
+    fixture.recorded.lock().unwrap().finalization_context = Some(Ok(Some(connector_context)));
     let mut call = fixture
         .session
         .prepare_finish_call(request_context())
@@ -2907,7 +2906,7 @@ fn a_following_terminal_action_keeps_vended_storage_until_its_context_drops() {
     let terminal_context = call
         .existing_finalization_context()
         .unwrap()
-        .expect("actual Provider finalization context")
+        .expect("actual Connector finalization context")
         .clone();
     assert_eq!(
         fixture.recorded.lock().unwrap().finalization_context_reads,
@@ -2915,11 +2914,11 @@ fn a_following_terminal_action_keeps_vended_storage_until_its_context_drops() {
     );
     assert_eq!(fixture.recorded.lock().unwrap().finish_rows, 7);
     drop(call);
-    let provider_context = {
+    let connector_context = {
         let mut recorded = fixture.recorded.lock().unwrap();
         recorded.finalization_context.take()
     };
-    drop(provider_context);
+    drop(connector_context);
     // Leave the following context as the actual last capability holder.
     drop(fixture);
     assert_eq!(
@@ -2950,7 +2949,7 @@ fn an_implicit_empty_seal_reaches_an_invisible_staged_create() {
 
     let outcome = session
         .publish_for_test(request_context())
-        .expect("seal provider-managed empty staged write");
+        .expect("seal connector-managed empty staged write");
 
     assert!(matches!(
         outcome,
@@ -2981,7 +2980,7 @@ fn a_commit_with_an_unknown_outcome_keeps_its_capability_for_reconciliation() {
     assert_eq!(accounting.holds(), 1);
     assert!(!accounting.leases_cleared());
 
-    // Reconciliation reaches the provider with the same capability. This
+    // Reconciliation reaches the connector with the same capability. This
     // fixture scripts no reconcile outcome, so the session stays
     // reconcilable and keeps holding.
     call.start_reconciliation(evidence(), request_context())
@@ -2995,7 +2994,7 @@ fn a_commit_with_an_unknown_outcome_keeps_its_capability_for_reconciliation() {
     assert!(!accounting.leases_cleared());
 }
 
-/// An abort is a terminal decision too: the provider may clean up staged
+/// An abort is a terminal decision too: the connector may clean up staged
 /// objects, and nothing can follow it.
 #[test]
 fn an_abort_carries_the_capability_and_then_releases_it() {
@@ -3266,7 +3265,7 @@ fn child_drop_panic_retains_original_result_and_forbids_repoll_or_transfer() {
     );
     assert!(
         call.retains_unreceived_outcome(),
-        "the actual Provider result preceded its failing destructor"
+        "the actual Connector result preceded its failing destructor"
     );
     assert_eq!(
         call.publication_disposition(),

@@ -93,11 +93,11 @@ pub fn start(output: LogicalOutputMode) -> LogicalStart {
                 convergence: Duration::from_millis(90),
             },
         },
-        // Zero-participation fixtures isolate logical result/exit contracts.
+        // Zero-node-execution fixtures isolate logical result/exit contracts.
         // They do not claim distributed topology or physical runtime validation.
         first_attempt: InitialAttempt {
             activation: activation(1),
-            participations: Box::new([]),
+            node_executions: Box::new([]),
         },
         statement_deadline: None,
         id_seed: IdSeed::new(7, 100),

@@ -26,7 +26,7 @@ use axum::{
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
 use novarocks_execution_types::StageId;
-use novarocks_execution_types::{OperatorStatistics, TaskExecutionCounters};
+use novarocks_execution_types::{OperatorStats, TaskExecutionCounters};
 use novarocks_query::{
     query_control::{
         ClientQueryDetail, ClientQueryDetailLookup, ClientQueryFailure, ClientQueryTime,
@@ -812,7 +812,7 @@ impl Serialize for TaskNova<'_> {
         let mut nova = serializer.serialize_map(None)?;
         nova.serialize_entry("taskId", &task_id)?;
         nova.serialize_entry(
-            "backendProcessId",
+            "workerProcessId",
             &task.identity.worker_process_id().to_string(),
         )?;
         if let Some(acceptance) = task.acceptance {
@@ -848,13 +848,13 @@ impl Serialize for TaskNova<'_> {
         }
         match &task.operators {
             StatementDetailOperators::Available(info) => {
-                let statistics = info.operator_statistics();
+                let statistics = info.operator_stats();
                 nova.serialize_entry(
                     "operatorSummaries",
                     &Sequence(statistics.iter().map(Operator)),
                 )?;
                 let missing_all = info
-                    .operator_statistics_truncated()
+                    .operator_stats_truncated()
                     .then_some(Missing::new(scope, StatementDetailMissingReason::Truncated));
                 let missing_counter = statistics
                     .iter()
@@ -904,7 +904,7 @@ impl Serialize for TaskNova<'_> {
     }
 }
 
-struct Operator<'a>(&'a OperatorStatistics);
+struct Operator<'a>(&'a OperatorStats);
 
 impl Serialize for Operator<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -923,7 +923,7 @@ impl Serialize for Operator<'_> {
     }
 }
 
-struct Metrics<'a>(&'a OperatorStatistics);
+struct Metrics<'a>(&'a OperatorStats);
 
 impl Serialize for Metrics<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -960,7 +960,7 @@ mod tests {
         assert!(stats.get("runningDrivers").is_none());
         assert!(stats.get("processedInputPositions").is_none());
 
-        let info = OperatorStatistics::new(3, SafeDetail::new("scan").unwrap())
+        let info = OperatorStats::new(3, SafeDetail::new("scan").unwrap())
             .with_output_rows(0)
             .with_counters(vec![OperatorCounter::new(
                 SafeDetail::new("readerCloses").unwrap(),

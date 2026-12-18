@@ -45,7 +45,7 @@ pub(crate) struct PlannedChannels {
     pub assertion_applicability:
         BTreeMap<NodeId, novarocks_local_program::ProgramAssertionApplicability>,
     pub unions: BTreeMap<NodeId, Vec<UnionChannelBranch>>,
-    /// Fresh slots of each TableWriter's projected provider input, in target
+    /// Fresh slots of each TableWriter's projected connector input, in target
     /// field order. Its output slots are its multiplex relation's.
     pub writer_projections: BTreeMap<NodeId, Arc<[SlotId]>>,
     /// Fresh internal slots of each TableFinish's statistics: the grouped
@@ -340,8 +340,8 @@ fn resolve_core_with_creation<H>(
                 (slots, port)
             }
             NodeKind::Scan { .. } if node.inputs.is_empty() => {
-                // Each provider output occurrence is its own fresh channel in
-                // the public schema order. A repeated provider value is one
+                // Each connector output occurrence is its own fresh channel in
+                // the public schema order. A repeated connector value is one
                 // read column, so its first ordinal represents it.
                 let mut slots = Vec::new();
                 reserve_vec(&mut slots, node.output.columns.len(), work)?;
@@ -763,7 +763,7 @@ fn resolve_core_with_creation<H>(
                 (planned.slots, planned.port)
             }
             // A writer produces its multiplex relation and its projected
-            // provider input itself: every relation ordinal is a fresh
+            // connector input itself: every relation ordinal is a fresh
             // channel. Its projection reads the child's port.
             NodeKind::TableWriter { target } => {
                 single_child(&node.inputs)?;

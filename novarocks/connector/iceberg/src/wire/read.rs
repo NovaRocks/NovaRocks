@@ -17,7 +17,7 @@
 
 //! Pure Iceberg-private read codecs.
 //!
-//! Public provider/catalog/category and split scheduling facts are
+//! Public connector/catalog/category and split scheduling facts are
 //! validated by the common carrier before these functions run. This module
 //! owns only Iceberg's frozen table, view, column and atomic split payloads.
 
@@ -38,7 +38,7 @@ use novarocks_connector_types::{
 use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind, ConnectorFieldPath};
 use prost::Message;
 
-use crate::provider_types::IcebergReadView;
+use crate::connector_types::IcebergReadView;
 use crate::typed_read::{
     ColumnIdentity, ColumnIdentityCategory, HiveTransactionHandle, IcebergAddedRows,
     IcebergChangeSplit, IcebergChangeWindowHandle, IcebergChangeWindowHandleParams,

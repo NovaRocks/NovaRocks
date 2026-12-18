@@ -42,6 +42,6 @@ mod table_changes;
 mod table_sequence;
 mod truth_test_analysis;
 
+mod connector_predicates;
 mod installed_domains;
 mod join_distribution;
-mod provider_predicates;

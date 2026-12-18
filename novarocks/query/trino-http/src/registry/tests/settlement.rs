@@ -470,7 +470,7 @@ async fn terminal_ack_delete_and_finalize_race_settles_original_owner_only_once(
             let frame = frame.unwrap();
             transported.extend_from_slice(frame.data_ref().expect("original HTTP data frame"));
             // These are actual original transport Frames, including row
-            // backing. Retain them across logical ACK beside Page custody.
+            // backing. Retain them across logical ACK beside QueryResultsResponse custody.
             frames.push(frame);
         }
         assert_eq!(transported, expected_bytes);
@@ -909,7 +909,7 @@ fn loom_last_page_publication_and_end_take_one_original_outcome() {
             let mut original = production.lock().unwrap();
             let pipeline = original.pipeline.as_mut().unwrap();
             let data = pipeline.take_rows().unwrap();
-            let page = Arc::new(Page {
+            let page = Arc::new(QueryResultsResponse {
                 chunks: vec![data.rows],
                 headers: HeaderMap::new(),
                 status: StatusCode::OK,

@@ -2328,7 +2328,7 @@ mod call_policy_tests {
             vec![
                 arrow::datatypes::Field::new("payload", DataType::LargeBinary, true).with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "provider-key".into(),
+                        "connector-key".into(),
                         "source-only".into(),
                     )]),
                 ),

@@ -23,7 +23,7 @@ use std::sync::Arc;
 use novarocks_execution_types::task_execution::creation::{PreparedTaskFacts, TaskCreationInput};
 use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
 use novarocks_execution_types::task_execution::domain::CodecOwnedContent;
-use novarocks_execution_types::task_execution::identity::ParticipationRef;
+use novarocks_execution_types::task_execution::identity::NodeExecutionRef;
 use novarocks_execution_types::task_execution::operation::{CredentialUpdate, TaskDomainUpdate};
 use novarocks_execution_types::task_execution::status::{
     AbortCause, CancelReason, SafeDetail, TaskFailureCategory,
@@ -157,7 +157,7 @@ impl<'a> TaskPreparationContext<'a> {
     pub fn readiness_waker(&self) -> std::task::Waker {
         self.readiness_waker.clone()
     }
-    /// Registers before the provider child attaches kernel/root captures. The
+    /// Registers before the connector child attaches kernel/root captures. The
     /// original preparation owner continues to supervise rollback/adoption.
     pub fn register_child(
         &self,
@@ -409,7 +409,7 @@ impl<'a> PreparationControlLoan<'a> {
 }
 
 /// Pure preparation facts and the exact runtime owner created alongside them.
-/// The participation's creation transaction takes the optional root atomically;
+/// The node execution's creation transaction takes the optional root atomically;
 /// transport handles never enter the shared execution-types vocabulary.
 pub struct PreparedTaskInstallation {
     facts: PreparedTaskFacts,
@@ -461,10 +461,10 @@ impl PreparedTaskInstallation {
 /// The shared facts one establish installs, handed over as a single unit.
 ///
 /// They are passed together because they become observable together: the
-/// participation reaches `Active` only once all shared facts are materialized, so a host
+/// node execution reaches `Active` only once all shared facts are materialized, so a host
 /// never publishes a catalog binding a query's credential cannot yet read.
 pub struct SharedFactsRequest<'a> {
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     catalog_binding: &'a Arc<dyn CodecOwnedContent>,
     initial_runtime_filter: &'a Arc<dyn CodecOwnedContent>,
     query_options: &'a Arc<dyn CodecOwnedContent>,
@@ -475,7 +475,7 @@ pub struct SharedFactsRequest<'a> {
 
 impl<'a> SharedFactsRequest<'a> {
     pub const fn new(
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         catalog_binding: &'a Arc<dyn CodecOwnedContent>,
         initial_runtime_filter: &'a Arc<dyn CodecOwnedContent>,
         query_options: &'a Arc<dyn CodecOwnedContent>,
@@ -483,7 +483,7 @@ impl<'a> SharedFactsRequest<'a> {
         identity: &'a novarocks_connector_types::OperationIdentity,
     ) -> Self {
         Self {
-            participation,
+            node_execution,
             catalog_binding,
             initial_runtime_filter,
             query_options,
@@ -497,8 +497,8 @@ impl<'a> SharedFactsRequest<'a> {
         self.identity
     }
 
-    pub const fn participation(&self) -> ParticipationRef {
-        self.participation
+    pub const fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
 
     pub const fn catalog_binding(&self) -> &'a Arc<dyn CodecOwnedContent> {
@@ -601,7 +601,7 @@ impl novarocks_execution_types::failure::FailureProjection for TestUpdateConsump
 /// A port refusal retaining its actual local domain source. The legacy
 /// category/detail are this operation's response projection, never a Task
 /// conclusion and never an authority that can reclassify the domain facts.
-/// The pure Participation core accepts Task proposals with explicit scope and phase.
+/// The pure NodeExecution core accepts Task proposals with explicit scope and phase.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HostRejection {
     response_category: TaskFailureCategory,
@@ -759,27 +759,27 @@ impl fmt::Debug for FrozenCodecContent {
     }
 }
 
-/// An immutable diagnostic snapshot of this participation's runtime filters.
+/// An immutable diagnostic snapshot of this node execution's runtime filters.
 ///
 /// Worker retains only plain immutable codec facts after the host has exited.
 /// The producing role-local adapter validates the exact domain and decodes the
-/// original bytes for a matching final participation read.
+/// original bytes for a matching final node execution read.
 #[derive(Clone)]
-pub struct FinalParticipationEvidence {
+pub struct FinalNodeExecutionEvidence {
     runtime_filter: Option<FrozenCodecContent>,
     runtime_filter_observation: RuntimeFilterSealObservation,
 }
 
-impl Default for FinalParticipationEvidence {
+impl Default for FinalNodeExecutionEvidence {
     fn default() -> Self {
         Self::none()
     }
 }
 
-impl fmt::Debug for FinalParticipationEvidence {
+impl fmt::Debug for FinalNodeExecutionEvidence {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("FinalParticipationEvidence")
+            .debug_struct("FinalNodeExecutionEvidence")
             .field(
                 "runtime_filter_fingerprint",
                 &self
@@ -802,7 +802,7 @@ impl fmt::Debug for FinalParticipationEvidence {
     }
 }
 
-impl FinalParticipationEvidence {
+impl FinalNodeExecutionEvidence {
     /// Evidence from a tear-down that found no participant to seal.
     pub const fn none() -> Self {
         Self {
@@ -842,13 +842,13 @@ impl FinalParticipationEvidence {
     }
 }
 
-/// The participation side of execution.
+/// The node execution side of execution.
 ///
-/// `materialize` runs while the participation is `Establishing`, outside the owner's
+/// `materialize` runs while the node execution is `Establishing`, outside the owner's
 /// lock and already racing the sequence-zero lease. Whatever it installs must
 /// be undone by `release`, because an establish that loses that race rolls
 /// back rather than reaching `Active` late.
-pub trait ParticipationHost: Send + Sync {
+pub trait NodeExecutionHost: Send + Sync {
     fn materialize(&self, request: SharedFactsRequest<'_>) -> Result<(), HostRejection>;
 
     /// Undoes everything `materialize` installed. Called for a rollback and
@@ -859,63 +859,63 @@ pub trait ParticipationHost: Send + Sync {
     /// local task is a terminal record and nothing further will be observed --
     /// so the seal happens here and its result is handed back rather than left
     /// inside the host for a later reader to go looking for.
-    fn release(&self, participation: ParticipationRef) -> FinalParticipationEvidence;
+    fn release(&self, node_execution: NodeExecutionRef) -> FinalNodeExecutionEvidence;
 
     /// Applies a shared-domain advance the owner already classified as
     /// applicable.
     fn advance_shared_domain(
         &self,
-        participation: ParticipationRef,
-        domain: &novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate,
+        node_execution: NodeExecutionRef,
+        domain: &novarocks_execution_types::task_execution::operation::NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection>;
 }
 
 /// Allocates one actual host instance inside an admitted materialization job.
-/// The caller publishes the returned capability to its Participation owner before
+/// The caller publishes the returned capability to its NodeExecution owner before
 /// invoking materialization. Release and updates must use that same capability.
-/// Allocation does not establish the Participation or publish a protocol result.
+/// Allocation does not establish the NodeExecution or publish a protocol result.
 /// The factory allocates metadata only; I/O belongs to `materialize`. An error
 /// must leave no new unpublished instance behind.
-pub trait ParticipationHostFactory: Send + Sync {
+pub trait NodeExecutionHostFactory: Send + Sync {
     fn create_instance(
         self: Arc<Self>,
-        participation: ParticipationRef,
-        grant: crate::ParticipationInstanceGrant,
-    ) -> Result<Arc<dyn ParticipationHostInstance>, HostRejection>;
+        node_execution: NodeExecutionRef,
+        grant: crate::NodeExecutionInstanceGrant,
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection>;
 }
 
-/// Read-only stop observation borrowed from the original admitted Participation Scope.
+/// Read-only stop observation borrowed from the original admitted NodeExecution Scope.
 /// It grants no release, completion, or resource-retirement authority.
-pub trait ParticipationMaterializationControl: Sync {
+pub trait NodeExecutionMaterializationControl: Sync {
     fn is_stopped(&self) -> bool;
 }
 
-/// The host resources of one Participation incarnation. No operation resolves a
-/// Participation key again: a delayed job retains its original instance, never a
+/// The host resources of one NodeExecution incarnation. No operation resolves a
+/// NodeExecution key again: a delayed job retains its original instance, never a
 /// later occupant of the directory. The owning scope must retain this
 /// capability until all admitted calls and their reports have actually exited.
-pub trait ParticipationHostInstance: Send + Sync {
-    fn participation(&self) -> ParticipationRef;
+pub trait NodeExecutionHostInstance: Send + Sync {
+    fn node_execution(&self) -> NodeExecutionRef;
 
     /// Observe the same Scope's committed stop while installing shared facts.
     /// Already started calls retain their original custody until actual exit.
     fn materialize(
         &self,
         request: SharedFactsRequest<'_>,
-        control: &dyn ParticipationMaterializationControl,
+        control: &dyn NodeExecutionMaterializationControl,
     ) -> Result<(), HostRejection>;
 
     /// Run on a host worker after the last possible RF producer stops.
     /// Hosts without an RF participant publish an explicit absence.
-    fn seal_runtime_filter_evidence(&self) -> FinalParticipationEvidence {
-        FinalParticipationEvidence::none()
+    fn seal_runtime_filter_evidence(&self) -> FinalNodeExecutionEvidence {
+        FinalNodeExecutionEvidence::none()
     }
 
-    fn release(&self) -> FinalParticipationEvidence;
+    fn release(&self) -> FinalNodeExecutionEvidence;
 
     fn advance_shared_domain(
         &self,
-        domain: &novarocks_execution_types::task_execution::operation::ParticipationDomainUpdate,
+        domain: &novarocks_execution_types::task_execution::operation::NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection>;
 }
 
@@ -961,22 +961,22 @@ pub enum TaskIngressRetirement {
 
 pub trait TaskExecutionHost: Send + Sync {
     /// Closes data-plane admission for every task of this exact query
-    /// execution. The registry calls this while it linearizes participation
+    /// execution. The registry calls this while it linearizes node execution
     /// termination, before any per-task capability can be withdrawn.
-    fn close_participation_admission(&self, participation: ParticipationRef);
+    fn close_node_execution_admission(&self, node_execution: NodeExecutionRef);
 
     /// An abort revokes any earlier normal-close answers for this execution.
-    fn abort_participation_admission(&self, participation: ParticipationRef) {
-        self.close_participation_admission(participation);
+    fn abort_node_execution_admission(&self, node_execution: NodeExecutionRef) {
+        self.close_node_execution_admission(node_execution);
     }
 
-    /// Reclaims the compact participation fence after the registry has forgotten
-    /// the participation itself. No task capability for the execution may remain.
-    fn forget_participation_admission(&self, participation: ParticipationRef);
+    /// Reclaims the compact node execution fence after the registry has forgotten
+    /// the node execution itself. No task capability for the execution may remain.
+    fn forget_node_execution_admission(&self, node_execution: NodeExecutionRef);
 
-    /// Whether this participation retains exact normal-close facts until its
+    /// Whether this node execution retains exact normal-close facts until its
     /// request horizon. This observation grants no resource capacity.
-    fn retains_normal_close(&self, _participation: ParticipationRef) -> bool {
+    fn retains_normal_close(&self, _node_execution: NodeExecutionRef) -> bool {
         false
     }
 
@@ -1096,7 +1096,7 @@ mod operation_failure_snapshot_tests {
     }
     impl std::fmt::Display for ActualDomain {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("private provider material")
+            f.write_str("private connector material")
         }
     }
     impl std::error::Error for ActualDomain {}
@@ -1119,7 +1119,7 @@ mod operation_failure_snapshot_tests {
     }
     impl std::fmt::Display for CountedProjectionDomain {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("private counted provider material")
+            f.write_str("private counted connector material")
         }
     }
     impl std::error::Error for CountedProjectionDomain {}
@@ -1168,7 +1168,7 @@ mod operation_failure_snapshot_tests {
                 HostRejection::from_domain_with_detail(
                     TaskFailureCategory::Protocol,
                     cause,
-                    SafeDetail::new("producer checked participation").unwrap(),
+                    SafeDetail::new("producer checked node execution").unwrap(),
                 )
             } else {
                 HostRejection::from_failure(
@@ -1182,7 +1182,7 @@ mod operation_failure_snapshot_tests {
                 "both actual constructors freeze exactly one fact"
             );
             let expected_detail = if explicit_detail {
-                "producer checked participation"
+                "producer checked node execution"
             } else {
                 "Representation failure (reason 65534:65001) at operator 7 during Push at batch row 19 (selected ordinal 0)"
             };
@@ -1260,7 +1260,7 @@ mod operation_failure_snapshot_tests {
             !frozen
                 .detail()
                 .as_str()
-                .contains("private provider material")
+                .contains("private connector material")
         );
         let carried = rejection.into_failure();
         assert!(std::ptr::eq(carried.cause(), original.cause()));

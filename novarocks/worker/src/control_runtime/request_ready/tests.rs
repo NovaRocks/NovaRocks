@@ -16,13 +16,13 @@
 // under the License.
 
 //! Real registered owners qualify these metadata addresses. The Control
-//! namespace below uses a Participation actor too; no Root lifecycle is simulated.
+//! namespace below uses a NodeExecution actor too; no Root lifecycle is simulated.
 //! FIFO is local to each owner; Common schedules fairness between actors.
 
 use super::*;
 use crate::{
     control_admission::AdmissionStorage,
-    control_runtime::actors::{ParticipationActor, tests::initial_establishment},
+    control_runtime::actors::{NodeExecutionActor, tests::initial_establishment},
 };
 use novarocks_control_runtime::{
     actor::ActorConfig,
@@ -35,9 +35,9 @@ use novarocks_control_runtime_core::{
     identity::{ActorId, Generation, ScopedWorkRef},
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-use novarocks_worker_decisions::participation::{ParticipationConfig, ParticipationCore};
+use novarocks_worker_decisions::node_execution::{NodeExecutionConfig, NodeExecutionCore};
 use std::{
     sync::Barrier,
     time::{Duration, Instant},
@@ -86,24 +86,24 @@ impl Fixture {
                 }
                 obligation_pairs.push((work, capacity));
             }
-            let identity = ParticipationRef::new(
+            let identity = NodeExecutionRef::new(
                 QueryExecutionId::new(QueryId::new(8101, 8102), AttemptId::new(1).unwrap())
                     .unwrap(),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 novarocks_cluster_types::testkit::worker_process_id(),
             );
-            let core = ParticipationCore::new(
+            let core = NodeExecutionCore::new(
                 identity,
                 crate::control_runtime::request_endpoint::local_key(generation.get()),
                 initial_establishment(),
-                ParticipationConfig {
+                NodeExecutionConfig {
                     client_timeout: std::time::Duration::from_secs(30),
                     info_max_age: std::time::Duration::from_secs(60),
                     metric_publish_interval: Duration::from_millis(100),
                 },
             )
             .unwrap();
-            let actor = ParticipationActor::new(
+            let actor = NodeExecutionActor::new(
                 core,
                 scope.clone(),
                 AdmissionStorage {
@@ -111,7 +111,7 @@ impl Fixture {
                         novarocks_control_runtime_core::capacity::ReservationResources::default(),
                     accepted:
                         novarocks_control_runtime_core::capacity::ReservationResources::default(),
-                    participation:
+                    node_execution:
                         novarocks_control_runtime_core::capacity::ReservationResources::default(),
                 },
                 obligation_pairs[1].0.reference(),
@@ -121,23 +121,23 @@ impl Fixture {
                 .register_supervised_bound(
                     ActorId::new(u64::try_from(n + 1).unwrap()).unwrap(),
                     scope.clone(),
-                    WorkerActor::Participation(Box::new(actor)),
+                    WorkerActor::NodeExecution(Box::new(actor)),
                     ActorConfig {
                         mailbox: [4; 4],
                         max_batches: 4,
                         max_effects_per_step:
-                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
+                            crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
                         max_dependencies_per_effect:
-                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
+                            crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
                         turn_budget:
-                            crate::control_runtime::actors::ParticipationActor::TURN_BUDGET,
+                            crate::control_runtime::actors::NodeExecutionActor::TURN_BUDGET,
                         max_step_work:
-                            crate::control_runtime::actors::ParticipationActor::BATCH_COST,
+                            crate::control_runtime::actors::NodeExecutionActor::BATCH_COST,
                     },
                     &obligation_pairs[0].0,
                 )
                 .unwrap_or_else(|(error, _core)| {
-                    panic!("original Participation registration: {error}")
+                    panic!("original NodeExecution registration: {error}")
                 });
             owners.push(Owner {
                 scope,
@@ -203,24 +203,24 @@ fn both_namespaces_grow_without_issuing_work_or_accepting_duplicate_slots() {
     let control = ready
         .register_control(input(1), &owner.registration)
         .unwrap();
-    let participation = ready
-        .register_participation(&owner.obligation_pairs[1].0, &owner.registration)
+    let node_execution = ready
+        .register_node_execution(&owner.obligation_pairs[1].0, &owner.registration)
         .unwrap();
     let distinct_namespaces = ready.registered() == 2;
     let duplicate_control = matches!(
         ready.register_control(input(1), &owner.registration),
         Err(ControlRequestError::DuplicateReadySlot)
     );
-    let duplicate_participation = matches!(
-        ready.register_participation(&owner.obligation_pairs[1].0, &owner.registration),
+    let duplicate_node_execution = matches!(
+        ready.register_node_execution(&owner.obligation_pairs[1].0, &owner.registration),
         Err(ControlRequestError::DuplicateReadySlot)
     );
     let extra = ready
-        .register_participation(&owner.obligation_pairs[2].0, &owner.registration)
+        .register_node_execution(&owner.obligation_pairs[2].0, &owner.registration)
         .unwrap();
     assert_eq!(ready.registered(), 3);
     ready.unregister(&extra).unwrap();
-    ready.unregister(&participation).unwrap();
+    ready.unregister(&node_execution).unwrap();
     let replacement = ready
         .register_control(input(2), &owner.registration)
         .unwrap();
@@ -241,14 +241,14 @@ fn both_namespaces_grow_without_issuing_work_or_accepting_duplicate_slots() {
     ready.unregister(&replacement).unwrap();
     let emptied = ready.registered() == 0;
     f.finish();
-    assert!(distinct_namespaces && duplicate_control && duplicate_participation);
+    assert!(distinct_namespaces && duplicate_control && duplicate_node_execution);
     assert!(still_bounded && unchanged_inventory);
     assert!(same_index && emptied);
     assert!(control_first && control_requeue_fifo && queued_unregister_removed);
 }
 
 #[test]
-fn each_participation_owner_keeps_ready_fifo_and_cannot_consume_another_owner() {
+fn each_node_execution_owner_keeps_ready_fifo_and_cannot_consume_another_owner() {
     let f = Fixture::new(2);
     let a = &f.owners[0];
     let b = &f.owners[1];
@@ -256,18 +256,18 @@ fn each_participation_owner_keeps_ready_fifo_and_cannot_consume_another_owner() 
     let control = ready.register_control(input(7), &a.registration).unwrap();
     let a_slots = [
         ready
-            .register_participation(&a.obligation_pairs[1].0, &a.registration)
+            .register_node_execution(&a.obligation_pairs[1].0, &a.registration)
             .unwrap(),
         ready
-            .register_participation(&a.obligation_pairs[2].0, &a.registration)
+            .register_node_execution(&a.obligation_pairs[2].0, &a.registration)
             .unwrap(),
     ];
     let b_slots = [
         ready
-            .register_participation(&b.obligation_pairs[1].0, &b.registration)
+            .register_node_execution(&b.obligation_pairs[1].0, &b.registration)
             .unwrap(),
         ready
-            .register_participation(&b.obligation_pairs[2].0, &b.registration)
+            .register_node_execution(&b.obligation_pairs[2].0, &b.registration)
             .unwrap(),
     ];
     a_slots[1].notify();
@@ -276,17 +276,17 @@ fn each_participation_owner_keeps_ready_fifo_and_cannot_consume_another_owner() 
     a_slots[0].notify();
     b_slots[0].notify();
     control.notify();
-    let first_a = ready.next_participation_ready(&a.registration);
+    let first_a = ready.next_node_execution_ready(&a.registration);
     a_slots[1].notify();
     let rest_a = [
-        ready.next_participation_ready(&a.registration),
-        ready.next_participation_ready(&a.registration),
-        ready.next_participation_ready(&a.registration),
+        ready.next_node_execution_ready(&a.registration),
+        ready.next_node_execution_ready(&a.registration),
+        ready.next_node_execution_ready(&a.registration),
     ];
     let untouched_b = [
-        ready.next_participation_ready(&b.registration),
-        ready.next_participation_ready(&b.registration),
-        ready.next_participation_ready(&b.registration),
+        ready.next_node_execution_ready(&b.registration),
+        ready.next_node_execution_ready(&b.registration),
+        ready.next_node_execution_ready(&b.registration),
     ];
     let control_independent = ready.next_ready() == Some(input(7)) && ready.next_ready().is_none();
     for slot in a_slots
@@ -321,14 +321,14 @@ fn foreign_owners_and_old_slot_aliases_cannot_mutate_or_consume_the_original_que
             ActorTurnError::EffectTicketOriginMismatch
         ))
     );
-    let foreign_participation = matches!(
-        ready.register_participation(&a.obligation_pairs[1].0, &foreign_owner.registration),
+    let foreign_node_execution = matches!(
+        ready.register_node_execution(&a.obligation_pairs[1].0, &foreign_owner.registration),
         Err(ControlRequestError::ActorTurn(
             ActorTurnError::EffectTicketOriginMismatch
         ))
     );
     let foreign_scope = matches!(
-        ready.register_participation(&foreign_owner.obligation_pairs[1].0, &a.registration),
+        ready.register_node_execution(&foreign_owner.obligation_pairs[1].0, &a.registration),
         Err(ControlRequestError::ActorTurn(
             ActorTurnError::InputAuthorMismatch
         ))
@@ -348,45 +348,45 @@ fn foreign_owners_and_old_slot_aliases_cannot_mutate_or_consume_the_original_que
         ready.unregister(&original),
         Err(ControlRequestError::UnknownReadySlot)
     );
-    let participation = ready
-        .register_participation(&a.obligation_pairs[1].0, &a.registration)
+    let node_execution = ready
+        .register_node_execution(&a.obligation_pairs[1].0, &a.registration)
         .unwrap();
-    participation.notify();
+    node_execution.notify();
     let same_numbers = a.scope.id() == foreign_owner.scope.id()
         && a.work(1) == foreign_owner.work(1)
         && a.registration.actor() == foreign_owner.registration.actor()
         && a.registration.attachment() == foreign_owner.registration.attachment();
     let foreign_pop_noop = ready
-        .next_participation_ready(&foreign_owner.registration)
+        .next_node_execution_ready(&foreign_owner.registration)
         .is_none();
-    let original_pop = ready.next_participation_ready(&a.registration) == Some(a.work(1));
+    let original_pop = ready.next_node_execution_ready(&a.registration) == Some(a.work(1));
     other.notify();
     let foreign_queue_independent =
         ready.next_ready().is_none() && foreign.next_ready() == Some(input(1));
     replacement.notify();
     let replacement_works = ready.next_ready() == Some(input(1));
     ready.unregister(&replacement).unwrap();
-    ready.unregister(&participation).unwrap();
-    let participation_replacement = ready
-        .register_participation(&a.obligation_pairs[1].0, &a.registration)
+    ready.unregister(&node_execution).unwrap();
+    let node_execution_replacement = ready
+        .register_node_execution(&a.obligation_pairs[1].0, &a.registration)
         .unwrap();
-    let before_old_participation_notify = ready.change_version();
-    participation.notify();
-    let old_participation_noop = ready.change_version() == before_old_participation_notify
-        && ready.next_participation_ready(&a.registration).is_none();
-    participation_replacement.notify();
-    let replacement_participation_works =
-        ready.next_participation_ready(&a.registration) == Some(a.work(1));
-    ready.unregister(&participation_replacement).unwrap();
+    let before_old_node_execution_notify = ready.change_version();
+    node_execution.notify();
+    let old_node_execution_noop = ready.change_version() == before_old_node_execution_notify
+        && ready.next_node_execution_ready(&a.registration).is_none();
+    node_execution_replacement.notify();
+    let replacement_node_execution_works =
+        ready.next_node_execution_ready(&a.registration) == Some(a.work(1));
+    ready.unregister(&node_execution_replacement).unwrap();
     foreign.unregister(&other).unwrap();
     f.finish();
     foreign_fixture.finish();
-    assert!(foreign_control && foreign_participation && foreign_scope && foreign_index && belongs);
+    assert!(foreign_control && foreign_node_execution && foreign_scope && foreign_index && belongs);
     assert!(
         old_notify_noop && old_remove_refused && same_numbers && foreign_pop_noop && original_pop
     );
     assert!(foreign_queue_independent && replacement_works);
-    assert!(old_participation_noop && replacement_participation_works);
+    assert!(old_node_execution_noop && replacement_node_execution_works);
 }
 
 #[test]
@@ -396,15 +396,15 @@ fn original_slot_notification_wakes_its_host_and_survives_a_racing_release() {
     let b = &f.owners[1];
     let ready = f.index();
     let first = ready
-        .register_participation(&a.obligation_pairs[1].0, &a.registration)
+        .register_node_execution(&a.obligation_pairs[1].0, &a.registration)
         .unwrap();
     let second = ready
-        .register_participation(&b.obligation_pairs[1].0, &b.registration)
+        .register_node_execution(&b.obligation_pairs[1].0, &b.registration)
         .unwrap();
     first.notify();
     let turn = f.runtime.claim_host_actor().unwrap();
     let original_claim = turn.matches_registration(&a.registration);
-    let first_address = ready.next_participation_ready(&a.registration);
+    let first_address = ready.next_node_execution_ready(&a.registration);
     let race = Arc::new(Barrier::new(2));
     let worker_race = race.clone();
     let worker_slot = first.clone();
@@ -424,10 +424,10 @@ fn original_slot_notification_wakes_its_host_and_survives_a_racing_release() {
     let again = f.runtime.claim_host_actor().unwrap();
     let original_mark_retained = again.matches_registration(&a.registration);
     again.release(false).unwrap();
-    let coalesced_a = ready.next_participation_ready(&a.registration) == Some(a.work(1))
-        && ready.next_participation_ready(&a.registration).is_none();
-    let coalesced_b = ready.next_participation_ready(&b.registration) == Some(b.work(1))
-        && ready.next_participation_ready(&b.registration).is_none();
+    let coalesced_a = ready.next_node_execution_ready(&a.registration) == Some(a.work(1))
+        && ready.next_node_execution_ready(&a.registration).is_none();
+    let coalesced_b = ready.next_node_execution_ready(&b.registration) == Some(b.work(1))
+        && ready.next_node_execution_ready(&b.registration).is_none();
     let original_address = first_address == Some(a.work(1));
     ready.unregister(&first).unwrap();
     ready.unregister(&second).unwrap();
@@ -442,7 +442,7 @@ fn a_retained_weak_slot_cannot_keep_the_index_alive_or_wake_its_former_owner() {
     let a = &f.owners[0];
     let ready = f.index();
     let slot = ready
-        .register_participation(&a.obligation_pairs[1].0, &a.registration)
+        .register_node_execution(&a.obligation_pairs[1].0, &a.registration)
         .unwrap();
     let actual_index = Arc::downgrade(&ready.shared);
     let baseline = a.scope.snapshot().unwrap();
@@ -467,7 +467,7 @@ fn external_end_publishes_its_phase_before_the_original_host_notice_and_is_idemp
     let a = &f.owners[0];
     let ready = f.index();
     let slot = ready
-        .register_participation(&a.obligation_pairs[1].0, &a.registration)
+        .register_node_execution(&a.obligation_pairs[1].0, &a.registration)
         .unwrap();
     let leg = Arc::new(RequestExternalLeg::new(slot.clone()));
     let reply = PublishedReply::<u8>::new(&a.scope);
@@ -502,11 +502,11 @@ fn external_end_publishes_its_phase_before_the_original_host_notice_and_is_idemp
     let ended = ready.change_version();
     leg.end();
     let second_end_noop = ready.change_version() == ended;
-    let ready_once = ready.next_participation_ready(&a.registration) == Some(a.work(1))
-        && ready.next_participation_ready(&a.registration).is_none();
+    let ready_once = ready.next_node_execution_ready(&a.registration) == Some(a.work(1))
+        && ready.next_node_execution_ready(&a.registration).is_none();
     leg.notify();
     let explicit_progress_notice =
-        ready.next_participation_ready(&a.registration) == Some(a.work(1));
+        ready.next_node_execution_ready(&a.registration) == Some(a.work(1));
     let no_pending_reply = leg.try_take(&reply).is_none();
     ready.unregister(leg.slot()).unwrap();
     drop(leg);

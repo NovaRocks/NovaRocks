@@ -20,18 +20,18 @@ use arrow::datatypes::{Field, Schema};
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_connector_types::ConnectorReadBinding;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadRelationPayload, ConnectorReadSelector, ConnectorTablePlanningFacts,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadRelationPayload,
+    ConnectorReadSelector, ConnectorTablePlanningFacts,
 };
 use novarocks_physical_plan::{
-    ExactInputVersion, PredicateGuaranteeKind, ProviderColumnReference, ProviderReadReference,
+    ConnectorColumnReference, ConnectorReadReference, ExactInputVersion, PredicateGuaranteeKind,
 };
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
-    CatalogRelationFact, ProviderReadColumnFact, ProviderReadFact, ProviderReadLimitFact,
-    ProviderReadNeed, ProviderReadPredicateFact, ProviderReadProperties,
-    ProviderReadRequestBinding, ProviderReadStaticContract, SqlFactBatch, SqlNeedBatch,
+    CatalogRelationFact, ConnectorReadColumnFact, ConnectorReadFact, ConnectorReadLimitFact,
+    ConnectorReadNeed, ConnectorReadPredicateFact, ConnectorReadRequestBinding,
+    ConnectorReadStaticContract, ProjectedReadProperties, SqlFactBatch, SqlNeedBatch,
     StatisticsFact,
 };
 use novarocks_sql::planning::catalog::{
@@ -208,11 +208,11 @@ fn compile_columns(
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
             ),
-            SqlNeedBatch::ProviderReads(needs) => SqlFactBatch::ProviderReads(
+            SqlNeedBatch::ConnectorReads(needs) => SqlFactBatch::ConnectorReads(
                 needs
                     .iter()
                     .map(|need| {
-                        ProviderReadFact::negotiated(need, provider_contract(need)).unwrap()
+                        ConnectorReadFact::negotiated(need, connector_contract(need)).unwrap()
                     })
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
@@ -224,14 +224,14 @@ fn compile_columns(
 }
 
 fn connector_binding() -> ConnectorReadBinding {
-    let provider_id = ConnectorProviderId::parse("iceberg").expect("provider id");
-    let instance_id = ConnectorInstanceId::parse("lakehouse").expect("instance id");
+    let connector_name = ConnectorName::parse("iceberg").expect("connector name");
+    let catalog_name = CatalogName::parse("lakehouse").expect("catalog name");
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id,
-            instance_id: instance_id.clone(),
+        CatalogConnectorBinding {
+            connector_name,
+            catalog_name: catalog_name.clone(),
         },
-        CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
     )
 }
 
@@ -241,7 +241,7 @@ fn encoded(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.descriptor().connector_name.clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -249,17 +249,17 @@ fn encoded(
     )
 }
 
-pub fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract {
+pub fn connector_contract(need: &ConnectorReadNeed) -> ConnectorReadStaticContract {
     let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
         PredicateGuaranteeKind::Exact
     } else {
         PredicateGuaranteeKind::PruningOnly
     };
     let binding = connector_binding();
-    ProviderReadStaticContract {
+    ConnectorReadStaticContract {
         sql_binding: need.binding(),
-        request: ProviderReadRequestBinding::from_need(need),
-        read: ProviderReadReference {
+        request: ConnectorReadRequestBinding::from_need(need),
+        read: ConnectorReadReference {
             binding: binding.clone(),
             input_version: ExactInputVersion::try_new([9]).expect("input version"),
             relation: ConnectorReadRelationPayload::new(
@@ -270,7 +270,7 @@ pub fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract 
         },
         metadata_kind: matches!(
             need.relation(),
-            novarocks_sql::compiler::ProviderReadRelationNeed::Metadata { .. }
+            novarocks_sql::compiler::ConnectorReadRelationNeed::Metadata { .. }
         )
         .then(|| {
             novarocks_connector_types::ConnectorReadMetadataKind::try_new("$fixture-metadata")
@@ -282,9 +282,9 @@ pub fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract 
             .columns()
             .iter()
             .map(|column| {
-                ProviderReadColumnFact::new(
+                ConnectorReadColumnFact::new(
                     column.ordinal(),
-                    ProviderColumnReference {
+                    ConnectorColumnReference {
                         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn),
                     },
                     column.engine_type().clone(),
@@ -295,14 +295,14 @@ pub fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract 
         predicates: need
             .predicates()
             .iter()
-            .map(|predicate| ProviderReadPredicateFact::new(predicate.occurrence(), guarantee))
+            .map(|predicate| ConnectorReadPredicateFact::new(predicate.occurrence(), guarantee))
             .collect::<Vec<_>>()
             .into_boxed_slice(),
         limit: need.limit().map_or(
-            ProviderReadLimitFact::NotRequested,
-            ProviderReadLimitFact::Exact,
+            ConnectorReadLimitFact::NotRequested,
+            ConnectorReadLimitFact::Exact,
         ),
-        provided_properties: ProviderReadProperties::unconstrained(),
+        provided_properties: ProjectedReadProperties::unconstrained(),
         coverage_evidence: Box::default(),
     }
 }

@@ -34,7 +34,8 @@ async fn backend_subscription_responsibility_keeps_the_original_workload_class()
         let root = control.try_begin_root(WorkRequest::new(class)).unwrap();
         let parent = root.owner.scope();
         let source =
-            SubscriptionSource::from_parent(f.key.participation, &parent, f.input.clone()).unwrap();
+            SubscriptionSource::from_parent(f.key.node_execution, &parent, f.input.clone())
+                .unwrap();
         let child = source.scope().unwrap();
         let snapshot = control.snapshot();
         let actual = snapshot
@@ -82,7 +83,7 @@ async fn subscription_uses_independent_child_while_another_child_is_live() {
     let parent = root.owner.scope();
     let original = parent.child_inherited().unwrap();
     let source =
-        SubscriptionSource::from_parent(f.key.participation, &parent, f.input.clone()).unwrap();
+        SubscriptionSource::from_parent(f.key.node_execution, &parent, f.input.clone()).unwrap();
     let child = source.scope().unwrap();
     assert_ne!(child.id(), original.scope().id());
     assert_eq!(control.snapshot().scopes.len(), 3);
@@ -121,12 +122,12 @@ async fn original_unused_generation(close_before_future: bool) {
         .unwrap();
     let parent = root.owner.scope();
     let source =
-        SubscriptionSource::from_parent(f.key.participation, &parent, f.input.clone()).unwrap();
+        SubscriptionSource::from_parent(f.key.node_execution, &parent, f.input.clone()).unwrap();
     let child = source.scope().unwrap();
     let generation = NonZeroU64::new(2).unwrap();
     let phase = f.phase(2);
     let request = Arc::new(SubscriptionRequest {
-        participation: f.key.participation,
+        node_execution: f.key.node_execution,
         generation,
         resume: 0,
     });

@@ -62,7 +62,7 @@ fn compiled_aggregate_host_creates_a_task_with_and_without_profiling() {
         assert_eq!(reply.outcome(), OperationOutcome::Accepted);
         wait_bounded_root_finished(&fixture, task);
         let info = fixture.final_info(task);
-        let rows = info.operator_statistics();
+        let rows = info.operator_stats();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].operator().as_str(), "ValuesSource");
         assert_eq!(rows[0].peak_memory_bytes(), Some(0));
@@ -357,7 +357,7 @@ fn grouped_body(with_count: bool) -> (Body, u64) {
 }
 
 #[test]
-fn compiled_aggregate_operator_statistics_keep_the_two_real_stages_without_a_profiler_dependency() {
+fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler_dependency() {
     use novarocks_execution::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverPort};
     use novarocks_execution_types::root_result::RootReadOutcome;
     use novarocks_result_types::RootOutputKind;
@@ -475,8 +475,8 @@ fn compiled_aggregate_operator_statistics_keep_the_two_real_stages_without_a_pro
         drop(scope);
         wait_bounded_root_finished(&fixture, task);
         let info = fixture.final_info(task);
-        assert!(!info.operator_statistics_truncated());
-        let rows = info.operator_statistics();
+        assert!(!info.operator_stats_truncated());
+        let rows = info.operator_stats();
         let lookup = |id, name: &str| {
             rows.iter()
                 .find(|row| row.plan_node_id() == id && row.operator().as_str() == name)
@@ -513,7 +513,7 @@ fn compiled_aggregate_operator_statistics_keep_the_two_real_stages_without_a_pro
         assert!(
             fixture
                 .node
-                .status(fixture.participation, task)
+                .status(fixture.node_execution, task)
                 .execution_counters()
                 .unwrap()
                 .total_drivers
@@ -536,7 +536,7 @@ fn compiled_aggregate_operator_statistics_keep_the_two_real_stages_without_a_pro
 }
 
 #[test]
-fn compiled_aggregate_operator_statistics_real_replacement_preserves_live_blocks() {
+fn compiled_aggregate_operator_stats_real_replacement_preserves_live_blocks() {
     use std::alloc::{Layout, alloc, dealloc};
     let manager = novarocks_memory::LocalMemoryManager::for_worker(1 << 24, 0, 1 << 22).unwrap();
     let query = manager

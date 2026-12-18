@@ -158,12 +158,12 @@ fn release_observations_keep_original_holder_separate_from_cpu_readiness() {
             .all(|observed| observed.owner == MemoryWaitOwner::Query(remote))
     );
 
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(23, 1), AttemptId::new(1).unwrap()).unwrap(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let original = node.observe_participation(local, participation);
+    let original = node.observe_node_execution(local, node_execution);
     original.set_state(MemoryActivityState::Waiting);
     original.observe_progress(
         vec![ReleaseDependency::HostRetainedInput { operation: 3 }],
@@ -178,7 +178,7 @@ fn release_observations_keep_original_holder_separate_from_cpu_readiness() {
     assert_eq!(associated[0].owner, MemoryWaitOwner::Query(local));
     assert_eq!(
         associated[0].holder,
-        MemoryWaitHolder::Participation(participation)
+        MemoryWaitHolder::NodeExecution(node_execution)
     );
     assert_eq!(node.release_activities().len(), 2);
     drop(original);

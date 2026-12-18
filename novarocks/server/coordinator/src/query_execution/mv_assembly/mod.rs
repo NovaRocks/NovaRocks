@@ -2,7 +2,7 @@
 //!
 //! These modules consume MV domain facts to admit, compile, seal, and activate
 //! a write. They are intentionally separate from `crate::mv`, whose remaining
-//! code owns MV definitions, refresh semantics, and provider observations.
+//! code owns MV definitions, refresh semantics, and connector observations.
 
 pub(crate) mod activation_cpu;
 pub(crate) mod activation_preparation;

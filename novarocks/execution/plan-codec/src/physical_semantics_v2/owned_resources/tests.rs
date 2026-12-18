@@ -22,7 +22,7 @@ use crate::physical_semantics_v2::pruning::{
 use novarocks_connector_types::ScanColumnId;
 use novarocks_physical_plan::{
     FrozenFragmentPruning, FrozenPruningError, PredicateResponsibilityRef,
-    ProviderReadOccurrenceId, PruningColumnTrace, PruningDomainField, PruningDomainSite,
+    ConnectorReadOccurrenceId, PruningColumnTrace, PruningDomainField, PruningDomainSite,
     PruningDomainWitness, PruningInputEdge, PruningSourceWitness,
 };
 use novarocks_scalar_types::{SemanticParameterId, SemanticParameterKey, SemanticParameterRef};
@@ -109,7 +109,7 @@ fn one_pruning(values: usize) -> FrozenFragmentPruning {
         target: PruningDomainSite {
             fragment: FragmentId::new(0),
             scan: NodeId::new(u32::MAX),
-            occurrence: ProviderReadOccurrenceId::new(0),
+            occurrence: ConnectorReadOccurrenceId::new(0),
             field: PruningDomainField::Unenforced,
         },
         sources: Box::from([PruningSourceWitness {
@@ -217,7 +217,7 @@ fn pruning_observed_has_independent_wire_and_layout_oracles() {
     assert_eq!(owned, source);
     // Root Vec once; five real nested Vec->Box pairs; target tree and Arc once.
     assert_eq!(read.allocation_requests_upper_bound, 13);
-    let target = size_of::<((NodeId, ProviderReadOccurrenceId, u8), ())>();
+    let target = size_of::<((NodeId, ConnectorReadOccurrenceId, u8), ())>();
     let arc = size_of::<PruningDomainWitness>();
     let bytes = Layout::array::<PruningDomainWitness>(1).unwrap().size()
         + 2 * (Layout::array::<PruningSourceWitness>(1).unwrap().size()

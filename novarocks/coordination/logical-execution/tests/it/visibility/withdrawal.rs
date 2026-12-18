@@ -18,10 +18,10 @@
 use crate::fixtures::attempt::*;
 use crate::support::*;
 use novarocks_coordination_types::{
-    AttemptIssueSettlement, ExecutionFailure, ResultParticipationWithdrawal,
+    AttemptIssueSettlement, ExecutionFailure, ResultNodeExecutionWithdrawal,
 };
 use novarocks_execution_types::OperationOutcome;
-use novarocks_logical_execution::{CoreFault, facts::ParticipationClosureState};
+use novarocks_logical_execution::{CoreFault, facts::NodeExecutionClosureState};
 use std::{num::NonZeroU64, sync::Arc};
 
 fn stream() -> AttemptFixture {
@@ -78,7 +78,7 @@ fn seal_peer(r: &mut AttemptFixture, token: AttemptRequestToken) {
         activation(1),
         AttemptToLogicalBody::SealResult {
             token,
-            result: Ok(Arc::from([ResultParticipationWithdrawal::new(
+            result: Ok(Arc::from([ResultNodeExecutionWithdrawal::new(
                 activation(1),
                 root(1),
                 participant(1, 2),
@@ -148,13 +148,17 @@ fn exact_seal_withdrawal_keeps_uncontacted_unsent_and_unknown_original_responsib
         )
         .unwrap();
         commit_end(&mut r);
-        let state = r.f.core.facts().participation(activation(1), peer).unwrap();
+        let state =
+            r.f.core
+                .facts()
+                .node_execution(activation(1), peer)
+                .unwrap();
         assert_eq!(
             state.closure,
             if mode != 2 {
-                ParticipationClosureState::NoRemoteResponsibility
+                NodeExecutionClosureState::NoRemoteResponsibility
             } else {
-                ParticipationClosureState::AbortPending
+                NodeExecutionClosureState::AbortPending
             }
         );
         assert!(state.current_abort_action.is_none());
@@ -260,9 +264,9 @@ fn root_foreign_and_stale_seal_withdrawals_are_core_faults_without_success_autho
         .unwrap();
         let token = end_and_seal_request(&mut r);
         let bad = match mode {
-            0 => ResultParticipationWithdrawal::new(activation(1), root(1), participant(1, 1)),
-            1 => ResultParticipationWithdrawal::new(activation(1), root(1), participant(1, 99)),
-            2 => ResultParticipationWithdrawal::new(
+            0 => ResultNodeExecutionWithdrawal::new(activation(1), root(1), participant(1, 1)),
+            1 => ResultNodeExecutionWithdrawal::new(activation(1), root(1), participant(1, 99)),
+            2 => ResultNodeExecutionWithdrawal::new(
                 AttemptActivationIdentity::from_parts(
                     activation(1).actor().get(),
                     activation(1).execution(),
@@ -271,7 +275,7 @@ fn root_foreign_and_stale_seal_withdrawals_are_core_faults_without_success_autho
                 root(1),
                 participant(1, 2),
             ),
-            _ => ResultParticipationWithdrawal::new(activation(1), root(2), participant(1, 2)),
+            _ => ResultNodeExecutionWithdrawal::new(activation(1), root(2), participant(1, 2)),
         };
         let mut out = Effects::default();
         let result = r.f.core.handle(
@@ -315,7 +319,7 @@ fn current_header_refusal_waits_for_original_authoritative_task_terminal() {
     let root_send = root_issue(&mut r);
     r.settle(
         root_send,
-        AttemptIssueSettlement::Worker(OperationOutcome::ParticipationConflict),
+        AttemptIssueSettlement::Worker(OperationOutcome::NodeExecutionConflict),
     )
     .unwrap();
     assert_eq!(r.f.core.facts().conclusion(), None);

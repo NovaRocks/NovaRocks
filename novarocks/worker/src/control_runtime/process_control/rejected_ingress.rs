@@ -17,7 +17,7 @@
 
 //! Original backed disposal before any Worker RPC is admitted. Rich
 //! Drop runs only in the existing cleanup pool; this lane creates no RPC,
-//! input, Participation, Source, or request charge. Runtime backing stays until the
+//! input, NodeExecution, Source, or request charge. Runtime backing stays until the
 //! same role, independent report consumer and actual header have retired.
 
 use super::{LIFETIME, ProcessControlOwner};
@@ -48,7 +48,7 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_types::{
-    AdvanceParticipationDomain, ParticipationRef, TaskDomainUpdate, TaskOperationId, UpdateTask,
+    AdvanceNodeExecutionDomain, NodeExecutionRef, TaskDomainUpdate, TaskOperationId, UpdateTask,
 };
 use std::{
     any::Any,
@@ -70,7 +70,7 @@ pub(crate) enum RejectedIngressPayload {
         binding: Option<TaskHostBinding>,
     },
     TaskDomain(UpdateTask),
-    ParticipationDomain(AdvanceParticipationDomain),
+    NodeExecutionDomain(AdvanceNodeExecutionDomain),
 }
 /// Classify the whole original Update, before its rich fields move to a
 /// causal request, a terminal inspection, or an early refusal owner.
@@ -89,15 +89,15 @@ impl RejectedIngressPayload {
     pub(in crate::control_runtime) fn class(&self) -> InputClass {
         match self {
             Self::TaskDomain(original) => task_update_class(original.domains()),
-            Self::Create { .. } | Self::ParticipationDomain(_) => InputClass::Ordinary,
+            Self::Create { .. } | Self::NodeExecutionDomain(_) => InputClass::Ordinary,
         }
     }
     fn metadata(&self) -> (TaskOperationId, &'static str) {
         match self {
             Self::Create { payload, .. } => (payload.request.envelope().operation_id(), "create"),
             Self::TaskDomain(request) => (request.envelope().operation_id(), "task_domain"),
-            Self::ParticipationDomain(request) => {
-                (request.envelope().operation_id(), "participation_domain")
+            Self::NodeExecutionDomain(request) => {
+                (request.envelope().operation_id(), "node_execution_domain")
             }
         }
     }
@@ -127,7 +127,7 @@ impl RejectedIngressPayload {
                     dispose_one(domain, &mut panics);
                 }
             }
-            Self::ParticipationDomain(request) => {
+            Self::NodeExecutionDomain(request) => {
                 let (_, _, domain) = request.into_parts();
                 dispose_one(domain, &mut panics);
             }
@@ -294,7 +294,7 @@ struct State {
 }
 struct Custody {
     key: (ScopeId, WorkId),
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     operation: TaskOperationId,
     kind: &'static str,
     class: InputClass,
@@ -358,7 +358,7 @@ impl RejectedIngressJob {
                         .expect("original rejected ingress exit")
                         .failure = Some(RejectedIngressFailure::Exit(error));
                 } else {
-                    tracing::debug!(participation = ?self.owner.participation,
+                    tracing::debug!(node_execution = ?self.owner.node_execution,
                         work = ?novarocks_control_runtime_core::identity::ScopedWorkRef {
                             scope: self.owner.key.0, work: self.owner.key.1 },
                         operation = %self.owner.operation, kind = self.owner.kind,
@@ -385,7 +385,7 @@ impl QueuedPreparation for RejectedIngressJob {
         self.owner.key
     }
     fn fairness_group(&self, _: ScopeId) -> HostFairnessGroup {
-        HostFairnessGroup::Participation(self.owner.participation)
+        HostFairnessGroup::NodeExecution(self.owner.node_execution)
     }
 }
 impl Drop for RejectedIngressJob {
@@ -457,7 +457,7 @@ impl RejectedIngressLane {
     fn adopt(
         &mut self,
         parent: &WorkObligation,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         payload: RejectedIngressPayload,
         ingress: WorkerIngressResponsibility,
     ) -> Result<(), RejectedIngressRefusal> {
@@ -545,7 +545,7 @@ impl RejectedIngressLane {
         let (operation, kind) = payload.metadata();
         let owner = Arc::new(Custody {
             key,
-            participation,
+            node_execution,
             operation,
             kind,
             class: payload.class(),
@@ -747,7 +747,7 @@ impl RejectedIngressLane {
                 .originals
                 .remove(&key)
                 .expect("same fully retired original");
-            tracing::debug!(participation = ?original.owner.participation,
+            tracing::debug!(node_execution = ?original.owner.node_execution,
                 work = ?novarocks_control_runtime_core::identity::ScopedWorkRef {
                     scope: original.owner.key.0, work: original.owner.key.1 },
                 operation = %original.owner.operation, kind = original.owner.kind,
@@ -769,10 +769,10 @@ impl RejectedIngressLane {
     }
 }
 impl ProcessControlOwner {
-    /// Node releases its Participation guard before this synchronous whole handoff.
+    /// Node releases its NodeExecution guard before this synchronous whole handoff.
     pub(crate) fn adopt_rejected_ingress(
         &mut self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         payload: RejectedIngressPayload,
         ingress: WorkerIngressResponsibility,
     ) -> Result<(), RejectedIngressRefusal> {
@@ -785,7 +785,7 @@ impl ProcessControlOwner {
         };
         lane.adopt(
             &self.resources.metadata_resources[LIFETIME].work,
-            participation,
+            node_execution,
             payload,
             ingress,
         )

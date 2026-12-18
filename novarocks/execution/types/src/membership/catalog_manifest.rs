@@ -19,7 +19,7 @@ use std::{fmt, mem};
 
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_types::{
-    CATALOG_VERSION_BYTES, CatalogHandle, CatalogVersion, ConnectorInstanceId,
+    CATALOG_VERSION_BYTES, CatalogHandle, CatalogName, CatalogVersion,
 };
 use sha2::{Digest, Sha256};
 
@@ -236,8 +236,8 @@ impl CatalogManifestReader {
         let version_start = entry.len() - CATALOG_VERSION_BYTES;
         let name = std::str::from_utf8(&entry[NAME_LENGTH_BYTES..version_start])
             .map_err(|_| CatalogManifestError::InvalidName)?;
-        let name = ConnectorInstanceId::try_from_canonical(name)
-            .map_err(|_| CatalogManifestError::InvalidName)?;
+        let name =
+            CatalogName::try_from_canonical(name).map_err(|_| CatalogManifestError::InvalidName)?;
         if self
             .handles
             .last()

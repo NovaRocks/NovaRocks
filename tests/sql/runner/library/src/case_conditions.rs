@@ -333,7 +333,7 @@ impl CaseRequirements {
                 .map(|fault| fault.be_index);
             let be_index = [
                 meta.kill_be_index,
-                meta.restart_be_after_participation_creation_header_index,
+                meta.restart_be_after_node_execution_creation_header_index,
                 meta.kill_be_after_be_log_contains
                     .as_ref()
                     .map(|fault| fault.be_index),

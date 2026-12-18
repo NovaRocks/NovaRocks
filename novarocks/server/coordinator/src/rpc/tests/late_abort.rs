@@ -33,7 +33,7 @@ use novarocks_coordination_types::{
     MonotonicInstant,
 };
 use novarocks_execution_types::{
-    AbortParticipation, OperationKind, OperationOutcome, ParticipationReceipt, ParticipationState,
+    AbortNodeExecution, NodeExecutionReceipt, NodeExecutionState, OperationKind, OperationOutcome,
     SafeDetail,
 };
 use std::num::NonZeroU64;
@@ -47,7 +47,7 @@ pub(super) struct LateAbortCore {
     core: Core,
     sources: AttemptSources,
     activation: AttemptActivationIdentity,
-    request: AbortParticipation,
+    request: AbortNodeExecution,
     now: MonotonicInstant,
     ordinal: u64,
 }
@@ -56,7 +56,7 @@ impl LateAbortCore {
     pub(super) fn new(
         mut start: AttemptStart,
         activation: AttemptActivationIdentity,
-        request: AbortParticipation,
+        request: AbortNodeExecution,
     ) -> Self {
         start.activation.identity = activation;
         let mut trace = Self {
@@ -155,15 +155,15 @@ impl LateAbortCore {
         let operation = self.request.envelope().operation_id();
         let ack = OperationAcknowledgement::worker_receipt(
             operation,
-            OperationKind::AbortParticipation,
+            OperationKind::AbortNodeExecution,
             verdict,
             if verdict == OperationOutcome::OwnerFailed {
                 AckPayload::None
             } else {
-                assert_eq!(verdict, OperationOutcome::ParticipationTerminalReceipt);
-                AckPayload::Participation(ParticipationReceipt::new(
-                    self.request.participation(),
-                    ParticipationState::TerminalRetained,
+                assert_eq!(verdict, OperationOutcome::NodeExecutionTerminalReceipt);
+                AckPayload::NodeExecution(NodeExecutionReceipt::new(
+                    self.request.node_execution(),
+                    NodeExecutionState::TerminalRetained,
                 ))
             },
         )
@@ -211,9 +211,9 @@ impl LateAbortCore {
                 AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::OperationFailed {
                     task: None,
                     create_rejected_without_custody: false,
-                    participation: self.request.participation(),
+                    node_execution: self.request.node_execution(),
                     operation_id: operation,
-                    kind: OperationKind::AbortParticipation,
+                    kind: OperationKind::AbortNodeExecution,
                     rejection: ack.worker_header().unwrap(),
                 }));
             assert_eq!(selected.round_result, Some(Err(expected)));
@@ -244,11 +244,11 @@ impl LateAbortCore {
         assert!(matches!(port.body,
             AttemptToLogicalBody::AbortSettlement {
                 abort_action, generation: actual, receipt_generation: receipt,
-                participation, operation_id, settlement,
+                node_execution, operation_id, settlement,
             } if abort_action == AttemptActionId::new(positive(1))
                 && actual == generation
                 && receipt == receipt_generation
-                && participation == self.request.participation()
+                && node_execution == self.request.node_execution()
                 && operation_id == self.request.envelope().operation_id()
                 && settlement == expected
         ));

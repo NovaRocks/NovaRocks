@@ -15,37 +15,37 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Catalog declarations describe the original admitted instance, not a provider-wide default.
+//! Catalog declarations describe the original admitted instance, not a connector-wide default.
 use super::*;
 use novarocks_connector_api::connector::ConnectorSessionDefaults;
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey};
+use novarocks_connector_types::{CatalogName, LocalConnectorBindingKey};
 use uuid::Uuid;
 
 /// A neutral projection of CatalogConfigurationObservation. This is metadata, not a
-/// lease, permission or Provider I/O capability. FE supplies the original fact.
+/// lease, permission or Connector I/O capability. FE supplies the original fact.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogPropertyIdentity {
     pub source_entry_id: Uuid,
     pub control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId,
-    pub instance_id: ConnectorInstanceId,
-    pub provider_id: ConnectorProviderId,
+    pub catalog_name: CatalogName,
+    pub connector_name: ConnectorName,
     pub generation: u64,
-    pub binding_key: ConnectorProviderBindingKey,
+    pub binding_key: LocalConnectorBindingKey,
 }
 
-/// The current sealed providers explicitly declare an empty set. Adding a
+/// The current sealed connectors explicitly declare an empty set. Adding a
 /// property later replaces this factory at the original composition owner.
 pub struct EmptyCatalogPropertyDeclarationFactory {
-    provider: ConnectorProviderId,
+    connector: ConnectorName,
 }
 impl EmptyCatalogPropertyDeclarationFactory {
-    pub fn new(provider: ConnectorProviderId) -> Self {
-        Self { provider }
+    pub fn new(connector: ConnectorName) -> Self {
+        Self { connector }
     }
 }
 impl CatalogPropertyDeclarationFactory for EmptyCatalogPropertyDeclarationFactory {
-    fn provider_id(&self) -> &ConnectorProviderId {
-        &self.provider
+    fn connector_name(&self) -> &ConnectorName {
+        &self.connector
     }
     fn declarations(
         &self,
@@ -62,7 +62,7 @@ impl CatalogPropertyDeclarationFactory for EmptyCatalogPropertyDeclarationFactor
     ) -> Result<Vec<PropertyDeclaration>, SessionPropertyError> {
         if !defaults.is_empty() {
             return Err(SessionPropertyError::InvalidDeclaration {
-                detail: "Provider returned session defaults without declarations",
+                detail: "Connector returned session defaults without declarations",
             });
         }
         Ok(Vec::new())
@@ -70,7 +70,7 @@ impl CatalogPropertyDeclarationFactory for EmptyCatalogPropertyDeclarationFactor
 }
 
 pub trait CatalogPropertyDeclarationFactory: Send + Sync {
-    fn provider_id(&self) -> &ConnectorProviderId;
+    fn connector_name(&self) -> &ConnectorName;
     /// Configuration is borrowed from the same already validated instance.
     /// The factory is pure and may capture that configuration in declarations.
     fn declarations(
@@ -79,18 +79,18 @@ pub trait CatalogPropertyDeclarationFactory: Send + Sync {
         _configuration: &[(String, String)],
     ) -> Result<Vec<PropertyDeclaration>, SessionPropertyError> {
         Err(SessionPropertyError::InvalidDeclaration {
-            detail: "Provider requires the typed session default binding",
+            detail: "Connector requires the typed session default binding",
         })
     }
 
-    /// Use only values already admitted by the exact Provider generation.
+    /// Use only values already admitted by the exact Connector generation.
     fn declarations_from_defaults(
         &self,
         _identity: &CatalogPropertyIdentity,
         _defaults: &ConnectorSessionDefaults,
     ) -> Result<Vec<PropertyDeclaration>, SessionPropertyError> {
         Err(SessionPropertyError::InvalidDeclaration {
-            detail: "Provider did not install the typed session default binding",
+            detail: "Connector did not install the typed session default binding",
         })
     }
 }
@@ -198,18 +198,18 @@ impl SessionPropertyRegistry {
             &CatalogPropertyIdentity,
         ) -> Result<Vec<PropertyDeclaration>, SessionPropertyError>,
     ) -> Result<CatalogPropertyMetadata, SessionPropertyError> {
-        if identity.instance_id.as_str() != catalog
-            || identity.binding_key.instance_id != identity.instance_id
+        if identity.catalog_name.as_str() != catalog
+            || identity.binding_key.catalog_name != identity.catalog_name
         {
             return Err(SessionPropertyError::CatalogIdentityMismatch);
         }
         let sources = self
             .catalog_sources
-            .get(identity.provider_id.as_str())
+            .get(identity.connector_name.as_str())
             .ok_or(SessionPropertyError::InvalidDeclaration {
-                detail: "Catalog provider has no session property declaration factory",
+                detail: "Catalog connector has no session property declaration factory",
             })?;
-        let values = declare(sources.provider.as_ref(), &identity)?;
+        let values = declare(sources.connector.as_ref(), &identity)?;
         if values.iter().any(|value| {
             value.project.is_some()
                 || (value.support() == SessionPropertySupport::Applied
@@ -221,7 +221,7 @@ impl SessionPropertyRegistry {
         for declaration in sources.application.values() {
             insert_declaration(&mut declarations, Arc::clone(declaration))?;
         }
-        if self.baseline.is_some() && identity.provider_id.as_str() == "iceberg" {
+        if self.baseline.is_some() && identity.connector_name.as_str() == "iceberg" {
             super::trino_484::append_iceberg_properties(&mut declarations)?;
         }
         Ok(CatalogPropertyMetadata {
@@ -261,7 +261,7 @@ pub enum SessionCatalogPropertyAdmission {
     Ready(Arc<CatalogPropertyMetadata>),
 }
 /// This port only observes the existing admission and immutable declarations.
-/// It must not materialize a Provider, create a catalog, or acquire a new lease.
+/// It must not materialize a Connector, create a catalog, or acquire a new lease.
 pub trait SessionCatalogPropertyPort: Send + Sync {
     fn session_property_catalog(
         &self,

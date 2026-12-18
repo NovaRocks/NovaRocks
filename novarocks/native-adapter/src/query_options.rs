@@ -30,7 +30,7 @@ pub fn decode_query_options(src: &novarocks::QueryOptions) -> QueryOptions {
         runtime_profile_report_interval: (src.runtime_profile_report_interval > 0)
             .then_some(src.runtime_profile_report_interval),
         pipeline_dop: (src.pipeline_dop > 0).then_some(src.pipeline_dop),
-        node_query_memory_limit_bytes: src.node_query_memory_limit_bytes,
+        query_memory_limit_per_node_bytes: src.query_memory_limit_per_node_bytes,
         orc_use_column_names: src.orc_use_column_names,
         enable_file_metacache: src.enable_file_metacache,
         enable_file_pagecache: src.enable_file_pagecache,

@@ -30,7 +30,7 @@ fn sources(
     if schema.is_typed() {
         // The private typed author guarantees metadata-free representation;
         // the inspector independently checks every actual zero capacity. This
-        // is no receipt for a provider or arbitrary empty-map history.
+        // is no receipt for a connector or arbitrary empty-map history.
         return Ok((
             RootSchemaSource::CanonicalExecution,
             RootFieldSource::CanonicalExecution,
@@ -114,7 +114,7 @@ use novarocks_result_types::RootProfileV1;
 /// covers the original input allowance; it does not mint a funding grant or
 /// establish a bounded hydration/source-growth capability.
 ///
-/// MEM tracker/provider governance graphs retain their existing admitted owner
+/// MEM tracker/connector governance graphs retain their existing admitted owner
 /// scope. Their fixed Chunk holder shells are counted, while referenced shared
 /// authorities are not relabeled as result payload allocations. All Arrow
 /// buffers are inspected regardless of their existing accounting charges.

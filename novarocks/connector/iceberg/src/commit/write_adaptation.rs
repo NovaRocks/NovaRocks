@@ -59,7 +59,7 @@ impl fmt::Display for WriteAdaptationError {
             ),
             Self::RequiredNull { path } => write!(
                 f,
-                "Iceberg write adaptation required column `{path}` contains NULL; the upstream writer obligation must reject it before Provider I/O"
+                "Iceberg write adaptation required column `{path}` contains NULL; the upstream writer obligation must reject it before Connector I/O"
             ),
             Self::Contract(message) => message.fmt(f),
             Self::Temporal(error) => error.fmt(f),

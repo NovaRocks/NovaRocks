@@ -4,7 +4,7 @@ mod storage_control_plan;
 #[path = "connector_control_plan.rs"]
 pub(super) mod connector_control_plan;
 
-use super::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST, PROVIDER_FIXTURE};
+use super::declarations::{CONNECTOR_FIXTURE, DOCKER_ENVIRONMENT, PRIVATE_REST};
 use crate::scenario::{ScenarioFixture, ScenarioObservation};
 pub(super) use connector_control_plan::with_cleanup;
 use connector_control_plan::{
@@ -54,8 +54,8 @@ const CONNECTOR_READER_OPEN: &str = novarocks_observation_markers::CONNECTOR_UNI
 /// The task protocol's abort marker, emitted where the abort actually
 /// applied. It replaces `NOVAROCKS_QUERY_LIFECYCLE_ABORT`, which only the
 /// retired chain emits and which a production query no longer reaches.
-const PARTICIPATION_ABORT_APPLIED: &str =
-    novarocks_observation_markers::PARTICIPATION_ABORT_APPLIED;
+const NODE_EXECUTION_ABORT_APPLIED: &str =
+    novarocks_observation_markers::NODE_EXECUTION_ABORT_APPLIED;
 const VENDED_BEARER_ENV: &str = "NOVAROCKS_VENDED_REST_BEARER";
 const VENDED_COORDINATOR_BEARER: &str = "novarocks-vending-coordinator";
 const VENDED_READ_WRITE_CATALOG: &str = "vended_rest_catalog";
@@ -77,7 +77,7 @@ const VENDED_FAULT_SETUP_CATALOG: &str = "cad2_setup_catalog";
 const CATALOG_INSTALL_STARTED: &str = novarocks_observation_markers::CATALOG_INSTALL_STARTED;
 /// One selected Backend's cold install was failed by the runner's trigger.
 const CATALOG_INSTALL_FAILED: &str = novarocks_observation_markers::CATALOG_INSTALL_FAILED;
-/// A provider bind produced one catalog runtime. Protocol-neutral and live:
+/// A connector bind produced one catalog runtime. Protocol-neutral and live:
 /// it is emitted by the catalog manager's factory set, which both the retired
 /// chain and the task protocol drive, and it is the fact "this catalog is
 /// usable here" actually consists of.
@@ -89,12 +89,12 @@ const CATALOG_RUNTIME_MATERIALIZED: &str =
 /// that installed its context's catalogs returned.
 const TASK_CREATE_APPLIED: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
 /// The task protocol's establish acknowledgement drop, and the marker its
-/// claim prints. It replaces the retired `InitAck` drop: `ParticipationCreationHeader`
+/// claim prints. It replaces the retired `InitAck` drop: `NodeExecutionCreationHeader`
 /// is where a query's catalog bindings cross the boundary, so it is the
 /// operation whose lost answer could make one Backend install twice.
-const PARTICIPATION_HEADER_ACK_DROP: &str = "participation-creation-header-ack-drop";
-const PARTICIPATION_HEADER_ACK_DROPPED_MARKER: &str =
-    novarocks_observation_markers::PARTICIPATION_HEADER_ACK_DROPPED;
+const NODE_EXECUTION_HEADER_ACK_DROP: &str = "node-execution-creation-header-ack-drop";
+const NODE_EXECUTION_HEADER_ACK_DROPPED_MARKER: &str =
+    novarocks_observation_markers::NODE_EXECUTION_HEADER_ACK_DROPPED;
 /// The one Backend the injected catalog-install failure and the dropped
 /// establish acknowledgement are armed on.
 ///
@@ -341,7 +341,7 @@ impl Scenario for MultiSplitDop {
     }
 }
 
-/// Proves a typed connector read works on the real 1FE+3BE topology, and that
+/// Proves a connector read works on the real 1FE+3BE topology, and that
 /// its splits are delivered at runtime rather than frozen into the plan.
 ///
 /// A correct result alone would not show that: a single backend reading every
@@ -427,7 +427,7 @@ impl Scenario for TypedReadData {
             check_cache_read(context, &mut control, &query, "reset", CacheRead::Hit)?;
 
             let counted_query = count_sql(CATALOG, DATABASE, TABLE);
-            context.action("read every row through the typed connector stack");
+            context.action("read every row through the connector stack");
             let counted: Vec<i64> = connector_control_plan::query(
                 context,
                 &self.controls.take(0)?,
@@ -435,18 +435,18 @@ impl Scenario for TypedReadData {
                 &counted_query,
             )
             .and_then(|result| connector_bigint_rows(result).map_err(anyhow::Error::from))
-            .context("count rows through the typed connector read")?;
+            .context("count rows through the connector read")?;
             if counted != [300_000] {
-                bail!("typed connector read returned {counted:?} rows, expected [300000]");
+                bail!("connector read returned {counted:?} rows, expected [300000]");
             }
             // A count alone can be right while the values are not; the sum pins
             // which rows were read, not just how many.
             let summed: Vec<i64> = control
                 .execute(query)
                 .and_then(connector_bigint_rows)
-                .context("sum values through the typed connector read")?;
+                .context("sum values through the connector read")?;
             if summed != [45_000_150_000] {
-                bail!("typed connector read summed {summed:?}, expected [45000150000]");
+                bail!("connector read summed {summed:?}, expected [45000150000]");
             }
 
             context.action("assert splits reached more than one backend process");
@@ -458,7 +458,7 @@ impl Scenario for TypedReadData {
             })?;
             assert_typed_split_evidence(&logs)?;
 
-            await_resource_convergence(context, &baseline, "typed connector read")?;
+            await_resource_convergence(context, &baseline, "connector read")?;
             check_worker_caches(context, FILE_CACHE_BYTES, &logs)?;
             Ok(())
         })()
@@ -1033,7 +1033,7 @@ impl CatalogReadyLifecycle {
             ),
             Spec::observed(count_sql(catalog, database, table), &[MATERIAL, LIFECYCLE]),
             Spec::observed(count_sql(catalog, database, table), &[MATERIAL])
-                .fault(1, PARTICIPATION_HEADER_ACK_DROP),
+                .fault(1, NODE_EXECUTION_HEADER_ACK_DROP),
         ])
     }
 }
@@ -1128,7 +1128,7 @@ impl Scenario for CatalogReadyLifecycle {
                     cancelled,
                     "observe a held cold catalog install",
                 )?;
-                // The hold is before the provider bind, so nothing may be usable yet.
+                // The hold is before the connector bind, so nothing may be usable yet.
                 // This is the assertion that gives the whole phase its meaning: it is
                 // checked against a marker this same scenario later observes
                 // appearing, so it cannot pass because the marker has no emitter.
@@ -1165,9 +1165,9 @@ impl Scenario for CatalogReadyLifecycle {
                 //
                 // And it must precede lifting the hold: the held install ends on
                 // either the abort or the hold file, so lifting the file first would
-                // let a cancellation that had not arrived yet race a provider bind
+                // let a cancellation that had not arrived yet race a connector bind
                 // that then really would make the catalog usable.
-                wait_for_participation_abort_on(
+                wait_for_node_execution_abort_on(
                     context,
                     &before_cancel,
                     &installing,
@@ -1393,7 +1393,7 @@ impl Scenario for CatalogReadyLifecycle {
             // A dropped establish acknowledgement is recovered by replaying the
             // exact establish, and the replay must not build a second runtime.
             //
-            // This replaced the retired InitAck drop: `ParticipationCreationHeader` is
+            // This replaced the retired InitAck drop: `NodeExecutionCreationHeader` is
             // where the task protocol carries a query's catalog bindings, so it is
             // the operation whose lost answer can make a backend install twice.
             control
@@ -1404,7 +1404,7 @@ impl Scenario for CatalogReadyLifecycle {
             let before_replay = backend_log_snapshots(context)?;
             let before_ack_drop = context.handle().be_log_count(
                 CATALOG_FAILURE_BACKEND,
-                PARTICIPATION_HEADER_ACK_DROPPED_MARKER,
+                NODE_EXECUTION_HEADER_ACK_DROPPED_MARKER,
             )?;
             context.action("retry the exact cold establish after its acknowledgement is dropped");
             let rows: Vec<i64> = connector_control_plan::query(
@@ -1431,11 +1431,11 @@ impl Scenario for CatalogReadyLifecycle {
             // no byte cursor or ordering across the two streams is inferred.
             let after_ack_drop = context.handle().be_log_count(
                 CATALOG_FAILURE_BACKEND,
-                PARTICIPATION_HEADER_ACK_DROPPED_MARKER,
+                NODE_EXECUTION_HEADER_ACK_DROPPED_MARKER,
             )?;
             ensure!(
                 after_ack_drop.checked_sub(before_ack_drop) == Some(1),
-                "BE[{CATALOG_FAILURE_BACKEND}] must emit exactly one {PARTICIPATION_HEADER_ACK_DROPPED_MARKER} in the selected replay window; before={before_ack_drop}, after={after_ack_drop}",
+                "BE[{CATALOG_FAILURE_BACKEND}] must emit exactly one {NODE_EXECUTION_HEADER_ACK_DROPPED_MARKER} in the selected replay window; before={before_ack_drop}, after={after_ack_drop}",
             );
             assert_catalog_runtime_built_at_most_once(&before_replay, &after_replay, CATALOG)?;
             // A prepared task with no registered fragment must release its query
@@ -1682,7 +1682,7 @@ impl Scenario for VendedRestReadWritePem {
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
                 "reader for the vended credential read-back",
             ))
@@ -1919,7 +1919,7 @@ impl Scenario for VendedRestWriteOutcomePem {
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
     }
 
     fn name(&self) -> &'static str {
@@ -2224,7 +2224,7 @@ impl Scenario for VendedRestPostPublishAnswerPem {
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
     }
 
     fn name(&self) -> &'static str {
@@ -2556,7 +2556,7 @@ impl Scenario for VendedRestRefreshPem {
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
                 "scoped refresh, write and read statements",
             ))
@@ -2737,7 +2737,7 @@ impl Scenario for VendedRestRefreshPem {
         // so the assertion below is attributable to the one long read.
         await_resource_convergence(context, &baseline, "short-TTL vended setup writes")?;
 
-        // A single file gives the split-assignment driver one destination: the
+        // A single file gives the split-assignment scheduler one destination: the
         // first admitted scan task (BE[0]). Observe its real authority before
         // arming the fixture, then make only that consumer request new material.
         const TARGET_TABLE: &str = "vended_refresh_target";
@@ -3046,7 +3046,7 @@ impl Scenario for VendedCredentialFaultPem {
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
                 "selected vended credential fault phase",
             ))
@@ -3466,7 +3466,7 @@ impl Scenario for VendedCredentialFaultPem {
                     )?;
                     self.with_fixture(|fixture| fixture.proxy.release_targeted_refresh())?;
                     context.record_phase_observation(
-                        "targeted_provider_deadline",
+                        "targeted_connector_deadline",
                         1,
                         1,
                         1,
@@ -3493,7 +3493,7 @@ impl Scenario for VendedCredentialFaultPem {
                     let discarded_after = debug_close_counter(&late, "late_results_discarded")?;
                     ensure!(
                         applied_after == applied_before && discarded_after > discarded_before,
-                        "closed authority did not fence its late provider result: closed={closed:?}, late={late:?}"
+                        "closed authority did not fence its late connector result: closed={closed:?}, late={late:?}"
                     );
                     let error = read_result
                         .recv_timeout(context.remaining("await closed authority waiter")?)
@@ -4840,18 +4840,16 @@ impl Scenario for PredicatePageIndexPruning {
                 );
             }
 
-            context.action("assert EXPLAIN ANALYZE surfaces typed connector scan activity");
+            context.action("assert EXPLAIN ANALYZE surfaces connector scan activity");
             let explain: Vec<String> = control
                 .execute(format!("EXPLAIN ANALYZE {select}"))
                 .and_then(connector_text_rows)
-                .context("collect typed connector EXPLAIN ANALYZE profile")?;
+                .context("collect connector EXPLAIN ANALYZE profile")?;
             let explain = explain.join("\n");
-            if !explain.contains("TypedConnectorMetrics:") {
-                bail!(
-                    "page-index EXPLAIN ANALYZE has no typed connector metrics; profile={explain}"
-                );
+            if !explain.contains("ConnectorMetrics:") {
+                bail!("page-index EXPLAIN ANALYZE has no connector metrics; profile={explain}");
             }
-            assert_positive_profile_counter(&explain, "TypedConnectorPageSourcesOpened")?;
+            assert_positive_profile_counter(&explain, "ConnectorPageSourcesOpened")?;
             Ok(())
         })()
     }
@@ -4899,7 +4897,7 @@ impl Scenario for CatalogVersionDrain {
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = connector_control_plan::launch_config();
-        // The old reader's scan-side filter holds its pipeline driver in SLEEP.
+        // The old reader's scan-side filter holds its driver in SLEEP.
         // Reserve a second driver worker so the replacement query can run before
         // cancellation; this scenario verifies concurrent catalog versions.
         launch.config_overlay.set(
@@ -5462,14 +5460,14 @@ fn static_catalog_profile(control: &mut SqlSession, query: &str) -> Result<Strin
         let rows: Vec<String> = control
             .execute(format!("EXPLAIN ANALYZE {query}"))
             .and_then(connector_text_rows)
-            .with_context(|| format!("profile {query} through typed connector"))?;
+            .with_context(|| format!("profile {query} through connector"))?;
         let profile = rows.join("\n");
-        if profile.contains("TypedConnectorMetrics:") {
+        if profile.contains("ConnectorMetrics:") {
             return Ok(profile);
         }
         if std::time::Instant::now() >= deadline {
             bail!(
-                "static credential query {query} EXPLAIN ANALYZE has no typed connector metrics after bounded metadata visibility wait; profile={profile}"
+                "static credential query {query} EXPLAIN ANALYZE has no connector metrics after bounded metadata visibility wait; profile={profile}"
             );
         }
         thread::sleep(Duration::from_millis(100));
@@ -5730,7 +5728,7 @@ fn wait_for_open_reader_on_every_backend(
     catalog: &str,
     operation: &str,
 ) -> Result<Vec<String>> {
-    let marker = format!("{CONNECTOR_READER_OPEN} provider=iceberg instance={catalog}");
+    let marker = format!("{CONNECTOR_READER_OPEN} connector=iceberg instance={catalog}");
     wait_for_backend_logs(context, operation, |logs| {
         logs.iter().all(|log| log.contains(&marker))
     })
@@ -5765,7 +5763,9 @@ fn wait_for_subscription_progress_on_every_backend(
     opened: &[String],
     awaited: AwaitedRead<'_>,
 ) -> Result<Vec<String>> {
-    use novarocks_observation_markers::{PARTICIPATION_HEADER_APPLIED, PARTICIPATION_SUBSCRIPTION};
+    use novarocks_observation_markers::{
+        NODE_EXECUTION_HEADER_APPLIED, NODE_EXECUTION_SUBSCRIPTION,
+    };
     fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
         line.split_ascii_whitespace()
             .find_map(|item| item.strip_prefix(key))
@@ -5775,7 +5775,7 @@ fn wait_for_subscription_progress_on_every_backend(
     for log in headers {
         let mut applied = log
             .lines()
-            .filter(|line| line.contains(PARTICIPATION_HEADER_APPLIED));
+            .filter(|line| line.contains(NODE_EXECUTION_HEADER_APPLIED));
         identities.insert(
             field(
                 applied
@@ -5805,7 +5805,7 @@ fn wait_for_subscription_progress_on_every_backend(
         let after = appended_since(logs, &opened, "for a bookmark after opening the readers")?;
         Ok(current.iter().zip(after).all(|(log, recent)| {
             let belongs = |line: &str| {
-                line.contains(PARTICIPATION_SUBSCRIPTION)
+                line.contains(NODE_EXECUTION_SUBSCRIPTION)
                     && field(line, "execution_id=") == Some(execution.as_str())
             };
             recent.lines().any(|line| {
@@ -6035,7 +6035,7 @@ fn first_line_offset(text: &str, matches: impl Fn(&str) -> bool) -> Option<usize
 /// keeps a marker for `catalog_ready_lifecycle_v2` from satisfying an
 /// assertion about `catalog_ready_lifecycle`.
 fn catalog_instance_needle(catalog: &str) -> String {
-    format!("ConnectorInstanceId(\"{catalog}\")")
+    format!("CatalogName(\"{catalog}\")")
 }
 
 /// Waits until at least one Backend has begun a cold catalog install, and
@@ -6085,7 +6085,7 @@ fn wait_for_cold_catalog_install(
 }
 
 /// Waits until every Backend in `backends` has applied this query's abort.
-fn wait_for_participation_abort_on(
+fn wait_for_node_execution_abort_on(
     context: &mut ScenarioContext,
     before: &[String],
     backends: &BTreeSet<usize>,
@@ -6100,7 +6100,7 @@ fn wait_for_participation_abort_on(
             logs.get(index)
                 .zip(before.get(index))
                 .and_then(|(log, previous)| log.get(previous.len()..))
-                .is_some_and(|added| added.contains(PARTICIPATION_ABORT_APPLIED))
+                .is_some_and(|added| added.contains(NODE_EXECUTION_ABORT_APPLIED))
         })
     })
     .map(|_| ())
@@ -6371,7 +6371,7 @@ fn assert_catalog_runtime_built_at_most_once(
 fn assert_no_reader_open_after_abort(logs: &[String]) -> Result<()> {
     let mut aborted_backends = 0_usize;
     for (index, log) in logs.iter().enumerate() {
-        let Some(abort_offset) = log.find(PARTICIPATION_ABORT_APPLIED) else {
+        let Some(abort_offset) = log.find(NODE_EXECUTION_ABORT_APPLIED) else {
             continue;
         };
         aborted_backends += 1;
@@ -6381,7 +6381,7 @@ fn assert_no_reader_open_after_abort(logs: &[String]) -> Result<()> {
     }
     if aborted_backends == 0 {
         bail!(
-            "no backend recorded {PARTICIPATION_ABORT_APPLIED} after KILL QUERY, so the abort \
+            "no backend recorded {NODE_EXECUTION_ABORT_APPLIED} after KILL QUERY, so the abort \
              never reached one"
         );
     }
@@ -6429,7 +6429,7 @@ fn reader_catalog_versions_after(
 fn reader_open_lines<'a>(log: &'a str, catalog: &str) -> impl Iterator<Item = &'a str> {
     log.lines().filter(move |line| {
         line.contains(CONNECTOR_READER_OPEN)
-            && line.contains("provider=iceberg")
+            && line.contains("connector=iceberg")
             && line.contains(&format!("instance={catalog}"))
     })
 }
@@ -6455,7 +6455,7 @@ pub(super) fn observed_reader_catalog_versions(
 /// This is deliberately a monotonic fact rather than the instantaneous
 /// `opens > closes`. One unit reader belongs to one scheduled split and is
 /// closed before the next split's is opened (`novarocks/worker/src/
-/// typed_connector_runtime.rs`), so "a reader is open right now" is a
+/// connector_scan_source.rs`), so "a reader is open right now" is a
 /// per-split window that a poll can miss entirely, on any one of the
 /// Backends. "Opened one since this phase began" is true forever once it
 /// happens, so no poll can miss it -- and unlike a bare "has ever opened"
@@ -6503,7 +6503,7 @@ fn reader_counts_for_catalog_version(log: &str, catalog: &str, version: &str) ->
         log.lines()
             .filter(|line| {
                 line.contains(event)
-                    && line.contains("provider=iceberg")
+                    && line.contains("connector=iceberg")
                     && line.contains(&format!("instance={catalog}"))
                     && reader_catalog_version(line) == Some(version)
             })
@@ -6518,14 +6518,14 @@ mod tests {
 
     fn open_line(catalog: &str, version: &str, sequence: u32) -> String {
         format!(
-            "{CONNECTOR_READER_OPEN} provider=iceberg instance={catalog} \
+            "{CONNECTOR_READER_OPEN} connector=iceberg instance={catalog} \
              catalog_version={version} scheduled_split_sequence_id={sequence}\n"
         )
     }
 
     fn close_line(catalog: &str, version: &str, sequence: u32) -> String {
         format!(
-            "{CONNECTOR_READER_CLOSE} provider=iceberg instance={catalog} \
+            "{CONNECTOR_READER_CLOSE} connector=iceberg instance={catalog} \
              catalog_version={version} scheduled_split_sequence_id={sequence}\n"
         )
     }

@@ -78,7 +78,7 @@ impl IcebergDeleteFileSpec {
     }
 }
 
-/// Turn sealed Iceberg delete facts into the provider's physical I/O specs.
+/// Turn sealed Iceberg delete facts into the connector's physical I/O specs.
 pub fn delete_specs_for_data_file(
     file: &IcebergDataFileInfo,
 ) -> Result<Vec<IcebergDeleteFileSpec>, ConnectorError> {
@@ -129,7 +129,7 @@ pub fn included_positions_for_data_file(
 /// The partition facts needed to write a position delete against one data file.
 ///
 /// These are extracted from the Iceberg manifest and deliberately retain the
-/// provider's native partition value representation.
+/// connector's native partition value representation.
 pub struct ReferencedDataFilePartition {
     pub partition_spec_id: i32,
     pub partition_values: Struct,

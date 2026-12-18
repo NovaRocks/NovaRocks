@@ -1328,7 +1328,7 @@ fn p05_struct_parent_null_and_metadata_follow_actual_by_name_permutation() {
         ]
         .into(),
     );
-    // Struct field names are semantic correspondence; provider annotations
+    // Struct field names are semantic correspondence; connector annotations
     // remain in the original request but not in the execution layout.
     let canonical_target = DataType::Struct(
         vec![

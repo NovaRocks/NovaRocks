@@ -142,7 +142,7 @@ cargo run -p novarocks-server -- all-in-one \
 同一次 fixture 发布包含四份角色目录。all-in-one 使用其中的 coordinator 与 BE0。
 连接时使用 READY 中的实际 coordinator 主端口，生成的固定端口也由 `NOVA_ENV_TRINO_PORT` 导出。
 
-当前 Server 的封闭 provider manifest 保留 Iceberg 与 Paimon。Paimon catalog 配置与
+当前 Server 的封闭 connector manifest 保留 Iceberg 与 Paimon。Paimon catalog 配置与
 投影保留，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复须等待
 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138 的授权读取边界；
 见 [ADR-0204](../../adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md) 与

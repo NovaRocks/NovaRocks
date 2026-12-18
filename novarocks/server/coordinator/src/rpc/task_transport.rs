@@ -21,8 +21,8 @@
 
 use novarocks_coordination_types::OperationDispatchResult;
 use novarocks_execution_types::{
-    AdvanceParticipationDomain, OperationKind, OperationOutcome, ParticipationCreationHeader,
-    ParticipationRef, TaskIdentity, TaskOperationId,
+    AdvanceNodeExecutionDomain, NodeExecutionCreationHeader, NodeExecutionRef, OperationKind,
+    OperationOutcome, TaskIdentity, TaskOperationId,
 };
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::FieldPath;
@@ -30,15 +30,15 @@ use novarocks_rpc_codec::domain::{stored_credential, stored_message};
 use novarocks_rpc_codec::operation as codec;
 use novarocks_rpc_codec::operation::{
     CoveredStatusStreamEvent, CoveredStatusStreamFact, ReceiptHeader, RevisionStatusSubscription,
-    decode_receipt_batch, encode_abort_participation, encode_advance_participation_domain,
+    decode_receipt_batch, encode_abort_node_execution, encode_advance_node_execution_domain,
     encode_cancel_task, encode_control_operation_batch_with_response_limit, encode_create_task,
-    encode_operation_batch_with_response_limit, encode_release_participation, encode_update_task,
+    encode_operation_batch_with_response_limit, encode_release_node_execution, encode_update_task,
 };
 use novarocks_rpc_codec::rpc::RpcMethod;
 use novarocks_rpc_codec::{TransportBudget, domain as codec_domain};
 use std::{fmt, time::Duration};
 
-use novarocks_execution::task_execution::operation::ParticipationReceipt;
+use novarocks_execution::task_execution::operation::NodeExecutionReceipt;
 
 use crate::task_execution::intent::{AckPayload, OperationAcknowledgement, OperationIntent};
 

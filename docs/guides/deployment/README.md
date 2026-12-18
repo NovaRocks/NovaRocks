@@ -84,7 +84,7 @@ PID 文件缺省在 `<数据根>/var/run/launcher.pid`。显式 `--pid-file` 可
 
 ## 节点和 Catalog 配置
 
-每个节点设置独立的 `node.id` 和可达的 `node.internal-address`。同一部署共享 `node.environment` 和内部通信共享秘密。通过目录中的 `secrets.toml` 声明使用环境 provider 的命名空间，再以 `${ENV:变量名}` 引用当前角色的值。每个角色只注入其实际用途需要的凭据。
+每个节点设置独立的 `node.id` 和可达的 `node.internal-address`。同一部署共享 `node.environment` 和内部通信共享秘密。通过目录中的 `secrets.toml` 声明使用环境 connector 的命名空间，再以 `${ENV:变量名}` 引用当前角色的值。每个角色只注入其实际用途需要的凭据。
 
 各角色安装自己的 `catalog/*.properties` 和适用的 `novarocks/catalog-extensions/`。启用 Iceberg vended 凭据时，实际执行的 worker 使用其本地 catalog 身份取得所需凭据。通过 `novarocks.catalog.skip-catalogs` 保留原目录中跳过的 catalog。动态内存 catalog 适用于开发构建。
 

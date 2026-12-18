@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Independent provider source facts. Neither attributes nor source Arrow
+//! Independent connector source facts. Neither attributes nor source Arrow
 //! shapes author an execution type. Every definition, including unused ones,
 //! passes the same receiving constructor and occurrence laws.
 use crate::{
@@ -430,8 +430,8 @@ fn decode_attributes<H>(
 
 /// Decode the entire independent source namespace, including unused entries.
 /// The neutral wire author owns NO recognized attribute keys: [] is explicit,
-/// not provider policy. IDs/defaults come only from their dedicated DTO fields;
-/// provider-specific read/private owners keep their original semantic laws.
+/// not connector policy. IDs/defaults come only from their dedicated DTO fields;
+/// connector-specific read/private owners keep their original semantic laws.
 pub fn decode_public_source_schemas_with_creator_in<H>(
     defs: &[wire::PublicSourceSchemaFactsDefinition],
     schemas: &DecodedSchemas<'_, '_>,

@@ -148,7 +148,7 @@ pub enum ConsumerEffect {
     },
     PublishConvergence {
         activation: AttemptActivationIdentity,
-        all_participations_closed: bool,
+        all_node_executions_closed: bool,
         remote_tracking_ended: bool,
         local_resources_exited: bool,
     },
@@ -175,7 +175,7 @@ pub enum GovernanceEffect {
 pub struct AttemptLifecycleDiagnostic {
     pub activation: AttemptActivationIdentity,
     pub accepted_failure: Option<ExecutionFailureInput>,
-    pub all_participations_closed: bool,
+    pub all_node_executions_closed: bool,
     pub runtime_filters: Option<Arc<RuntimeFilterDiagnostic>>,
 }
 

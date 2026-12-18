@@ -186,7 +186,7 @@ fn newly_materialized_unsigned_negative_scale_and_nested_metadata_outputs_are_cv
     );
 
     let source_field = Field::new("source", DataType::Int32, true)
-        .with_metadata([("provider.fact".to_owned(), "kept".to_owned())]);
+        .with_metadata([("connector.fact".to_owned(), "kept".to_owned())]);
     let source_type = DataType::List(Arc::new(source_field));
     let ty = FunctionValueType::new(source_type, true);
     let value = admit(new_null_array(ty.data_type(), 1), &ty).unwrap();
@@ -202,7 +202,7 @@ fn newly_materialized_unsigned_negative_scale_and_nested_metadata_outputs_are_cv
 #[test]
 fn source_annotations_do_not_mint_a_type_resource_refusal() {
     let field = Field::new("item", DataType::Utf8, true)
-        .with_metadata([("provider.fact", "x".repeat((16 * 1024) + 1))]);
+        .with_metadata([("connector.fact", "x".repeat((16 * 1024) + 1))]);
     let annotated = DataType::List(Arc::new(field));
     let target = FunctionValueType::new(annotated, true);
     let plain = FunctionValueType::new(

@@ -35,7 +35,7 @@ use tokio::sync::watch;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OriginalEstablishFixtureRefusal {
     AlreadyReleased,
-    ForeignParticipation,
+    ForeignNodeExecution,
     AlreadyConfigured,
 }
 
@@ -48,7 +48,7 @@ pub(crate) struct OriginalInstallRow {
     pub(crate) activation: AttemptActivationIdentity,
     pub(crate) root: TaskIdentity,
     pub(crate) tasks: Vec<TaskIdentity>,
-    pub(crate) participations: Vec<ParticipationRef>,
+    pub(crate) node_executions: Vec<NodeExecutionRef>,
     pub(crate) credentials: Weak<AttemptCredentialStorage>,
     pub(crate) read_observation:
         Arc<crate::rpc::task_result_transport::OriginalRootReadObservation>,
@@ -57,7 +57,7 @@ pub(crate) struct OriginalInstallRow {
     actual_exit: Mutex<Option<watch::Receiver<bool>>>,
     actual_actor: Mutex<Option<novarocks_control_runtime_core::identity::ActorId>>,
     original_disposal_gate: Mutex<Option<Weak<ReadCloseGate>>>,
-    establish_target: Mutex<Option<ParticipationRef>>,
+    establish_target: Mutex<Option<NodeExecutionRef>>,
     establish_handoff: Mutex<Weak<OriginalSendHandoff>>,
 }
 impl OriginalInstallProbe {
@@ -95,7 +95,7 @@ impl OriginalInstallProbe {
             activation,
             root: graph.root_identity(),
             tasks: graph.tasks().map(|task| task.identity()).collect(),
-            participations: graph.participations().copied().collect(),
+            node_executions: graph.node_executions().copied().collect(),
             credentials,
             read_observation,
             released: AtomicBool::new(false),
@@ -111,19 +111,19 @@ impl OriginalInstallProbe {
     }
 }
 impl OriginalInstallRow {
-    /// Configure only the SAME preinstall row's real participation.
+    /// Configure only the SAME preinstall row's real node execution.
     pub(crate) fn hold_original_establish(
         &self,
-        target: ParticipationRef,
+        target: NodeExecutionRef,
     ) -> Result<(), OriginalEstablishFixtureRefusal> {
         let mut configured = self.establish_target.lock().unwrap();
         if self.released.load(Ordering::Acquire) {
             return Err(OriginalEstablishFixtureRefusal::AlreadyReleased);
         }
         if target.query_execution_id() != self.activation.execution()
-            || !self.participations.contains(&target)
+            || !self.node_executions.contains(&target)
         {
-            return Err(OriginalEstablishFixtureRefusal::ForeignParticipation);
+            return Err(OriginalEstablishFixtureRefusal::ForeignNodeExecution);
         }
         if configured.is_some() {
             return Err(OriginalEstablishFixtureRefusal::AlreadyConfigured);
@@ -140,8 +140,8 @@ impl OriginalInstallRow {
         self.establish_target
             .lock()
             .unwrap()
-            .map(|participation| OriginalSendHandoffFixture {
-                target: OriginalSendTarget::CreationHeader(participation),
+            .map(|node_execution| OriginalSendHandoffFixture {
+                target: OriginalSendTarget::CreationHeader(node_execution),
                 observation: &self.establish_handoff,
             })
     }
@@ -203,7 +203,7 @@ pub(crate) struct OriginalCandidateObservation {
     pub(crate) execution: novarocks_execution_types::QueryExecutionId,
     pub(crate) root: TaskIdentity,
     pub(crate) tasks: Vec<TaskIdentity>,
-    pub(crate) participations: Vec<ParticipationRef>,
+    pub(crate) node_executions: Vec<NodeExecutionRef>,
     released: AtomicBool,
     wake: futures::task::AtomicWaker,
 }
@@ -245,10 +245,10 @@ impl OriginalInstallProbe {
                 .iter()
                 .map(|task| task.identity())
                 .collect(),
-            participations: manifest
-                .participations()
+            node_executions: manifest
+                .node_executions()
                 .iter()
-                .map(|row| row.participation())
+                .map(|row| row.node_execution())
                 .collect(),
             released: AtomicBool::new(false),
             wake: futures::task::AtomicWaker::new(),

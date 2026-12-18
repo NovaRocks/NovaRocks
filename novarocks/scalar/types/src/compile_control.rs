@@ -24,7 +24,7 @@ pub enum CompilePhase {
     Encode,
     Decode,
     Validate,
-    ProviderValidation,
+    ConnectorValidation,
     FunctionSpecialization,
     LowerProgram,
 }

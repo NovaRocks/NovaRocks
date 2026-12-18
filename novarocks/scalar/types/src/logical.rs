@@ -900,7 +900,7 @@ mod tests {
     fn identity_field(label: Option<&str>) -> Arc<Field> {
         let field = Field::new("item", DataType::LargeBinary, true).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                "provider.field.id".into(),
+                "connector.field.id".into(),
                 "73".into(),
             )]),
         );

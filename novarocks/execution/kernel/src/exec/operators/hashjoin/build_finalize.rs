@@ -38,7 +38,7 @@ use crate::exec::pipeline::driver_step::DriverTurn;
 use crate::{
     exec::{
         hash_table::key_index::{BulkWork, IndexPurpose},
-        operators::local_exchanger::LocalExchanger,
+        operators::local_exchange::LocalExchange,
         pipeline::driver_step::{PublicationMemory, StepWork, WorkPages},
         shared_stage::key_bitmap::{
             BitmapFreeze, BitmapInitClaim, InitObligation, InitProgress, KeyBitmap, KeyBitmapInit,
@@ -74,7 +74,7 @@ pub(crate) struct FinalizedBuild {
 }
 pub(crate) struct FinalizeOptions {
     pub(crate) participants: JoinParticipants,
-    pub(crate) handoff: Option<Arc<LocalExchanger>>,
+    pub(crate) handoff: Option<Arc<LocalExchange>>,
     /// Existing K live-sketch preference. It changes partial aggregation,
     /// never input admissibility or the original driver's CPU allowance.
     pub(crate) live_slots: NonZeroUsize,

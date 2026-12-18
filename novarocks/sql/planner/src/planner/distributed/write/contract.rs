@@ -18,7 +18,7 @@
 //! SQL-owned facts for a distributed table-write sink.
 //!
 //! A compiler may reason about a write target's identity, schema, partition
-//! layout, and row-lineage shape.  It must not retain a provider table object,
+//! layout, and row-lineage shape.  It must not retain a connector table object,
 //! serialized metadata, object-store properties, prepared writer, or connector
 //! handle.  The application binding store owns those authorities and converts
 //! this contract into a connector-specific writer only after placement is
@@ -39,7 +39,7 @@ use crate::binding::SqlTableBindingId;
 use crate::planner::table::SqlTableIdentity;
 
 /// Generic Arrow input selection for a connector batch writer. This is a SQL
-/// physical-planning fact: it identifies output columns, never provider
+/// physical-planning fact: it identifies output columns, never connector
 /// metadata or a connector handle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectorWriteInputBinding {
@@ -63,11 +63,11 @@ pub(crate) struct SqlWritePlanInput {
     pub(crate) root_output_exprs: Option<Vec<TypedExpr>>,
 }
 
-/// Provider-sealed writer identities supplied only after write admission.
+/// Connector-sealed writer identities supplied only after write admission.
 ///
 /// The SQL write contract deliberately keeps this side table separate from
 /// analyzer and optimizer state. Its key is the write session's target
-/// ordinal; the value is immutable provider data and carries no resolver,
+/// ordinal; the value is immutable connector data and carries no resolver,
 /// lease, writer instance, or other runtime capability.
 pub(crate) struct FinalizedWriteTargetSet {
     handles: BTreeMap<WriteTargetOrdinal, ConnectorEncodedPayload>,
@@ -98,7 +98,7 @@ impl FinalizedWriteTargetSet {
     ) -> Result<ConnectorEncodedPayload, String> {
         self.handles.remove(&ordinal).ok_or_else(|| {
             format!(
-                "write target ordinal {} has no finalized provider handle",
+                "write target ordinal {} has no finalized connector handle",
                 ordinal.get()
             )
         })
@@ -113,7 +113,7 @@ impl FinalizedWriteTargetSet {
             return Ok(());
         }
         Err(format!(
-            "{} finalized provider write target(s) were not consumed",
+            "{} finalized connector write target(s) were not consumed",
             self.handles.len()
         ))
     }
@@ -129,7 +129,7 @@ pub(crate) enum SqlWriteSinkMode {
     EqualityDeletes,
 }
 
-/// A Provider-signed SQL-visible target field.  The token binds this Arrow
+/// A Connector-signed SQL-visible target field.  The token binds this Arrow
 /// field to one sealed write preparation without exposing a table-format field
 /// ID to SQL planning.
 #[derive(Clone, Debug, PartialEq)]
@@ -141,7 +141,7 @@ pub(crate) struct SqlWriteTargetField {
 }
 
 /// The compiler-visible write target. The binding token is the sole route back
-/// to application-owned provider authority; it is intentionally not
+/// to application-owned connector authority; it is intentionally not
 /// serializable and cannot be reused by another request/store.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SqlWriteSinkTargetContract {
@@ -167,7 +167,7 @@ impl SqlWriteSinkTargetContract {
         let mut names = BTreeSet::new();
         for field in &fields {
             if !field_tokens.insert(field.token) {
-                return Err("SQL write target contains duplicate provider field token".to_string());
+                return Err("SQL write target contains duplicate connector field token".to_string());
             }
             if !names.insert(field.column.name.clone()) {
                 return Err(format!(
@@ -186,7 +186,7 @@ impl SqlWriteSinkTargetContract {
 }
 
 /// Complete compiler-owned terminal write contract. It intentionally has no
-/// storage location, cloud property, serialized provider metadata, writer
+/// storage location, cloud property, serialized connector metadata, writer
 /// handle, or prepared operation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SqlWriteSinkContract {

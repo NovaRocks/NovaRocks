@@ -393,7 +393,7 @@ fn complete_multi_scan_union(local_groups: bool) -> Arc<FragmentPackage> {
                 Distribution::Singleton,
                 &[nullable_int64(ordinal == 1)],
                 node,
-                ProviderReadOccurrenceId::new(ordinal as u32),
+                ConnectorReadOccurrenceId::new(ordinal as u32),
             )[0],
         );
     }
@@ -532,7 +532,7 @@ fn complete_multi_scan_union(local_groups: bool) -> Arc<FragmentPackage> {
     let reads = (0..2)
         .map(|ordinal| {
             (
-                ProviderReadOccurrenceId::new(ordinal),
+                ConnectorReadOccurrenceId::new(ordinal),
                 frozen_read_typed(
                     true,
                     &[ConnectorValueType::BigInt],

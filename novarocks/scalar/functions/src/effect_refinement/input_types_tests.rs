@@ -257,7 +257,7 @@ fn value_nested_covariance_preserves_the_existing_semantic_domain() {
     let field = |nullable, annotation: &str| {
         Arc::new(Field::new("item", DataType::Utf8, nullable).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                "provider".into(),
+                "connector".into(),
                 annotation.into(),
             )]),
         ))
@@ -325,7 +325,7 @@ fn dictionary_parameter(id: i64, annotation: &str, nullable: bool) -> FunctionVa
         false,
     )
     .with_metadata(std::collections::HashMap::<String, String>::from([(
-        "provider".into(),
+        "connector".into(),
         annotation.into(),
     )]));
     ty(DataType::Struct(vec![Arc::new(field)].into()), false)
@@ -401,7 +401,7 @@ fn metadata_type(size: usize) -> FunctionValueType {
             Arc::new(
                 Field::new(format!("field-{i}"), DataType::Int32, false).with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "provider.payload".into(),
+                        "connector.payload".into(),
                         "m".repeat(size),
                     )]),
                 ),

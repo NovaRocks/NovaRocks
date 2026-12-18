@@ -30,7 +30,7 @@ use novarocks_catalog_types::schema::{ColumnDefault, validate_column_default};
 use novarocks_connector_types::{ConnectorColumnDefault, ConnectorError, ConnectorErrorKind};
 use novarocks_scalar_types::{TemporalType, TemporalValue};
 
-/// A stored default uses the provider's actual target precision, just as a
+/// A stored default uses the connector's actual target precision, just as a
 /// value assigned by an ordinary write does.
 pub(crate) fn temporal_default_literal(
     source: TemporalType,
@@ -76,7 +76,8 @@ pub(crate) fn discover_column_default(
     field: &crate::iceberg::spec::NestedField,
     display: bool,
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-) -> Result<Option<Arc<str>>, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
+) -> Result<Option<Arc<str>>, novarocks_connector_types::PureConnectorCompileError<ConnectorError>>
+{
     use crate::table_definition::column_definition_error;
     use arrow::temporal_conversions::{
         date32_to_datetime, time64us_to_time, timestamp_us_to_datetime,
@@ -462,7 +463,7 @@ fn iceberg_literal_to_nested_column_default(
 ///
 /// The two vocabularies are intentionally variant-for-variant identical; the
 /// SPI keeps its own copy because its dependency ceiling admits no application
-/// value crate. Keeping the projection here means the provider stays the sole
+/// value crate. Keeping the projection here means the connector stays the sole
 /// owner of the Iceberg literal decode that produced the value.
 pub fn column_default_to_connector_default(value: &ColumnDefault) -> ConnectorColumnDefault {
     match value {
@@ -735,7 +736,7 @@ use arrow::datatypes::{DataType, TimeUnit};
 
 /// Arrow field metadata key carrying Iceberg format-v3 initial defaults.
 ///
-/// This is physical table-format metadata consumed by the provider reader;
+/// This is physical table-format metadata consumed by the connector reader;
 /// SQL schema projection must not define a competing key.
 pub const ICEBERG_INITIAL_DEFAULT_META_KEY: &str = "novarocks.iceberg.initial_default";
 

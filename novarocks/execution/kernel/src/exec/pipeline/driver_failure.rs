@@ -91,7 +91,7 @@ impl fmt::Display for DriverFailure {
             }
             Self::ExecutorShutdown => f.write_str("driver executor is shutting down"),
             Self::UnrequestedCancellation => {
-                f.write_str("pipeline driver canceled without an accepted stop")
+                f.write_str("driver canceled without an accepted stop")
             }
             Self::DeadlineExceeded(detail) => detail.fmt(f),
             Self::MissingObservable { driver_id } => {

@@ -50,8 +50,8 @@ pub(super) fn value(
                 Type::Primitive(primitive) => (
                     crate::schema_mapping::typed_value::primitive_layout(primitive, integer)
                         .map_err(|cause| match cause {
-                            PureProviderCompileError::Provider(cause) => source_error(cause),
-                            PureProviderCompileError::Control(cause) => Failure::Control(cause),
+                            PureConnectorCompileError::Connector(cause) => source_error(cause),
+                            PureConnectorCompileError::Control(cause) => Failure::Control(cause),
                         })?,
                     nominal.unwrap_or(match primitive {
                         PrimitiveType::Uuid => ValueLogicalType::Uuid,
@@ -257,8 +257,8 @@ pub(super) fn declared_shape(
         (Type::Primitive(primitive), actual) => {
             let expected = crate::schema_mapping::typed_value::primitive_layout(primitive, integer)
                 .map_err(|cause| match cause {
-                    PureProviderCompileError::Provider(cause) => source_error(cause),
-                    PureProviderCompileError::Control(cause) => Failure::Control(cause),
+                    PureConnectorCompileError::Connector(cause) => source_error(cause),
+                    PureConnectorCompileError::Control(cause) => Failure::Control(cause),
                 })?;
             if actual != &expected {
                 return Err(invalid(
@@ -328,7 +328,7 @@ pub(super) fn shape(
         _ if a == b => {}
         _ => {
             return Err(invalid(
-                "public source shape differs from its precise provider layout",
+                "public source shape differs from its precise connector layout",
             ));
         }
     }
@@ -340,15 +340,15 @@ fn units(work: &mut CompileCheckpoints<'_>, mut count: usize) -> Result<(), Comp
     while count != 0 {
         let quantum = count.min(256) as u32;
         work.control()
-            .checkpoint(CompilePhase::ProviderValidation, quantum)?;
+            .checkpoint(CompilePhase::ConnectorValidation, quantum)?;
         count -= quantum as usize;
     }
     Ok(())
 }
-fn creation_error(error: PureProviderCompileError<ConnectorError>) -> Failure {
+fn creation_error(error: PureConnectorCompileError<ConnectorError>) -> Failure {
     match error {
-        PureProviderCompileError::Control(cause) => Failure::Control(cause),
-        PureProviderCompileError::Provider(cause) => source_error(cause),
+        PureConnectorCompileError::Control(cause) => Failure::Control(cause),
+        PureConnectorCompileError::Connector(cause) => source_error(cause),
     }
 }
 fn fact_at<'a>(
@@ -368,7 +368,7 @@ fn attribute(
 ) -> Result<(), Failure> {
     let actual = fact
         .attribute_observed(key, |count| {
-            units(work, count).map_err(PureProviderCompileError::Control)
+            units(work, count).map_err(PureConnectorCompileError::Control)
         })
         .map_err(creation_error)?;
     let same = match (actual, expected) {
@@ -386,7 +386,7 @@ fn attribute(
 
 /// Compare typed source facts against the private formal source declaration.
 /// Source attributes never establish value identity. Unknown attributes remain
-/// retained source facts, while the provider's necessary attributes are exact.
+/// retained source facts, while the connector's necessary attributes are exact.
 pub(super) fn source_facts(
     column: &IcebergColumnHandle,
     declaration: Option<&NestedField>,

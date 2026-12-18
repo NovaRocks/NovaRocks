@@ -527,7 +527,7 @@ fn process_settings_mismatch_does_not_create_data_or_logs() {
 }
 
 #[test]
-fn backend_reports_pool_capacity_and_one_node_query_limit() {
+fn backend_reports_pool_capacity_and_one_query_memory_limit_per_node() {
     use crate::deployment_config::{ProtectionStatus, RuntimeState};
     let fixture = tempfile::tempdir().unwrap();
     for (settings, expected_limit) in [
@@ -548,7 +548,10 @@ fn backend_reports_pool_capacity_and_one_node_query_limit() {
             .runtime
             .effective_worker_memory_layout()
             .unwrap();
-        assert_eq!(layout.node_query_limit_bytes().get(), expected_limit);
+        assert_eq!(
+            layout.query_memory_limit_per_node_bytes().get(),
+            expected_limit
+        );
         assert_eq!(layout.headroom_bytes(), 324_000_000);
         assert_eq!(layout.pool_capacity_bytes(), 756_000_000);
         assert!(role.report.properties.iter().any(|row| {
@@ -587,7 +590,7 @@ fn both_memory_percentages_use_the_process_bound() {
         .unwrap();
     assert_eq!(
         layout.pool_capacity_bytes(),
-        layout.node_query_limit_bytes().get()
+        layout.query_memory_limit_per_node_bytes().get()
     );
     for (name, bytes) in [
         ("memory.heap-headroom-per-node", 270_000_000),
@@ -628,7 +631,7 @@ fn worker_rejects_overcommitted_or_empty_memory_layouts() {
 }
 
 #[test]
-fn coordinator_rejects_an_explicit_node_query_limit_without_a_local_owner() {
+fn coordinator_rejects_an_explicit_query_memory_limit_per_node_without_a_local_owner() {
     let fixture = tempfile::tempdir().unwrap();
     write_config(
         fixture.path(),
@@ -697,7 +700,10 @@ fn worker_file_cache_capacity_and_pool_share_a_frozen_layout() {
             .effective_worker_memory_layout()
             .unwrap();
         assert_eq!(layout.headroom_bytes(), 324_000_000);
-        assert_eq!(layout.node_query_limit_bytes().get(), 324_000_000);
+        assert_eq!(
+            layout.query_memory_limit_per_node_bytes().get(),
+            324_000_000
+        );
         assert_eq!(layout.cache_budget_bytes(), budget);
         assert_eq!(layout.pool_capacity_bytes(), pool);
         let capacity = role

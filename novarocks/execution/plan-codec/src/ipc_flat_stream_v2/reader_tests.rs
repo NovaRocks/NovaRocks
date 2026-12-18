@@ -300,7 +300,7 @@ fn actual_reader_scalar_bits_interval_and_nonzero_ordinal_preserve_source_arc() 
     for array in arrays {
         let field = Arc::new(
             Field::new("source", array.data_type().clone(), true)
-                .with_metadata(HashMap::from([("provider_id".into(), "71".into())])),
+                .with_metadata(HashMap::from([("connector_name".into(), "71".into())])),
         );
         let ty = FunctionValueType::new(array.data_type().clone(), true);
         let input = writer_stream(array, &field);
@@ -365,7 +365,7 @@ fn actual_reader_exact_empty_timezone_and_nominal_metadata_retain_source_author(
                 DataType::Timestamp(TimeUnit::Nanosecond, Some("".into())),
                 true,
             ),
-            HashMap::from([("provider".into(), "unchanged".into())]),
+            HashMap::from([("connector".into(), "unchanged".into())]),
         ),
         (
             Arc::new(LargeBinaryArray::from(vec![Some(document), None])),
@@ -377,7 +377,7 @@ fn actual_reader_exact_empty_timezone_and_nominal_metadata_retain_source_author(
             .unwrap(),
             HashMap::from([
                 (NR_LOGICAL_TYPE_KEY.into(), "json".into()),
-                ("provider".into(), "unchanged".into()),
+                ("connector".into(), "unchanged".into()),
             ]),
         ),
     ];
@@ -766,12 +766,14 @@ fn actual_reader_wide_repeated_view_work_reaches_original_quantum_without_replay
 #[test]
 fn actual_reader_sparse_staging_is_replaced_by_equivalent_shared_metadata() {
     let mut metadata = HashMap::with_capacity(1 << 16);
-    metadata.insert("provider_id".to_owned(), "71".to_owned());
+    metadata.insert("connector_name".to_owned(), "71".to_owned());
     assert!(metadata.capacity() >= 1 << 16);
     let sparse = Arc::new(Field::new("source", DataType::Int64, true).with_metadata(metadata));
     let dense = Arc::new(
-        Field::new("source", DataType::Int64, true)
-            .with_metadata(HashMap::from([("provider_id".to_owned(), "71".to_owned())])),
+        Field::new("source", DataType::Int64, true).with_metadata(HashMap::from([(
+            "connector_name".to_owned(),
+            "71".to_owned(),
+        )])),
     );
     assert_eq!(sparse.as_ref(), dense.as_ref());
     assert!(sparse.metadata().as_arc().is_some());
@@ -786,7 +788,7 @@ fn actual_reader_sparse_staging_is_replaced_by_equivalent_shared_metadata() {
         sparse.metadata().as_arc().unwrap(),
         shared.as_arc().unwrap(),
     ));
-    assert_eq!(shared.get("provider_id").map(String::as_str), Some("71"));
+    assert_eq!(shared.get("connector_name").map(String::as_str), Some("71"));
     let generous = FlatReaderProjectionLimits {
         max_cumulative_library_work: 128 * 1024 * 1024,
         ..reader_limits()
@@ -860,12 +862,12 @@ fn actual_reader_sparse_staging_is_replaced_by_equivalent_shared_metadata() {
 fn actual_reader_converted_metadata_keeps_original_source_invoice_authority() {
     let mut metadata = HashMap::with_capacity(1 << 16);
     for ordinal in 0..(1 << 16) {
-        metadata.insert(format!("provider_{ordinal}"), "71".to_owned());
+        metadata.insert(format!("connector_{ordinal}"), "71".to_owned());
     }
     let staging_capacity = metadata.capacity();
     for ordinal in 1..(1 << 16) {
         assert_eq!(
-            metadata.remove(&format!("provider_{ordinal}")).as_deref(),
+            metadata.remove(&format!("connector_{ordinal}")).as_deref(),
             Some("71")
         );
     }
@@ -878,7 +880,7 @@ fn actual_reader_converted_metadata_keeps_original_source_invoice_authority() {
     assert!(std::ptr::eq(stream.field(), field.as_ref()));
     assert!(field.metadata().as_arc().is_some());
     assert_eq!(
-        field.metadata().get("provider_0").map(String::as_str),
+        field.metadata().get("connector_0").map(String::as_str),
         Some("71")
     );
     // Historical staging buckets have exited; only attached BTree/Arc/text
@@ -954,7 +956,7 @@ fn actual_reader_converted_metadata_keeps_original_source_invoice_authority() {
     assert_eq!(
         pool.field()
             .metadata()
-            .get("provider_0")
+            .get("connector_0")
             .map(String::as_str),
         Some("71")
     );

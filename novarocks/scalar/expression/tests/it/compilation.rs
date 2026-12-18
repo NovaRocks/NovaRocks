@@ -1945,7 +1945,7 @@ fn nested_nominal_types_keep_original_fields_and_ignore_only_nonsemantic_source_
     let field = Arc::new(
         Field::new("json", DataType::LargeBinary, true).with_metadata(HashMap::from([
             (NR_LOGICAL_TYPE_KEY.to_owned(), "json".to_owned()),
-            ("provider".to_owned(), "source".to_owned()),
+            ("connector".to_owned(), "source".to_owned()),
         ])),
     );
     let empty_object = &[0x02, 0x80, 0x01, 0x00][..];
@@ -2052,7 +2052,7 @@ fn nested_nominal_types_keep_original_fields_and_ignore_only_nonsemantic_source_
         vec![Arc::new(field.as_ref().clone().with_metadata(
             HashMap::from([
                 (NR_LOGICAL_TYPE_KEY.to_owned(), "json".to_owned()),
-                ("provider".to_owned(), "different".to_owned()),
+                ("connector".to_owned(), "different".to_owned()),
             ]),
         ))]
         .into(),

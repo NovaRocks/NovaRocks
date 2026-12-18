@@ -19,7 +19,7 @@
 //! These cases inspect private page identity, settlement state and original ownership.
 use crate::{
     body::{self, WriteDeadlines},
-    entry::{Page, Phase, QueryEntry},
+    entry::{Phase, QueryEntry, QueryResultsResponse},
     fixtures::{Factory, Fixture, OutputMode, bytes, get, json, next},
     paging::PagePipeline,
     registry::TrinoQueryRegistry,

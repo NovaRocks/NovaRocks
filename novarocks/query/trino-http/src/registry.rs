@@ -18,7 +18,10 @@
 //! Design: docs/adr/ADR-0203-client-result-presentation-and-trino-paged-delivery.md
 //! Request serialization decides protocol ownership; socket writes never settle statements.
 use crate::{
-    entry::{EntryState, Outcome, Page, Phase, Production, QueryEntry, RegisteredQueryRequest},
+    entry::{
+        EntryState, Outcome, Phase, Production, QueryEntry, QueryResultsResponse,
+        RegisteredQueryRequest,
+    },
     envelope::{PageEnvelopeStorage, PageUris, encode_root_stage, envelope, page_chunks},
     error_mapping::{
         TrinoErrorSource, TrinoQueryError, query_error_for_query, query_error_for_query_with_effect,
@@ -95,7 +98,7 @@ impl TrinoQueryRegistry {
         })
     }
     /// Identity refusal is a QueryResults response with no query lifecycle.
-    pub(crate) fn denied(&self, base: &str) -> Arc<Page> {
+    pub(crate) fn denied(&self, base: &str) -> Arc<QueryResultsResponse> {
         let id = self.control.mint_client_query_id();
         let error = query_error_for_query(id.as_str(), TrinoErrorSource::ImpersonationDenied);
         let info = PageUris::info(base, id.as_str());
@@ -103,7 +106,7 @@ impl TrinoQueryRegistry {
         rejected
             .stats
             .apply_execution(&StatementExecutionSnapshot::no_work());
-        Arc::new(Page {
+        Arc::new(QueryResultsResponse {
             wire: None,
             chunks: page_chunks(rejected, None, None, None, PageEnvelopeStorage::Control),
             headers: HeaderMap::new(),
@@ -116,7 +119,7 @@ impl TrinoQueryRegistry {
         self: &Arc<Self>,
         request: ParsedStatementRequest,
         base: String,
-    ) -> Arc<Page> {
+    ) -> Arc<QueryResultsResponse> {
         let id = self.control.mint_client_query_id();
         let uris = PageUris::new(&base, id.as_str());
         let (command, _) = watch::channel(None);
@@ -365,7 +368,7 @@ impl TrinoQueryRegistry {
         self: &Arc<Self>,
         entry: &Arc<QueryEntry>,
         token: u64,
-    ) -> Result<Arc<Page>, StatusCode> {
+    ) -> Result<Arc<QueryResultsResponse>, StatusCode> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
         let mut long_poll = None;
         loop {
@@ -1173,7 +1176,7 @@ fn registered_terminal(
     entry: &QueryEntry,
     state: &mut EntryState,
     error: TrinoQueryError,
-) -> Arc<Page> {
+) -> Arc<QueryResultsResponse> {
     entry.prepare_terminal_envelope();
     entry.request.lock().expect("registered request").take();
     let (error, disposition) = settle_client_result(control, entry, Some(error), Disposition::Fail);
@@ -1192,7 +1195,7 @@ fn timed_envelope<'a>(
     error: Option<&'a crate::error_mapping::TrinoQueryError>,
     update: Option<&'a str>,
     now: Instant,
-) -> crate::envelope::Envelope<'a> {
+) -> crate::envelope::QueryResultsMetadata<'a> {
     let admission = entry.registration.as_ref().and_then(|r| r.admission());
     // Keep the protocol clock from POST to first GET. The group queue
     // duration is independent and available from the original query detail.
@@ -1260,7 +1263,7 @@ fn ordinary_page(
     window: Option<ResultWindowAlias>,
     update: Option<&str>,
     count: Option<u64>,
-) -> Arc<Page> {
+) -> Arc<QueryResultsResponse> {
     let snapshot = execution_snapshot(entry);
     let mut envelope = timed_envelope(entry, next, state, None, update, Instant::now());
     envelope.stats.apply_execution(&snapshot);
@@ -1275,7 +1278,7 @@ fn ordinary_page(
         None => (None, PageEnvelopeStorage::Control),
     };
     let chunks = page_chunks(envelope, columns, rows, tree, storage);
-    Arc::new(Page {
+    Arc::new(QueryResultsResponse {
         wire: replay.map(|usage| usage.page(chunks.iter().map(|chunk| chunk.len() as u64).sum())),
         chunks,
         headers: HeaderMap::new(),
@@ -1288,7 +1291,7 @@ fn terminal_error_page(
     entry: &QueryEntry,
     error: TrinoQueryError,
     replay_usage: Option<ResultReplayUsage>,
-) -> Arc<Page> {
+) -> Arc<QueryResultsResponse> {
     TerminalPage {
         columns: None,
         error: Some(error),
@@ -1317,7 +1320,11 @@ struct TerminalPage {
 }
 
 impl TerminalPage {
-    fn encode(self, entry: &QueryEntry, snapshot: &StatementExecutionSnapshot) -> Arc<Page> {
+    fn encode(
+        self,
+        entry: &QueryEntry,
+        snapshot: &StatementExecutionSnapshot,
+    ) -> Arc<QueryResultsResponse> {
         let state = if self.error.is_some() {
             "FAILED"
         } else {
@@ -1338,7 +1345,7 @@ impl TerminalPage {
             .minimum
             .map_or(PageEnvelopeStorage::Control, PageEnvelopeStorage::Terminal);
         let chunks = page_chunks(envelope, self.columns.as_ref(), None, tree, storage);
-        Arc::new(Page {
+        Arc::new(QueryResultsResponse {
             wire: self
                 .replay_usage
                 .map(|usage| usage.page(chunks.iter().map(|chunk| chunk.len() as u64).sum())),
@@ -1358,7 +1365,9 @@ fn validate_terminal_token(terminal: u64, requested: u64) -> Result<(), StatusCo
     }
 }
 
-async fn wait_for_terminal_page(entry: &QueryEntry) -> Result<Arc<Page>, StatusCode> {
+async fn wait_for_terminal_page(
+    entry: &QueryEntry,
+) -> Result<Arc<QueryResultsResponse>, StatusCode> {
     loop {
         let progress = entry.progress.notified();
         tokio::pin!(progress);
@@ -1399,7 +1408,7 @@ fn install_terminal(
     entry: &QueryEntry,
     state: &mut EntryState,
     token: u64,
-    page: Arc<Page>,
+    page: Arc<QueryResultsResponse>,
     abandoned: bool,
 ) {
     state.phase = Phase::Settled {

@@ -139,7 +139,7 @@ impl CoordinatorTableChangesFacts {
                     )
                     .map_err(CatalogResolutionError::into_compile)?;
                 let identity = ConnectorTableIdentity {
-                    instance_id: need.catalog_binding().instance_id.clone(),
+                    catalog_name: need.catalog_binding().catalog_name.clone(),
                     namespace: Arc::from(name.namespace.as_str()),
                     table: Arc::from(name.table.as_str()),
                 };
@@ -170,16 +170,15 @@ impl CoordinatorTableChangesFacts {
         let read = self
             .owners
             .connector_control
-            .typed_read_for_planning_pin(&pin)
+            .read_for_planning_pin(&pin)
             .map_err(connector_failure)?;
-        let read = super::super::provider_read_facts::request_control_for(&read, context).map_err(
-            |error| {
+        let read = super::super::connector_read_facts::request_control_for(&read, context)
+            .map_err(|error| {
                 error.into_original_cause().map_or_else(
                     |error| SqlCompileError::Compilation(error.to_string()),
                     SqlCompileError::CompilationSource,
                 )
-            },
-        )?;
+            })?;
         let metadata = read.metadata();
         let source = original.source_read_facts().cloned().ok_or_else(|| {
             SqlCompileError::Compilation(

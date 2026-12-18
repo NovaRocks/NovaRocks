@@ -376,7 +376,7 @@ fn observed_cast_policy_wide_first_and_late_changes_preserve_all_control_callbac
                     );
                     if n % 37 == 0 {
                         field.with_metadata(std::collections::HashMap::<String, String>::from([(
-                            "provider.id".into(),
+                            "connector.id".into(),
                             n.to_string(),
                         )]))
                     } else {

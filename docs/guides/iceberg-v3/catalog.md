@@ -19,7 +19,7 @@ under the License.
 
 # Catalog 接入
 
-Catalog 决定 Iceberg 元数据如何发现和提交。当前 provider 的 `NovaRocksCatalogFactory::adopt` 按已经验证的配置选择 REST 或 Hive Metastore 实现，并保留当前 generation 已构造的唯一客户端。代码入口是 `novarocks/connector/iceberg/src/catalog/{factory,rest,hive}.rs` 与 `catalog_runtime.rs`；这份操作指南不再使用早期 PR 的完成度作为当前能力判断。
+Catalog 决定 Iceberg 元数据如何发现和提交。当前 connector 的 `NovaRocksCatalogFactory::adopt` 按已经验证的配置选择 REST 或 Hive Metastore 实现，并保留当前 generation 已构造的唯一客户端。代码入口是 `novarocks/connector/iceberg/src/catalog/{factory,rest,hive}.rs` 与 `catalog_runtime.rs`；这份操作指南不再使用早期 PR 的完成度作为当前能力判断。
 
 ## REST 本地测试
 
@@ -36,7 +36,7 @@ SQL runner 用本次 publication 的 REST endpoint、warehouse 和角色本地�
 
 本地角色目录、SQL 配置和 Spark 配置由同一工作树的 `runtime/local/env.sh` 绑定。宿主角色和容器客户端使用各自的端点。
 
-`up.sh --prepare-only` 不调用 Docker，只发布 unbound 入口并清除端点；实际消费须正常 up 并固定一次 publication。测试 fixture 的凭证不能被当作生产鉴权模型。REST 存储访问支持的静态/vended 模式由 provider 配置和消费方 `StorageAuthority` 契约决定，参见 [ADR-0151](../../adr/ADR-0151-credential-renewal-is-driven-by-the-consumer.md)；本指南不据本地匿名 fixture 推断全部远程服务的鉴权能力。
+`up.sh --prepare-only` 不调用 Docker，只发布 unbound 入口并清除端点；实际消费须正常 up 并固定一次 publication。测试 fixture 的凭证不能被当作生产鉴权模型。REST 存储访问支持的静态/vended 模式由 connector 配置和消费方 `StorageAuthority` 契约决定，参见 [ADR-0151](../../adr/ADR-0151-credential-renewal-is-driven-by-the-consumer.md)；本指南不据本地匿名 fixture 推断全部远程服务的鉴权能力。
 
 ```bash
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
@@ -128,7 +128,7 @@ FE 的认证 owner 处理 `/v1/config`、目录读取与变更请求，以及本
 **HMS 读取的三项回退。** HMS 直接使用上游 `iceberg-catalog-hms`，不维护补丁。上游做不到的三处，读取行为与 REST 不同：
 
 - **列表返回库中的全部名称。** `SHOW TABLES` 与 `information_schema.tables` 列出 Metastore 库中的全部条目，包括 Hive 表、Hive 视图与 Iceberg 视图。名称与 Trino 一致，类型不区分：`information_schema.tables` 把每个条目都标为 `BASE TABLE`，视图不会以 `VIEW` 出现。读取非 Iceberg 条目报 `No 'metadata_location' set on table`，并归为数据损坏；它表示该条目不是 Iceberg 表，不是 Iceberg 元数据损坏。列举不再按固定条目数或名字字节总量拒绝；完整枚举仍受原请求期限、取消与实际 I/O 资源约束。HMS 不支持视图列举，因此按 `table_type = 'VIEW'` 过滤时没有 VIEW 行，不因缺少这项能力报错。
-- **缺表报为服务不可用。** 读取不存在的表时，错误不是 `unknown table`，而是 `Unavailable` 类的 provider 错误：正文为 `Operation failed for hitting thrift error`，其后的错误来源中含 `NoSuchObjectException` 与表名。看到这一组合时先核对库名与表名；它表示缺表，不是 Metastore 故障。按错误类别自动重试的调用方可能会重试它。
+- **缺表报为服务不可用。** 读取不存在的表时，错误不是 `unknown table`，而是 `Unavailable` 类的 connector 错误：正文为 `Operation failed for hitting thrift error`，其后的错误来源中含 `NoSuchObjectException` 与表名。看到这一组合时先核对库名与表名；它表示缺表，不是 Metastore 故障。按错误类别自动重试的调用方可能会重试它。
 - **元数据读取不计入请求。** FE 读取 HMS 表的 metadata JSON、manifest list 与 manifest（包括元数据表与时间旅行规划）时，使用构造 catalog 时建立、不带请求上下文的 FileIO，不计入本次请求的存储准入、取消检查与依赖记账；取消查询要等在途读取结束。对 Metastore 的 Thrift 调用仍按请求准入，BE 读取数据文件不受影响。
 
 以库 `sales` 为例：其中有 Iceberg 表 `orders`、Hive 表 `customers` 与 Hive 视图 `orders_v`，表 `returns` 不存在。
@@ -140,15 +140,15 @@ FE 的认证 owner 处理 `/v1/config`、目录读取与变更请求，以及本
 | `SELECT table_name FROM hms.information_schema.tables WHERE table_schema = 'sales' AND table_type = 'VIEW'` | 零行；HMS 没有视图列举能力，条目类型回退仍保留 |
 | `SELECT * FROM hms.sales.orders` | 正常返回；FE 侧元数据读取不计入本次请求 |
 | `SELECT * FROM hms.sales.customers` | `No 'metadata_location' set on table`，归为数据损坏 |
-| `SELECT * FROM hms.sales.returns` | `Unavailable` 类 provider 错误，正文 `Operation failed for hitting thrift error`，来源中含 `NoSuchObjectException` |
+| `SELECT * FROM hms.sales.returns` | `Unavailable` 类 connector 错误，正文 `Operation failed for hitting thrift error`，来源中含 `NoSuchObjectException` |
 | `INSERT INTO hms.sales.orders ...` | 拒绝：只读兼容入口 |
 
 这三项是为不维护补丁而接受的回退，取舍与重新评估条件见 [HMS 版 ADR-0216](../../adr/ADR-0216-hms-uses-upstream-catalog-with-read-fallbacks.md)。系统关系与无视图列举能力时的语义见 [ADR-0226](../../adr/ADR-0226-engine-metadata-through-typed-system-relations.md)，固定列举额度的退役范围见 [ADR-0227](../../adr/ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md)。
 
-Hive 的 provider 实现与 runtime 构造入口为 `catalog/hive.rs` 和 `catalog_runtime::build_hms_catalog`。本地 HMS fixture 由 `docker/iceberg-hive/` 管理，连接选定的版本化 REST fixture 网络供 Spark/对象存储访问。运行 `iceberg-hms` 前先按该目录操作说明启动 HMS。HMS 用例按显式准备结果运行，准备者负责异常收尾。
+Hive 的 connector 实现与 runtime 构造入口为 `catalog/hive.rs` 和 `catalog_runtime::build_hms_catalog`。本地 HMS fixture 由 `docker/iceberg-hive/` 管理，连接选定的版本化 REST fixture 网络供 Spark/对象存储访问。运行 `iceberg-hms` 前先按该目录操作说明启动 HMS。HMS 用例按显式准备结果运行，准备者负责异常收尾。
 
 ## 生命周期与边界
 
 共享项目升级由维护者用 Compose 在维护窗口操作。开发运行按选集消费共享或独占端点。
 普通用例使用唯一 schema，READY 清理解除登记并保留发布数据。各 catalog 的支持面以
-当前 provider 配置与原生验证为准。参见 [fixture 文档](../../../docker/iceberg-rest/README.md)。
+当前 connector 配置与原生验证为准。参见 [fixture 文档](../../../docker/iceberg-rest/README.md)。

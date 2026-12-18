@@ -663,7 +663,7 @@ impl ScalarEmission<'_, '_> {
                 // parameter reference inside names it.
                 let lambda = self.reserve_definition()?;
                 // A parameter's type is the plan's, the same way every other
-                // type it states is: a provider's decoration on a nested
+                // type it states is: a connector's decoration on a nested
                 // field would make the declaration and the references to it
                 // read as two different types.
                 let parameter_types = params

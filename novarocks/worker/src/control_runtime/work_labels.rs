@@ -17,7 +17,7 @@
 
 //! Fixed diagnostic vocabulary; labels grant no work or resources.
 
-pub(crate) const PARTICIPATION_INSTANCE: &str = "participation-instance";
+pub(crate) const NODE_EXECUTION_INSTANCE: &str = "node-execution-instance";
 pub(crate) const RUNTIME_FILTER_SENDER: &str = "runtime-filter-sender";
 
 pub(crate) const PREPARATION_CANCEL: &str = "preparation.cancel";
@@ -28,7 +28,7 @@ pub(crate) const PREPARATION_ADOPT: &str = "preparation.adopt";
 pub(crate) const PREPARATION_PUBLICATION: &str = "preparation.publication";
 
 pub const WORK_DIAGNOSTIC_LABELS: &[&str] = &[
-    PARTICIPATION_INSTANCE,
+    NODE_EXECUTION_INSTANCE,
     RUNTIME_FILTER_SENDER,
     PREPARATION_CANCEL,
     PREPARATION_INBOUND,

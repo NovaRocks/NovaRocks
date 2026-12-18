@@ -181,7 +181,7 @@ impl Case {
         let generation = NonZeroU64::new(generation).unwrap();
         let phase = f.phase(generation.get());
         let request = Arc::new(SubscriptionRequest {
-            participation: f.key.participation,
+            node_execution: f.key.node_execution,
             generation,
             resume: 0,
         });
@@ -345,7 +345,7 @@ async fn original_subscription_installs_child_before_opening() {
     assert_eq!(control.snapshot().scopes.len(), 1);
     c.source = Some(
         SubscriptionSource::from_parent(
-            c.f.as_ref().unwrap().key.participation,
+            c.f.as_ref().unwrap().key.node_execution,
             &parent,
             c.f.as_ref().unwrap().input.clone(),
         )
@@ -394,7 +394,7 @@ async fn scan_and_original_subscription_hold_distinct_children() {
     c.scan = Some(c.scan_admission.as_mut().unwrap().take().unwrap());
     c.source = Some(
         SubscriptionSource::from_parent(
-            c.f.as_ref().unwrap().key.participation,
+            c.f.as_ref().unwrap().key.node_execution,
             &parent,
             c.f.as_ref().unwrap().input.clone(),
         )

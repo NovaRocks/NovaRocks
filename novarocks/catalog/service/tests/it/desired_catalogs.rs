@@ -21,9 +21,7 @@ use novarocks_catalog::{
     CatalogDesiredStateSnapshot, CatalogDesiredStateSource, CatalogDesiredStateSourceMode,
     CatalogRuntimeObservation, CatalogRuntimePublisherSink, ConnectorControlHost,
 };
-use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -39,7 +37,7 @@ impl CatalogRuntimePublisherSink for NoPublication {
 
     fn unpublish_catalog_runtime(
         &self,
-        _: &ConnectorInstanceId,
+        _: &CatalogName,
         _: u64,
     ) -> Result<(), CatalogApplicationError> {
         panic!("discovery must not retire a runtime")
@@ -49,19 +47,19 @@ impl CatalogRuntimePublisherSink for NoPublication {
 #[tokio::test]
 async fn static_snapshot_is_complete_before_admission_and_unavailability_is_not_empty() {
     let handle = CatalogHandle::new(
-        ConnectorInstanceId::parse("lake").unwrap(),
+        CatalogName::parse("lake").unwrap(),
         CatalogVersion::from_bytes([5; 32]),
     );
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
-    let entry =
-        CatalogDesiredStateEntry::from_static_deployment(handle.clone(), provider.clone()).unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    let entry = CatalogDesiredStateEntry::from_static_deployment(handle.clone(), connector.clone())
+        .unwrap();
     let control = Arc::new(ConnectorControlHost::new());
     let runtime = tokio::runtime::Handle::current();
     for entries in [vec![], vec![entry]] {
         let expected = if entries.is_empty() {
             BTreeMap::new()
         } else {
-            BTreeMap::from([(handle.clone(), provider.clone())])
+            BTreeMap::from([(handle.clone(), connector.clone())])
         };
         let snapshot = CatalogDesiredStateSnapshot::try_new(
             CatalogDesiredStateSourceMode::StaticFile,

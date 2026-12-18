@@ -28,6 +28,7 @@ mod dev_memory_catalog;
 mod distributed_rewrite;
 pub mod document_storage;
 mod execution;
+pub mod implementation;
 mod io_admission;
 mod io_bytes;
 mod listing;
@@ -39,7 +40,6 @@ mod mv_storage_observation;
 mod original_result_scope;
 mod payload_retention;
 mod process_local;
-pub mod provider;
 mod read;
 mod read_session;
 mod resources;
@@ -121,12 +121,18 @@ pub use distributed_rewrite::{
     ConnectorDistributedRewriteReceiptSummary, ConnectorDistributedRewriteResolver,
     ConnectorDistributedRewriteShape, ConnectorRewriteCohortRead, ConnectorRewritePlanSource,
     ConnectorRewritePrepared, ConnectorRewriteSelection, ConnectorRewriteSourceRequest,
-    ConnectorRewriteWriteBeginSource, MAX_CONNECTOR_DISTRIBUTED_REWRITE_PROVIDER_PAYLOAD_BYTES,
+    ConnectorRewriteWriteBeginSource, MAX_CONNECTOR_DISTRIBUTED_REWRITE_CONNECTOR_PAYLOAD_BYTES,
     REWRITE_DATA_FILES_KIND, RewriteCpuInput, RewriteCpuPort, RewritePlanCpuSource,
     SharedConnectorDistributedRewrite,
 };
 pub use document_storage::*;
 pub use execution::{ConnectorPrepareSplitRequest, MAX_CONNECTOR_PREPARED_SCAN_UNITS_PER_SPLIT};
+pub use implementation::{
+    CatalogActivityEvents, CatalogActivityPhase, CatalogActivityReader, CatalogActivitySnapshot,
+    CatalogActivitySource, CatalogGenerationActivity, CatalogPhaseActivity, CatalogScopeIdentity,
+    ConnectorCatalogControlFactory, ConnectorControlRoleBindingFactory,
+    ConnectorExecutionRoleBindingFactory,
+};
 pub use io_admission::{
     ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoPermit,
     ConnectorIoProgressSource, ConnectorIoRequest, ConnectorIoRequestSource,
@@ -163,8 +169,8 @@ pub use metadata_maintenance::{
     ConnectorMetadataMaintenancePlanSummary, ConnectorMetadataMaintenancePlanningRequest,
     ConnectorMetadataMaintenanceReceipt, ConnectorMetadataMaintenanceReceiptSummary,
     ConnectorMetadataMaintenanceResolver, ConnectorMetadataMaintenanceSession,
-    EXPIRE_TABLE_VERSIONS_KIND, MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES,
-    MAX_CONNECTOR_METADATA_MAINTENANCE_PROVIDER_PAYLOAD_BYTES, REWRITE_METADATA_LAYOUT_KIND,
+    EXPIRE_TABLE_VERSIONS_KIND, MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES,
+    MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES, REWRITE_METADATA_LAYOUT_KIND,
 };
 pub use mutation::{
     ConnectorCatalogMutation, ConnectorCatalogMutationNeededCommitted,
@@ -196,15 +202,6 @@ pub use original_result_scope::{
 };
 pub use payload_retention::{
     ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorRetainedPayload,
-};
-pub use provider::{
-    CatalogActivityEvents, CatalogActivityPhase, CatalogActivityReader, CatalogActivitySnapshot,
-    CatalogActivitySource, CatalogGenerationActivity, CatalogPhaseActivity, CatalogScopeIdentity,
-    ProviderCatalogControlFactory, ProviderControlRoleFactory, ProviderExecutionRoleFactory,
-};
-pub use provider::{
-    ProviderControlRoleFactory as ConnectorControlRoleBindingFactory,
-    ProviderExecutionRoleFactory as ConnectorExecutionRoleBindingFactory,
 };
 pub use read::{
     ConnectorBatchBudget, ConnectorBeginScanRequest, ConnectorChangePartition,
@@ -287,31 +284,31 @@ pub use write::{
 
 pub use process_local::ConnectorProcessLocalPayload;
 
-mod provider_metadata_cpu;
-pub use provider_metadata_cpu::*;
+mod connector_metadata_cpu;
+pub use connector_metadata_cpu::*;
 
+use novarocks_connector_types::{
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties,
+    ConnectorCleanupOperationId, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
+    ConnectorExactSemanticRevision, ConnectorMaintenanceDuration, ConnectorMaintenanceRetention,
+    ConnectorMutationOperationId, ConnectorName, ConnectorNamespaceIdentity,
+    ConnectorPinnedFileSet, ConnectorPredicateDisposition, ConnectorReadSelector,
+    ConnectorScanHandle, ConnectorSourceType, ConnectorSplit, ConnectorStaticPredicate,
+    ConnectorTableHandle, ConnectorTableIdentity, ConnectorTableObjectBindingFailure,
+    ConnectorTableObjectId, ConnectorWriteFieldBinding, ConnectorWriteFieldRequest,
+    ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteOperationId,
+    DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyValue, LakePublicationDisposition,
+    LakePublicationFamily, LakePublicationId, LocalConnectorBinding, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES,
+    StorageAccessDomainId, StorageCredentialScopePrefix, VendedS3SeedGrantId,
+};
 #[cfg(test)]
 use novarocks_connector_types::{
     CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogVersion,
     ConnectorTableDefinitionFacts, ConnectorTableObjectSelector, ConnectorTablePlanningFacts,
     CredentialConsumerRole, DdlPropertyType, IcebergSourcePrimitive, IcebergSourceType,
     IcebergSourceTypeNode,
-};
-use novarocks_connector_types::{
-    CatalogHandle, CatalogProperties, ConnectorCleanupOperationId, ConnectorControlRuntimeId,
-    ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
-    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMaintenanceDuration,
-    ConnectorMaintenanceRetention, ConnectorMutationOperationId, ConnectorNamespaceIdentity,
-    ConnectorPinnedFileSet, ConnectorPredicateDisposition, ConnectorProviderBinding,
-    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorReadSelector, ConnectorScanHandle,
-    ConnectorSplit, ConnectorStaticPredicate, ConnectorTableHandle, ConnectorTableIdentity,
-    ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ConnectorWriteFieldBinding,
-    ConnectorWriteFieldRequest, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-    ConnectorWriteOperationId, DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyValue,
-    LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
-    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES, ProviderBindingEpoch, ProviderSourceType,
-    StorageAccessDomainId, StorageCredentialScopePrefix, VendedS3SeedGrantId,
 };
 use novarocks_connector_types::{
     ConnectorColumnDefinition, ConnectorCommittedVersion, ConnectorCurrentView,

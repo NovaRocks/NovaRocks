@@ -54,9 +54,9 @@ const NARROW_PROBE_SEND_BUFFER_BYTES: u64 = 8 * 1024;
 const QUERY_LIMIT_WINDOW_BYTES: u64 = 15 * 1024 * 1024;
 const QUERY_LIMIT_SEND_BUFFER_BYTES: u64 = 5 * 512 * 1024;
 const QUERY_LIMIT_BACKEND_INDEX: usize = 2;
-const HIGH_NODE_QUERY_LIMIT: u64 = 128 * 1024 * 1024;
+const HIGH_QUERY_MEMORY_LIMIT_PER_NODE: u64 = 128 * 1024 * 1024;
 // Leave room for variation in the retained producer's reported peak.
-const LOW_NODE_QUERY_LIMIT: u64 = 23 * 1024 * 1024 - 512 * 1024;
+const LOW_QUERY_MEMORY_LIMIT_PER_NODE: u64 = 23 * 1024 * 1024 - 512 * 1024;
 
 #[derive(Clone, Copy)]
 enum Case {
@@ -236,9 +236,9 @@ impl Scenario for RetainedCase {
             .collect();
         let sqls = match self.case {
             Case::QueryLimit => vec![
-                governed_sql(HIGH_NODE_QUERY_LIMIT),
-                governed_sql(HIGH_NODE_QUERY_LIMIT),
-                governed_sql(LOW_NODE_QUERY_LIMIT),
+                governed_sql(HIGH_QUERY_MEMORY_LIMIT_PER_NODE),
+                governed_sql(HIGH_QUERY_MEMORY_LIMIT_PER_NODE),
+                governed_sql(LOW_QUERY_MEMORY_LIMIT_PER_NODE),
             ],
             _ => vec![target_sql(self.case)],
         };
@@ -943,8 +943,8 @@ impl RetainedCase {
     ) -> Result<()> {
         let body = target_sql(self.case);
         for (name, limit) in [
-            ("high", HIGH_NODE_QUERY_LIMIT),
-            ("low", LOW_NODE_QUERY_LIMIT),
+            ("high", HIGH_QUERY_MEMORY_LIMIT_PER_NODE),
+            ("low", LOW_QUERY_MEMORY_LIMIT_PER_NODE),
         ] {
             let plan = explain_retained(context, &body, Some(limit))?;
             let (same_build, same_probe) = retained_join(&plan, self.case)?;
@@ -995,9 +995,9 @@ impl RetainedCase {
         ensure!(
             unheld.work.len() == context.handle().be_count()
                 && unheld.work.iter().all(|sample| {
-                    sample.limit == HIGH_NODE_QUERY_LIMIT && sample.peak <= sample.limit
+                    sample.limit == HIGH_QUERY_MEMORY_LIMIT_PER_NODE && sample.peak <= sample.limit
                 }),
-            "unheld control reported a different or exceeded node query limit"
+            "unheld control reported a different or exceeded per-node query memory limit"
         );
 
         // This fixture backend had the longest retained lane and highest
@@ -1072,7 +1072,7 @@ impl RetainedCase {
         // before reading the retained lane history.
         let failed = jobs[2].finish_with_rows(
             context,
-            Outcome::NodeQueryLimit(LOW_NODE_QUERY_LIMIT, held_producer),
+            Outcome::QueryMemoryLimitPerNode(LOW_QUERY_MEMORY_LIMIT_PER_NODE, held_producer),
             self.case.rows(),
         )?;
         retain(
@@ -1089,7 +1089,7 @@ impl RetainedCase {
                         && attempt.peer_cancelled
                         && attempt.stream_future_exited_at_millis.is_some()
                 }),
-            "low node query limit did not exit its original held exchange stream"
+            "low per-node query memory limit did not exit its original held exchange stream"
         );
         retain(
             context,
@@ -1121,7 +1121,7 @@ impl RetainedCase {
         let ingress_witness = retain_ingress_publication_refusal(
             context,
             &low,
-            &failed["node_query_limit"],
+            &failed["query_memory_limit_per_node"],
             &retirement,
         )?;
         retain(
@@ -1135,7 +1135,7 @@ impl RetainedCase {
                     "stage": held_producer.stage_id().get(),
                     "task": held_producer.task_id().get(),
                 },
-                "original_failure": failed["node_query_limit"],
+                "original_failure": failed["query_memory_limit_per_node"],
                 "retired_work": retirement,
                 "matched_ingress_publication": ingress_witness,
             }),
@@ -1203,13 +1203,13 @@ fn retain_ingress_publication_refusal(
     let log = context.handle().be_log_contents(retirement.backend)?;
     let stage = terminal["stage"]
         .as_u64()
-        .context("node query failure stage")?;
+        .context("per-node query memory failure stage")?;
     let task = terminal["task"]
         .as_u64()
-        .context("node query failure Task")?;
+        .context("per-node query memory failure Task")?;
     let limit = terminal["limit_bytes"]
         .as_u64()
-        .context("node query limit")?;
+        .context("per-node query memory limit")?;
     for line in log.lines().filter(|line| {
         line.contains(EXCHANGE_SNAPSHOT)
             && line
@@ -1220,7 +1220,7 @@ fn retain_ingress_publication_refusal(
         if scalar::<u64>(line, "destination_stage").ok() == Some(stage)
             && scalar::<u64>(line, "destination_task").ok() == Some(task)
             && scalar::<u64>(line, "query_generation").ok() == Some(retirement.query_generation)
-            && scalar::<u64>(line, "node_query_limit").ok() == Some(limit)
+            && scalar::<u64>(line, "query_memory_limit_per_node").ok() == Some(limit)
         {
             check_ingress_memory_request(line, terminal)?;
             retain(
@@ -1237,10 +1237,10 @@ fn retain_ingress_publication_refusal(
 fn check_ingress_memory_request(line: &str, terminal: &Value) -> Result<()> {
     let allocated = terminal["allocated_bytes"]
         .as_i64()
-        .context("signed node query allocation")?;
+        .context("signed per-node query memory allocation")?;
     let requested = terminal["requested"]
         .as_u64()
-        .context("node query request")?;
+        .context("per-node query memory request")?;
     let growth = if line
         .split_whitespace()
         .any(|field| field.starts_with("required_growth="))

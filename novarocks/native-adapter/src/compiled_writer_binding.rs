@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Task binding of a compiled program's provider writers and finishes.
+//! Task binding of a compiled program's connector writers and finishes.
 //!
-//! A compiled TableWriter carries its writer as one provider-validated
-//! recipe: the exact write binding, the provider's handle payload and the
-//! input shape the provider signed. This binder turns each recipe into the
+//! A compiled TableWriter carries its writer as one connector-validated
+//! recipe: the exact write binding, the connector's handle payload and the
+//! input shape the connector signed. This binder turns each recipe into the
 //! Task's write capability. It reads no generated DTO: the handle is decoded
 //! from the recipe's own payload by the installed write execution of exactly
 //! the recipe's binding, and the decoded handle must name that same binding.
@@ -47,7 +47,7 @@ use novarocks_execution::exec::node::table_writer::{
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution::runtime::task::CompiledWriterBindings;
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
-use novarocks_worker::TypedScanRuntime;
+use novarocks_worker::ConnectorScanRuntime;
 use novarocks_worker::connector_write_runtime::ObservedConnectorWriteExecution;
 
 #[cfg(novarocks_dev_controls)]
@@ -65,7 +65,7 @@ pub(crate) struct CompiledWriteTaskFacts<'a> {
     pub(crate) observation_controls:
         Option<Arc<crate::test_observation_controls::WorkerObservationControls>>,
     pub(crate) worker_process_id: novarocks_cluster_types::WorkerProcessId,
-    pub(crate) runtime: &'a TypedScanRuntime,
+    pub(crate) runtime: &'a ConnectorScanRuntime,
     pub(crate) task_key: UniqueId,
     pub(crate) query_options: &'a QueryOptions,
     pub(crate) identity: &'a novarocks_connector_types::OperationIdentity,
@@ -141,7 +141,7 @@ enum WriterBindingContractFailure {
 impl fmt::Display for WriterBindingContractFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::MissingRecipe => f.write_str("the writer carries no provider write recipe"),
+            Self::MissingRecipe => f.write_str("the writer carries no connector write recipe"),
             Self::SummaryBinding(detail) => write!(f, "compiled summary binding refused: {detail}"),
             Self::PositionShardBinding(detail) => {
                 write!(f, "compiled position shard binding refused: {detail}")

@@ -24,8 +24,8 @@ mod call_source;
 mod counter_window;
 mod covered;
 pub(crate) use counter_window::CounterWindow;
+mod creation_header_material;
 mod effect_source;
-mod establish_material;
 mod execute;
 mod failure_abort;
 mod payloads;
@@ -55,10 +55,12 @@ pub(crate) use covered::{
     SubscriptionEndpointError, SubscriptionEndpoints, retire_unpublished_endpoints,
     stage_subscription_endpoints,
 };
+pub(crate) use creation_header_material::{
+    AttemptCreationHeaderMaterial, CreationHeaderMaterialPreparation,
+};
 pub(crate) use effect_source::{
     AttemptFailureBinding, AttemptSendSource, AttemptTransportExecutor, AttemptTransportSource,
 };
-pub(crate) use establish_material::{AttemptEstablishMaterial, EstablishMaterialPreparation};
 #[cfg(test)]
 pub(crate) use failure_abort::SingleSendError;
 pub(crate) use failure_abort::{BackendFailureCleanup, FailureAbortAttempt, FailureResidualPort};

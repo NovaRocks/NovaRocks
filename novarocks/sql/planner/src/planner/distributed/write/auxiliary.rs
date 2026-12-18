@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral plan facts for aggregates embedded in write operators.
+//! Connector-neutral plan facts for aggregates embedded in write operators.
 //!
 //! Connector metadata is consumed only while constructing these facts. The
 //! resulting plan contains ordinary resolved aggregate identities, typed slot

@@ -22,9 +22,9 @@ use super::{PumpRecordError, project_task_error};
 use crate::{
     control_runtime::actor::{CoordinatorActor, CoordinatorInput},
     query_execution::{
-        connector_domain::TaskUpdateRequest,
+        connector_domain::TaskSplitAssignments,
         split_assignment::{
-            AcceptedPlanNode, AssignmentTarget, SplitAssignmentDriverError, SplitAssignmentStop,
+            AcceptedPlanNode, AssignmentTarget, SplitAssignmentSchedulerError, SplitAssignmentStop,
             TargetProgress, TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport,
             TaskUpdateTransportError,
         },
@@ -392,7 +392,7 @@ impl BoundSplitRunner {
 impl OriginalSplitPublisher for BoundSplitRunner {
     fn publish_original_failure(
         &self,
-        failure: SplitAssignmentDriverError,
+        failure: SplitAssignmentSchedulerError,
     ) -> Result<(), TaskExecutionError> {
         let failure = self
             .original
@@ -551,7 +551,7 @@ impl SplitDeliveryRecords {
         }
         self.wake.wake();
     }
-    /// The original driver returned from its provider close. Seal fresh input
+    /// The original driver returned from its connector close. Seal fresh input
     /// while retaining any canonical request and its original operation.
     fn close_external(&self) {
         let mut records = self.records.lock().expect("split canonical records");
@@ -772,7 +772,7 @@ impl TaskUpdateTransport for SplitDeliveryRecords {
         &self,
         execution: QueryExecutionId,
         target: &AssignmentTarget,
-        request: &TaskUpdateRequest,
+        request: &TaskSplitAssignments,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
         if execution != self.execution {
             return Err(TaskUpdateTransportError::fatal(format!(
@@ -889,7 +889,7 @@ impl TaskUpdateTransport for SplitDeliveryRecords {
     }
 }
 /// This is the old bridge's exact codec projection, not a protocol verdict.
-fn freeze_update(request: &TaskUpdateRequest) -> Result<TaskDomainUpdate, String> {
+fn freeze_update(request: &TaskSplitAssignments) -> Result<TaskDomainUpdate, String> {
     let [assignment] = request.assignments() else {
         return Err(format!(
             "a task update must carry exactly one assignment, not {}",
@@ -922,7 +922,7 @@ mod tests;
 
 #[cfg(test)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dormant_split_cleanup_keeps_the_original_provider_close_and_work_exit() {
+async fn dormant_split_cleanup_keeps_the_original_connector_close_and_work_exit() {
     use crate::{
         query_execution::split_assignment_round::failure_observation_plan,
         task_execution::blocking_io::tests::until, wake::CountingWake,
@@ -1013,13 +1013,13 @@ async fn dormant_split_cleanup_keeps_the_original_provider_close_and_work_exit()
     release.send(()).unwrap();
     let result = tokio::time::timeout(Duration::from_secs(2), job)
         .await
-        .expect("original provider close returns")
+        .expect("original connector close returns")
         .expect("original Cleanup runner joins")
         .expect("original work exits");
     assert!(matches!(
         result,
         Err(TaskExecutionError::SplitAssignment(
-            SplitAssignmentDriverError::SourceClose { .. }
+            SplitAssignmentSchedulerError::SourceClose { .. }
         ))
     ));
     assert_eq!(closes.load(Ordering::SeqCst), 1);

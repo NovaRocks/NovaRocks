@@ -43,18 +43,18 @@ impl LogicalExecutionCore {
         match message.body {
             AttemptToLogicalBody::HeaderDispatch {
                 send,
-                participation,
+                node_execution,
                 operation_id,
                 settlement,
             } => {
                 self.attempt_mut(activation)?
                     .stand_down
-                    .observe_dispatch(participation, send, operation_id, settlement)
+                    .observe_dispatch(node_execution, send, operation_id, settlement)
                     .map_err(|_| CoreFault::UnexpectedInput)?;
             }
             AttemptToLogicalBody::AbortSettlement {
                 abort_action,
-                participation,
+                node_execution,
                 operation_id,
                 settlement,
             } => {
@@ -63,7 +63,7 @@ impl LogicalExecutionCore {
                     now,
                     activation,
                     abort_action,
-                    participation,
+                    node_execution,
                     operation_id,
                     settlement,
                 );
@@ -107,9 +107,9 @@ impl LogicalExecutionCore {
                     && withdrawals.iter().any(|w| {
                         w.activation() != activation
                             || w.root() != root.root()
-                            || w.participation().worker_process_id()
+                            || w.node_execution().worker_process_id()
                                 == root.root().worker_process_id()
-                            || !attempt.stand_down.contains(w.participation())
+                            || !attempt.stand_down.contains(w.node_execution())
                     })
                 {
                     return Err(CoreFault::UnexpectedInput);
@@ -121,7 +121,7 @@ impl LogicalExecutionCore {
                         for withdrawal in withdrawals.iter() {
                             attempt
                                 .stand_down
-                                .withdraw(withdrawal.participation())
+                                .withdraw(withdrawal.node_execution())
                                 .map_err(|_| CoreFault::UnexpectedInput)?;
                         }
                     }
@@ -175,12 +175,12 @@ impl LogicalExecutionCore {
             },
             AttemptToLogicalBody::AttemptLost {
                 failure,
-                unknown_participations,
+                unknown_node_executions,
                 unresolved_actions: _,
             } => {
                 // Pending sends are already retained by their original dispatch reports.
                 // A lost owner may also have crossed the boundary before reporting.
-                for p in unknown_participations {
+                for p in unknown_node_executions {
                     self.attempt_mut(activation)?
                         .stand_down
                         .mark_lost(p)

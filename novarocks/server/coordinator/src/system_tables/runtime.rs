@@ -16,7 +16,7 @@
 // under the License.
 
 //! Statement projections of the coordinator topology and query-control owners.
-use crate::topology::{ClusterWorkerService, CoordinatorNodeIdentity};
+use crate::topology::{CoordinatorNodeIdentity, CoordinatorNodeManager};
 use novarocks_cluster_types::NodeVersion;
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
@@ -44,7 +44,7 @@ pub(crate) struct CoordinatorRuntimeMetadata {
     coordinator: Arc<CoordinatorNodeIdentity>,
     version: NodeVersion,
     serving: CoordinatorServingAdmission,
-    workers: Arc<ClusterWorkerService>,
+    workers: Arc<CoordinatorNodeManager>,
     queries: QueryControlService,
 }
 
@@ -53,7 +53,7 @@ impl CoordinatorRuntimeMetadata {
         coordinator: Arc<CoordinatorNodeIdentity>,
         version: NodeVersion,
         serving: CoordinatorServingAdmission,
-        workers: Arc<ClusterWorkerService>,
+        workers: Arc<CoordinatorNodeManager>,
         queries: QueryControlService,
     ) -> Self {
         Self {

@@ -21,7 +21,7 @@ use novarocks_connector_types::{
 };
 use std::time::{Duration, Instant};
 
-/// One process-local deadline shared by all tasks of the Participation.
+/// One process-local deadline shared by all tasks of the NodeExecution.
 pub use novarocks_connector_api::connector::ConnectorDeadline as InstalledQueryDeadline;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -32,7 +32,7 @@ pub struct QueryOptions {
     pub enable_profile: bool,
     pub runtime_profile_report_interval: Option<i64>,
     pub pipeline_dop: Option<i32>,
-    pub node_query_memory_limit_bytes: Option<i64>,
+    pub query_memory_limit_per_node_bytes: Option<i64>,
     pub orc_use_column_names: bool,
     pub enable_file_metacache: bool,
     pub enable_file_pagecache: bool,
@@ -55,7 +55,7 @@ pub struct QueryOptionsParts {
     pub enable_profile: bool,
     pub runtime_profile_report_interval: Option<i64>,
     pub pipeline_dop: Option<i32>,
-    pub node_query_memory_limit_bytes: Option<i64>,
+    pub query_memory_limit_per_node_bytes: Option<i64>,
     pub orc_use_column_names: bool,
     pub enable_file_metacache: bool,
     pub enable_file_pagecache: bool,
@@ -76,7 +76,7 @@ impl QueryOptions {
             enable_profile: parts.enable_profile,
             runtime_profile_report_interval: parts.runtime_profile_report_interval,
             pipeline_dop: parts.pipeline_dop,
-            node_query_memory_limit_bytes: parts.node_query_memory_limit_bytes,
+            query_memory_limit_per_node_bytes: parts.query_memory_limit_per_node_bytes,
             orc_use_column_names: parts.orc_use_column_names,
             enable_file_metacache: parts.enable_file_metacache,
             enable_file_pagecache: parts.enable_file_pagecache,

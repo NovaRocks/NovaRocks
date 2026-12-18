@@ -23,14 +23,14 @@ import "value_type.proto";
 
 // NovaRocks typed connector read contract.
 //
-// Public handles and split categories carry a purpose-tagged provider payload.
+// Public handles and split categories carry a purpose-tagged connector payload.
 // The generic scheduler reads only the neutral envelope promoted onto
-// ConnectorSplit. Provider-private schemas and semantics live in the provider
+// ConnectorSplit. Connector-private schemas and semantics live in the connector
 // crate and never enter this package.
 //
 // Owner: produced by the FE plan and assignment encoder, validated by
-// novarocks-proto, and consumed by the BE RPC decoder. Provider
-// semantics belong to the provider that produced the variant.
+// novarocks-proto, and consumed by the BE RPC decoder. Connector
+// semantics belong to the connector that produced the variant.
 // Design: ADR-0114 (docs/adr/ADR-0114-trino-aligned-typed-connector-read-stack.md)
 package novarocks.connector_read;
 
@@ -43,7 +43,7 @@ package novarocks.connector_read;
 enum ValueTypeKind {
   VALUE_TYPE_KIND_UNSPECIFIED = 0;
   VALUE_TYPE_KIND_BOOLEAN = 1;
-  // An eight-bit signed integer. A provider without an exact counterpart must
+  // An eight-bit signed integer. A connector without an exact counterpart must
   // reject it rather than silently widening it to INTEGER.
   VALUE_TYPE_KIND_TINY_INT = 18;
   VALUE_TYPE_KIND_SMALL_INT = 19;
@@ -215,13 +215,13 @@ message HostAddress {
 }
 
 // ---------------------------------------------------------------------------
-// Provider-owned handles
+// Connector-owned handles
 // ---------------------------------------------------------------------------
 
 // A generic consumer keys on the complete encoded payload without interpreting
-// the provider-private column schema.
+// the connector-private column schema.
 message ColumnHandle {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -229,7 +229,7 @@ message ColumnHandle {
 // ---------------------------------------------------------------------------
 
 message ConnectorTransactionHandle {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +237,7 @@ message ConnectorTransactionHandle {
 // ---------------------------------------------------------------------------
 
 message ConnectorTableHandle {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -245,7 +245,7 @@ message ConnectorTableHandle {
 // ---------------------------------------------------------------------------
 
 message ConnectorTableFunctionHandle {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -253,7 +253,7 @@ message ConnectorTableFunctionHandle {
 // ---------------------------------------------------------------------------
 
 message ConnectorChangeWindowHandle {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -261,7 +261,7 @@ message ConnectorChangeWindowHandle {
 // ---------------------------------------------------------------------------
 
 message ConnectorSystemTableReference {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -269,31 +269,31 @@ message ConnectorSystemTableReference {
 // ---------------------------------------------------------------------------
 
 message ConnectorMergeTableHandle {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
 // ---------------------------------------------------------------------------
-// Provider-owned split categories
+// Connector-owned split categories
 // ---------------------------------------------------------------------------
 
 message DataSplit {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
 message TableChangesSplitCategory {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
 message ChangeWindowSplitCategory {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
 message SystemRelationSplitCategory {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
 message SystemManifestSplitCategory {
-  novarocks.connector_common.ConnectorEncodedPayload provider_payload = 1;
+  novarocks.connector_common.ConnectorEncodedPayload connector_payload = 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -301,7 +301,7 @@ message SystemManifestSplitCategory {
 // ---------------------------------------------------------------------------
 
 // Fields 1..=5 are the neutral view the generic scheduler consumes. The
-// category oneof is provider data the scheduler must not interpret.
+// category oneof is connector data the scheduler must not interpret.
 message ConnectorSplit {
   reserved 14;
   reserved "rewrite_position_delete_files";

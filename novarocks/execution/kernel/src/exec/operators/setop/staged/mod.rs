@@ -21,10 +21,10 @@ mod frame;
 mod input;
 mod tail;
 
-pub(crate) use finalize::SetOpFinalizeFactory;
+pub(crate) use finalize::SetOpFinalizeOperatorFactory;
 pub(crate) use frame::SetOpDeclaration;
-pub(crate) use input::SetOpInputFactory;
-pub(crate) use tail::SetOpTailFactory;
+pub(crate) use input::SetOpInputOperatorFactory;
+pub(crate) use tail::SetOpTailOperatorFactory;
 
 use crate::{
     exec::{

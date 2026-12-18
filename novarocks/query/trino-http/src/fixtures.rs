@@ -17,7 +17,7 @@
 
 //! Component tests retain the real Query Application statement and workload window.
 use crate::{
-    entry::{Page, Phase, QueryEntry},
+    entry::{Phase, QueryEntry, QueryResultsResponse},
     registry::TrinoQueryRegistry,
     request::ParsedStatementRequest,
 };
@@ -95,7 +95,7 @@ pub(crate) enum OutputMode {
 }
 
 // An explicit test catalog admission owns its immutable instance declaration.
-// There is no Provider materialization or production empty/default fallback.
+// There is no Connector materialization or production empty/default fallback.
 pub(crate) struct FixtureCatalogs {
     pub(crate) ready: Arc<CatalogPropertyMetadata>,
     pub(crate) unavailable: QueryServiceError,
@@ -104,21 +104,20 @@ pub(crate) struct FixtureCatalogs {
 impl FixtureCatalogs {
     fn new(registry: &SessionPropertyRegistry) -> Self {
         use novarocks_connector_types::{
-            ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
-            ProviderBindingEpoch,
+            CatalogName, ConnectorName, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
         };
-        let instance_id = ConnectorInstanceId::parse("input_lake").unwrap();
+        let catalog_name = CatalogName::parse("input_lake").unwrap();
         let identity = CatalogPropertyIdentity {
             source_entry_id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
             control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
                 [1; 16],
             ),
-            binding_key: ConnectorProviderBindingKey {
-                instance_id: instance_id.clone(),
-                incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+            binding_key: LocalConnectorBindingKey {
+                catalog_name: catalog_name.clone(),
+                incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
             },
-            instance_id,
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+            catalog_name,
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
             generation: 7,
         };
         let ready = registry
@@ -243,7 +242,7 @@ impl Fixture {
         ));
         let property_registry = SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(
             EmptyCatalogPropertyDeclarationFactory::new(
-                novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+                novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
             ),
         )])
         .unwrap();
@@ -778,13 +777,13 @@ impl Drop for Terminal {
         self.0.terminal_drops.fetch_add(1, Ordering::AcqRel);
     }
 }
-pub(crate) fn bytes(page: &Page) -> Vec<u8> {
+pub(crate) fn bytes(page: &QueryResultsResponse) -> Vec<u8> {
     page.chunks
         .iter()
         .flat_map(|chunk| chunk.iter().copied())
         .collect()
 }
-pub(crate) fn json(page: &Page) -> Value {
+pub(crate) fn json(page: &QueryResultsResponse) -> Value {
     serde_json::from_slice(&bytes(page)).unwrap()
 }
 fn locator(uri: &str) -> (String, String, u64) {
@@ -794,14 +793,14 @@ fn locator(uri: &str) -> (String, String, u64) {
     let id = components.next().unwrap().to_owned();
     (id, slug, token)
 }
-pub(crate) fn next(page: &Page) -> u64 {
+pub(crate) fn next(page: &QueryResultsResponse) -> u64 {
     locator(json(page)["nextUri"].as_str().unwrap()).2
 }
 pub(crate) async fn get(
     registry: &Arc<TrinoQueryRegistry>,
     entry: &Arc<QueryEntry>,
     token: u64,
-) -> Arc<Page> {
+) -> Arc<QueryResultsResponse> {
     let page = tokio::time::timeout(Duration::from_secs(5), registry.get(entry, token))
         .await
         .expect("bounded registry request")

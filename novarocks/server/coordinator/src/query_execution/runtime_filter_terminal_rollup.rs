@@ -138,7 +138,7 @@ pub(crate) struct RuntimeFilterTerminalConsumerTotals {
 
 /// Project the original validated short read while its paid reply is
 /// borrowed. The developer observation holds only the diagnostic value.
-pub(crate) fn project_participation_contribution(
+pub(crate) fn project_node_execution_contribution(
     process_id: WorkerProcessId,
     telemetry: &novarocks_rpc_codec::lifecycle::QueryTerminalProfileContributionTelemetry,
 ) -> RuntimeFilterParticipantTerminalTelemetry {
@@ -168,7 +168,7 @@ pub(crate) fn project_participation_contribution(
     }
 }
 
-pub(crate) fn rollup_projected_participation_contributions(
+pub(crate) fn rollup_projected_node_execution_contributions(
     participants: Vec<RuntimeFilterParticipantTerminalTelemetry>,
 ) -> RuntimeFilterTerminalRollup {
     let mut totals = RuntimeFilterTerminalTotals::default();
@@ -201,17 +201,17 @@ pub(crate) fn rollup_projected_participation_contributions(
 /// given, in the order it was given them, and never substitutes an empty
 /// contribution for a backend whose short read did not answer.
 #[cfg(test)]
-pub(crate) fn rollup_from_participation_contributions(
+pub(crate) fn rollup_from_node_execution_contributions(
     contributions: &[(
         WorkerProcessId,
         novarocks_rpc_codec::lifecycle::QueryTerminalProfileContributionTelemetry,
     )],
 ) -> RuntimeFilterTerminalRollup {
-    rollup_projected_participation_contributions(
+    rollup_projected_node_execution_contributions(
         contributions
             .iter()
             .map(|(process_id, telemetry)| {
-                project_participation_contribution(*process_id, telemetry)
+                project_node_execution_contribution(*process_id, telemetry)
             })
             .collect(),
     )
@@ -311,7 +311,7 @@ mod tests {
 
     /// Pairs one fixture contribution with the backend that produced it, which
     /// is exactly what the live rollup consumes.
-    fn participation_contribution(
+    fn node_execution_contribution(
         participant_seed: u64,
         telemetry: QueryTerminalProfileContributionTelemetry,
     ) -> (
@@ -334,9 +334,9 @@ mod tests {
     ) -> RuntimeFilterTerminalRollup {
         let contributions = participants
             .into_iter()
-            .map(|(seed, telemetry)| participation_contribution(seed, telemetry))
+            .map(|(seed, telemetry)| node_execution_contribution(seed, telemetry))
             .collect::<Vec<_>>();
-        super::rollup_from_participation_contributions(&contributions)
+        super::rollup_from_node_execution_contributions(&contributions)
     }
 
     fn test_worker_process_id(participant_seed: u64) -> novarocks::WorkerProcessId {

@@ -34,13 +34,13 @@ use novarocks_connector_api::connector::{
     ConnectorSplitPlanningResult, ConnectorTableMetadata, ConnectorTableRequest,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle,
-    ConnectorTableIdentity, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorErrorKind, ConnectorName,
+    ConnectorScanHandle, ConnectorTableHandle, ConnectorTableIdentity, LocalConnectorBinding,
+    LocalConnectorBindingEpoch,
 };
 
 use crate::domain::{StarRocksConnectorConfig, StarRocksResolvedTable, invalid};
-use crate::{STARROCKS_PROVIDER_ID, starrocks_read_unsupported};
+use crate::{STARROCKS_CONNECTOR_NAME, starrocks_read_unsupported};
 
 /// The external StarRocks facts a control generation is composed over.
 ///
@@ -78,12 +78,12 @@ impl StarRocksControlGeneration {
         config: StarRocksConnectorConfig,
         metadata: Arc<dyn StarRocksMetadataSource>,
     ) -> Result<ConnectorControlBinding, ConnectorError> {
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse(STARROCKS_PROVIDER_ID)?,
-            instance_id: config.instance_id.clone(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse(STARROCKS_CONNECTOR_NAME)?,
+            catalog_name: config.catalog_name.clone(),
         };
-        let incarnation = ProviderBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes());
-        let provider = Arc::new(Provider {
+        let incarnation = LocalConnectorBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes());
+        let connector = Arc::new(Connector {
             descriptor: descriptor.clone(),
             incarnation,
             config,
@@ -95,22 +95,22 @@ impl StarRocksControlGeneration {
             novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
                 uuid::Uuid::now_v7().into_bytes(),
             ),
-            provider.clone(),
-            provider.clone(),
-            provider,
+            connector.clone(),
+            connector.clone(),
+            connector,
             None,
         )
     }
 }
 
-struct Provider {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+struct Connector {
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     config: StarRocksConnectorConfig,
     metadata: Arc<dyn StarRocksMetadataSource>,
 }
 
-impl Provider {
+impl Connector {
     fn active(&self, context: &ConnectorRequestContext) -> Result<(), ConnectorError> {
         if context.is_cancelled() {
             return Err(ConnectorError::new(
@@ -127,29 +127,29 @@ impl Provider {
         Ok(())
     }
 
-    fn ensure_identity(&self, instance: &ConnectorInstanceId) -> Result<(), ConnectorError> {
-        if instance != &self.descriptor.instance_id {
+    fn ensure_identity(&self, selected_catalog_name: &CatalogName) -> Result<(), ConnectorError> {
+        if selected_catalog_name != &self.descriptor.catalog_name {
             return Err(invalid(
-                "StarRocks connector request belongs to another instance",
+                "StarRocks connector request belongs to another catalog",
             ));
         }
         Ok(())
     }
 }
 
-impl ConnectorMetadata for Provider {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.descriptor.instance_id
+impl ConnectorMetadata for Connector {
+    fn catalog_name(&self) -> &CatalogName {
+        &self.descriptor.catalog_name
     }
     fn namespace_exists(&self, request: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
         self.active(&request.context)?;
-        self.ensure_identity(&request.namespace.instance_id)?;
+        self.ensure_identity(&request.namespace.catalog_name)?;
         self.metadata
             .namespace_exists(&request.namespace.namespace, &request.context)
     }
     fn table_exists(&self, request: ConnectorTableRequest) -> Result<bool, ConnectorError> {
         self.active(&request.context)?;
-        self.ensure_identity(&request.table.instance_id)?;
+        self.ensure_identity(&request.table.catalog_name)?;
         self.metadata.table_exists(
             &request.table.namespace,
             &request.table.table,
@@ -161,13 +161,13 @@ impl ConnectorMetadata for Provider {
         request: ConnectorListTablesRequest,
     ) -> Result<Vec<ConnectorTableIdentity>, ConnectorError> {
         self.active(&request.context)?;
-        self.ensure_identity(&request.namespace.instance_id)?;
+        self.ensure_identity(&request.namespace.catalog_name)?;
         self.metadata
             .list_tables(&request.namespace.namespace, &request.context)?
             .into_iter()
             .map(|table| {
                 Ok(ConnectorTableIdentity {
-                    instance_id: self.descriptor.instance_id.clone(),
+                    catalog_name: self.descriptor.catalog_name.clone(),
                     namespace: request.namespace.namespace.clone(),
                     table: Arc::from(table),
                 })
@@ -182,21 +182,21 @@ impl ConnectorMetadata for Provider {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
-        // This retired provider has no execution type author. Do not publish
+        // This retired connector has no execution type author. Do not publish
         // carrier-only table facts as an active typed read capability.
         Err(
-            novarocks_connector_types::PureProviderCompileError::Provider(
+            novarocks_connector_types::PureConnectorCompileError::Connector(
                 starrocks_read_unsupported(),
             ),
         )
     }
 }
 
-impl ConnectorScanPlanning for Provider {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.descriptor.instance_id
+impl ConnectorScanPlanning for Connector {
+    fn catalog_name(&self) -> &CatalogName {
+        &self.descriptor.catalog_name
     }
 
     /// Refuses before decoding the table handle or reaching the metadata
@@ -210,7 +210,7 @@ impl ConnectorScanPlanning for Provider {
         Err(starrocks_read_unsupported())
     }
 
-    /// Unreachable through a scan this provider began; it still refuses
+    /// Unreachable through a scan this connector began; it still refuses
     /// unconditionally so that no fabricated scan handle can reach a planner.
     fn plan_splits(
         &self,
@@ -221,23 +221,23 @@ impl ConnectorScanPlanning for Provider {
     }
 }
 
-impl ConnectorExecutionDistribution for Provider {
+impl ConnectorExecutionDistribution for Connector {
     fn declaration(
         &self,
         context: &ConnectorRequestContext,
-    ) -> Result<ConnectorProviderBinding, ConnectorError> {
+    ) -> Result<LocalConnectorBinding, ConnectorError> {
         self.active(context)?;
-        ConnectorProviderBinding::try_new(
-            novarocks_connector_types::ConnectorProviderId::parse("starrocks")
-                .expect("valid static provider identity"),
-            self.descriptor.instance_id.as_str(),
+        LocalConnectorBinding::try_new(
+            novarocks_connector_types::ConnectorName::parse("starrocks")
+                .expect("valid static connector identity"),
+            self.descriptor.catalog_name.as_str(),
             self.incarnation.to_bytes(),
             self.config.local_binding.as_str(),
         )
         .map_err(|error| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                format!("build StarRocks provider binding: {error}"),
+                format!("build StarRocks connector binding: {error}"),
             )
         })
     }
@@ -319,7 +319,7 @@ mod tests {
         ));
         let binding = StarRocksControlGeneration::try_new(
             StarRocksConnectorConfig::new(
-                ConnectorInstanceId::parse("catalog.starrocks").expect("instance ID"),
+                CatalogName::parse("catalog.starrocks").expect("catalog name"),
                 StarRocksLocalBindingRef::parse("default").expect("local binding"),
             ),
             Arc::new(StarRocksRemoteMetadataSource::new(client)),
@@ -329,24 +329,24 @@ mod tests {
     }
 
     #[test]
-    fn provider_binding_is_the_typed_starrocks_local_binding() {
+    fn connector_binding_is_the_typed_starrocks_local_binding() {
         let (binding, _) = binding();
         let declaration = binding
-            .provider_binding(&context())
+            .local_connector_binding(&context())
             .expect("typed declaration");
 
-        assert_eq!(declaration.provider_id().as_str(), "starrocks");
+        assert_eq!(declaration.connector_name().as_str(), "starrocks");
         assert_eq!(declaration.local_binding(), "default");
     }
 
     #[test]
     fn scan_planning_refuses_with_the_stable_message_before_any_remote_call() {
         let (binding, transport) = binding();
-        // Both carriers are fabricated on purpose. This provider never mints a
-        // scan handle, and the owner below belongs to another instance: if the
+        // Both carriers are fabricated on purpose. This connector never mints a
+        // scan handle, and the owner below belongs to another catalog: if the
         // refusal were preceded by identity or payload validation, the kind
         // would not be Unsupported.
-        let foreign = ConnectorInstanceId::parse("catalog.other").expect("foreign instance ID");
+        let foreign = CatalogName::parse("catalog.other").expect("foreign catalog name");
         let table = ConnectorTableHandle::try_new(
             foreign.clone(),
             Bytes::from_static(b"not a StarRocks table handle"),
@@ -399,7 +399,7 @@ mod tests {
         let (binding, transport) = binding();
 
         let namespace = novarocks_connector_types::ConnectorNamespaceIdentity {
-            instance_id: binding.descriptor().instance_id.clone(),
+            catalog_name: binding.descriptor().catalog_name.clone(),
             namespace: Arc::from("db"),
         };
         assert!(
@@ -433,7 +433,7 @@ mod tests {
     fn physical_table_object_binding_is_explicitly_unsupported() {
         let (binding, _) = binding();
         let table = ConnectorTableIdentity {
-            instance_id: binding.descriptor().instance_id.clone(),
+            catalog_name: binding.descriptor().catalog_name.clone(),
             namespace: Arc::from("db"),
             table: Arc::from("t"),
         };

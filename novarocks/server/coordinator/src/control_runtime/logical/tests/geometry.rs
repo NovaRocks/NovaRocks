@@ -20,27 +20,27 @@ use super::progress::{assert_actual_exit, completed, finish_with_history, until}
 use crate::fixtures::{AttemptCase, AttemptScript, CoordinatorFixture, LogicalCase, LogicalScript};
 use novarocks_coordination_types::{
     AttemptActionId, AttemptConvergenceClosure, AttemptIssueSettlement,
-    AttemptParticipationConvergence, ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
+    AttemptNodeExecutionConvergence, ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
     IdSeed, OperationIds, QueryFailureReason,
     logical_port::{AttemptTerminal, AttemptToLogicalBody},
 };
 use novarocks_execution_types::{
-    OperationOutcome, ParticipationRef, SafeDetail, failure::FailureProjection,
+    NodeExecutionRef, OperationOutcome, SafeDetail, failure::FailureProjection,
 };
 use novarocks_logical_execution::effect::{BackendEffect, ConsumerEffect, LogicalEffectBody};
 use novarocks_query::coordination::executor::GovernanceObligationState;
 use std::{num::NonZeroU64, sync::Arc};
 
-fn original_failure(participation: ParticipationRef, detail: &'static str) -> ExecutionFailure {
+fn original_failure(node_execution: NodeExecutionRef, detail: &'static str) -> ExecutionFailure {
     ExecutionFailure::from_input(ExecutionFailureInput::new(
         QueryFailureReason::BackendLost.failure_fact(),
         SafeDetail::truncating(detail),
         ExecutionFailureSite::Backend {
-            process: participation.worker_process_id(),
+            process: node_execution.worker_process_id(),
         },
     ))
 }
-fn remote_positive(roster: &[ParticipationRef], established: bool) -> AttemptToLogicalBody {
+fn remote_positive(roster: &[NodeExecutionRef], established: bool) -> AttemptToLogicalBody {
     AttemptToLogicalBody::ConvergenceProgress {
         local_exited: false,
         closure: Some(Arc::new(AttemptConvergenceClosure::Evidence(
@@ -51,9 +51,9 @@ fn remote_positive(roster: &[ParticipationRef], established: bool) -> AttemptToL
                     (
                         p,
                         if established {
-                            AttemptParticipationConvergence::ClosureAcknowledged
+                            AttemptNodeExecutionConvergence::ClosureAcknowledged
                         } else {
-                            AttemptParticipationConvergence::NeverEstablished
+                            AttemptNodeExecutionConvergence::NeverEstablished
                         },
                     )
                 })
@@ -66,7 +66,7 @@ async fn settle_script_attempt(
     fixture: &mut CoordinatorFixture,
     logical: &LogicalCase,
     attempt: &AttemptCase,
-    roster: &[ParticipationRef],
+    roster: &[NodeExecutionRef],
     established: bool,
 ) {
     // The script models the remote Worker closure separately from the local
@@ -112,9 +112,9 @@ async fn establish_all(
     fixture: &mut CoordinatorFixture,
     logical: &LogicalCase,
     attempt: &AttemptCase,
-    roster: &[ParticipationRef],
+    roster: &[NodeExecutionRef],
 ) {
-    for (index, &participation) in roster.iter().enumerate() {
+    for (index, &node_execution) in roster.iter().enumerate() {
         let send = AttemptActionId::new(NonZeroU64::new(6000 + index as u64).unwrap());
         let operation_id = OperationIds::new(IdSeed::new(6000 + index as u128, 701)).issue();
         for settlement in [
@@ -125,7 +125,7 @@ async fn establish_all(
                 .script
                 .enqueue(AttemptToLogicalBody::HeaderDispatch {
                     send,
-                    participation,
+                    node_execution,
                     operation_id,
                     settlement,
                 });
@@ -160,7 +160,7 @@ async fn original_roster_confirms_every_header_before_success() {
             AttemptScript::default(),
         )
         .await;
-    let roster = &logical.start.first_attempt.participations;
+    let roster = &logical.start.first_attempt.node_executions;
     establish_all(&mut fixture, &logical, &current, roster).await;
     current
         .script
@@ -198,7 +198,7 @@ async fn original_roster_confirms_every_header_before_success() {
 }
 
 #[tokio::test]
-async fn fixed_logical_mailbox_capacity_is_independent_of_the_initial_participation_fan_in() {
+async fn fixed_logical_mailbox_capacity_is_independent_of_the_initial_node_execution_fan_in() {
     let mut fixture = CoordinatorFixture::new();
     let first_start = LogicalScript::start(8302, 1);
     let larger_start = LogicalScript::start(8303, 4);
@@ -223,7 +223,7 @@ async fn fixed_logical_mailbox_capacity_is_independent_of_the_initial_participat
         fixture.observe(&larger).geometry_mailbox
     );
     for (logical, attempt) in [(&first, &first_attempt), (&larger, &larger_attempt)] {
-        let roster = &logical.start.first_attempt.participations;
+        let roster = &logical.start.first_attempt.node_executions;
         let failure = original_failure(roster[0], "original fixture failure");
         let terminal = attempt
             .script

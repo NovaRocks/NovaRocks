@@ -73,13 +73,13 @@ struct GatedFinalInfo {
     probe: Arc<FinalReadProbe>,
 }
 impl TaskResultTransport for GatedFinalInfo {
-    fn final_participation_info(
+    fn final_node_execution_info(
         &self,
-        _: novarocks_execution_types::ParticipationRef,
+        _: novarocks_execution_types::NodeExecutionRef,
         _: tokio::time::Instant,
     ) -> futures::future::BoxFuture<
         '_,
-        Result<crate::rpc::task_result_transport::FinalParticipationInfoRead, String>,
+        Result<crate::rpc::task_result_transport::FinalNodeExecutionInfoRead, String>,
     > {
         panic!("this task-only fixture has no runtime filter contribution")
     }

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Complete neutral connector-payload namespace projection. Private provider
+//! Complete neutral connector-payload namespace projection. Private connector
 //! bytes remain opaque. These tokens preserve namespace sources; they do not
 //! authenticate installed capabilities or replace Fragment/package closure.
 //! Request bounds precede output allocations, but are not formal MEM grants.
@@ -25,8 +25,8 @@ use crate::{
     physical_binding_v2::BindingCodecError,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
-    ConnectorIdentityError, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
+    ConnectorIdentityError, ConnectorName,
 };
 use novarocks_proto::{catalog, connector_common as dto, physical_package_v2 as wire};
 use novarocks_scalar_types::{
@@ -442,7 +442,7 @@ impl<'source, 'control> EncodedConnectorPayloads<'source, 'control> {
             let (header, catalog) = raw_header(payload, work)?;
             for n in [
                 payload.payload.capacity(),
-                header.provider_id.capacity(),
+                header.connector_name.capacity(),
                 catalog.catalog_name.capacity(),
                 catalog.version.capacity(),
             ] {
@@ -523,7 +523,7 @@ impl<'source, 'control> EncodedConnectorPayloads<'source, 'control> {
         self.source_id_observed(source, work)
     }
 }
-/// Full typed-neutral receiving owner. Provider-private decoding and namespace
+/// Full typed-neutral receiving owner. Connector-private decoding and namespace
 /// reference closure still belong to their original public owners.
 pub struct DecodedConnectorPayloads<'wire, 'control> {
     wire: &'wire [wire::ConnectorPayloadDefinition],
@@ -562,7 +562,10 @@ impl<'wire, 'control> DecodedConnectorPayloads<'wire, 'control> {
         work.step()?;
         for payload in &self.payloads {
             let header = payload.header();
-            floor = add(floor, arc_str_bytes(header.provider_id().as_str().len())?)?;
+            floor = add(
+                floor,
+                arc_str_bytes(header.connector_name().as_str().len())?,
+            )?;
             floor = add(
                 floor,
                 arc_str_bytes(header.catalog().catalog_name().as_str().len())?,
@@ -706,10 +709,10 @@ fn encode_core<'source, 'control>(
     let mut individual = 0;
     for (_, value) in inputs {
         let header = value.header();
-        let provider = header.provider_id().as_str().len();
+        let connector = header.connector_name().as_str().len();
         let catalog = header.catalog().catalog_name().as_str().len();
         let body = value.payload().len();
-        let content = add(add(provider, catalog)?, body)?;
+        let content = add(add(connector, catalog)?, body)?;
         payload = add(payload, body)?;
         input_bytes = add(input_bytes, content)?;
         individual = individual.max(add(
@@ -717,12 +720,12 @@ fn encode_core<'source, 'control>(
             add(
                 body,
                 add(
-                    arc_str_bytes_for_mode(provider, observed)?,
+                    arc_str_bytes_for_mode(connector, observed)?,
                     arc_str_bytes_for_mode(catalog, observed)?,
                 )?,
             )?,
         )?);
-        for n in [provider, catalog, 32, body] {
+        for n in [connector, catalog, 32, body] {
             requests.record(numerical_bytes::<u8>(n, observed)?)?;
         }
         if observed {
@@ -761,7 +764,7 @@ fn encode_core<'source, 'control>(
     let mut output = reserve(inputs.len(), work)?;
     for (id, value) in inputs {
         let header = value.header();
-        let provider_id = string(header.provider_id().as_str(), work)?;
+        let connector_name = string(header.connector_name().as_str(), work)?;
         let catalog_name = string(header.catalog().catalog_name().as_str(), work)?;
         let version = copy(header.catalog().version().as_bytes(), work)?;
         let payload = copy(value.payload(), work)?;
@@ -769,7 +772,7 @@ fn encode_core<'source, 'control>(
             id: *id,
             payload: Some(dto::ConnectorEncodedPayload {
                 header: Some(dto::ConnectorEnvelopeHeader {
-                    provider_id,
+                    connector_name,
                     catalog: Some(catalog::CatalogHandle {
                         catalog_name,
                         version,
@@ -872,9 +875,12 @@ fn decode_core<'wire, 'control>(
                     requests.record(bytes_shared_upper_for_mode(observed)?)?;
                 }
                 if let Some(header) = value.header.as_ref() {
-                    known = add(known, header.provider_id.capacity())?;
-                    input_bytes = add(input_bytes, header.provider_id.len())?;
-                    requests.record(arc_str_bytes_for_mode(header.provider_id.len(), observed)?)?;
+                    known = add(known, header.connector_name.capacity())?;
+                    input_bytes = add(input_bytes, header.connector_name.len())?;
+                    requests.record(arc_str_bytes_for_mode(
+                        header.connector_name.len(),
+                        observed,
+                    )?)?;
                     if let Some(catalog) = header.catalog.as_ref() {
                         known = add(
                             known,
@@ -909,7 +915,7 @@ fn decode_core<'wire, 'control>(
                 add(
                     value.payload.capacity(),
                     add(
-                        header.provider_id.capacity(),
+                        header.connector_name.capacity(),
                         add(catalog.catalog_name.capacity(), catalog.version.capacity())?,
                     )?,
                 )?,
@@ -918,11 +924,14 @@ fn decode_core<'wire, 'control>(
                 input_bytes,
                 add(
                     value.payload.len(),
-                    add(header.provider_id.len(), catalog.catalog_name.len())?,
+                    add(header.connector_name.len(), catalog.catalog_name.len())?,
                 )?,
             )?;
             payload = add(payload, value.payload.len())?;
-            requests.record(arc_str_bytes_for_mode(header.provider_id.len(), observed)?)?;
+            requests.record(arc_str_bytes_for_mode(
+                header.connector_name.len(),
+                observed,
+            )?)?;
             requests.record(arc_str_bytes_for_mode(
                 catalog.catalog_name.len(),
                 observed,
@@ -953,11 +962,11 @@ fn decode_core<'wire, 'control>(
             .ok_or_else(|| invalid("connector payload definition value is missing"))?;
         let (header, catalog) = raw_header(value, work)?;
         work.flush()?;
-        let provider = ConnectorProviderId::parse(&header.provider_id);
+        let connector = ConnectorName::parse(&header.connector_name);
         work.flush()?;
-        let provider = provider.map_err(Error::Identity)?;
+        let connector = connector.map_err(Error::Identity)?;
         work.flush()?;
-        let name = ConnectorInstanceId::try_from_canonical(&catalog.catalog_name);
+        let name = CatalogName::try_from_canonical(&catalog.catalog_name);
         work.flush()?;
         let name = name.map_err(Error::Identity)?;
         let version =
@@ -968,7 +977,7 @@ fn decode_core<'wire, 'control>(
             novarocks_rpc_codec::connector_common::decode_connector_category(header.category)
                 .ok_or_else(|| invalid("connector payload category is unknown or unspecified"))?;
         let header =
-            ConnectorEnvelopeHeader::new(provider, CatalogHandle::new(name, version), category);
+            ConnectorEnvelopeHeader::new(connector, CatalogHandle::new(name, version), category);
         let body = copy(&value.payload, work)?;
         work.flush()?;
         let value = ConnectorEncodedPayload::new(header, body.into());
@@ -987,7 +996,7 @@ fn decode_core<'wire, 'control>(
 }
 
 /// Borrow the original caller scope and synchronously replace this component's
-/// cumulative facts. No provider interpretation or capability is authored here.
+/// cumulative facts. No connector interpretation or capability is authored here.
 pub fn encode_connector_payloads_in<'source, 'control>(
     inputs: &'source [(u32, &'source ConnectorEncodedPayload)],
     source: usize,

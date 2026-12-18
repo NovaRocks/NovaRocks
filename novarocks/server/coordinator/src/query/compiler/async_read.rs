@@ -106,7 +106,7 @@ impl CoordinatorQueryCompiler {
         StatementBackendHealthFailure,
     > {
         let CoordinatorCompletionPorts {
-            provider: provider_source,
+            connector: connector_source,
             cpu: planning_cpu,
         } = ports;
         let ReadSqlInput {
@@ -169,10 +169,10 @@ impl CoordinatorQueryCompiler {
             #[cfg(novarocks_dev_controls)]
             let facts = facts.with_rewrite_observation(rewrite.clone());
             crate::query_execution::completion_facts::install_coordinator_fact_source(
-                provider_source,
+                connector_source,
                 self.completion_fact_owners(),
                 facts,
-                crate::query_execution::compiler::typed_connector_session(connector_context)
+                crate::query_execution::compiler::connector_session(connector_context)
                     .map_err(CoordinatorQueryCompilerError::Engine)?,
                 Arc::clone(execution.session_property_inputs()),
             )
@@ -187,7 +187,7 @@ impl CoordinatorQueryCompiler {
                 (query, statement)
             }
             ReadCompilerInput::Show(show) => {
-                let prepared = provider_source
+                let prepared = connector_source
                     .prepare_show(
                         *show,
                         self.sealed_functions(),
@@ -245,13 +245,13 @@ impl CoordinatorQueryCompiler {
             Arc::clone(&bindings),
             self.query.catalog_application().cloned(),
         );
-        provider_source
+        connector_source
             .complete_in(request, scope, planning_cpu.as_ref(), &bindings)
             .await?;
-        if let Some(error) = provider_source.completed_error() {
+        if let Some(error) = connector_source.completed_error() {
             return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
         }
-        if let Err(error) = provider_source.handoff_completed_in(
+        if let Err(error) = connector_source.handoff_completed_in(
             planning_cpu,
             &mut Some(CompletedReadCpuInput::Encoding(Box::new(
                 ReadEncodingInput {

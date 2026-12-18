@@ -18,7 +18,7 @@
 use super::*;
 use std::num::NonZeroUsize;
 
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion};
 use novarocks_execution_types::{
     CatalogManagementMode, CatalogManifestCommitment, RuntimeEndpoint,
 };
@@ -45,7 +45,7 @@ fn fixture_request(
 fn fixture_manifest(name: &str) -> Arc<CatalogManifest> {
     Arc::new(
         CatalogManifest::try_from_handles([CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical(name).unwrap(),
+            CatalogName::try_from_canonical(name).unwrap(),
             CatalogVersion::from_bytes([1; 32]),
         )])
         .unwrap(),

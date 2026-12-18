@@ -27,7 +27,7 @@ use super::super::{
 use super::*;
 use crate::exec::{
     hash_table::key_index::{BulkDomain, IndexPurpose, KeyEquality, KeySpec, NullPolicy},
-    operators::local_exchanger::LocalExchanger,
+    operators::local_exchange::LocalExchange,
 };
 use std::sync::OnceLock;
 
@@ -35,7 +35,7 @@ pub(crate) struct CompiledJoinFrame {
     pub(super) program: Arc<LocalProgram>,
     definition: BuildDefinition,
     pub(super) participants: JoinParticipants,
-    handoff: Option<Arc<LocalExchanger>>,
+    handoff: Option<Arc<LocalExchange>>,
     value: OnceLock<ExecutionResult<Arc<JoinBuildFrame>>>,
 }
 enum BuildDefinition {
@@ -51,7 +51,7 @@ impl CompiledJoinFrame {
         program: Arc<LocalProgram>,
         plan: Arc<CompiledHashJoinPlan>,
         participants: JoinParticipants,
-        handoff: Option<Arc<LocalExchanger>>,
+        handoff: Option<Arc<LocalExchange>>,
     ) -> Self {
         Self {
             program,
@@ -65,7 +65,7 @@ impl CompiledJoinFrame {
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
         participants: JoinParticipants,
-        handoff: Option<Arc<LocalExchanger>>,
+        handoff: Option<Arc<LocalExchange>>,
     ) -> ExecutionResult<Self> {
         let Some(graph_node) = program.graph().nodes().get(node.index()) else {
             return Err(build_contract("nested-loop build has no original node"));

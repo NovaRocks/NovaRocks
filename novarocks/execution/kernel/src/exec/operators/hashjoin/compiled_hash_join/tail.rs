@@ -30,12 +30,12 @@ use super::{frame::CompiledJoinFrame, phased_probe::PairPage};
 use crate::exec::pipeline::shape::{ControlStep, Source, SourceKernel};
 use novarocks_functions::KernelEvaluationControl;
 
-pub(crate) struct CompiledJoinTailSourceFactory {
+pub(crate) struct JoinTailSourceOperatorFactory {
     declaration: Arc<CompiledJoinFrame>,
     error: Arc<RuntimeErrorState>,
     name: String,
 }
-impl CompiledJoinTailSourceFactory {
+impl JoinTailSourceOperatorFactory {
     pub(crate) fn new(declaration: Arc<CompiledJoinFrame>, error: Arc<RuntimeErrorState>) -> Self {
         Self {
             name: format!("COMPILED_JOIN_TAIL (node={})", declaration.node().index()),
@@ -44,7 +44,7 @@ impl CompiledJoinTailSourceFactory {
         }
     }
 }
-impl OperatorFactory for CompiledJoinTailSourceFactory {
+impl OperatorFactory for JoinTailSourceOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -66,7 +66,7 @@ impl OperatorFactory for CompiledJoinTailSourceFactory {
             (!usize::try_from(driver_id).is_ok_and(|id| id < self.declaration.participants.tails))
                 .then(|| build_contract("join tail source has no installed T slot"))
         });
-        Box::new(Source::new(JoinTail {
+        Box::new(Source::new(JoinTailSourceOperator {
             name: self.name.clone(),
             declaration: self.declaration.clone(),
             error: self.error.clone(),
@@ -88,7 +88,7 @@ struct TailPreparation {
     gather: PagedJoinGather,
     matched: bool,
 }
-struct JoinTail {
+struct JoinTailSourceOperator {
     name: String,
     declaration: Arc<CompiledJoinFrame>,
     error: Arc<RuntimeErrorState>,
@@ -102,7 +102,7 @@ struct JoinTail {
     done: bool,
     prepare_failure: Option<ExecutionFailure>,
 }
-impl JoinTail {
+impl JoinTailSourceOperator {
     fn frame(&self) -> ExecutionResult<&Arc<JoinBuildFrame>> {
         if let Some(first) = &self.prepare_failure {
             return Err(first.clone());
@@ -158,7 +158,7 @@ impl JoinTail {
         StepResult::new(None, next, 0)
     }
 }
-impl OperatorLifecycle for JoinTail {
+impl OperatorLifecycle for JoinTailSourceOperator {
     fn name(&self) -> &str {
         &self.name
     }
@@ -290,7 +290,7 @@ impl OperatorLifecycle for JoinTail {
         self.cancel();
     }
 }
-impl SourceKernel for JoinTail {
+impl SourceKernel for JoinTailSourceOperator {
     fn control_observable(&self) -> Option<Arc<crate::runtime::observable::Observable>> {
         self.frame
             .as_ref()

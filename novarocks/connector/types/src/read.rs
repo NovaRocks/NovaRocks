@@ -15,26 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{CatalogHandle, ConnectorInstanceDescriptor};
+use crate::{CatalogConnectorBinding, CatalogHandle};
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorReadBinding {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     catalog_handle: CatalogHandle,
 }
 
 impl ConnectorReadBinding {
-    pub const fn new(
-        descriptor: ConnectorInstanceDescriptor,
-        catalog_handle: CatalogHandle,
-    ) -> Self {
+    pub const fn new(descriptor: CatalogConnectorBinding, catalog_handle: CatalogHandle) -> Self {
         Self {
             descriptor,
             catalog_handle,
         }
     }
 
-    pub const fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub const fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 

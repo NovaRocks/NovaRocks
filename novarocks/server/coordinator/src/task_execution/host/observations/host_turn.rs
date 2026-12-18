@@ -69,15 +69,15 @@ struct IndexedObservation {
 }
 
 impl OrderedObservationHost {
-    pub(super) fn backing_bytes(participants: usize) -> Result<usize, ObservationError> {
-        let failed_roles = participants
+    pub(super) fn backing_bytes(node_execution_count: usize) -> Result<usize, ObservationError> {
+        let failed_roles = node_execution_count
             .checked_add(2)
             .ok_or(ObservationError::Budget)?;
         backing::sum([
-            backing::tree::<StandingInputId, ReadProgressInput>(participants)?,
-            backing::array::<(StandingInputId, InputId)>(participants)?,
+            backing::tree::<StandingInputId, ReadProgressInput>(node_execution_count)?,
+            backing::array::<(StandingInputId, InputId)>(node_execution_count)?,
             backing::tree::<StandingInputId, ()>(failed_roles)?,
-            backing::array::<ReadProgressInput>(participants)?,
+            backing::array::<ReadProgressInput>(node_execution_count)?,
         ])
     }
 
@@ -207,7 +207,7 @@ impl OrderedObservationHost {
 
     /// Visit each indexed progress role once under the registered host
     /// allowance. An outstanding effect can keep one occurrence live without
-    /// preventing the other participants' actual returns.
+    /// preventing the other node executions' actual returns.
     pub(crate) fn retire_read_progress(
         &mut self,
         budget: &mut usize,

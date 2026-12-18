@@ -1654,7 +1654,7 @@ impl Scenario for DistributedWriterWideFragment {
             );
             let unit_too_large = novarocks_execution::runtime::task::io::exchange_stream_sender::ExchangeUnitSenderError::UnitTooLarge;
             anyhow::ensure!(
-                snapshot.worker_participations_converged
+                snapshot.worker_node_executions_converged
                     && snapshot.failure_fact == Some(unit_too_large.failure_fact()),
                 "original Task did not return the WriterResults unit limit failure: {snapshot:?}"
             );
@@ -2143,7 +2143,7 @@ fn wide_marker_usize(fields: &BTreeMap<String, String>, name: &str) -> Result<us
 /// plan reaches every backend. The INSERT then proves that rows written by all
 /// three backend processes contribute to one current-snapshot Theta artifact,
 /// while exactly one root aggregates the prepared set and the coordinator records
-/// exactly one provider publication.
+/// exactly one connector publication.
 ///
 /// Require the REST catalog's new metadata to name the original pointer as
 /// its immediate predecessor. This independently checks that
@@ -2483,7 +2483,7 @@ fn assert_show_theta_statistics(
 ) -> Result<()> {
     let result = control
         .execute(format!("SHOW STATS FOR {table}"))
-        .with_context(|| format!("read {label} statistics through the provider"))?;
+        .with_context(|| format!("read {label} statistics through the connector"))?;
     writer_shape(
         &result,
         &[
@@ -3246,7 +3246,7 @@ enum WriteFault {
     /// never fetches the root's complete prepared write set.
     FetchAbort,
     /// The session's own deadline fires after every backend has entered a live
-    /// writer append. Cancellation must abort those provider writers and must
+    /// writer append. Cancellation must abort those connector writers and must
     /// not publish a successful Root EOF.
     DeadlineAbort,
     /// All writer inputs reached Root EOS, but its first real Data never leaves BE.
@@ -3274,8 +3274,8 @@ const TASK_CREATE_APPLIED: &str = novarocks_observation_markers::TASK_CREATE_APP
 /// backend as this operation, so it is what a case about aborting a running
 /// write has to count -- the retired chain's own abort and phase markers have
 /// no live emitter.
-const PARTICIPATION_ABORT_APPLIED: &str =
-    novarocks_observation_markers::PARTICIPATION_ABORT_APPLIED;
+const NODE_EXECUTION_ABORT_APPLIED: &str =
+    novarocks_observation_markers::NODE_EXECUTION_ABORT_APPLIED;
 
 impl WriteFault {
     const DEADLINE_ABORT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -3342,7 +3342,7 @@ impl WriteFault {
             // needs is that the abort was delivered somewhere at all, because
             // the alternative -- a client error with no abort behind it -- is
             // exactly what a timeout looks like.
-            Self::FetchAbort => InjectionEvidence::EveryBackend(PARTICIPATION_ABORT_APPLIED),
+            Self::FetchAbort => InjectionEvidence::EveryBackend(NODE_EXECUTION_ABORT_APPLIED),
             Self::DeadlineAbort => InjectionEvidence::AppendHolds,
         }
     }
@@ -3422,14 +3422,14 @@ impl WriteFault {
                 let held = delta.append_holds.iter().sum::<f64>();
                 if delta.abort_succeeded < held {
                     bail!(
-                        "{case}: {held} live provider writers were held but only {} provider abort \
+                        "{case}: {held} live connector writers were held but only {} connector abort \
                          calls completed successfully",
                         delta.abort_succeeded
                     );
                 }
                 if delta.abort_failed != 0.0 {
                     bail!(
-                        "{case}: {} provider writer abort call(s) failed",
+                        "{case}: {} connector writer abort call(s) failed",
                         delta.abort_failed
                     );
                 }
@@ -3471,7 +3471,7 @@ impl WriteFault {
             Self::FinalAggregateFinalize => "a root final aggregate that rejects EOS",
             Self::SeveredWriterStream => "a writer stream that never reaches the root aggregation",
             Self::FetchAbort => "an aborted attempt that never fetches the root's result",
-            Self::DeadlineAbort => "a deadline that fires after provider writers enter append",
+            Self::DeadlineAbort => "a deadline that fires after connector writers enter append",
             Self::SealedBeforeRootData => "sealed objects before the first Root Data is offered",
             Self::SealedAfterRootPrefix => {
                 "sealed objects after an accepted Root prefix without End"
@@ -3487,7 +3487,7 @@ enum InjectionEvidence {
     /// Anywhere across the backends, summed, because which backends the
     /// marker reaches is a property of the plan rather than of the cluster.
     EveryBackend(&'static str),
-    /// The provider-owned append-hold counter across every backend.
+    /// The connector-owned append-hold counter across every backend.
     AppendHolds,
 }
 
@@ -3795,7 +3795,7 @@ impl Scenario for DistributedWriterFaults {
             println!(
                 "distributed-writer-faults case={case:?} finish_invocations={commits} \
                  writer_opens_delta={:?} commit_fragments_delta={} append_holds_delta={:?} \
-                 provider_abort_succeeded_delta={} provider_abort_failed_delta={} \
+                 connector_abort_succeeded_delta={} connector_abort_failed_delta={} \
                  root_result_finished_delta={} root_result_aborted_delta={}",
                 delta.opens,
                 delta.commit_fragments,
@@ -4078,7 +4078,7 @@ fn verify_grant_only_writer_stop(
             sender.field("source"),
         );
         let abort = format!(
-            "{PARTICIPATION_ABORT_APPLIED} execution_id={} ",
+            "{NODE_EXECUTION_ABORT_APPLIED} execution_id={} ",
             sender.field("execution_id")
         );
         let sender_log = context.handle().be_current_log_contents(sender.backend)?;
@@ -4650,7 +4650,7 @@ fn assert_sealed_root_read_failure(
     .map_err(|_| anyhow!("original statement has an invalid execution identity"))?;
     anyhow::ensure!(
         snapshot.attempt_id == 1
-            && snapshot.worker_participations_converged
+            && snapshot.worker_node_executions_converged
             && snapshot.execution_id.as_deref()
                 == Some(
                     format!(
@@ -4901,7 +4901,7 @@ fn assert_connector_failure(
     anyhow::ensure!(
         snapshot.failure_fact == Some(expected)
             && snapshot.attempt_id == 1
-            && snapshot.worker_participations_converged,
+            && snapshot.worker_node_executions_converged,
         "{case}: original Connector fact or physical context convergence changed: {snapshot:?}"
     );
     let Some(QueryLifecycleFailureSite::Task { identity, phase }) = &snapshot.failure_site else {
@@ -5133,7 +5133,7 @@ fn await_deadline_abort_terminals(
         if Instant::now() >= deadline {
             bail!(
                 "timed out waiting for deadline cleanup at its real owners; \
-                 provider_abort_succeeded={abort_succeeded} root_result_aborted={result_aborted}"
+                 connector_abort_succeeded={abort_succeeded} root_result_aborted={result_aborted}"
             );
         }
         thread::sleep(Duration::from_millis(20));

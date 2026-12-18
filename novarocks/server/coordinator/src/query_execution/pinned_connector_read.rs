@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Generic admission for one provider-frozen cohort read of a pinned file set.
+//! Generic admission for one connector-frozen cohort read of a pinned file set.
 //!
 //! A mutation or rewrite cohort commits a replacement for exactly the files it
 //! read. This module carries the connector's own pinned set through SQL

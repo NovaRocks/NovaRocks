@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual Internal Source opening/retirement. Only Provider facts are a fixture.
+//! Actual Internal Source opening/retirement. Only Connector facts are a fixture.
 use super::*;
 use crate::query_execution::backend_execution_adapter::child_tests as original_source;
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
@@ -100,16 +100,16 @@ impl Drop for OriginalChild {
     }
 }
 struct OriginalOpen {
-    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
-    epoch: novarocks_connector_types::ProviderBindingEpoch,
+    descriptor: novarocks_connector_types::CatalogConnectorBinding,
+    epoch: novarocks_connector_types::LocalConnectorBindingEpoch,
     probe: Arc<Probe>,
     child: Mutex<Option<OriginalChild>>,
 }
-impl spi::ProviderMetadataCpuSource for OriginalOpen {
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+impl spi::ConnectorMetadataCpuSource for OriginalOpen {
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
         self.epoch
     }
     fn run_metadata(&self) {
@@ -117,7 +117,7 @@ impl spi::ProviderMetadataCpuSource for OriginalOpen {
     }
 }
 struct Source(Arc<Probe>);
-impl ProviderReadSplitSource<Provider> for Source {
+impl TypedConnectorSplitSource<Connector> for Source {
     fn next_batch(
         &mut self,
         _: usize,
@@ -152,19 +152,19 @@ impl Drop for Source {
         self.0.source_drops.fetch_add(1, Ordering::SeqCst);
     }
 }
-struct Provider {
-    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
-    epoch: novarocks_connector_types::ProviderBindingEpoch,
+struct Connector {
+    descriptor: novarocks_connector_types::CatalogConnectorBinding,
+    epoch: novarocks_connector_types::LocalConnectorBindingEpoch,
     catalog: novarocks_connector_types::CatalogHandle,
     probe: Arc<Probe>,
 }
-impl ProviderReadRuntime for Provider {
+impl TypedConnectorReadRuntime for Connector {
     type Table = Table;
     type Execution = ();
     type Column = Column;
     type Transaction = ();
     type Split = Split;
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         &self.descriptor
     }
     fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
@@ -172,12 +172,13 @@ impl ProviderReadRuntime for Provider {
     }
     fn transaction(&self) -> Self::Transaction {}
 }
-impl ProviderReadSplitManager for Provider {
+impl TypedConnectorSplitManager for Connector {
     fn begin_get_splits(
         self: Arc<Self>,
-        mut request: ProviderReadSplitOpenRequest<Self>,
+        mut request: TypedConnectorSplitOpenRequest<Self>,
         owner: &mut Option<spi::ConnectorProcessLocalPayload>,
-    ) -> Result<ProviderReadSplitOpenFuture<Self>, novarocks_connector_types::ConnectorError> {
+    ) -> Result<TypedConnectorSplitOpenFuture<Self>, novarocks_connector_types::ConnectorError>
+    {
         assert!(owner.is_none());
         assert_eq!(self.probe.open_calls.fetch_add(1, Ordering::SeqCst), 0);
         assert!(Arc::ptr_eq(&request.table.0, &self.probe.frozen_table));
@@ -199,14 +200,14 @@ impl ProviderReadSplitManager for Provider {
             })),
         });
         *owner = Some(spi::ConnectorProcessLocalPayload::new(
-            novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: self.descriptor.instance_id.clone(),
+            novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: self.descriptor.catalog_name.clone(),
                 incarnation: self.epoch,
             },
             source.clone(),
         ));
         Ok(Box::pin(async move {
-            let mut input = Some(spi::ProviderMetadataCpuInput(source.clone()));
+            let mut input = Some(spi::ConnectorMetadataCpuInput(source.clone()));
             packet.cpu().submit_metadata_in(&mut input)?;
             assert!(input.is_none());
             std::future::poll_fn(|cx| packet.cpu().poll_finished(cx)).await?;
@@ -230,7 +231,7 @@ impl ProviderReadSplitManager for Provider {
             })
             .await;
             drop(permit);
-            Ok(Box::new(Source(source.probe.clone())) as Box<dyn ProviderReadSplitSource<Self>>)
+            Ok(Box::new(Source(source.probe.clone())) as Box<dyn TypedConnectorSplitSource<Self>>)
         }))
     }
     fn get_splits<'a>(
@@ -242,12 +243,12 @@ impl ProviderReadSplitManager for Provider {
         _: &'a novarocks_connector_types::Constraint<Column>,
     ) -> futures::future::BoxFuture<
         'a,
-        Result<Box<dyn ProviderReadSplitSource<Self>>, novarocks_connector_types::ConnectorError>,
+        Result<Box<dyn TypedConnectorSplitSource<Self>>, novarocks_connector_types::ConnectorError>,
     > {
         panic!("prepared opening cannot use ordinary split fallback")
     }
 }
-impl ProviderReadMetadata for Provider {
+impl TypedConnectorReadMetadata for Connector {
     type PreparedSourceRead = UnsupportedPreparedSourceRead;
     type PreparedRelation = ();
     fn prepare_relation<'a>(
@@ -261,8 +262,10 @@ impl ProviderReadMetadata for Provider {
     fn create_prepared_relation(
         &self,
         _: (),
-    ) -> Result<Option<ProviderReadOpenedRelation<Table>>, novarocks_connector_types::ConnectorError>
-    {
+    ) -> Result<
+        Option<TypedConnectorReadOpenedRelation<Table>>,
+        novarocks_connector_types::ConnectorError,
+    > {
         Err(unused())
     }
     fn get_table_handle(
@@ -286,8 +289,10 @@ impl ProviderReadMetadata for Provider {
         &self,
         _: &read::ConnectorSession,
         _: &Table,
-    ) -> Result<Vec<ProviderReadColumnBinding<Column>>, novarocks_connector_types::ConnectorError>
-    {
+    ) -> Result<
+        Vec<TypedConnectorReadColumnBinding<Column>>,
+        novarocks_connector_types::ConnectorError,
+    > {
         Err(unused())
     }
     fn apply_filter(
@@ -295,7 +300,7 @@ impl ProviderReadMetadata for Provider {
         _: &read::ConnectorSession,
         _: &Table,
         _: &novarocks_connector_types::Constraint<Column>,
-    ) -> ProviderReadFilterResult<Table, Column> {
+    ) -> TypedConnectorReadFilterResult<Table, Column> {
         Err(unused())
     }
     fn apply_projection(
@@ -312,7 +317,7 @@ impl ProviderReadMetadata for Provider {
         _: &Table,
         _: u64,
     ) -> Result<
-        Option<ProviderReadLimitApplication<Table>>,
+        Option<TypedConnectorReadLimitApplication<Table>>,
         novarocks_connector_types::ConnectorError,
     > {
         Err(unused())
@@ -321,8 +326,10 @@ impl ProviderReadMetadata for Provider {
         &self,
         _: &read::ConnectorSession,
         _: &read::SchemaTableName,
-    ) -> Result<Option<ProviderReadSystemTablePlan<Table>>, novarocks_connector_types::ConnectorError>
-    {
+    ) -> Result<
+        Option<TypedConnectorReadSystemTablePlan<Table>>,
+        novarocks_connector_types::ConnectorError,
+    > {
         Err(unused())
     }
     fn get_change_window_plan(
@@ -334,23 +341,23 @@ impl ProviderReadMetadata for Provider {
         Err(unused())
     }
 }
-impl spi::ConnectorMetadata for Provider {
-    fn provider_metadata_cpu_author(
+impl spi::ConnectorMetadata for Connector {
+    fn connector_metadata_cpu_author(
         &self,
     ) -> Option<(
-        novarocks_connector_types::ConnectorProviderBindingKey,
+        novarocks_connector_types::LocalConnectorBindingKey,
         std::any::TypeId,
     )> {
         Some((
-            novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: self.descriptor.instance_id.clone(),
+            novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: self.descriptor.catalog_name.clone(),
                 incarnation: self.epoch,
             },
             std::any::TypeId::of::<OriginalOpen>(),
         ))
     }
-    fn instance_id(&self) -> &novarocks_connector_types::ConnectorInstanceId {
-        &self.descriptor.instance_id
+    fn catalog_name(&self) -> &novarocks_connector_types::CatalogName {
+        &self.descriptor.catalog_name
     }
     fn namespace_exists(
         &self,
@@ -379,7 +386,7 @@ impl spi::ConnectorMetadata for Provider {
         _: &mut read::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         spi::ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<
+        novarocks_connector_types::PureConnectorCompileError<
             novarocks_connector_types::ConnectorError,
         >,
     > {
@@ -387,8 +394,8 @@ impl spi::ConnectorMetadata for Provider {
     }
 }
 struct Sealer(
-    Arc<read::adapter::ReadRuntimeAdapter<Provider>>,
-    Arc<Provider>,
+    Arc<read::adapter::ReadRuntimeAdapter<Connector>>,
+    Arc<Connector>,
 );
 impl read::ConnectorReadAttemptAccessSealer for Sealer {
     fn seal(
@@ -409,8 +416,8 @@ impl read::ConnectorReadAttemptAccessSealer for Sealer {
     > {
         self.0.table(frozen)?;
         Ok(spi::ConnectorProcessLocalPayload::new(
-            novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: self.1.descriptor.instance_id.clone(),
+            novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: self.1.descriptor.catalog_name.clone(),
                 incarnation: self.1.epoch,
             },
             Arc::new([17_u8; 32]),
@@ -418,8 +425,8 @@ impl read::ConnectorReadAttemptAccessSealer for Sealer {
     }
 }
 struct Reacquirer(
-    Arc<read::adapter::ReadRuntimeAdapter<Provider>>,
-    Arc<Provider>,
+    Arc<read::adapter::ReadRuntimeAdapter<Connector>>,
+    Arc<Connector>,
 );
 impl read::ConnectorReadAttemptAccessReacquirer for Reacquirer {
     fn requires_metadata_split_preparation(&self) -> bool {
@@ -538,23 +545,23 @@ impl SerialAttemptInitialization for State {
 
 fn prepared_recipe(probe: &Arc<Probe>, plan_node_id: i32) -> RoundSplitSourceRecipe {
     let template = novarocks_catalog::test_support::test_control_binding_for(
-        novarocks_connector_types::ConnectorInstanceId::parse("opening-test").unwrap(),
+        novarocks_connector_types::CatalogName::parse("opening-test").unwrap(),
         3,
     );
     let descriptor = template.descriptor().clone();
     let catalog = novarocks_connector_types::CatalogHandle::new(
-        descriptor.instance_id.clone(),
+        descriptor.catalog_name.clone(),
         novarocks_connector_types::CatalogVersion::from_bytes([3; 32]),
     );
     let properties = novarocks_connector_types::CatalogProperties::new(
         catalog.clone(),
-        descriptor.provider_id.clone(),
+        descriptor.connector_name.clone(),
         1,
         Vec::new(),
         Vec::new(),
     )
     .unwrap();
-    let provider = Arc::new(Provider {
+    let connector = Arc::new(Connector {
         descriptor: descriptor.clone(),
         epoch: template.incarnation(),
         catalog,
@@ -563,9 +570,9 @@ fn prepared_recipe(probe: &Arc<Probe>, plan_node_id: i32) -> RoundSplitSourceRec
     let binding = Arc::new(
         spi::ConnectorControlBinding::try_new(
             descriptor,
-            provider.epoch,
+            connector.epoch,
             novarocks_connector_types::testkit::connector_control_runtime_id(),
-            provider.clone(),
+            connector.clone(),
             template.planning().clone(),
             template.execution_distribution().clone(),
             None,
@@ -575,13 +582,13 @@ fn prepared_recipe(probe: &Arc<Probe>, plan_node_id: i32) -> RoundSplitSourceRec
         .unwrap(),
     );
     let planning = spi::ConnectorControlPlanningPin::new(binding, || {});
-    let adapter = Arc::new(ReadRuntimeAdapter::new(provider.clone()));
+    let adapter = Arc::new(ReadRuntimeAdapter::new(connector.clone()));
     let metadata: Arc<dyn read::ConnectorReadMetadata> = adapter.clone();
-    let splits: Arc<dyn read::ConnectorReadSplitManager> = adapter.clone();
-    let request = read::ConnectorReadRequestControl::provider_reacquire_attempt_access(
+    let splits: Arc<dyn read::ConnectorSplitManager> = adapter.clone();
+    let request = read::ConnectorReadRequestControl::connector_reacquire_attempt_access(
         metadata.clone(),
         splits.clone(),
-        Arc::new(Sealer(adapter.clone(), provider.clone())),
+        Arc::new(Sealer(adapter.clone(), connector.clone())),
     );
     let read_group =
         spi::ConnectorControlReadBinding::new(metadata, splits, None, Arc::new(Encoder));
@@ -594,7 +601,7 @@ fn prepared_recipe(probe: &Arc<Probe>, plan_node_id: i32) -> RoundSplitSourceRec
     let rewritten = target.rewritten_target_fact().unwrap();
     assert_eq!(
         **rewritten
-            .value::<[u8; 32]>(provider.descriptor.instance_id.as_str())
+            .value::<[u8; 32]>(connector.descriptor.catalog_name.as_str())
             .unwrap(),
         [17; 32],
     );
@@ -645,7 +652,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     assert!(window.is_root_backed_internal());
     let (mut physical, supervisor) = supervisor();
     supervisor
-        .install_provider_creator_cpu(creator.runtime())
+        .install_connector_creator_cpu(creator.runtime())
         .unwrap();
     let original_cause = SharedFailureCause::new(novarocks_connector_types::ConnectorError::new(
         novarocks_connector_types::ConnectorErrorKind::CorruptData,
@@ -920,9 +927,9 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
 
 mod required_scope_opening {
     use super::*;
-    use crate::query_execution::connector_domain::TaskUpdateRequest;
+    use crate::query_execution::connector_domain::TaskSplitAssignments;
     use crate::query_execution::split_assignment::{
-        AcceptedPlanNode, AssignmentTarget, SplitAssignmentDriverError, SplitAssignmentStop,
+        AcceptedPlanNode, AssignmentTarget, SplitAssignmentSchedulerError, SplitAssignmentStop,
         SplitEnumerationReceipts, TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport,
         TaskUpdateTransportError,
     };
@@ -993,7 +1000,7 @@ mod required_scope_opening {
             &self,
             _: QueryExecutionId,
             target: &AssignmentTarget,
-            request: &TaskUpdateRequest,
+            request: &TaskSplitAssignments,
         ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
             assert_eq!(request.task_key(), target.task_key);
             let [assignment] = request.assignments() else {
@@ -1044,7 +1051,7 @@ mod required_scope_opening {
         }
         fn publish_original_failure(
             &self,
-            failure: SplitAssignmentDriverError,
+            failure: SplitAssignmentSchedulerError,
         ) -> Result<(), TaskExecutionError> {
             panic!("unexpected original split failure: {failure:?}");
         }
@@ -1076,12 +1083,12 @@ mod required_scope_opening {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn exact_empty_scope_never_prepares_or_opens_the_original_provider() {
+    async fn exact_empty_scope_never_prepares_or_opens_the_original_connector() {
         verify_opening(End::Empty, &[7]).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn scope_presence_opens_the_original_provider_once_and_needs_every_eof_ack() {
+    async fn scope_presence_opens_the_original_connector_once_and_needs_every_eof_ack() {
         verify_opening(End::Present, &[7]).await;
     }
 
@@ -1135,7 +1142,7 @@ mod required_scope_opening {
         let mut data_runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let supervisor = data_runtime.connector_blocking_io().clone();
         supervisor
-            .install_provider_creator_cpu(creator.runtime())
+            .install_connector_creator_cpu(creator.runtime())
             .unwrap();
 
         let execution = execution_id(1);
@@ -1246,7 +1253,7 @@ mod required_scope_opening {
                 assert!(source.original.preparation.is_none());
                 let probe = &probes[scan];
                 assert_eq!(probe.access_calls.load(Ordering::SeqCst), 1);
-                assert_no_provider_work(probe);
+                assert_no_connector_work(probe);
                 source
                     .original
                     .responsibility
@@ -1288,9 +1295,9 @@ mod required_scope_opening {
                 .unwrap(),
         );
         let assignments = (0..RECIPIENTS)
-            .map(|backend_idx| AssignmentTarget {
-                backend_idx,
-                task_key: UniqueId::new(17, backend_idx as i64 + 1),
+            .map(|worker_index| AssignmentTarget {
+                worker_index,
+                task_key: UniqueId::new(17, worker_index as i64 + 1),
             })
             .collect::<Vec<_>>();
         let expected_acks = nodes.len() * RECIPIENTS;
@@ -1333,7 +1340,7 @@ mod required_scope_opening {
             })
             .await;
             for (&scan, probe) in &probes {
-                assert_no_provider_work(probe);
+                assert_no_connector_work(probe);
                 assert_eq!(original.deferred_metadata_preparation(scan), Some(false));
             }
             assert!(transport.begins.lock().unwrap().is_empty());
@@ -1376,7 +1383,7 @@ mod required_scope_opening {
             .await
             .unwrap();
             assert_eq!(first.open_calls.load(Ordering::SeqCst), 1);
-            assert_no_provider_work(second);
+            assert_no_connector_work(second);
             root.owner
                 .cancellation_requester()
                 .request(CancellationReason::ClientDisconnected)
@@ -1394,7 +1401,7 @@ mod required_scope_opening {
             )
             .await
             .unwrap();
-            assert_no_provider_work(second);
+            assert_no_connector_work(second);
             assert_eq!(first.source_drops.load(Ordering::SeqCst), 0);
             assert!(child_ids.iter().all(|id| {
                 control
@@ -1421,12 +1428,12 @@ mod required_scope_opening {
             assert_eq!(transport.accepted.load(Ordering::SeqCst), expected_acks - 1);
             assert!(
                 receipts.complete(execution).is_none(),
-                "provider EOF or scope proof needs every ACK"
+                "connector EOF or scope proof needs every ACK"
             );
             if end == End::Empty {
                 for (&scan, probe) in &probes {
                     assert_eq!(original.deferred_metadata_preparation(scan), Some(false));
-                    assert_no_provider_work(probe);
+                    assert_no_connector_work(probe);
                 }
             }
             transport.hold_last.store(false, Ordering::SeqCst);
@@ -1469,7 +1476,7 @@ mod required_scope_opening {
             for ((scan, probe), receipt) in probes.iter().zip(coverage) {
                 match end {
                     End::Present => {
-                        assert_eq!(receipt.provider_pruning(), probe.eof.as_ref());
+                        assert_eq!(receipt.connector_pruning(), probe.eof.as_ref());
                         assert!(receipt.authorized_empty_scope().is_none());
                     }
                     End::Empty => {
@@ -1477,7 +1484,7 @@ mod required_scope_opening {
                             receipt.authorized_empty_scope().unwrap().cover(),
                             &covers[scan]
                         );
-                        assert!(receipt.provider_pruning().is_none());
+                        assert!(receipt.connector_pruning().is_none());
                     }
                     _ => unreachable!(),
                 }
@@ -1495,7 +1502,7 @@ mod required_scope_opening {
                 assert_eq!(probe.close_calls.load(Ordering::SeqCst), 1);
                 assert_eq!(probe.source_drops.load(Ordering::SeqCst), 1);
             } else {
-                assert_no_provider_work(probe);
+                assert_no_connector_work(probe);
             }
         }
         feedback.close();
@@ -1523,7 +1530,7 @@ mod required_scope_opening {
         original_source::finish(control, root);
     }
 
-    fn assert_no_provider_work(probe: &Probe) {
+    fn assert_no_connector_work(probe: &Probe) {
         assert_eq!(probe.cpu_calls.load(Ordering::SeqCst), 0);
         assert_eq!(probe.open_calls.load(Ordering::SeqCst), 0);
         assert_eq!(probe.next_calls.load(Ordering::SeqCst), 0);

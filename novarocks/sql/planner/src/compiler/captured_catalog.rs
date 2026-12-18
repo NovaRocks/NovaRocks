@@ -234,7 +234,7 @@ impl SqlCapturedCatalogPreparation {
     }
 
     /// Analyze a CTAS source and validate its persistent output declaration.
-    /// Source analysis needs no optimization, Provider read, or writer request.
+    /// Source analysis needs no optimization, Connector read, or writer request.
     pub fn describe_ctas_source(
         self,
         parameters: &super::SqlPreparedParameters,

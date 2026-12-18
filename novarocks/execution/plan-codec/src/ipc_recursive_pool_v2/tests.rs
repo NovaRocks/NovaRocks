@@ -116,7 +116,7 @@ fn pool(array: ArrayRef) -> ConstantPool {
     let ty = FunctionValueType::new(array.data_type().clone(), true);
     let field = Arc::new(
         Field::new("original", array.data_type().clone(), true).with_metadata(HashMap::from([(
-            "provider".into(),
+            "connector".into(),
             "original-field".into(),
         )])),
     );
@@ -553,7 +553,7 @@ fn actual_recursive_writer_nested_views_preserve_all_headers_and_nominal_metadat
             NR_LOGICAL_TYPE_KEY.into(),
             ValueLogicalType::Json.metadata_value().unwrap().into(),
         ),
-        ("provider".into(), "original".into()),
+        ("connector".into(), "original".into()),
     ]));
     let array = StructArray::new(
         vec![

@@ -989,7 +989,7 @@ fn nominal_targets_preserve_physical_buffers_nulls_and_repeated_occurrences() {
             handle(&schema, 17),
             handle(&schema, 17),
         ];
-        // Provider declarations select the complete value domain, while
+        // Connector declarations select the complete value domain, while
         // physical column handles remain domain-free.
         let mut request = |_: std::alloc::Layout| Ok(());
         let mut work = |_: usize| Ok(());

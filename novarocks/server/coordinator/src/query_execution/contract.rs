@@ -121,7 +121,7 @@ fn reconstruct_runtime_query_options(options: &QueryOptions) -> RuntimeQueryOpti
         runtime_profile_report_interval: (src.runtime_profile_report_interval > 0)
             .then_some(src.runtime_profile_report_interval),
         pipeline_dop: (src.pipeline_dop > 0).then_some(src.pipeline_dop),
-        node_query_memory_limit_bytes: src.node_query_memory_limit_bytes,
+        query_memory_limit_per_node_bytes: src.query_memory_limit_per_node_bytes,
         orc_use_column_names: src.orc_use_column_names,
         enable_file_metacache: src.enable_file_metacache,
         enable_file_pagecache: src.enable_file_pagecache,
@@ -406,7 +406,7 @@ mod typed_compile_source_tests {
         // Identical private text (including a misleading reason) cannot decide
         // which source-authored fact reaches the public boundary.
         let private =
-            "private-provider-locator (reason 4:8); Variant history may be related ".repeat(32);
+            "private-connector-locator (reason 4:8); Variant history may be related ".repeat(32);
         for (kind, reason) in [
             (ConnectorErrorKind::Unavailable, 8),
             (ConnectorErrorKind::PermissionDenied, 3),
@@ -440,7 +440,7 @@ mod typed_compile_source_tests {
             let public = input.user_error();
             assert_eq!(public.code().as_str(), "query.execution.dependency");
             assert_eq!(public.message(), input.detail().as_str());
-            assert!(!public.to_string().contains("private-provider-locator"));
+            assert!(!public.to_string().contains("private-connector-locator"));
             assert!(!public.to_string().contains("Variant"));
             assert_eq!(public.message().contains("(reason 4:8)"), reason == 8);
         }
@@ -480,7 +480,7 @@ mod selected_execution_carrier_tests {
     fn selected_execution_carrier_preserves_its_original_input() {
         let source = novarocks_connector_types::ConnectorError::new(
             novarocks_connector_types::ConnectorErrorKind::Internal,
-            "private provider diagnostic",
+            "private connector diagnostic",
         );
         let original = ExecutionFailureInput::new(
             source.failure_fact(),

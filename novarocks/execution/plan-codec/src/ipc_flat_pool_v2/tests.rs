@@ -504,7 +504,7 @@ fn actual_flat_writer_day_time_slice_preserves_components_null_and_selected_ordi
     .slice(1, 4);
     let field = Arc::new(
         Field::new("day_time_source", source.data_type().clone(), true).with_metadata(
-            HashMap::from([("provider.field_id".into(), "2147483647".into())]),
+            HashMap::from([("connector.field_id".into(), "2147483647".into())]),
         ),
     );
     let ty = FunctionValueType::new(source.data_type().clone(), true);
@@ -708,7 +708,7 @@ fn actual_flat_writer_exact_timezone_and_nominal_metadata_use_original_source() 
         )
         .unwrap();
         let mut metadata = HashMap::from([
-            ("provider-field-id".into(), "2147483647".into()),
+            ("connector-field-id".into(), "2147483647".into()),
             ("custom".into(), "unchanged".into()),
         ]);
         if labelled {
@@ -1143,7 +1143,7 @@ fn pure_writer_refuses_nonempty_source_attributes_without_real_custody() {
     let array: ArrayRef = Arc::new(StringArray::from(vec!["text"]));
     let field = Arc::new(
         Field::new("source", DataType::Utf8, true).with_metadata(HashMap::from([(
-            "provider.attribute".to_owned(),
+            "connector.attribute".to_owned(),
             "actual source".to_owned(),
         )])),
     );

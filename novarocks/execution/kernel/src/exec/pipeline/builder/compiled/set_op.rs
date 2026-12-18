@@ -18,9 +18,10 @@
 use super::*;
 use crate::exec::{
     operators::{
-        NoopSinkFactory,
+        NoopSinkOperatorFactory,
         setop::staged::{
-            SetOpDeclaration, SetOpFinalizeFactory, SetOpInputFactory, SetOpTailFactory,
+            SetOpDeclaration, SetOpFinalizeOperatorFactory, SetOpInputOperatorFactory,
+            SetOpTailOperatorFactory,
         },
     },
     shared_stage::stage_completion::StageParticipants,
@@ -70,7 +71,7 @@ pub(super) fn build_set_op(
     let dop = ctx.pipeline_dop;
     let workers = installed_positions(dop)?;
     let handoff =
-        LocalExchanger::new_handoff(workers.get(), workers.get(), ctx.operator_buffer_chunks);
+        LocalExchange::new_handoff(workers.get(), workers.get(), ctx.operator_buffer_chunks);
     let declaration = Arc::new(SetOpDeclaration::new(
         id,
         output.clone(),
@@ -89,7 +90,7 @@ pub(super) fn build_set_op(
     build
         .pipeline
         .factories
-        .push(Box::new(SetOpInputFactory::build(
+        .push(Box::new(SetOpInputOperatorFactory::build(
             declaration.clone(),
             error.clone(),
         )));
@@ -102,7 +103,7 @@ pub(super) fn build_set_op(
         probe
             .pipeline
             .factories
-            .push(Box::new(SetOpInputFactory::probe(
+            .push(Box::new(SetOpInputOperatorFactory::probe(
                 declaration.clone(),
                 error.clone(),
                 lane,
@@ -117,31 +118,34 @@ pub(super) fn build_set_op(
 
     let mut finalize = new_source_pipeline_with_dop(
         ctx,
-        Box::new(SetOpFinalizeFactory::new(
+        Box::new(SetOpFinalizeOperatorFactory::new(
             declaration.clone(),
             error.clone(),
         )),
         dop,
     );
-    finalize.factories.push(Box::new(NoopSinkFactory::new()));
+    finalize
+        .factories
+        .push(Box::new(NoopSinkOperatorFactory::new()));
     finalize.needs_sink = false;
     extra_pipelines.push(finalize);
 
     let mut tail = new_source_pipeline_with_dop(
         ctx,
-        Box::new(SetOpTailFactory::new(declaration, error.clone())),
+        Box::new(SetOpTailOperatorFactory::new(declaration, error.clone())),
         dop,
     );
-    tail.factories.push(Box::new(LocalExchangeSinkFactory::new(
-        node_id,
-        handoff.clone(),
-    )));
+    tail.factories
+        .push(Box::new(LocalExchangeSinkOperatorFactory::new(
+            node_id,
+            handoff.clone(),
+        )));
     tail.needs_sink = false;
     extra_pipelines.push(tail);
 
     let pipeline = new_source_pipeline_with_dop(
         ctx,
-        Box::new(LocalExchangeSourceFactory::new(node_id, 1, handoff)),
+        Box::new(LocalExchangeSourceOperatorFactory::new(node_id, 1, handoff)),
         dop,
     );
     Ok(PipelineBuildResult {

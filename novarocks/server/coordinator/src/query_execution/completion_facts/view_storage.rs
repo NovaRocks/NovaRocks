@@ -27,8 +27,8 @@ use crate::mv::domain::{
     analysis_adapter::analyze_mv_select_with_captured_catalog,
     refresh::definition::{is_definition_failure, read_stored_mv_query, stored_analysis_error},
     view_read::{
-        MvHistoricalRead, QualifiedMvStorageRead, observe_mv_storage_candidate_in_query,
-        provider_error,
+        MvHistoricalRead, QualifiedMvStorageRead, connector_error,
+        observe_mv_storage_candidate_in_query,
     },
 };
 use crate::query_execution::planning::sql_compile_control_from_connector_request;
@@ -73,7 +73,7 @@ pub(crate) fn prepare_storage_definition(
     definition: &SqlViewDefinition,
     control: &SqlCompileControl,
     observe: impl FnOnce(
-        &[novarocks_connector_types::ConnectorInstanceId],
+        &[novarocks_connector_types::CatalogName],
     ) -> Result<CatalogQualifications, SqlCompileError>,
 ) -> Result<
     (
@@ -227,7 +227,7 @@ impl CoordinatorCatalogFacts {
     fn invalidate_hit(&self, hit: &RewriteHit) {
         let current = crate::mv::domain::rewrite_prep::admitted_runtime(
             self.owners.catalog_application.as_deref(),
-            &hit.candidate.public_name.instance_id,
+            &hit.candidate.public_name.catalog_name,
         );
         self.owners
             .materialized_views
@@ -297,7 +297,7 @@ impl CoordinatorCatalogFacts {
         let key = view.definition.identity.clone();
         let context = &self.scope.connector_context;
         let control = context.original_operation_control();
-        control.check_active().map_err(provider_error)?;
+        control.check_active().map_err(connector_error)?;
         let bindings = &self.scope.bindings;
         if !matches!(usage, ViewStorageUse::Historical(_)) {
             access.authorize_select(self.mv_authorization(), &key, context)?;
@@ -333,7 +333,7 @@ impl CoordinatorCatalogFacts {
             .prove_view_storage(materializer, &view, &usage, access, active)
             .await;
         active.remove(&key);
-        control.check_active().map_err(provider_error)?;
+        control.check_active().map_err(connector_error)?;
         let qualified = result?.map(Arc::new);
         match usage {
             ViewStorageUse::Historical(edge) => {

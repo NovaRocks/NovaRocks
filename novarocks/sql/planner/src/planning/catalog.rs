@@ -423,7 +423,7 @@ pub fn materialize_connector_read_table(
 
 /// Project an admitted query-local overlay into the local SQL namespace.
 /// The analyzer and planner share this logical relation name. The original
-/// request binding still restores the exact Provider identity and frozen read;
+/// request binding still restores the exact Connector identity and frozen read;
 /// neither the binding nor the scan kind/selector changes with the local name.
 /// It cannot substitute a different table or namespace behind that lookup.
 pub fn project_query_local_overlay_name(

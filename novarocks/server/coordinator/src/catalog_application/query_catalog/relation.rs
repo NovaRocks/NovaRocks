@@ -22,7 +22,7 @@ use crate::connector::schema_creation::CoordinatorSchemaLoad;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
-    ConnectorCurrentView, ConnectorError, ConnectorErrorKind, ConnectorInstanceId,
+    CatalogName, ConnectorCurrentView, ConnectorError, ConnectorErrorKind,
     ConnectorNamespaceIdentity, ConnectorObjectKind, ConnectorReadReferenceFacts,
     ConnectorReadSelector, ConnectorSemanticFact, ConnectorTableIdentity, ConnectorViewDialect,
     ConnectorViewIdentity, ConnectorViewMetadataValue,
@@ -73,10 +73,8 @@ pub(in crate::catalog_application) struct StatementRelationObservations {
         super::super::query_bindings::QueryTableBindingKey,
         CatalogResolutionResult<StatementRelationObservation>,
     >,
-    objects: std::collections::HashMap<
-        (ConnectorInstanceId, ConnectorSemanticFact),
-        Arc<HeldTableObservation>,
-    >,
+    objects:
+        std::collections::HashMap<(CatalogName, ConnectorSemanticFact), Arc<HeldTableObservation>>,
 }
 
 impl StatementRelationObservations {
@@ -121,16 +119,17 @@ impl StatementRelationObservations {
             .exact_semantic_revision(&original.table, ConnectorReadSelector::Current)
         {
             Ok(revision)
-                if revision.object_identity().provider() == &control.descriptor().provider_id =>
+                if revision.object_identity().connector()
+                    == &control.descriptor().connector_name =>
             {
                 Some((
-                    original.identity.instance_id.clone(),
+                    original.identity.catalog_name.clone(),
                     revision.object_identity().clone(),
                 ))
             }
             Ok(_) => {
                 return Err(CatalogResolutionError::failed(
-                    "table observation returned a semantic identity from another provider",
+                    "table observation returned a semantic identity from another connector",
                 ));
             }
             Err(error) if error.kind() == ConnectorErrorKind::Unsupported => None,
@@ -240,7 +239,7 @@ pub(crate) async fn observe_public_view(
 ) -> Result<Option<ConnectorCurrentView>, ConnectorError> {
     let context = crate::connector::context_for_planning_pin_typed(planning, context)?;
     context.original_operation_control().check_active()?;
-    if identity.instance_id != planning.binding().descriptor().instance_id {
+    if identity.catalog_name != planning.binding().descriptor().catalog_name {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
             "view observation uses another catalog planning pin",
@@ -282,7 +281,7 @@ pub(crate) enum NamedViewStorage {
 }
 
 /// Follow only the exact, same-catalog storage pointer from this observation.
-/// Preserve the Provider metadata used to establish UUID, main and layout.
+/// Preserve the Connector metadata used to establish UUID, main and layout.
 pub(crate) async fn observe_public_view_storage(
     planning: &ConnectorControlPlanningPin,
     view: &ConnectorCurrentView,
@@ -326,7 +325,7 @@ async fn observe_public_view_storage_for_operation(
     if storage_table.catalog.is_some() {
         return Ok(NamedViewStorage::CannotResolve);
     }
-    if view.identity.instance_id != planning.binding().descriptor().instance_id {
+    if view.identity.catalog_name != planning.binding().descriptor().catalog_name {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
             "view storage observation uses another catalog planning pin",
@@ -336,7 +335,7 @@ async fn observe_public_view_storage_for_operation(
     let context = crate::connector::context_for_planning_pin_typed(planning, context)?;
     context.original_operation_control().check_active()?;
     let table = ConnectorTableIdentity {
-        instance_id: view.identity.instance_id.clone(),
+        catalog_name: view.identity.catalog_name.clone(),
         namespace: namespace.clone(),
         table: storage_table.name.clone(),
     };
@@ -418,8 +417,8 @@ async fn complete_mv_storage_ancestry(
     {
         return Ok(original);
     }
-    let provider = planning.binding().metadata();
-    if provider.observed_read_references(&original, context)?.1 {
+    let connector = planning.binding().metadata();
+    if connector.observed_read_references(&original, context)?.1 {
         return Ok(original);
     }
     let storage = planning.derive_document_storage_lease()?;
@@ -433,13 +432,13 @@ async fn complete_mv_storage_ancestry(
                 .await?
         }
         None => {
-            provider
+            connector
                 .complete_table_observation(&original, context.clone())
                 .await?
         }
     };
     with_schema_creation(context, |creation| {
-        provider.create_prepared_table(prepared, creation)
+        connector.create_prepared_table(prepared, creation)
     })
     .map_err(|error| connector_schema_error(error).into())
 }
@@ -506,7 +505,7 @@ async fn capture_statement_relation(
                 .ok_or_else(no_view_capability)?;
             if !matches!(io, StatementCatalogIo::Synchronous) {
                 let request = ConnectorViewIdentity {
-                    instance_id: identity.instance_id.clone(),
+                    catalog_name: identity.catalog_name.clone(),
                     namespace: identity.namespace.clone(),
                     view: identity.table.clone(),
                 };
@@ -553,7 +552,7 @@ async fn capture_statement_relation(
                 direct => {
                     let request = ConnectorViewRequest {
                         view: ConnectorViewIdentity {
-                            instance_id: identity.instance_id.clone(),
+                            catalog_name: identity.catalog_name.clone(),
                             namespace: identity.namespace.clone(),
                             view: identity.table.clone(),
                         },
@@ -592,7 +591,7 @@ async fn capture_statement_relation(
 }
 
 /// Only a failed ordinary table and view lookup needs a namespace check.
-/// Carry it out with the already-admitted provider generation and context.
+/// Carry it out with the already-admitted connector generation and context.
 async fn classify_missing_statement_relation(
     need: &CatalogRelationNeed,
     io: StatementCatalogIo<'_>,
@@ -616,7 +615,7 @@ async fn classify_missing_statement_relation(
     let metadata = pin.binding().metadata();
     let request = ConnectorNamespaceRequest {
         namespace: ConnectorNamespaceIdentity {
-            instance_id: identity.instance_id.clone(),
+            catalog_name: identity.catalog_name.clone(),
             namespace: Arc::clone(&identity.namespace),
         },
         context: context.clone(),
@@ -775,7 +774,7 @@ pub(crate) fn begin(
         .check_active()
         .map_err(CatalogResolutionError::from_connector)?;
     let identity = ConnectorTableIdentity {
-        instance_id: planning_pin.binding().descriptor().instance_id.clone(),
+        catalog_name: planning_pin.binding().descriptor().catalog_name.clone(),
         namespace: relation.namespace.as_str().into(),
         table: relation.table.as_str().into(),
     };
@@ -816,7 +815,7 @@ pub(crate) async fn load_statement_public_view(
 ) -> CatalogResolutionResult<Option<ConnectorQueryViewMaterialization>> {
     use super::super::query_bindings::QueryTableBindingKey;
     let key = QueryTableBindingKey::strict_base(
-        identity.instance_id.as_str(),
+        identity.catalog_name.as_str(),
         &identity.namespace,
         &identity.view,
     );
@@ -838,7 +837,7 @@ pub(crate) async fn load_statement_public_view(
         return Ok(None);
     };
     let expected = ConnectorTableIdentity {
-        instance_id: identity.instance_id.clone(),
+        catalog_name: identity.catalog_name.clone(),
         namespace: identity.namespace.clone(),
         table: identity.view.clone(),
     };
@@ -858,7 +857,7 @@ pub(crate) fn project_view(
     let dialect = match value.definition.dialect {
         ConnectorViewDialect::Trino => SqlViewDialect::Trino,
     };
-    if value.identity.instance_id != expected.instance_id
+    if value.identity.catalog_name != expected.catalog_name
         || value.identity.namespace != expected.namespace
         || value.identity.view != expected.table
     {
@@ -872,10 +871,10 @@ pub(crate) fn project_view(
         .definition
         .default_catalog
         .clone()
-        .unwrap_or_else(|| expected.instance_id.as_str().into());
+        .unwrap_or_else(|| expected.catalog_name.as_str().into());
     let definition = Arc::new(SqlViewDefinition {
         identity: novarocks_catalog_types::naming::TableIdentity::new(
-            expected.instance_id.as_str(),
+            expected.catalog_name.as_str(),
             expected.namespace.as_ref(),
             expected.table.as_ref(),
         ),

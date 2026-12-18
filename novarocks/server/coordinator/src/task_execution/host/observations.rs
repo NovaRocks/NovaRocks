@@ -46,7 +46,7 @@ use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptRequestToken, LogicalToAttempt, LogicalToAttemptBody,
     MonotonicClock, MonotonicInstant,
 };
-use novarocks_execution_types::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
 use std::alloc::Layout;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -60,7 +60,7 @@ use tokio::sync::{Notify, futures::Notified};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct StreamKey {
-    pub(crate) participation: ParticipationRef,
+    pub(crate) node_execution: NodeExecutionRef,
     pub(crate) generation: NonZeroU64,
 }
 /// The actual registration witness establishes one original Source origin.
@@ -623,7 +623,7 @@ impl ReadState {
             .map_or(Duration::ZERO, |from| at.saturating_duration_since(from));
         Ok(ReadStateSnapshot {
             request,
-            participation: key.participation,
+            node_execution: key.node_execution,
             generation: key.generation,
             snapshot_at: at,
             opening_started_at: self.opening_started_at,
@@ -733,7 +733,7 @@ impl<I> UnsubmittedTail<I> {
         streams.extend(self.queue.iter().filter_map(|entry| match &entry.value {
             EntryValue::Pending { key, .. } => Some(*key),
             EntryValue::Observation(value) => Some(StreamKey {
-                participation: value.participation,
+                node_execution: value.node_execution,
                 generation: value.generation,
             }),
             EntryValue::Control(_) => None,
@@ -1200,7 +1200,7 @@ impl<A: Actor> OrderedObservationInput<A> {
                 // No owner mutex spans the original publisher/runtime fill or
                 // its synchronous wakers. This is a fact hint, never policy.
                 self.0.source.read_resumed(ReadProgressSnapshot {
-                    participation: key.participation,
+                    node_execution: key.node_execution,
                     generation: key.generation,
                     resumed_at,
                     resume_revision,
@@ -1535,7 +1535,7 @@ impl<A: Actor> OrderedObservationInput<A> {
                 EntryValue::Pending { receipt: identity, .. } if Arc::ptr_eq(identity, &receipt.identity)))
                 .expect("same completed receipt remains in common FIFO");
             entry.value = EntryValue::Observation(ReceivedObservation {
-                participation: receipt.key.participation,
+                node_execution: receipt.key.node_execution,
                 generation: receipt.key.generation,
                 received_at,
                 opening,
@@ -1599,7 +1599,7 @@ impl<A: Actor> OrderedObservationInput<A> {
             state.push(
                 Entry {
                     value: EntryValue::Observation(ReceivedObservation {
-                        participation: key.participation,
+                        node_execution: key.node_execution,
                         generation: key.generation,
                         received_at: at,
                         opening,
@@ -1889,7 +1889,7 @@ impl<A: Actor> OrderedObservationInput<A> {
                         };
                         if entry.pending {
                             if let Some(stream) = state.streams.get_mut(&StreamKey {
-                                participation: value.participation,
+                                node_execution: value.node_execution,
                                 generation: value.generation,
                             }) {
                                 stream.pending = false;
@@ -1899,7 +1899,7 @@ impl<A: Actor> OrderedObservationInput<A> {
                         }
                         credits.push(entry.credit.expect("accepted original input credit"));
                         streams.push(StreamKey {
-                            participation: value.participation,
+                            node_execution: value.node_execution,
                             generation: value.generation,
                         });
                         frames.push(value);

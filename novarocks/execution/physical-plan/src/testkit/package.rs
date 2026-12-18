@@ -60,7 +60,7 @@ fn parameter_fixture_effects(reference: SemanticParameterRef) -> CallEffects {
 }
 
 // Each test fragment explicitly declares no derived-domain witnesses.
-// This fixture table does not classify or authorize its provider predicates.
+// This fixture table does not classify or authorize its connector predicates.
 
 pub fn package_input(
     fragment: Fragment,
@@ -122,7 +122,7 @@ pub fn public_read(
     use novarocks_connector_types::*;
     let NodeKind::Scan {
         relation,
-        provider_outputs,
+        connector_outputs,
         ..
     } = &fragment.nodes()[&scan_id].kind
     else {
@@ -133,7 +133,7 @@ pub fn public_read(
         Distribution::Unconstrained => ConnectorReadDistribution::Unconstrained,
         Distribution::Singleton => ConnectorReadDistribution::Singleton,
         Distribution::RoundRobin => ConnectorReadDistribution::RoundRobin,
-        _ => unreachable!("fixture uses no provider partitioned guarantee"),
+        _ => unreachable!("fixture uses no connector partitioned guarantee"),
     };
     let ordering = properties
         .ordering
@@ -141,7 +141,7 @@ pub fn public_read(
         .map(|key| {
             ConnectorReadOrderingKey::new(
                 ScanColumnId::new(
-                    provider_outputs
+                    connector_outputs
                         .iter()
                         .position(|(_, value)| *value == key.value)
                         .unwrap(),
@@ -476,7 +476,7 @@ pub fn fixture_pruning_tables(plan: &PhysicalPlan) -> BTreeMap<FragmentId, Froze
 /// Extract the plan's own parameter bindings with explicit empty pruning tables.
 pub fn extract(
     plan: &PhysicalPlan,
-    scans: &BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead>,
+    scans: &BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
 ) -> Result<BTreeMap<FragmentId, FragmentPackage>, FragmentPackageExtractionError> {
     validate_plan(plan).unwrap();
     extract_fragment_packages(

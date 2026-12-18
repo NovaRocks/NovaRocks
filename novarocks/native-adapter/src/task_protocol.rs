@@ -371,7 +371,7 @@ async fn apply_decoded_operations(
         let id = envelope.operation_id();
         let deadline = timing.operation_deadline(caps.clamp(envelope.kind(), envelope.max_wait()));
         let immediate = if !admitted {
-            Some(refusal(id, OperationOutcome::ParticipationNotEstablished))
+            Some(refusal(id, OperationOutcome::NodeExecutionNotEstablished))
         } else if Instant::now() >= deadline {
             Some(refusal(id, OperationOutcome::OperationTimedOut))
         } else {
@@ -579,12 +579,12 @@ pub trait TaskExecutionIngress: Send + Sync {
         deadline: Instant,
     ) -> Result<proto::FetchTaskDynamicFiltersResponse, tonic::Status>;
 
-    async fn get_final_participation_info(
+    async fn get_final_node_execution_info(
         &self,
-        request: proto::GetFinalParticipationInfoRequest,
+        request: proto::GetFinalNodeExecutionInfoRequest,
         timing: TaskIngressTiming,
         max_bytes: usize,
-    ) -> Result<proto::GetFinalParticipationInfoResponse, tonic::Status>;
+    ) -> Result<proto::GetFinalNodeExecutionInfoResponse, tonic::Status>;
 
     async fn get_final_task_info(
         &self,

@@ -102,7 +102,7 @@ fn distributed_rewrite_begin_uses_the_exact_frozen_source_with_catalog_offline()
         descriptor("rewrite-local"),
         lake.control.binding_key().incarnation,
         CatalogHandle::new(
-            lake.control.binding_key().instance_id.clone(),
+            lake.control.binding_key().catalog_name.clone(),
             CatalogVersion::from_bytes([6; 32]),
         ),
         offline,
@@ -169,7 +169,7 @@ fn truncate_table(lake: &FrozenRewriteLake) {
             .load_table(
                 ConnectorTableRequest {
                     table: ConnectorTableIdentity {
-                        instance_id: key.instance_id.clone(),
+                        catalog_name: key.catalog_name.clone(),
                         namespace: Arc::from("db"),
                         table: Arc::from("t"),
                     },

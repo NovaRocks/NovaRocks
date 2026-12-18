@@ -850,7 +850,7 @@ fn physical(layout: DataType, nullable: bool) -> FunctionValueType {
     FunctionValueType::from_legacy_declared_projection(layout, nullable)
 }
 fn opaque_field(name: &str, opaque: bool) -> Arc<Field> {
-    let mut metadata = HashMap::from([("provider.fact".to_owned(), "keep-original".to_owned())]);
+    let mut metadata = HashMap::from([("connector.fact".to_owned(), "keep-original".to_owned())]);
     if opaque {
         metadata.insert(NR_LOGICAL_TYPE_KEY.to_owned(), "variant".to_owned());
     }
@@ -904,7 +904,7 @@ fn opaque_changed_metadata_only_preserves_five_container_shapes_bytes_offsets_an
     .unwrap();
     let entry_field = Arc::new(
         Field::new("entries", entries.data_type().clone(), false).with_metadata(HashMap::from([(
-            "provider.map".to_owned(),
+            "connector.map".to_owned(),
             "retain".to_owned(),
         )])),
     );
@@ -1086,7 +1086,7 @@ fn opaque_sparse_conversion_preserves_typed_uuid_and_explicitly_decoded_plain_si
 
 #[test]
 fn two_stage_opaque_assignment_preserves_source_fields_before_carrier_cast() {
-    let field = opaque_field("provider-item", true)
+    let field = opaque_field("connector-item", true)
         .as_ref()
         .clone()
         .with_nullable(false);

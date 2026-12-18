@@ -38,7 +38,7 @@ pub trait SessionCatalogPort:
 
     /// Resolves one namespace after catalog admission under the exact connector request
     /// admitted by the session statement. The role-local adapter owns any
-    /// bounded blocking provider edge; this port never creates a detached
+    /// bounded blocking connector edge; this port never creates a detached
     /// request with default cancellation.
     async fn external_namespace_exists(
         &self,

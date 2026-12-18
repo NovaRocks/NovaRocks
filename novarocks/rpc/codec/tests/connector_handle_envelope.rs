@@ -20,9 +20,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use bytes::Bytes;
 use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorPrivateDecoder};
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecErrorKind,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorCodecErrorKind,
     ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
-    ConnectorFieldPath, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorFieldPath, ConnectorName,
 };
 use novarocks_proto::{catalog as catalog_dto, connector_common as dto};
 use novarocks_rpc_codec::connector_common::{
@@ -37,9 +37,9 @@ fn limits(raw: usize, retained: usize) -> ConnectorDecodeLimits {
 fn payload() -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("paimon").unwrap(),
+            ConnectorName::parse("paimon").unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogVersion::from_bytes([4; 32]),
             ),
             ConnectorCodecCategory::ReadSplit,
@@ -57,7 +57,7 @@ fn raw_catalog() -> catalog_dto::CatalogHandle {
 
 fn raw_header() -> dto::ConnectorEnvelopeHeader {
     dto::ConnectorEnvelopeHeader {
-        provider_id: "paimon".to_string(),
+        connector_name: "paimon".to_string(),
         catalog: Some(raw_catalog()),
         category: 4,
     }
@@ -265,7 +265,7 @@ fn nested_header_and_catalog_reject_unknown_duplicate_missing_and_wrong_wire_fie
         },
         dto::ConnectorEncodedPayload {
             header: Some(dto::ConnectorEnvelopeHeader {
-                provider_id: String::new(),
+                connector_name: String::new(),
                 ..raw_header()
             }),
             payload: b"private-split".to_vec(),
@@ -329,7 +329,7 @@ impl ConnectorPrivateDecoder<u8> for StrictSplitDecoder {
         context
             .expected_header()
             .validate_expected::<novarocks_connector_types::ConnectorCodecError>(
-                self.expected.provider_id(),
+                self.expected.connector_name(),
                 self.expected.catalog(),
                 self.expected.category(),
             )?;
@@ -355,28 +355,28 @@ fn installed_binding_is_checked_before_private_payload_and_private_kind_conflict
     };
     let wrong_headers = [
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             expected.catalog().clone(),
             expected.category(),
         ),
         ConnectorEnvelopeHeader::new(
-            expected.provider_id().clone(),
+            expected.connector_name().clone(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("other-lake").unwrap(),
+                CatalogName::try_from_canonical("other-lake").unwrap(),
                 CatalogVersion::from_bytes([4; 32]),
             ),
             expected.category(),
         ),
         ConnectorEnvelopeHeader::new(
-            expected.provider_id().clone(),
+            expected.connector_name().clone(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogVersion::from_bytes([5; 32]),
             ),
             expected.category(),
         ),
         ConnectorEnvelopeHeader::new(
-            expected.provider_id().clone(),
+            expected.connector_name().clone(),
             expected.catalog().clone(),
             ConnectorCodecCategory::ReadColumn,
         ),

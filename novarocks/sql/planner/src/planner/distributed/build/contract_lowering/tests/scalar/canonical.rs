@@ -328,7 +328,7 @@ fn canonical_scalar_cv_and_real_sql_preserve_source_and_elide_static_null() {
         ty.try_to_field("original_selected_utf8")
             .unwrap()
             .with_metadata(std::collections::HashMap::<String, String>::from([(
-                "provider.source".into(),
+                "connector.source".into(),
                 "original-full-field".into(),
             )])),
     );
@@ -381,7 +381,7 @@ fn canonical_scalar_cv_and_real_sql_preserve_source_and_elide_static_null() {
     let output = expression.value_type.clone();
     assert_static_null_root(&authored(expression), &output);
 
-    // Independent real analyzer/optimizer/provider completion, rather than a
+    // Independent real analyzer/optimizer/connector completion, rather than a
     // claim that the typed Repeat fixture is a postjoin SQL optimizer route.
     let owner = crate::compiler::compile_authored_aggregate_for_test(
         installed![Text],

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact request envelopes run through the real Participation actor and original
+//! Exact request envelopes run through the real NodeExecution actor and original
 //! causal positions. This component fixture has no runtime callback or I/O body.
 
 use super::*;
@@ -39,10 +39,10 @@ use novarocks_execution_types::{
     AbortCause, CancelReason, OperationOutcome, TaskConclusion, TaskConclusionProposal,
     TerminationDetail,
 };
-use novarocks_worker_decisions::participation::ParticipationCommand;
+use novarocks_worker_decisions::node_execution::NodeExecutionCommand;
 use novarocks_worker_decisions::{
     creation::{CreationCost, PayloadId},
-    participation::{ParticipationEffect, RequestResult},
+    node_execution::{NodeExecutionEffect, RequestResult},
     retention::MonotonicInstant,
 };
 use std::{
@@ -129,7 +129,7 @@ impl Harness {
         let mut fixture = Fixture::new();
         let task = task(fixture.identity, 1);
         let create = fixture.send(
-            ParticipationInput::Request(ParticipationCommand::Create {
+            NodeExecutionInput::Request(NodeExecutionCommand::Create {
                 task,
                 payload: PayloadId(1),
             }),
@@ -139,12 +139,12 @@ impl Harness {
         );
         fixture.runtime.poll_one(Tick(1)).unwrap();
         assert!(fixture.drain(create).iter().any(|effect| matches!(
-            effect, WorkerAction::Participation(ParticipationEffect::LoadInput { task: elected, .. })
+            effect, WorkerAction::NodeExecution(NodeExecutionEffect::LoadInput { task: elected, .. })
                 if *elected == task
         )));
         let parent = fixture.loading_reservation(task);
         let loaded = fixture.send(
-            ParticipationInput::Loaded {
+            NodeExecutionInput::Loaded {
                 task,
                 result: Ok(CreationCost {
                     input_retained_bytes: 1,
@@ -188,7 +188,7 @@ impl Harness {
                         inputs: 2,
                         batches: 2,
                         effects: 2
-                            * crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
+                            * crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
                         replies: 1,
                         ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default()
                     },
@@ -364,7 +364,7 @@ fn control_request_waits_for_its_actual_prefix_and_replies_to_its_event_token() 
         .submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
     assert!(handoff.transferred && handoff.discarded.is_none() && handoff.error.is_none());
     sender
-        .send_input(ParticipationInput::Request(ParticipationCommand::Cancel {
+        .send_input(NodeExecutionInput::Request(NodeExecutionCommand::Cancel {
             task: h.task,
             reason: CancelReason::UpstreamNoLongerNeeded,
         }))
@@ -384,10 +384,10 @@ fn control_request_waits_for_its_actual_prefix_and_replies_to_its_event_token() 
     );
     drop(clock);
     let effects = h.retire(delivery);
-    assert!(effects.iter().any(|effect| matches!(effect, WorkerAction::Participation(ParticipationEffect::PublishConclusion { conclusion, .. }) if *conclusion == TaskConclusion::Terminated(TerminationDetail::Aborted(AbortCause::PeerTaskFailed)))));
+    assert!(effects.iter().any(|effect| matches!(effect, WorkerAction::NodeExecution(NodeExecutionEffect::PublishConclusion { conclusion, .. }) if *conclusion == TaskConclusion::Terminated(TerminationDetail::Aborted(AbortCause::PeerTaskFailed)))));
     assert!(!effects.iter().any(|effect| matches!(
         effect,
-        WorkerAction::Participation(ParticipationEffect::PublishConclusion {
+        WorkerAction::NodeExecution(NodeExecutionEffect::PublishConclusion {
             conclusion: TaskConclusion::Terminated(TerminationDetail::Canceled(_)),
             ..
         })
@@ -420,8 +420,8 @@ fn ordinary_request_uses_its_frozen_deadline_and_actual_event_token() {
     };
     let (_, sender) = h.admit(request, InputClass::Ordinary);
     sender
-        .send_input(ParticipationInput::Request(
-            ParticipationCommand::GetFinalInfo {
+        .send_input(NodeExecutionInput::Request(
+            NodeExecutionCommand::GetFinalInfo {
                 task: h.task,
                 stop_version: novarocks_execution_types::TaskStopVersion::FIRST,
             },
@@ -546,14 +546,14 @@ fn mismatched_request_bodies_return_the_original_input_without_sealing_the_cut()
         let actor_before = h.fixture.runtime.snapshot(actor()).unwrap();
         let wrong_task = task(h.fixture.identity, 2);
         let input = match mismatch {
-            0 => ParticipationInput::Request(ParticipationCommand::Cancel {
+            0 => NodeExecutionInput::Request(NodeExecutionCommand::Cancel {
                 task: wrong_task,
                 reason: CancelReason::UpstreamNoLongerNeeded,
             }),
-            1 => ParticipationInput::Request(ParticipationCommand::Release),
-            2 => ParticipationInput::Running { task: h.task },
-            3 => ParticipationInput::Tick,
-            4 => ParticipationInput::Request(ParticipationCommand::Create {
+            1 => NodeExecutionInput::Request(NodeExecutionCommand::Release),
+            2 => NodeExecutionInput::Running { task: h.task },
+            3 => NodeExecutionInput::Tick,
+            4 => NodeExecutionInput::Request(NodeExecutionCommand::Create {
                 task: h.task,
                 payload: PayloadId(777),
             }),
@@ -561,16 +561,16 @@ fn mismatched_request_bodies_return_the_original_input_without_sealing_the_cut()
         };
         let returned = sender.send_input(input).unwrap_err();
         match (mismatch, returned) {
-            (0, ParticipationInput::Request(ParticipationCommand::Cancel { task: id, reason })) => {
+            (0, NodeExecutionInput::Request(NodeExecutionCommand::Cancel { task: id, reason })) => {
                 assert_eq!(id, wrong_task);
                 assert_eq!(reason, CancelReason::UpstreamNoLongerNeeded);
             }
-            (1, ParticipationInput::Request(ParticipationCommand::Release)) => {}
-            (2, ParticipationInput::Running { task: id }) => assert_eq!(id, h.task),
-            (3, ParticipationInput::Tick) => {}
+            (1, NodeExecutionInput::Request(NodeExecutionCommand::Release)) => {}
+            (2, NodeExecutionInput::Running { task: id }) => assert_eq!(id, h.task),
+            (3, NodeExecutionInput::Tick) => {}
             (
                 4,
-                ParticipationInput::Request(ParticipationCommand::Create { task: id, payload }),
+                NodeExecutionInput::Request(NodeExecutionCommand::Create { task: id, payload }),
             ) => {
                 assert_eq!(id, h.task);
                 assert_eq!(payload, PayloadId(777));
@@ -601,7 +601,7 @@ fn exercise_foreign_author() {
     let scope = ledger.open_scope_next(None, generation()).unwrap();
     let mut authors = Vec::new();
     // Real original Works intentionally reach the same numeric ID; no explicit
-    // fabricated identity or foreign Root numeric Work can authorize Participation.
+    // fabricated identity or foreign Root numeric Work can authorize NodeExecution.
     for _ in 0..h.author.id().get() {
         let (mut work, capacity) = scope
             .reserve_next(
@@ -641,7 +641,7 @@ fn exercise_foreign_author() {
 }
 
 #[test]
-fn a_foreign_ledger_with_the_same_scope_and_work_numbers_cannot_author_a_participation_request() {
+fn a_foreign_ledger_with_the_same_scope_and_work_numbers_cannot_author_a_node_execution_request() {
     exercise_foreign_author();
 }
 

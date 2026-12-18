@@ -43,8 +43,8 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteFieldToken,
 };
 use novarocks_constant_types::{ConstantPolicy, ConstantPool};
 use novarocks_proto::physical_control_v2::Empty;
@@ -300,9 +300,9 @@ fn reference(pool: u32, ordinal: u32) -> p::ConstantReference {
 fn payload() -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogVersion::from_bytes([0; 32]),
             ),
             ConnectorCodecCategory::WriteHandle,
@@ -1136,7 +1136,7 @@ fn expected_bucket(algorithm: i32) -> wire::Distribution {
 
 // These fixtures deliberately preserve raw duplicate/empty schema declarations
 // and phase variants. They are namespace/representation inputs, not a lawful
-// complete provider-backed FragmentPackage.
+// complete connector-backed FragmentPackage.
 #[test]
 fn table_writer_full_header_fields_payload_and_all_distribution_forms_have_hand_wire_oracles() {
     let c = Control::default();

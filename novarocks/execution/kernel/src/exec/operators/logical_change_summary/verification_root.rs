@@ -19,15 +19,15 @@
 
 use super::*;
 
-pub(crate) struct VerificationSummarySourceFactory(Mutex<Option<SourceBoundSummaryInput>>);
+pub(crate) struct VerificationSummarySourceOperatorFactory(Mutex<Option<SourceBoundSummaryInput>>);
 
-impl VerificationSummarySourceFactory {
+impl VerificationSummarySourceOperatorFactory {
     pub(crate) fn new(input: SourceBoundSummaryInput) -> Self {
         Self(Mutex::new(Some(input)))
     }
 }
 
-impl OperatorFactory for VerificationSummarySourceFactory {
+impl OperatorFactory for VerificationSummarySourceOperatorFactory {
     fn name(&self) -> &str {
         "DELETE_VERIFICATION_ROOT"
     }
@@ -42,7 +42,7 @@ impl OperatorFactory for VerificationSummarySourceFactory {
         } else {
             None
         };
-        Box::new(Source::new(VerificationSummarySource {
+        Box::new(Source::new(VerificationSummarySourceOperator {
             input,
             coverage: None,
 
@@ -51,14 +51,14 @@ impl OperatorFactory for VerificationSummarySourceFactory {
     }
 }
 
-struct VerificationSummarySource {
+struct VerificationSummarySourceOperator {
     input: Option<SourceBoundSummaryInput>,
     coverage: Option<SummaryCoverage>,
 
     factory: Option<Arc<dyn InputConstructionFactory>>,
 }
 
-impl OperatorLifecycle for VerificationSummarySource {
+impl OperatorLifecycle for VerificationSummarySourceOperator {
     fn name(&self) -> &str {
         "DELETE_VERIFICATION_ROOT"
     }
@@ -88,7 +88,7 @@ impl OperatorLifecycle for VerificationSummarySource {
     }
 }
 
-impl SourceKernel for VerificationSummarySource {
+impl SourceKernel for VerificationSummarySourceOperator {
     fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
         self.input
             .as_ref()
@@ -146,7 +146,8 @@ mod tests {
         for complete in [true, false] {
             let runtime = IngressFixture::task_state(&RuntimeState::default());
             let ingress = IngressFixture::new_kind(1, &runtime, kind);
-            let mut source = VerificationSummarySourceFactory::new(ingress.input()).create(1, 0);
+            let mut source =
+                VerificationSummarySourceOperatorFactory::new(ingress.input()).create(1, 0);
             source.set_construction_factory(creator(&runtime));
             source.prepare().unwrap();
             if complete {
@@ -196,7 +197,8 @@ mod tests {
         let kind = SummaryKind::DeleteVerification;
         let runtime = IngressFixture::task_state(&RuntimeState::default());
         let ingress = IngressFixture::new_kind(2, &runtime, kind);
-        let mut source = VerificationSummarySourceFactory::new(ingress.input()).create(1, 0);
+        let mut source =
+            VerificationSummarySourceOperatorFactory::new(ingress.input()).create(1, 0);
 
         source.set_construction_factory(creator(&runtime));
         source.prepare().unwrap();

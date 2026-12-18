@@ -105,11 +105,11 @@ impl BackendCoveredSubscriptionIo {
         request: RevisionStatusSubscription,
     ) -> Result<Box<dyn CoveredSubscriptionStream>, ObservationFailure> {
         assert_eq!(
-            (request.participation, request.generation),
-            (self.key.participation, self.key.generation),
+            (request.node_execution, request.generation),
+            (self.key.node_execution, self.key.generation),
             "the admitted generation supplies its own immutable covered request",
         );
-        let expected = self.key.participation.worker_process_id();
+        let expected = self.key.node_execution.worker_process_id();
         let actual = self.client.worker_process_id();
         if actual != expected {
             return Err(retain(
@@ -270,7 +270,7 @@ mod tests {
     use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
     use crate::task_execution::host::subscriptions::SubscriptionFailureRecord;
     use novarocks_coordination_types::AttemptActionId;
-    use novarocks_execution_types::{AttemptId, ParticipationRef, QueryExecutionId, QueryId};
+    use novarocks_execution_types::{AttemptId, NodeExecutionRef, QueryExecutionId, QueryId};
     use novarocks_native_adapter::rpc_lane::coordinator_lane_connections;
     use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
     use std::num::NonZeroU64;
@@ -292,7 +292,7 @@ mod tests {
         let query =
             QueryExecutionId::new(QueryId::new(71, 73), AttemptId::new(1).unwrap()).unwrap();
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
-        let participation = ParticipationRef::new(query, coordinator, old);
+        let node_execution = NodeExecutionRef::new(query, coordinator, old);
 
         for (round, foreign_process) in [(1, false), (2, true)] {
             // Rotate to the original slot before each opening.
@@ -310,7 +310,7 @@ mod tests {
             };
             let generation = NonZeroU64::new(round).unwrap();
             let key = StreamKey {
-                participation,
+                node_execution,
                 generation,
             };
             let failures = SubscriptionFailureRecord::new(AttemptActionId::new(generation), key);
@@ -321,7 +321,7 @@ mod tests {
             };
             let outcome = io
                 .open_original(RevisionStatusSubscription {
-                    participation,
+                    node_execution,
                     generation,
                     resume_revision: 0,
                 })

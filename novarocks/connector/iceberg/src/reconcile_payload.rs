@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-private reconciliation payloads carried through SPI as opaque bytes.
+//! Connector-private reconciliation payloads carried through SPI as opaque bytes.
 
 use serde::{Deserialize, Serialize};
 

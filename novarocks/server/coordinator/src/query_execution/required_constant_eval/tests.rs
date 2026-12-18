@@ -1084,7 +1084,7 @@ fn required_array_child_buffers_keep_original_result_custody_until_last_alias_ex
 
 #[test]
 fn table_procedure_retention_uses_the_original_required_constant_interpreter() {
-    use novarocks_connector_types::{ConnectorProviderId, DdlPropertyValue};
+    use novarocks_connector_types::{ConnectorName, DdlPropertyValue};
     use novarocks_query::sql::{
         table_procedure::{BoundProcedureArgument, BoundProcedureValue},
         trino_table_command::bind_trino_table_execute,
@@ -1095,7 +1095,7 @@ fn table_procedure_retention_uses_the_original_required_constant_interpreter() {
     let control = SqlCompileControl::unbounded();
     let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default();
     let scope = fixture.root.owner.scope();
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
     let mut port = crate::query_execution::ddl_properties::DdlPropertyConstantEvaluator {
         catalog: &fixture.catalog,
         current_database: "db",
@@ -1112,7 +1112,7 @@ fn table_procedure_retention_uses_the_original_required_constant_interpreter() {
         panic!("expected ALTER TABLE EXECUTE");
     };
     let bound =
-        bind_trino_table_execute(source, &statement, &provider, &mut port, "lake", &control)
+        bind_trino_table_execute(source, &statement, &connector, &mut port, "lake", &control)
             .unwrap();
     let mut arguments = bound.arguments();
     assert!(matches!(

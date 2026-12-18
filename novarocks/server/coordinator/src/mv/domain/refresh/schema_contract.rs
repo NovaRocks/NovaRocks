@@ -28,7 +28,7 @@ use novarocks_mv::persistence::runtime_bindings::{
     MvRuntimeBindings, reconstruct_keyed_runtime_bindings,
 };
 
-/// A query-local rename, identified by D occurrence and opaque provider field.
+/// A query-local rename, identified by D occurrence and opaque connector field.
 /// The SQL owner must apply these facts with lexical occurrence scope.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MvOccurrenceFieldRebind {
@@ -45,7 +45,7 @@ pub(crate) fn validate_projection_target(
 ) -> Result<MvRuntimeBindings, String> {
     let target = projection.target();
     let observed = observation.table();
-    if target.catalog() != Some(observed.instance_id.as_str())
+    if target.catalog() != Some(observed.catalog_name.as_str())
         || target.namespace() != observed.namespace.as_ref()
         || target.name() != observed.table.as_ref()
     {
@@ -63,7 +63,7 @@ pub(crate) fn validate_relation_occurrence_schema(
     observation: &MvSourceSchemaObservation,
 ) -> Result<Vec<MvOccurrenceFieldRebind>, String> {
     // D records the source object inside the canonical exact-fact envelope;
-    // the observation reports the provider's raw identity. Comparing the two
+    // the observation reports the connector's raw identity. Comparing the two
     // encodings directly would report every source as replaced.
     let names_same_object = novarocks_mv::persistence::exact_revision::persisted_object_names(
         &occurrence.object_id,
@@ -75,7 +75,7 @@ pub(crate) fn validate_relation_occurrence_schema(
             occurrence.occurrence_id
         )
     })?;
-    if occurrence.catalog_at_binding != observation.table().instance_id.as_str()
+    if occurrence.catalog_at_binding != observation.table().catalog_name.as_str()
         || !names_same_object
     {
         return Err(format!(
@@ -154,9 +154,7 @@ mod tests {
         MvSchemaValidationObservation as SpiObservation,
     };
     use novarocks_connector_types::ConnectorCommittedVersion;
-    use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
-    };
+    use novarocks_connector_types::{CatalogName, ConnectorTableIdentity, ConnectorTableObjectId};
     use novarocks_mv::product::MvTarget;
 
     fn context() -> ConnectorRequestContext {
@@ -248,8 +246,7 @@ mod tests {
         crate::mv::domain::storage_observation::source_schema_from_spi(
             novarocks_connector_api::connector::MvSourceSchemaObservation::try_new(
                 ConnectorTableIdentity {
-                    instance_id: ConnectorInstanceId::parse(&occurrence.catalog_at_binding)
-                        .unwrap(),
+                    catalog_name: CatalogName::parse(&occurrence.catalog_at_binding).unwrap(),
                     namespace: occurrence.namespace_at_binding.clone().into(),
                     table: occurrence.relation_at_binding.clone().into(),
                 },

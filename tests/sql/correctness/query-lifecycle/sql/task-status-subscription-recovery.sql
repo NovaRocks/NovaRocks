@@ -18,7 +18,7 @@
 -- @sequential=true
 
 -- Drop the original stream before it delivers the first selected event.
--- The same participation must catch up on a later generation and finish the scan.
+-- The same node execution must catch up on a later generation and finish the scan.
 
 -- query 1
 -- @skip_result_check=true

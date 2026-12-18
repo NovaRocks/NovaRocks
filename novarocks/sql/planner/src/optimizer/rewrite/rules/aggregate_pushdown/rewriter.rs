@@ -856,7 +856,7 @@ mod tests {
                         Field::new("item", DataType::LargeBinary, false).with_metadata(
                             std::collections::HashMap::<String, String>::from([
                                 ("nr_logical_type".into(), "json".into()),
-                                ("provider.field-id".into(), "71".into()),
+                                ("connector.field-id".into(), "71".into()),
                             ]),
                         ),
                     )),

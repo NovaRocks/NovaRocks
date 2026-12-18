@@ -28,8 +28,8 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorDocumentFormat, ConnectorProviderBinding,
-    ConnectorTableIdentity,
+    CatalogHandle, CatalogVersion, ConnectorDocumentFormat, ConnectorTableIdentity,
+    LocalConnectorBinding,
 };
 
 fn storage() -> ConnectorTableObjectId {
@@ -150,9 +150,9 @@ fn advance(
 }
 
 fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
-    let binding = ConnectorProviderBinding::try_new(
-        novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-            .expect("valid static provider identity"),
+    let binding = LocalConnectorBinding::try_new(
+        novarocks_connector_types::ConnectorName::parse("iceberg")
+            .expect("valid static connector identity"),
         "test",
         [1; 16],
         "test",
@@ -161,11 +161,11 @@ fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
     KeyedDocumentObservationRequest {
         owner: binding.binding_key().clone(),
         catalog_handle: CatalogHandle::new(
-            binding.binding_key().instance_id.clone(),
+            binding.binding_key().catalog_name.clone(),
             CatalogVersion::from_bytes([2; 32]),
         ),
         target: ConnectorTableIdentity {
-            instance_id: binding.binding_key().instance_id.clone(),
+            catalog_name: binding.binding_key().catalog_name.clone(),
             namespace: "ns".into(),
             table: "__novarocks_mv_state_test".into(),
         },
@@ -323,7 +323,7 @@ fn latest_layout_is_a_retention_seed_even_without_the_named_root() {
         .get(&keys::slot_key(&latest_name().unwrap()))
         .expect("latest property");
     let (_, slot) = envelope::decode_slot(&keys::slot_key(&latest_name().unwrap()), latest)
-        .expect("exact provider latest slot");
+        .expect("exact connector latest slot");
     assert_eq!(slot.writer, Some(5));
     let removed_root = apply(
         compacted,

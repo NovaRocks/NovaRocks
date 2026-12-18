@@ -16,14 +16,14 @@
 // under the License.
 
 use super::*;
+use crate::physical_connector_binding_v2::{
+    ConnectorBindingProjectionLimits, decode_connector_bindings, encode_connector_bindings,
+};
 use crate::physical_connector_payload_v2::{
     ConnectorPayloadProjectionLimits, decode_connector_payloads, encode_connector_payloads,
 };
 use crate::physical_node_v2::NodeProjectionLimits;
 use crate::physical_properties_v2::PhysicalPropertyProjectionLimits;
-use crate::physical_provider_binding_v2::{
-    ProviderBindingProjectionLimits, decode_provider_bindings, encode_provider_bindings,
-};
 use crate::physical_public_source_schema_v2::{
     SourceSchemaFactsSource, decode_public_source_schemas_pure_in,
     encode_public_source_schemas_pure_in,
@@ -87,8 +87,8 @@ fn limits() -> ReadScanProjectionLimits {
         max_work: usize::MAX / 4,
     }
 }
-fn provider_limits() -> ProviderBindingProjectionLimits {
-    ProviderBindingProjectionLimits {
+fn connector_limits() -> ConnectorBindingProjectionLimits {
+    ConnectorBindingProjectionLimits {
         max_definitions: 1000,
         max_allocation_requests: 100_000,
         max_allocation_request_bytes: 64 << 20,
@@ -210,19 +210,22 @@ fn typed_public(
 }
 
 fn read(count: usize, metadata: bool, residual: bool) -> c::FrozenConnectorRead {
-    let provider = c::ConnectorProviderId::parse("iceberg").unwrap();
-    let instance = c::ConnectorInstanceId::try_from_canonical("lake").unwrap();
-    let catalog = c::CatalogHandle::new(instance.clone(), c::CatalogVersion::from_bytes([7; 32]));
+    let connector = c::ConnectorName::parse("iceberg").unwrap();
+    let selected_catalog_name = c::CatalogName::try_from_canonical("lake").unwrap();
+    let catalog = c::CatalogHandle::new(
+        selected_catalog_name.clone(),
+        c::CatalogVersion::from_bytes([7; 32]),
+    );
     let binding = c::ConnectorReadBinding::new(
-        c::ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
+        c::CatalogConnectorBinding {
+            connector_name: connector.clone(),
+            catalog_name: selected_catalog_name,
         },
         catalog.clone(),
     );
     let payload = |category| {
         c::ConnectorEncodedPayload::new(
-            c::ConnectorEnvelopeHeader::new(provider.clone(), catalog.clone(), category),
+            c::ConnectorEnvelopeHeader::new(connector.clone(), catalog.clone(), category),
             vec![9, 8, 7].into(),
         )
     };
@@ -353,7 +356,7 @@ fn with_encoded<T>(
     run: impl FnOnce(ReadScanEncodeContext<'_, '_, '_>) -> T,
 ) -> T {
     let r = read.scan().recipe();
-    let providers = [(u32::MAX, r.binding())];
+    let connectors = [(u32::MAX, r.binding())];
     let mut inputs = vec![(0, r.relation().table()), (u32::MAX, r.relation().view())];
     inputs.extend(
         r.columns()
@@ -362,7 +365,8 @@ fn with_encoded<T>(
             .map(|(i, p)| (i as u32 + 1, p)),
     );
     let bindings =
-        encode_provider_bindings(&providers, NAMESPACE_SOURCE, provider_limits(), control).unwrap();
+        encode_connector_bindings(&connectors, NAMESPACE_SOURCE, connector_limits(), control)
+            .unwrap();
     let payloads =
         encode_connector_payloads(&inputs, NAMESPACE_SOURCE, payload_limits(), control).unwrap();
     let public = read.public_facts();
@@ -443,7 +447,7 @@ fn with_encoded<T>(
 struct Raw {
     scans: Vec<w::FrozenReadScan>,
     expressions: Vec<w::ConnectorExpressionDefinition>,
-    providers: Vec<w::ProviderBindingDefinition>,
+    connectors: Vec<w::ConnectorBindingDefinition>,
     payloads: Vec<w::ConnectorPayloadDefinition>,
     schemas: Vec<w::SchemaDefinition>,
     types: novarocks_proto::physical_type_v2::TypeTable,
@@ -481,7 +485,7 @@ fn raw(read: &c::FrozenConnectorRead) -> Raw {
         Raw {
             scans: s,
             expressions: e,
-            providers: context.bindings.as_wire().to_vec(),
+            connectors: context.bindings.as_wire().to_vec(),
             payloads: context.payloads.as_wire().to_vec(),
             schemas: context.schemas.as_wire().to_vec(),
             types: context.schemas.types().as_wire().clone(),
@@ -543,10 +547,10 @@ fn decode_run(
 ) -> (DecodedRead, Vec<u32>) {
     let c = Control::default();
     let original: &dyn PureCompileControl = &c;
-    let bindings = decode_provider_bindings(
-        &raw.providers,
+    let bindings = decode_connector_bindings(
+        &raw.connectors,
         NAMESPACE_SOURCE,
-        provider_limits(),
+        connector_limits(),
         original,
     )
     .unwrap();
@@ -612,7 +616,7 @@ fn complete_data_and_metadata_scans_have_independent_sparse_wire_oracles() {
         let scan = &raw.scans[0];
         assert_eq!(scan.node_id, Some(u32::MAX));
         let r = scan.recipe.as_ref().unwrap();
-        assert_eq!(r.provider_binding_id, Some(u32::MAX));
+        assert_eq!(r.connector_binding_id, Some(u32::MAX));
         assert_eq!(r.kind, if metadata { 4 } else { 1 });
         assert_eq!(r.table_payload_id, Some(0));
         assert_eq!(r.view_payload_id, Some(u32::MAX));
@@ -750,7 +754,7 @@ fn residual_field_variable_value_and_typed_null_use_the_original_algebra() {
     let original = read(1, false, false);
     let recipe = original.scan().recipe().clone();
     let expression = c::ConnectorExpression::Call {
-        function: c::ConnectorFunctionName::try_new("$opaque_provider_test").unwrap(),
+        function: c::ConnectorFunctionName::try_new("$opaque_connector_test").unwrap(),
         value_type: c::ConnectorValueType::Boolean,
         arguments: vec![
             c::ConnectorExpression::FieldDereference {
@@ -845,7 +849,7 @@ fn residual_field_variable_value_and_typed_null_use_the_original_algebra() {
         Raw {
             scans,
             expressions,
-            providers: context.bindings.as_wire().to_vec(),
+            connectors: context.bindings.as_wire().to_vec(),
             payloads: context.payloads.as_wire().to_vec(),
             schemas: context.schemas.as_wire().to_vec(),
             types: context.schemas.types().as_wire().clone(),
@@ -933,7 +937,7 @@ fn mandatory_presence_order_and_original_constructor_laws_fail_closed() {
     x.scans[0].public_facts.as_mut().unwrap().source_schema_id = None;
     cases.push(x);
     let mut x = raw.clone();
-    x.scans[0].recipe.as_mut().unwrap().provider_binding_id = Some(7);
+    x.scans[0].recipe.as_mut().unwrap().connector_binding_id = Some(7);
     cases.push(x);
     let mut x = raw.clone();
     let Some(w::scan_tuple_domain::Kind::Columns(c)) = &mut x.scans[0]
@@ -969,7 +973,7 @@ fn mandatory_presence_order_and_original_constructor_laws_fail_closed() {
         .selection_digest = vec![0; 32];
     assert!(matches!(
         decode_run(&wrong, limits(), None).0,
-        Err(E::Provider(_))
+        Err(E::Connector(_))
     ));
 }
 

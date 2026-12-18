@@ -33,10 +33,10 @@ fn same_backend_tasks() -> (QueryTaskExecution, TaskIdentity, TaskIdentity) {
         original.task_id(),
         first.worker_process_id(),
     );
-    let participation = frozen.tasks[&first.task_id()].participation;
+    let node_execution = frozen.tasks[&first.task_id()].node_execution;
     let node = frozen.tasks.get_mut(&second.task_id()).unwrap();
     node.identity = second;
-    node.participation = participation;
+    node.node_execution = node_execution;
     for tasks in frozen.stages.values_mut() {
         for task in tasks.iter_mut() {
             if *task == original {

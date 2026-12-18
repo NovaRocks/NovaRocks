@@ -21,7 +21,7 @@ use novarocks_catalog::{
     CatalogDropCommand, CatalogRuntimeObservation,
 };
 use novarocks_connector_api::connector::ConnectorStopOwner;
-use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::CatalogName;
 use novarocks_sql::compiler::CatalogLookupTarget;
 use novarocks_workload_control::{CancellationReason, ResultWindowClass};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -62,10 +62,11 @@ impl Drop for HeldCatalogApplication {
     }
 }
 impl CatalogApplicationPort for HeldCatalogApplication {
-    fn admit_catalog(&self, instance: &ConnectorInstanceId) -> CatalogAdmission {
-        self.0
-            .exact
-            .store(instance.as_str() == "ice.main", Ordering::Release);
+    fn admit_catalog(&self, selected_catalog_name: &CatalogName) -> CatalogAdmission {
+        self.0.exact.store(
+            selected_catalog_name.as_str() == "ice.main",
+            Ordering::Release,
+        );
         self.0.enter();
         CatalogAdmission::Unavailable {
             reason: "actual held admission is unavailable".into(),

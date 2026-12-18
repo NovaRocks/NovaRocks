@@ -241,7 +241,7 @@ fn changed_child() -> CommandError {
     )
 }
 
-fn public_storage_error(error: novarocks_mv::ports::MvProviderFailure) -> CommandError {
+fn public_storage_error(error: novarocks_mv::ports::MvConnectorFailure) -> CommandError {
     let result = match error.original_failure() {
         Some(cause) => CommandError::from_failure_cause(cause.clone()),
         None => CommandError::new(CommandErrorKind::Failed, error.message().to_owned()),
@@ -396,10 +396,10 @@ async fn invoke_identified(
     )
     .await;
     let observed = receiving.observation();
-    if observed.provider_call_started() && !observed.provider_exited() {
+    if observed.connector_call_started() && !observed.connector_call_exited() {
         return Err(CommandError::new(
             CommandErrorKind::Failed,
-            "Original Iceberg DROP provider exit is unproven",
+            "Original Iceberg DROP connector exit is unproven",
         ));
     }
     let result = match observed.validated_outcome() {
@@ -427,7 +427,7 @@ async fn invoke_identified(
         }
         Some(Err(error)) => ResolvedCatalogMutation::ContractFailure {
             error: error.clone(),
-            send_state: if observed.provider_call_started() {
+            send_state: if observed.connector_call_started() {
                 MutationSendState::PossiblySent
             } else {
                 MutationSendState::ConfirmedNotSent
@@ -440,7 +440,7 @@ async fn invoke_identified(
                     "Original Iceberg DROP did not return a validated outcome",
                 )
             }),
-            send_state: if observed.provider_call_started() {
+            send_state: if observed.connector_call_started() {
                 MutationSendState::PossiblySent
             } else {
                 MutationSendState::ConfirmedNotSent
@@ -456,7 +456,7 @@ async fn invoke_identified(
         input.executor.mv_index().clear_if_view(
             crate::mv::domain::rewrite_prep::admitted_runtime(
                 input.executor.original_catalog_application().as_deref(),
-                &view.instance_id,
+                &view.catalog_name,
             ),
             input.pin.control_runtime_id(),
             &view,

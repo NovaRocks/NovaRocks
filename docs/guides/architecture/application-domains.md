@@ -36,7 +36,7 @@ ADR-0198 的统一执行契约已接受；源码索引反映旧同步协调路�
 `read_action.rs`、`write_action.rs`、`mutation_action.rs` 和 `ctas_action.rs` 的实际 Action，以及
 `statement_computation.rs`、`statement_publication.rs` 的共享接缝核对。Query Application 的
 `coordination/supervisor.rs` 负责原查询身份、安装与监督。Frontend 的
-Provider rewrite session 保管在 `query_execution/distributed_rewrite.rs`，空的
+Connector rewrite session 保管在 `query_execution/distributed_rewrite.rs`，空的
 `QueryExecutionService` 及其注入链已退役。
 原 credentials、RF 与 Profile 的共享事实/作者仍由实际消费者保留。
 Statistics 的 Action 与只读入口在 Frontend 的
@@ -52,7 +52,7 @@ Statistics 的 Action 与只读入口在 Frontend 的
 `novarocks/maintenance/tables/src/product.rs`。`query/mv_action.rs` 保管同 SQL Root 的多步骤 MV
 编排，数据步骤借共享分布式计算，控制/publication 由相应原 Source 推进；
 `query/mv_read_action.rs` 保只读 EXPLAIN 与原本地结果交接；MV 状态由类型化系统表 Source 提供。FE 的
-`novarocks/server/coordinator/src/mv/service.rs` 组装就绪检查、Provider activation 与领域服务，
+`novarocks/server/coordinator/src/mv/service.rs` 组装就绪检查、Connector activation 与领域服务，
 `novarocks/maintenance/mv/src/process_runtime.rs` 管理本进程的目标就绪与发布归属。
 未触及的 CALL/Host 辅助入口不在此处承诺全域异步完成；最终分布式接线、全工作区验证和
 失败处置仍须逐项取证。
@@ -70,8 +70,8 @@ Statistics 的 Action 与只读入口在 Frontend 的
 | Execution Contract | `novarocks-execution-types` | 不可变 identity、descriptor、operation、receipt 与纯验证 | registry、重试循环、资源 owner、transport 或执行 kernel |
 | Coordination Contract | `novarocks-coordination-types` | FE owner 之间实际共用的身份、时间、消息与中立事实 | Tokio、运行资源、领域载荷、任意 callback 或恢复算法 |
 | Query Application | `novarocks-query` | request-local 观察/准备，各分布式意图的逻辑执行、attempt 恢复、可见性与计算就绪 | 产品业务结果、publication/GC 策略、角色实现、wire codec 或 Server 配置 |
-| Frontend Application | `novarocks-coordinator` | FE 装配、prepare 前语句监督、BE attempt 驱动、领域就绪证明与 SQL/Trino 结果接线 | BE Task registry、第二套逻辑执行 policy 或第二份 Provider 提交真相 |
-| Worker | `novarocks-worker` | BE 本地 Task/Participation 准入、租约、入站围栏、实际停止与收敛 | FE 观察、编译、逻辑恢复政策或产品状态 |
+| Frontend Application | `novarocks-coordinator` | FE 装配、prepare 前语句监督、BE attempt 驱动、领域就绪证明与 SQL/Trino 结果接线 | BE Task registry、第二套逻辑执行 policy 或第二份 Connector 提交真相 |
+| Worker | `novarocks-worker` | BE 本地 Task/NodeExecution 准入、租约、入站围栏、实际停止与收敛 | FE 观察、编译、逻辑恢复政策或产品状态 |
 | Workload Control | `novarocks-workload-control` | 语句资源组、进程内 scope、责任及实际结果保留观察 | MV/Statistics/Maintenance 的业务锁、外部提交或 durable truth |
 | Catalog Application | `novarocks-catalog` | 长期 Catalog generation 与退休 | 查询局部 compiler 映射或 Connector execution instance |
 | 产品应用 | MV、Maintenance 产品与 Frontend statistics 模块 | 业务状态、外部效果、发布与业务恢复决定 | Query Application 的通用协调 policy |
@@ -114,7 +114,7 @@ predicate 或恢复承诺。无法证明 credential/delegation 覆盖冻结对�
 [ADR-0151](../../adr/ADR-0151-credential-renewal-is-driven-by-the-consumer.md)。
 
 外部效果会改变观察边界。执行跨过创建、提交或发布等不可逆效果后，后续 descriptor
-观察必须使用新的 request/provider scope；不得让 effect 前的 catalog/metadata cache 把
+观察必须使用新的 request/connector scope；不得让 effect 前的 catalog/metadata cache 把
 effect 后的验证伪装成同一次观察。
 
 ## 本地程序与 Task 准备
@@ -132,7 +132,7 @@ effect 后的验证伪装成同一次观察。
 `novarocks/execution/local-program/src/**` 定义纯 `LocalProgram`：节点、表达式、布局、sink
 和 binding requirements 都是静态事实，不持有 scan、writer、Connector 或异步运行能力。
 RPC 适配器在 `novarocks/native-adapter/src/backend_task_execution/{compiled_package,execution_host}.rs`
-完成 per Task 的 package 解码、Provider 验证与能力绑定，经 `novarocks/execution/local-compiler/src/**`
+完成 per Task 的 package 解码、Connector 验证与能力绑定，经 `novarocks/execution/local-compiler/src/**`
 产生纯程序。准确 scan/writer/exchange/sink/RF 能力与程序分别进入 Execution；
 `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs` 直接构建 compiled pipeline。
 不能恢复构造用 ExecPlan 或旧解码桥，静态计划路径见 ADR-0185。
@@ -140,7 +140,7 @@ RPC 适配器在 `novarocks/native-adapter/src/backend_task_execution/{compiled_
 Worker 的 `Accepted` 只证明接管，昂贵准备在有界公平 FIFO 中继续；`Installed` 是本地
 运行资源安装完成的独立历史事实。准备失败保留已接管实体，不能伪造 Installed。
 Exchange 只有在冻结 destination 已 Installed 或准确正常撤回输入需求后才可开放；
-失败不能伪装成正常撤回。每个 Participation 使用一条服务端覆盖观察流。订阅携带非零
+失败不能伪装成正常撤回。每个 NodeExecution 使用一条服务端覆盖观察流。订阅携带非零
 generation 与源续接修订号，跨代沿用原协调者已应用的覆盖前缀。
 见 [ADR-0315](../../adr/ADR-0315-resume-task-observation-by-source-revision.md)。
 
@@ -158,7 +158,7 @@ FE 以 Create 许可决定部署窗口，Accepted 或 RPC 结果未知时保留�
 `coordination/original_exit.rs` 保留原退出事实，将失败交给所属语句。`runtime_registry.rs`
 在移交不可推进的原件后解除对它们的等待。单项退出未决不改变 FE 就绪。
 真实 Backend 工作、rows 与 ACK 的退出仍须由原持有者观察。Task 终态、ComputationReady、
-领域与 Provider 确认的外部提交、语句成功分别取证。
+领域与 Connector 确认的外部提交、语句成功分别取证。
 
 内部结果完成解码、领域 proof 与协议事实闭合、接收方保管已预留后，才能接受一次
 ComputationReady。随后领域业务可立即推进；后端诊断和收敛继续由原 owner 监督。
@@ -184,7 +184,7 @@ BE 远端收尾各按原执行者推进。管理取消按查询 ID 和身份找�
 由同 canonical Arc 交给接收方和最终 completion；它不是一份深复制的提交记录。
 finalization 为 Failed 仍保留真实效果，但不能宣布相应业务成功，CTAS 也不能据失败 seal
 继续最终 CREATE。GC 尚未运行时为 Pending，只有真实清理观察才为 Observed。
-原 Provider Future 仍留在同一个 publication Call 中，由原 Root 的残留继续推进；
+原 Connector Future 仍留在同一个 publication Call 中，由原 Root 的残留继续推进；
 会话取消或无人接成功结果也必须保留同一事实并续接原清理。NeededReady、F 实际退出与
 精确库存 Disposed 分别取证，任何一个都不能代替另外两个。
 
@@ -238,7 +238,7 @@ Root 清理阶段返回 Pending 时由原完成方把结果交回原槽并唤醒
 
 ## 构造、关闭与验证
 
-Server 先验证配置、secret/provider；FE 与 BE 各自构造独立的治理和资源 owner，
+Server 先验证配置、secret/connector；FE 与 BE 各自构造独立的治理和资源 owner，
 再构造 Catalog、RPC capability、Worker/topology、独立 candidate reader、query core、产品
 服务与协议 adapter。所有 supervisor 和失败清理路径完成注册后才开放 admission。
 关闭时先停止准入，排空后在原截止点内关闭各项服务。Server 独立监督[角色关闭窗口](../deployment/distributed.md#启停顺序)。

@@ -119,28 +119,28 @@ fn source_paths_include_map_entries_and_keep_distinct_source_namespace() {
     );
 }
 #[test]
-fn identified_attributes_are_explicitly_disjoint_and_default_is_typed_provider_json() {
+fn identified_attributes_are_explicitly_disjoint_and_default_is_typed_connector_json() {
     let default = ConnectorSourceInitialDefault::json(Arc::from("{\"a\":1}"), pure());
     let fact = ConnectorSourceFieldFacts::try_new(
         vec![0].into(),
         Some(17),
         Some(default),
-        HashMap::from([("provider.fact".into(), "original".into())]),
-        &["provider.id", "provider.default"],
+        HashMap::from([("connector.fact".into(), "original".into())]),
+        &["connector.id", "connector.default"],
         pure(),
     )
     .unwrap();
     assert_eq!(fact.field_id(), Some(17));
     assert_eq!(fact.initial_default().unwrap().as_json(), "{\"a\":1}");
-    assert_eq!(fact.attributes()["provider.fact"], "original");
-    for key in ["provider.id", "provider.default"] {
+    assert_eq!(fact.attributes()["connector.fact"], "original");
+    for key in ["connector.id", "connector.default"] {
         assert!(
             ConnectorSourceFieldFacts::try_new(
                 vec![0].into(),
                 Some(17),
                 None,
                 HashMap::from([(key.into(), "17".into())]),
-                &["provider.id", "provider.default"],
+                &["connector.id", "connector.default"],
                 pure()
             )
             .is_err()
@@ -226,7 +226,7 @@ fn source_field_constructor_observes_real_arc_request_and_every_original_refusal
             Some(17),
             None,
             HashMap::from([("opaque".into(), "source".into())]),
-            &["provider.id"],
+            &["connector.id"],
             pure(),
             1 << 20,
             |layout| {
@@ -253,7 +253,7 @@ fn attribute_lookup_uses_original_invoice_and_preserves_every_refusal() {
             vec![0].into(),
             Some(17),
             None,
-            HashMap::from([("provider.fact".into(), "original".into())]),
+            HashMap::from([("connector.fact".into(), "original".into())]),
             &[],
             pure(),
             invoice,
@@ -267,7 +267,7 @@ fn attribute_lookup_uses_original_invoice_and_preserves_every_refusal() {
     assert_eq!(fact, make(8192));
     let mut trace = Vec::new();
     assert_eq!(
-        fact.attribute_observed("provider.fact", |units| {
+        fact.attribute_observed("connector.fact", |units| {
             trace.push(units);
             Ok::<_, Failure>(())
         })
@@ -278,7 +278,7 @@ fn attribute_lookup_uses_original_invoice_and_preserves_every_refusal() {
     assert!(trace[1] > 0);
     for stop in 0..trace.len() {
         let mut actual = Vec::new();
-        let result = fact.attribute_observed("provider.fact", |units| {
+        let result = fact.attribute_observed("connector.fact", |units| {
             let current = actual.len();
             actual.push(units);
             if current == stop {

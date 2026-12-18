@@ -98,12 +98,12 @@ impl InsertEngine for DmlExecutionKernel {
 
 /// Shape the INSERT target columns from one exact connector metadata load.
 ///
-/// Every fact INSERT shaping needs is signed per column by the provider, so no
+/// Every fact INSERT shaping needs is signed per column by the connector, so no
 /// concrete table is opened here:
 ///
 /// - `ConnectorTableMetadata::schema` is the full physical Arrow schema. Hidden
 ///   columns are *marked* in the planning facts rather than removed from the
-///   schema, so this field set is the provider's whole current schema.
+///   schema, so this field set is the connector's whole current schema.
 /// - `write_input()` carries the complete signed Field/W/T declaration where
 ///   writing differs from reading. Absence preserves the complete read binding,
 ///   including its nominal domain and all nested NULL declarations.
@@ -122,7 +122,7 @@ pub(crate) fn insert_columns_from_connector_metadata(
         // The neutral schema is the read schema: it carries the Iceberg
         // metadata columns (`_file`, `_pos`, row-lineage) that a scan exposes
         // but that are not part of the table's declared column list. SQL column
-        // binding must see only declared columns, so drop the ones the provider
+        // binding must see only declared columns, so drop the ones the connector
         // marked as system columns. Hidden-but-declared columns (the IMV apply
         // key, aggregate-state columns) are `Ordinary` and stay.
         .filter(|(ordinal, _)| {

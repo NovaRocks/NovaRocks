@@ -1852,7 +1852,7 @@ mod selected_boolean_consumer_tests {
                     .metadata()
                     .iter()
                     .map(|(key, value)| (key.clone(), value.clone()))
-                    .chain([("provider.fact".to_owned(), "kept".to_owned())])
+                    .chain([("connector.fact".to_owned(), "kept".to_owned())])
                     .collect::<std::collections::HashMap<String, String>>(),
             ),
         );
@@ -1911,7 +1911,7 @@ mod selected_boolean_consumer_tests {
                 panic!("expected selected constant")
             };
             assert_eq!(actual.ordinal(), ordinal);
-            assert_eq!(actual.field().metadata()["provider.fact"], "kept");
+            assert_eq!(actual.field().metadata()["connector.fact"], "kept");
         }
         let column = arena.intern(
             ScalarNode::ColumnRef(crate::column_id::ColumnId::new_for_test(91)),
@@ -1988,7 +1988,7 @@ mod selected_boolean_consumer_tests {
                 panic!("expected checked constant")
             };
             assert_eq!(actual.ordinal(), ordinal);
-            assert_eq!(actual.field().metadata()["provider.fact"], "kept");
+            assert_eq!(actual.field().metadata()["connector.fact"], "kept");
         }
     }
 

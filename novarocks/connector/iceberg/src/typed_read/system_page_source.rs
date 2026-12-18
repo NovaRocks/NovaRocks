@@ -25,7 +25,7 @@
 //! catalog and never falls back to a later snapshot: either would answer a
 //! different question than the one that was planned.
 //!
-//! The Provider owns the exact metadata declarations. Bounds use the current
+//! The Connector owns the exact metadata declarations. Bounds use the current
 //! schema's types in Files and field-ID keyed text maps in Entries.
 
 use std::collections::{BTreeMap, HashMap};
@@ -46,7 +46,7 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorReadSchemaCreation, ConnectorTurn, OwnedConnectorPageStream, PageSourceMetrics,
     SourcePage,
 };
-use novarocks_connector_types::PureProviderCompileError;
+use novarocks_connector_types::PureConnectorCompileError;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_fs::{FileReadContext, FileReadRange};
 use novarocks_scalar_types::{
@@ -116,7 +116,7 @@ pub(crate) fn system_column_domain(kind: IcebergSystemTableType, name: &str) -> 
 // Type mapping
 // ---------------------------------------------------------------------------
 
-/// Physical source carriers for the Provider's typed metadata values.
+/// Physical source carriers for the Connector's typed metadata values.
 fn iceberg_primitive_to_arrow(primitive: &PrimitiveType) -> Result<DataType, ConnectorError> {
     Ok(match primitive {
         PrimitiveType::Boolean => DataType::Boolean,
@@ -351,7 +351,7 @@ fn metadata_relation_row(schema: &SchemaRef) -> Result<Type, ConnectorError> {
 pub(crate) fn metadata_temporal_declaration(
     layout: &DataType,
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-) -> Result<Option<Type>, PureProviderCompileError<ConnectorError>> {
+) -> Result<Option<Type>, PureConnectorCompileError<ConnectorError>> {
     if !metadata_has_temporal_storage(layout, creation)? {
         return Ok(None);
     }
@@ -365,7 +365,7 @@ pub(crate) fn metadata_temporal_declaration(
 fn metadata_has_temporal_storage(
     layout: &DataType,
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-) -> Result<bool, PureProviderCompileError<ConnectorError>> {
+) -> Result<bool, PureConnectorCompileError<ConnectorError>> {
     creation.work(1)?;
     match layout {
         DataType::Time64(TimeUnit::Microsecond)
@@ -417,7 +417,7 @@ pub(crate) fn system_column_field_for_compile(
     field: &Field,
     logical: ValueLogicalType,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<NestedField, PureProviderCompileError<ConnectorError>> {
+) -> Result<NestedField, PureConnectorCompileError<ConnectorError>> {
     work.flush()?;
     let result = (|| -> Result<NestedField, SystemMirrorError> {
         if !column.is_base_column() {
@@ -505,12 +505,12 @@ pub(crate) fn system_column_field_for_compile(
         Ok(mirrored)
     })();
     match result {
-        Err(SystemMirrorError::Control(cause)) => Err(PureProviderCompileError::Control(cause)),
+        Err(SystemMirrorError::Control(cause)) => Err(PureConnectorCompileError::Control(cause)),
         result => {
             work.flush()?;
             result.map_err(|error| match error {
-                SystemMirrorError::Source(error) => PureProviderCompileError::Provider(error),
-                SystemMirrorError::Control(cause) => PureProviderCompileError::Control(cause),
+                SystemMirrorError::Source(error) => PureConnectorCompileError::Connector(error),
+                SystemMirrorError::Control(cause) => PureConnectorCompileError::Control(cause),
             })
         }
     }
@@ -576,7 +576,7 @@ pub(crate) fn system_relation_columns_from_facts(
     schema: &Schema,
     partition: &crate::partition_row::UnifiedPartitionRow,
     creation: &mut ConnectorReadSchemaCreation<'_>,
-) -> Result<Vec<IcebergColumnHandle>, PureProviderCompileError<ConnectorError>> {
+) -> Result<Vec<IcebergColumnHandle>, PureConnectorCompileError<ConnectorError>> {
     let columns = schema_author::columns_from_facts(relation, schema, partition, creation)?;
     let schema = source_schema(columns, creation)?;
     let mut ids = MetadataRelationFieldIds::new();
@@ -653,7 +653,7 @@ pub fn bounds_row_type(schema: &Schema) -> Result<Option<DataType>, ConnectorErr
 fn with_pure_declaration<T>(
     operation: impl FnOnce(
         &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<T, PureProviderCompileError<ConnectorError>>,
+    ) -> Result<T, PureConnectorCompileError<ConnectorError>>,
 ) -> Result<T, ConnectorError> {
     let mut request = |_| Ok(());
     let mut work = |_| Ok(());
@@ -668,7 +668,7 @@ fn with_pure_declaration<T>(
 fn source_schema(
     columns: schema_author::Columns,
     creation: &mut ConnectorReadSchemaCreation<'_>,
-) -> Result<SchemaRef, PureProviderCompileError<ConnectorError>> {
+) -> Result<SchemaRef, PureConnectorCompileError<ConnectorError>> {
     let mut fields = creation.reserve(columns.len())?;
     for (name, value) in columns {
         fields.push(creation.arc(Field::new(
@@ -1282,7 +1282,7 @@ fn history_columns(
 /// Write fences and the MV publication fence are commit bookkeeping. They are
 /// real refs in the raw metadata, but they name no user branch or tag, so
 /// `$refs` must not report them.
-fn is_provider_private_ref(name: &str) -> bool {
+fn is_connector_private_ref(name: &str) -> bool {
     crate::commit::write_fence::is_fence_ref(name)
         || name == crate::commit::mv_publication_fence::MV_PUBLICATION_FENCE_REF
 }
@@ -2282,7 +2282,7 @@ async fn read_single_backend(
             let mut names = metadata
                 .refs()
                 .keys()
-                .filter(|name| !is_provider_private_ref(name))
+                .filter(|name| !is_connector_private_ref(name))
                 .cloned()
                 .collect::<Vec<_>>();
             names.sort_unstable();
@@ -2369,7 +2369,7 @@ pub(crate) fn validate_system_column_value(
     field: &Field,
     binding: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(), PureProviderCompileError<ConnectorError>> {
+) -> Result<(), PureConnectorCompileError<ConnectorError>> {
     if field.is_nullable() != binding.nullable() {
         return Err(invalid("system root NULL declaration differs").into());
     }
@@ -2382,8 +2382,8 @@ pub(crate) fn validate_system_column_value(
             &mut |_| work.step().map_err(SystemMirrorError::Control),
         )
         .map_err(|error| match error {
-            SystemMirrorError::Control(cause) => PureProviderCompileError::Control(cause),
-            SystemMirrorError::Source(cause) => PureProviderCompileError::Provider(cause),
+            SystemMirrorError::Control(cause) => PureConnectorCompileError::Control(cause),
+            SystemMirrorError::Source(cause) => PureConnectorCompileError::Connector(cause),
         })?;
         if !matches {
             return Err(
@@ -2406,7 +2406,7 @@ fn system_value(
     declaration: &Type,
     root_domain: ValueLogicalType,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(), PureProviderCompileError<ConnectorError>> {
+) -> Result<(), PureConnectorCompileError<ConnectorError>> {
     use novarocks_scalar_types::ValueKind;
     work.step()?;
     let domain = match declaration {
@@ -2425,7 +2425,7 @@ fn system_value(
                  value: &novarocks_scalar_types::ValueTypeRef,
                  declaration: &NestedField,
                  work: &mut CompileCheckpoints<'_>|
-     -> Result<(), PureProviderCompileError<ConnectorError>> {
+     -> Result<(), PureConnectorCompileError<ConnectorError>> {
         if field.is_nullable() != value.nullable() || value.nullable() == declaration.required {
             return Err(invalid("system child NULL declaration differs").into());
         }
@@ -2456,8 +2456,8 @@ fn system_value(
                     || work.step().map_err(SystemMirrorError::Control),
                 )
                 .map_err(|error| match error {
-                    SystemMirrorError::Control(cause) => PureProviderCompileError::Control(cause),
-                    SystemMirrorError::Source(cause) => PureProviderCompileError::Provider(cause),
+                    SystemMirrorError::Control(cause) => PureConnectorCompileError::Control(cause),
+                    SystemMirrorError::Source(cause) => PureConnectorCompileError::Connector(cause),
                 })?;
             if same {
                 Ok(())

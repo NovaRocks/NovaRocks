@@ -3027,7 +3027,7 @@ fn validate_covered_status(body: &Bytes, caller: CoordinatorProcessId) -> Result
         FieldPath::root("root_fault_covered_status_request"),
     )?;
     ensure!(
-        decoded.participation.coordinator_process_id() == caller,
+        decoded.node_execution.coordinator_process_id() == caller,
         "covered status context differs from authenticated coordinator process"
     );
     Ok(())
@@ -4751,8 +4751,8 @@ mod tests {
     }
 
     fn status_request(core: &Arc<Core>) -> Result<(Request<()>, Bytes, CoordinatorProcessId)> {
-        use novarocks_execution_types::identity::ParticipationRef;
-        use novarocks_rpc_codec::identity::encode_participation_ref;
+        use novarocks_execution_types::identity::NodeExecutionRef;
+        use novarocks_rpc_codec::identity::encode_node_execution_ref;
         let caller = novarocks_cluster_types::testkit::coordinator_process_id();
         let trust = RpcTrust::new(
             DeploymentId::parse("root-actor-component")?,
@@ -4766,11 +4766,11 @@ mod tests {
         let mut metadata = Default::default();
         trust.apply_client_authorization(&mut metadata)?;
         let task = expected().root_task();
-        let status_participation =
-            ParticipationRef::new(task.query_execution_id(), caller, task.worker_process_id());
+        let status_node_execution =
+            NodeExecutionRef::new(task.query_execution_id(), caller, task.worker_process_id());
         let wire = wire::SubscribeTaskStatusRequest {
             resume_revision: 0,
-            participation: Some(encode_participation_ref(status_participation)),
+            node_execution: Some(encode_node_execution_ref(status_node_execution)),
             generation: 1,
         };
         let mut frame = OwnedBuffer::new(BufferContext::standalone(core.clone()), REQUEST_BYTES)?;
@@ -4787,7 +4787,7 @@ mod tests {
     }
 
     #[test]
-    fn covered_status_requires_exact_route_auth_generation_and_all_participation_scope()
+    fn covered_status_requires_exact_route_auth_generation_and_all_node_execution_scope()
     -> Result<()> {
         let core = core();
         let (mut request, body, caller) = status_request(&core)?;

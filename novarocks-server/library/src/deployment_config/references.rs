@@ -36,7 +36,7 @@ pub(super) enum NamespaceErrorKind {
     InvalidDeclaration,
     InvalidNamespace,
     DuplicateNamespace,
-    UnsupportedProvider,
+    UnsupportedConnector,
 }
 
 impl EnvNamespaces {
@@ -68,7 +68,7 @@ impl EnvNamespaces {
             if !namespaces.insert(name.to_ascii_lowercase()) {
                 return Err(at_declaration(NamespaceErrorKind::DuplicateNamespace));
             }
-            validate_provider(declaration.get_ref()).map_err(at_declaration)?;
+            validate_connector(declaration.get_ref()).map_err(at_declaration)?;
         }
         Ok(Self(namespaces))
     }
@@ -94,27 +94,27 @@ fn line_at(input: &[u8], offset: usize) -> usize {
         + 1
 }
 
-fn validate_provider(declaration: &toml::Value) -> Result<(), NamespaceErrorKind> {
+fn validate_connector(declaration: &toml::Value) -> Result<(), NamespaceErrorKind> {
     let invalid = NamespaceErrorKind::InvalidDeclaration;
     let table = declaration.as_table().ok_or(invalid)?;
     // TOML's dotted key is a nested table. A quoted dotted key is a single key.
-    let (provider, provider_keys) = if let Some(provider) = table.get("secrets-provider.name") {
-        (provider, 1)
+    let (connector, connector_keys) = if let Some(connector) = table.get("secrets-connector.name") {
+        (connector, 1)
     } else {
-        let provider = table
-            .get("secrets-provider")
+        let connector = table
+            .get("secrets-connector")
             .and_then(toml::Value::as_table)
             .ok_or(invalid)?;
-        (provider.get("name").ok_or(invalid)?, provider.len())
+        (connector.get("name").ok_or(invalid)?, connector.len())
     };
-    let name = provider
+    let name = connector
         .as_str()
         .filter(|name| !name.is_empty())
         .ok_or(invalid)?;
     if name != "env" {
-        return Err(NamespaceErrorKind::UnsupportedProvider);
+        return Err(NamespaceErrorKind::UnsupportedConnector);
     }
-    if table.len() != 1 || provider_keys != 1 {
+    if table.len() != 1 || connector_keys != 1 {
         return Err(invalid);
     }
     Ok(())

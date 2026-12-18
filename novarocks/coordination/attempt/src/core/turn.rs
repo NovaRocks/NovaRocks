@@ -95,7 +95,11 @@ impl AttemptCore for Core {
                         return Err(Error::UnknownOperation);
                     }
                     if matches!(observation, MembershipObservation::ExactReplacement(_))
-                        && self.execution.owner(p).unwrap().may_have_started()
+                        && self
+                            .execution
+                            .remote_node_execution(p)
+                            .unwrap()
+                            .may_have_started()
                         && !self.convergence.resolved(p)
                     {
                         let (id, request) = self.issue()?;
@@ -105,7 +109,7 @@ impl AttemptCore for Core {
                             class: EffectClass::Settlement,
                             body: EffectBody::ObserveProcess {
                                 request,
-                                participation: p,
+                                node_execution: p,
                             },
                         });
                     }
@@ -258,10 +262,10 @@ impl Core {
                 if let Some(p) = self
                     .execution
                     .graph()
-                    .participation_on_backend(root.worker_process_id())
+                    .node_execution_on_backend(root.worker_process_id())
                     && let Some(state) = self.subscriptions.exhaustion(p)
                 {
-                    self.fail(protocol(Error::ParticipantUnobservable {
+                    self.fail(protocol(Error::NodeExecutionUnobservable {
                         backend: root.worker_process_id(),
                         state,
                     }));
@@ -299,7 +303,7 @@ impl Core {
                     Mode::Cleanup => self.stop_business(false)?,
                     Mode::LogicalOwnerFailed => {
                         self.stop_business(false)?;
-                        self.close_participations(true);
+                        self.close_node_executions(true);
                     }
                 }
             }
@@ -348,10 +352,10 @@ impl Core {
             F::PublicationApplied { effect, result } => self.applied(effect, result)?,
             F::ProcessSnapshot {
                 request,
-                participation,
+                node_execution,
                 sampled_at,
                 observation,
-            } => self.process(request, participation, sampled_at, observation)?,
+            } => self.process(request, node_execution, sampled_at, observation)?,
             F::CounterObservationClosed => {
                 self.close_counter_observation()?;
             }
@@ -371,24 +375,24 @@ impl Core {
                     self.diagnostic_read = None;
                 }
             }
-            F::ParticipationInfoFinished {
+            F::NodeExecutionInfoFinished {
                 request,
-                participation,
+                node_execution,
                 result,
             } => {
-                if self.info_requests.get(&participation) != Some(&request) {
+                if self.info_requests.get(&node_execution) != Some(&request) {
                     return Err(Error::UnknownOperation);
                 }
                 match result {
                     Ok(payload) => self.execution.diagnostic_sources.observe_info(
-                        participation,
+                        node_execution,
                         true,
                         Some(payload),
                     )?,
                     Err(_) => self
                         .execution
                         .diagnostic_sources
-                        .unavailable(participation)?,
+                        .unavailable(node_execution)?,
                 }
             }
             F::DiagnosticsFinished {
@@ -610,16 +614,16 @@ impl Core {
                 self.port(Output::AttemptTerminal(terminal))?;
             }
             TerminalDirective::ObserveProcess { request, original } => {
-                let participation = self
+                let node_execution = self
                     .execution
                     .graph()
-                    .participation_on_backend(original)
+                    .node_execution_on_backend(original)
                     .ok_or(Error::UnknownOperation)?;
                 self.emit(
                     EffectClass::Settlement,
                     EffectBody::ObserveProcess {
                         request,
-                        participation,
+                        node_execution,
                     },
                 )?;
             }

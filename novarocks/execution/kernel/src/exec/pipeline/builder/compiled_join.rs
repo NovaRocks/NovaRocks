@@ -33,11 +33,11 @@ use super::*;
 use crate::exec::fragment::error::FragmentBindingErrorKind;
 use crate::exec::operators::compiled_expression::root_value_type;
 use crate::exec::operators::hashjoin::compiled_hash_join::{
-    CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
-    CompiledJoinInputSinkFactory, CompiledJoinProbeProcessorFactory, CompiledJoinTailSourceFactory,
+    CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
+    JoinInputSinkOperatorFactory, JoinProbeOperatorFactory, JoinTailSourceOperatorFactory,
 };
 use crate::exec::operators::hashjoin::rpc_runtime_filter::WorkerRuntimeFilterProducerFactory;
-use crate::exec::operators::{NoopSinkFactory, hashjoin::JoinParticipants};
+use crate::exec::operators::{NoopSinkOperatorFactory, hashjoin::JoinParticipants};
 use novarocks_local_program::FilterProducerKind;
 use std::num::NonZeroUsize;
 
@@ -164,7 +164,7 @@ pub(super) fn build_hash_join(
     let mut probe_build = probe_build;
     if let Some(consumers) = consumers {
         probe_build.pipeline.factories.push(Box::new(
-            crate::exec::operators::runtime_filter::WorkerRuntimeFilterProcessorFactory::new_compiled(node_id, consumers)
+            crate::exec::operators::runtime_filter::WorkerRuntimeFilterOperatorFactory::new_compiled(node_id, consumers)
         ));
     }
     assemble(
@@ -257,7 +257,7 @@ fn assemble(
         tails: t,
     };
     let handoff = participants.handoff_producers()?.map(|positions| {
-        LocalExchanger::new_handoff(positions, q.get(), ctx.operator_buffer_chunks)
+        LocalExchange::new_handoff(positions, q.get(), ctx.operator_buffer_chunks)
     });
     let declaration = Arc::new(match hash {
         Some(plan) => CompiledJoinFrame::new(program.clone(), plan, participants, handoff.clone()),
@@ -268,7 +268,7 @@ fn assemble(
     input
         .pipeline
         .factories
-        .push(Box::new(CompiledJoinInputSinkFactory::new(
+        .push(Box::new(JoinInputSinkOperatorFactory::new(
             declaration.clone(),
             error.clone(),
             producers,
@@ -277,19 +277,21 @@ fn assemble(
     probe
         .pipeline
         .factories
-        .push(Box::new(CompiledJoinProbeProcessorFactory::new(
+        .push(Box::new(JoinProbeOperatorFactory::new(
             declaration.clone(),
             error.clone(),
         )));
     let mut finalize = new_source_pipeline_with_dop(
         ctx,
-        Box::new(CompiledJoinFinalizeSourceFactory::new(
+        Box::new(JoinFinalizeSourceOperatorFactory::new(
             declaration.clone(),
             error.clone(),
         )),
         i32::try_from(f.get()).expect("F came from installed i32 DOP"),
     );
-    finalize.factories.push(Box::new(NoopSinkFactory::new()));
+    finalize
+        .factories
+        .push(Box::new(NoopSinkOperatorFactory::new()));
     finalize.needs_sink = false;
     let mut extra = Vec::new();
     extra.append(&mut probe.extra_pipelines);
@@ -301,7 +303,7 @@ fn assemble(
         probe
             .pipeline
             .factories
-            .push(Box::new(LocalExchangeSinkFactory::new(
+            .push(Box::new(LocalExchangeSinkOperatorFactory::new(
                 node_id,
                 handoff.clone(),
             )));
@@ -309,21 +311,22 @@ fn assemble(
         extra.push(probe.pipeline);
         let mut tail = new_source_pipeline_with_dop(
             ctx,
-            Box::new(CompiledJoinTailSourceFactory::new(
+            Box::new(JoinTailSourceOperatorFactory::new(
                 declaration,
                 error.clone(),
             )),
             i32::try_from(t).expect("T came from installed i32 DOP"),
         );
-        tail.factories.push(Box::new(LocalExchangeSinkFactory::new(
-            node_id,
-            handoff.clone(),
-        )));
+        tail.factories
+            .push(Box::new(LocalExchangeSinkOperatorFactory::new(
+                node_id,
+                handoff.clone(),
+            )));
         tail.needs_sink = false;
         extra.push(tail);
         let output = new_source_pipeline_with_dop(
             ctx,
-            Box::new(LocalExchangeSourceFactory::new(node_id, 1, handoff)),
+            Box::new(LocalExchangeSourceOperatorFactory::new(node_id, 1, handoff)),
             output_dop,
         );
         Ok(PipelineBuildResult {

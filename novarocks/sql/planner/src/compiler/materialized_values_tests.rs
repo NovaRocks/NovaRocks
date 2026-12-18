@@ -764,7 +764,7 @@ fn dereference_borrows_its_original_interior_constant_before_name_resolution() {
     let field = Arc::new(
         Field::new("original_struct_source", ty.data_type().clone(), false).with_metadata(
             std::collections::HashMap::from([(
-                "provider.unknown".to_string(),
+                "connector.unknown".to_string(),
                 "full-field".to_string(),
             )]),
         ),
@@ -817,7 +817,7 @@ fn dereference_borrows_its_original_interior_constant_before_name_resolution() {
         original
             .field()
             .metadata()
-            .get("provider.unknown")
+            .get("connector.unknown")
             .map(String::as_str),
         Some("full-field")
     );
@@ -869,7 +869,7 @@ fn dereference_borrows_its_original_interior_constant_before_name_resolution() {
         actual
             .field()
             .metadata()
-            .get("provider.unknown")
+            .get("connector.unknown")
             .map(String::as_str),
         Some("full-field")
     );
@@ -889,7 +889,7 @@ fn order_key_loans_keep_their_exact_owner_field_ordinal_and_null_rules() {
     let field = Arc::new(
         Field::new("original_order_key", DataType::Int32, false).with_metadata(
             std::collections::HashMap::from([(
-                "provider.unknown".to_string(),
+                "connector.unknown".to_string(),
                 "full-field".to_string(),
             )]),
         ),
@@ -964,7 +964,7 @@ fn order_key_loans_keep_their_exact_owner_field_ordinal_and_null_rules() {
             actual
                 .field()
                 .metadata()
-                .get("provider.unknown")
+                .get("connector.unknown")
                 .map(String::as_str),
             Some("full-field")
         );
@@ -1097,7 +1097,7 @@ fn function_argument_value_borrows_original_nonzero_full_field_and_refuses_forei
     let field = Arc::new(
         Field::new("original_call_value", DataType::Int32, false).with_metadata(
             std::collections::HashMap::from([(
-                "provider.unknown".to_string(),
+                "connector.unknown".to_string(),
                 "full-field".to_string(),
             )]),
         ),
@@ -1153,7 +1153,7 @@ fn function_argument_value_borrows_original_nonzero_full_field_and_refuses_forei
         actual
             .field()
             .metadata()
-            .get("provider.unknown")
+            .get("connector.unknown")
             .map(String::as_str),
         Some("full-field")
     );
@@ -1215,7 +1215,7 @@ fn dedicated_control_children_keep_mixed_original_pool_occurrences() {
     let field = Arc::new(
         Field::new("original_control_value", DataType::Int32, false).with_metadata(
             std::collections::HashMap::from([(
-                "provider.unknown".to_string(),
+                "connector.unknown".to_string(),
                 "full-field".to_string(),
             )]),
         ),
@@ -1278,7 +1278,7 @@ fn dedicated_control_children_keep_mixed_original_pool_occurrences() {
             actual
                 .field()
                 .metadata()
-                .get("provider.unknown")
+                .get("connector.unknown")
                 .map(String::as_str),
             Some("full-field")
         );
@@ -1356,7 +1356,7 @@ fn extract_input_borrows_original_nonzero_date_pool_and_refuses_foreign_edges() 
     let field = Arc::new(
         Field::new("original_extract_date", DataType::Date32, false).with_metadata(
             std::collections::HashMap::from([(
-                "provider.unknown".to_string(),
+                "connector.unknown".to_string(),
                 "full-field".to_string(),
             )]),
         ),
@@ -1409,7 +1409,7 @@ fn extract_input_borrows_original_nonzero_date_pool_and_refuses_foreign_edges() 
         actual
             .field()
             .metadata()
-            .get("provider.unknown")
+            .get("connector.unknown")
             .map(String::as_str),
         Some("full-field")
     );
@@ -1470,7 +1470,7 @@ fn row_field_expression_keeps_original_nonzero_full_field_pool() {
     let field = Arc::new(
         Field::new("original_row_child", DataType::Int32, false).with_metadata(
             std::collections::HashMap::from([(
-                "provider.unknown".to_string(),
+                "connector.unknown".to_string(),
                 "full-field".to_string(),
             )]),
         ),
@@ -1584,7 +1584,7 @@ fn actual_relation_path_keeps_right_derived_nonzero_pool_and_full_field() {
     let field = Arc::new(
         Field::new("original_derived_value", DataType::Utf8, false).with_metadata(
             std::collections::HashMap::from([(
-                "provider.unknown".to_string(),
+                "connector.unknown".to_string(),
                 "original-right".to_string(),
             )]),
         ),
@@ -1651,7 +1651,7 @@ fn actual_relation_path_keeps_right_derived_nonzero_pool_and_full_field() {
         actual
             .field()
             .metadata()
-            .get("provider.unknown")
+            .get("connector.unknown")
             .map(String::as_str),
         Some("original-right")
     );
@@ -1712,7 +1712,7 @@ fn values_and_single_column_sites_keep_original_nonzero_full_field_sources() {
     let field = Arc::new(
         Field::new("original_projection_value", DataType::Int32, false).with_metadata(
             std::collections::HashMap::from([(
-                "provider.unknown".to_string(),
+                "connector.unknown".to_string(),
                 "projection-values".to_string(),
             )]),
         ),
@@ -1777,7 +1777,7 @@ fn values_and_single_column_sites_keep_original_nonzero_full_field_sources() {
             actual
                 .field()
                 .metadata()
-                .get("provider.unknown")
+                .get("connector.unknown")
                 .map(String::as_str),
             Some("projection-values")
         );
@@ -1854,7 +1854,7 @@ fn dedicated_trim_and_grouping_edges_keep_actual_nonzero_source_fields() {
         let field = Arc::new(
             Field::new("original_special_child", data.data_type().clone(), false).with_metadata(
                 std::collections::HashMap::from([(
-                    "provider.unknown".to_string(),
+                    "connector.unknown".to_string(),
                     "special-root".to_string(),
                 )]),
             ),
@@ -1931,7 +1931,7 @@ fn dedicated_trim_and_grouping_edges_keep_actual_nonzero_source_fields() {
             actual
                 .field()
                 .metadata()
-                .get("provider.unknown")
+                .get("connector.unknown")
                 .map(String::as_str),
             Some("special-root")
         );

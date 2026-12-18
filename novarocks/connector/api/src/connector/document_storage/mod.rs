@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral inline document storage.
+//! Connector-neutral inline document storage.
 //!
-//! Applications own opaque payloads. Providers own exact observation, atomic
+//! Applications own opaque payloads. Connectors own exact observation, atomic
 //! publication, retention, and generation-scoped management admission.
 
 mod aggregate_state;

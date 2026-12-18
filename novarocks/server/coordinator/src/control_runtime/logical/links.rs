@@ -158,7 +158,7 @@ impl LogicalAttemptLinks {
     }
     /// Observe this SAME bound HostExit even before the parent Source gets its
     /// next progress turn. Missing routing or a disconnected false watch is
-    /// not exit, and this says nothing about any remote participation.
+    /// not exit, and this says nothing about any remote node execution.
     pub(super) fn actual_child_exited(&self, activation: AttemptActivationIdentity) -> bool {
         let state = self.slots[0].state.lock().unwrap();
         state.activation == Some(activation)

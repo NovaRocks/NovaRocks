@@ -147,7 +147,7 @@ impl CreatePublicationInput {
                 .map_err(|error| invalid(error.to_string()))?;
                 let observed_mapping = storage_observation
                     .map_prepared_storage(target, &outputs, context.clone())
-                    .map_err(provider)?;
+                    .map_err(connector)?;
                 let mapping = build_storage_mapping(
                     &plan.create_persistence_facts,
                     &outputs,
@@ -169,14 +169,14 @@ impl CreatePublicationInput {
                     layout,
                 )
                 .map_err(|error| invalid(error.to_string()))?;
-                // This provider method is pure: it binds the already staged
+                // This connector method is pure: it binds the already staged
                 // metadata/schema and serializes its original writer handle.
                 let binding = staged
                     .plan_write(ConnectorStagedWritePlanningRequest {
                         handle: handle.clone(),
                         context: context.clone(),
                     })
-                    .map_err(provider)?;
+                    .map_err(connector)?;
                 Ok(CreatePublicationOutput::Publication {
                     begin: ConnectorWriteBeginRequest {
                         catalog_session: Default::default(),
@@ -188,7 +188,7 @@ impl CreatePublicationInput {
                         target_ref: ConnectorWriteTargetRef::main(),
                         intent: ConnectorWriteIntent::Append,
                         purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
-                        // This seal has no rows or source assignment. The provider
+                        // This seal has no rows or source assignment. The connector
                         // signs its own full writer declaration from the staged table.
                         input: ConnectorWriteInputRequest::Data { fields: Vec::new() },
                         base: None,
@@ -209,7 +209,7 @@ impl CreatePublicationInput {
 fn invalid(message: impl Into<String>) -> MvApplicationError {
     MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, message)
 }
-fn provider(error: ConnectorError) -> MvApplicationError {
+fn connector(error: ConnectorError) -> MvApplicationError {
     MvApplicationError::from_connector(MvApplicationErrorKind::Engine, error)
 }
 
@@ -266,7 +266,7 @@ impl EmptyCreateWrite {
         let session =
             ConnectorWriteSession::begin_async_in(stack, properties, request, &self.begin).await;
         // WriteBeginReceiving already owns the original session before the
-        // Provider child Drop; this receiving alias survives any later refusal.
+        // Connector child Drop; this receiving alias survives any later refusal.
         self.session = self.begin.session();
         let session = session?;
         self.call = Some(session.prepare_finish_call(context)?);
@@ -278,7 +278,7 @@ impl EmptyCreateWrite {
                 .take_needed_ready_in(&mut self.needed)?;
         }
         // No canonical CREATE publication may consume the seal until its
-        // original worker/Provider Future/destructor and receipts really exit.
+        // original worker/Connector Future/destructor and receipts really exit.
         std::future::poll_fn(|cx| self.call.as_mut().unwrap().poll_retirement(cx)).await;
         let call = self.call.as_ref().unwrap();
         match call.outcome() {

@@ -216,11 +216,11 @@ fn compile_created(
     functions: &PureEngineFunctionCatalog,
     factory: &Factory,
 ) -> Result<LocalProgram, FragmentCreationError<FirstH>> {
-    compile_created_validated(providers(source), functions, factory, options(1))
+    compile_created_validated(connectors(source), functions, factory, options(1))
 }
 
 fn compile_created_validated(
-    source: crate::ProviderValidatedFragment,
+    source: crate::ConnectorValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     factory: &Factory,
     compile_options: LocalCompileOptions,
@@ -390,7 +390,7 @@ fn actual_public_frozen_preparation_uses_one_completed_signature_author_and_no_s
     let functions = rng_subset();
     let source = package(&functions, 2);
     let program = compile_fragment(
-        providers(source.clone()),
+        connectors(source.clone()),
         &functions,
         options(1),
         &FixtureControl,
@@ -465,7 +465,7 @@ fn actual_public_frozen_preparation_primary_h_preserves_each_request_prefix() {
     let functions = rng_subset();
     let source = package(&functions, 1);
     let program = compile_fragment(
-        providers(source.clone()),
+        connectors(source.clone()),
         &functions,
         options(1),
         &FixtureControl,
@@ -544,7 +544,7 @@ fn actual_public_frozen_preparation_control_prefixes_have_no_creator_or_footer_t
     let functions = rng_subset();
     let source = package(&functions, 1);
     let program = compile_fragment(
-        providers(source.clone()),
+        connectors(source.clone()),
         &functions,
         options(1),
         &FixtureControl,
@@ -1054,16 +1054,16 @@ fn actual_runtime_filter_canonical_keeps_complete_type_creator_and_first_h() {
     use novarocks_local_program::{ProgramNodeKind, StaticFilterContract};
 
     // Reuse this module's actual finite factory and the original RF source;
-    // provider validation remains the original pure provider author.
+    // connector validation remains the original pure connector author.
     fn compile_rf(
         source: Arc<FragmentPackage>,
         functions: &PureEngineFunctionCatalog,
         factory: &Factory,
         stop: Option<usize>,
     ) -> Result<LocalProgram, FragmentCreationError<FirstH>> {
-        let validated = validate_fragment_providers(
+        let validated = validate_fragment_connectors(
             source,
-            &crate::scan_lowering_tests::providers(),
+            &crate::scan_lowering_tests::connectors(),
             &FixtureControl,
         )
         .unwrap();
@@ -1208,9 +1208,9 @@ fn ordered_topn_compiler_actual_creator_keeps_both_site_collections_after_progra
         novarocks_physical_plan::SortDirection::Descending,
         novarocks_physical_plan::NullOrdering::First,
     );
-    let validated = validate_fragment_providers(
+    let validated = validate_fragment_connectors(
         source.clone(),
-        &crate::scan_lowering_tests::providers(),
+        &crate::scan_lowering_tests::connectors(),
         &crate::scan_lowering_tests::FixtureControl,
     )
     .unwrap();
@@ -1270,9 +1270,9 @@ fn ordered_topn_compiler_actual_creator_preserves_every_refusal_prefix() {
         novarocks_physical_plan::NullOrdering::Last,
     );
     let run = |factory: &Factory| {
-        let validated = validate_fragment_providers(
+        let validated = validate_fragment_connectors(
             source.clone(),
-            &crate::scan_lowering_tests::providers(),
+            &crate::scan_lowering_tests::connectors(),
             &crate::scan_lowering_tests::FixtureControl,
         )
         .unwrap();

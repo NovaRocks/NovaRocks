@@ -22,7 +22,7 @@ use super::*;
 use crate::test_units::{PureUnitFixture, compiled_root, input_ordinal, kind};
 use arrow_array::{Array, ListArray, MapArray, StringArray, StructArray};
 use arrow_schema::{DataType, Field};
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_functions::{ConstantPool, PureEngineFunctionCatalog};
 use novarocks_local_program::{
     KernelAbiVersion, LocalOperatorId, LocalOperatorOrigin, ProgramChannelLayoutRole,
@@ -567,10 +567,10 @@ fn compile(
     functions: &PureEngineFunctionCatalog,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let validated =
-        validate_fragment_providers(fixture.package.clone(), &providers, &Control).unwrap();
+        validate_fragment_connectors(fixture.package.clone(), &connectors, &Control).unwrap();
     compile_fragment(validated, functions, options(), control)
 }
 
@@ -896,11 +896,11 @@ fn unpivot_full_compiler_preserves_each_original_control_prefix_and_ordinary_fai
     for invalid_dop in [false, true] {
         let invoke = |control: &dyn PureCompileControl| {
             if invalid_dop {
-                let providers =
-                    PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control)
+                let connectors =
+                    PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control)
                         .unwrap();
                 let validated =
-                    validate_fragment_providers(source.package.clone(), &providers, &Control)
+                    validate_fragment_connectors(source.package.clone(), &connectors, &Control)
                         .unwrap();
                 let mut options = options();
                 options.pipeline_dop = NonZeroUsize::new(2).unwrap();

@@ -24,7 +24,7 @@ use novarocks_catalog::{
     CatalogConfigurationAdmission, CatalogConfigurationObservation, CatalogRuntimeObservation,
 };
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorControlResolver};
-use novarocks_connector_types::{ConnectorError, ConnectorInstanceId, ConnectorProviderBindingKey};
+use novarocks_connector_types::{CatalogName, ConnectorError, LocalConnectorBindingKey};
 
 /// The first observation of one demanded catalog within the original statement.
 /// A readiness answer only establishes eligibility for the pure SQL collector.
@@ -38,7 +38,7 @@ pub(crate) enum CatalogQualificationObservation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct QualifiedCatalogRead {
     runtime: CatalogRuntimeObservation,
-    binding: ConnectorProviderBindingKey,
+    binding: LocalConnectorBindingKey,
 }
 
 #[derive(Debug)]
@@ -49,28 +49,33 @@ pub(crate) enum CatalogReadFenceError {
 
 #[derive(Default)]
 pub(crate) struct CatalogQualificationBook {
-    observations: BTreeMap<ConnectorInstanceId, CatalogQualificationObservation>,
+    observations: BTreeMap<CatalogName, CatalogQualificationObservation>,
 }
 
 impl CatalogQualificationBook {
     /// Call only for exact candidates from the SQL prepass, using its resolved
     /// catalog ID. The same book serves the root and all stored definitions.
     /// Absence and unavailability remain frozen even if the runtime later
-    /// becomes ready. This method does not retain a planning pin or enter a provider.
+    /// becomes ready. This method does not retain a planning pin or enter a connector.
     pub(crate) fn observe(
         &mut self,
-        instance: &ConnectorInstanceId,
+        selected_catalog_name: &CatalogName,
         catalogs: Option<&dyn CatalogApplicationPort>,
     ) -> Result<&CatalogQualificationObservation, CatalogApplicationError> {
         use std::collections::btree_map::Entry;
-        Ok(match self.observations.entry(instance.clone()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => {
-                let observation =
-                    match catalogs.map(|app| app.admit_catalog_configuration(instance)) {
+        Ok(
+            match self.observations.entry(selected_catalog_name.clone()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let observation = match catalogs
+                        .map(|app| app.admit_catalog_configuration(selected_catalog_name))
+                    {
                         Some(CatalogConfigurationAdmission::Ready(observation)) => {
                             CatalogQualificationObservation::Ready(
-                                QualifiedCatalogRead::from_observation(instance, observation)?,
+                                QualifiedCatalogRead::from_observation(
+                                    selected_catalog_name,
+                                    observation,
+                                )?,
                             )
                         }
                         Some(CatalogConfigurationAdmission::Absent) => {
@@ -80,20 +85,21 @@ impl CatalogQualificationBook {
                             CatalogQualificationObservation::Unavailable
                         }
                     };
-                entry.insert(observation)
-            }
-        })
+                    entry.insert(observation)
+                }
+            },
+        )
     }
 
-    pub(crate) fn contains(&self, instance: &ConnectorInstanceId) -> bool {
-        self.observations.contains_key(instance)
+    pub(crate) fn contains(&self, selected_catalog_name: &CatalogName) -> bool {
+        self.observations.contains_key(selected_catalog_name)
     }
 
     pub(crate) fn selected_read(
         &self,
-        binding: &ConnectorProviderBindingKey,
+        binding: &LocalConnectorBindingKey,
     ) -> Result<&QualifiedCatalogRead, CatalogApplicationError> {
-        match self.observations.get(&binding.instance_id) {
+        match self.observations.get(&binding.catalog_name) {
             Some(CatalogQualificationObservation::Ready(read)) if &read.binding == binding => {
                 Ok(read)
             }
@@ -107,15 +113,15 @@ impl CatalogQualificationBook {
 
 impl QualifiedCatalogRead {
     fn from_observation(
-        instance: &ConnectorInstanceId,
+        selected_catalog_name: &CatalogName,
         observation: CatalogConfigurationObservation,
     ) -> Result<Self, CatalogApplicationError> {
-        if observation.runtime.instance_id != *instance
-            || observation.binding_key.instance_id != *instance
+        if observation.runtime.catalog_name != *selected_catalog_name
+            || observation.binding_key.catalog_name != *selected_catalog_name
         {
             return Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Internal,
-                "catalog configuration observation returned another catalog instance",
+                "catalog configuration observation returned another catalog",
             ));
         }
         Ok(Self {
@@ -126,13 +132,13 @@ impl QualifiedCatalogRead {
 
     pub(crate) fn sql_qualification(&self) -> novarocks_sql::compiler::CatalogQualification {
         novarocks_sql::compiler::CatalogQualification::Ready {
-            provider: self.runtime.provider_id.clone(),
+            connector: self.runtime.connector_name.clone(),
             binding: self.binding.clone(),
         }
     }
 
-    /// Keep this exact pin for the ProviderReadAlias request and the completed
-    /// binding. A provider loader called with this pin has no acquire step.
+    /// Keep this exact pin for the ConnectorReadAlias request and the completed
+    /// binding. A connector loader called with this pin has no acquire step.
     pub(crate) fn acquire_for_read(
         &self,
         catalogs: &dyn CatalogApplicationPort,
@@ -141,7 +147,7 @@ impl QualifiedCatalogRead {
         self.verify_current(catalogs)
             .map_err(CatalogReadFenceError::Catalog)?;
         let pin = controls
-            .acquire_current(&self.runtime.instance_id)
+            .acquire_current(&self.runtime.catalog_name)
             .map_err(CatalogReadFenceError::Connector)?;
         self.verify_pin(&pin)
             .map_err(CatalogReadFenceError::Catalog)?;
@@ -157,8 +163,8 @@ impl QualifiedCatalogRead {
         pin: &ConnectorControlPlanningPin,
     ) -> Result<(), CatalogApplicationError> {
         let descriptor = pin.binding().descriptor();
-        if descriptor.instance_id != self.runtime.instance_id
-            || descriptor.provider_id != self.runtime.provider_id
+        if descriptor.catalog_name != self.runtime.catalog_name
+            || descriptor.connector_name != self.runtime.connector_name
             || pin.binding().incarnation() != self.binding.incarnation
         {
             return Err(CatalogApplicationError::new(
@@ -170,17 +176,17 @@ impl QualifiedCatalogRead {
     }
 
     /// Call again after the original owner accepts a successful materialization.
-    /// Failures from the original provider read retain their original ordering.
+    /// Failures from the original connector read retain their original ordering.
     pub(crate) fn verify_current(
         &self,
         catalogs: &dyn CatalogApplicationPort,
     ) -> Result<(), CatalogApplicationError> {
-        let instance = &self.runtime.instance_id;
+        let selected_catalog_name = &self.runtime.catalog_name;
         let current = Self::from_observation(
-            instance,
+            selected_catalog_name,
             catalogs
-                .admit_catalog_configuration(instance)
-                .require_ready(instance)?,
+                .admit_catalog_configuration(selected_catalog_name)
+                .require_ready(selected_catalog_name)?,
         )?;
         if &current != self {
             return Err(CatalogApplicationError::new(

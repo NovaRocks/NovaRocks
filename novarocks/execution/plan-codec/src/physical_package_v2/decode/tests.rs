@@ -16,12 +16,12 @@
 // under the License.
 
 use super::*;
+use crate::physical_package_v2::connector_sources::tests::checked_read;
 use crate::physical_package_v2::definition_sources::tests::{
     change_stream_packages, cv_package, repeated_change_stream_packages, rich_package,
     values_package, values_package_with_pool, writer_constant_package, writer_finish_package,
 };
 use crate::physical_package_v2::encode::{PackageEncodeError, encode_fragment_package};
-use crate::physical_package_v2::provider_sources::tests::checked_read;
 use crate::physical_package_v2::test_support::decode_limits;
 use crate::physical_type_v2::PackageTypeMaterializationScope;
 use novarocks_scalar_types::{
@@ -804,7 +804,7 @@ fn retired_connector_header_field_is_refused_in_a_valid_read_package() {
     decode_fragment_package(&original, &model(), &decode_limits(), &Control::default()).unwrap();
     let original_dto = wire::FragmentPackage::decode(original.as_slice()).unwrap();
     let mut dto = original_dto.clone();
-    let definition = dto.provider_payloads.pop().unwrap();
+    let definition = dto.connector_payloads.pop().unwrap();
     let payload = definition.payload.unwrap();
     let mut header = payload.header.unwrap().encode_to_vec();
 
@@ -981,7 +981,7 @@ fn oversized_input_is_refused_by_byte_admission_before_any_dto() {
     ));
 }
 
-// Package decoding and the original provider validation share the caller's
+// Package decoding and the original connector validation share the caller's
 // control; every refusal keeps the exact completed prefix.
 #[test]
 fn caller_control_cause_stays_primary_across_the_receiver() {
@@ -1000,11 +1000,11 @@ fn caller_control_cause_stays_primary_across_the_receiver() {
     assert!(
         trace
             .iter()
-            .any(|(phase, _)| *phase == CompilePhase::ProviderValidation)
+            .any(|(phase, _)| *phase == CompilePhase::ConnectorValidation)
     );
     assert!(trace.iter().all(|(phase, _)| matches!(
         phase,
-        CompilePhase::Decode | CompilePhase::ProviderValidation
+        CompilePhase::Decode | CompilePhase::ConnectorValidation
     )));
     for at in [0, callbacks / 3, callbacks / 2, callbacks - 1] {
         for cause in [

@@ -17,18 +17,18 @@
 
 //! Lossless bridge between UEA-1 exact scan facts and MV persistence.
 //!
-//! D/L/P keep provider facts opaque, but opaque must not mean bare bytes: the
-//! provider identity, fact format, format version, and value together define
+//! D/L/P keep connector facts opaque, but opaque must not mean bare bytes: the
+//! connector identity, fact format, format version, and value together define
 //! equality. This adapter stores that complete tuple in the existing opaque MV
 //! identities and restores it only through the SPI's validated constructor.
 
 use crate::persistence::identity::{NativeDataVersion, ObjectIdentity as MvObjectIdentity};
 use bytes::Bytes;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorProviderId,
+    ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorName,
     MAX_CONNECTOR_SEMANTIC_FACT_FORMAT_BYTES, MAX_CONNECTOR_SEMANTIC_FACT_VALUE_BYTES,
 };
-use novarocks_query::api::{DataVersion, ObjectIdentity, ProviderFactFormat};
+use novarocks_query::api::{ConnectorFactFormat, DataVersion, ObjectIdentity};
 
 const FACT_ENVELOPE_MAGIC: &[u8; 8] = b"NRMVFCT1";
 
@@ -36,8 +36,8 @@ pub fn persist_exact_query_revision(
     object: &ObjectIdentity,
     data: &DataVersion,
 ) -> Result<(MvObjectIdentity, NativeDataVersion), ConnectorError> {
-    if object.format_identity().provider() != data.format_identity().provider() {
-        return invalid("exact query revision facts belong to different providers");
+    if object.format_identity().connector() != data.format_identity().connector() {
+        return invalid("exact query revision facts belong to different connectors");
     }
     let object = MvObjectIdentity::try_new(encode_fact(
         object.format_identity(),
@@ -50,18 +50,18 @@ pub fn persist_exact_query_revision(
     Ok((object, data))
 }
 
-/// Persist one provider-issued exact semantic revision without translating it
+/// Persist one connector-issued exact semantic revision without translating it
 /// through a query-local binding receipt. Scheduler and maintenance paths
 /// already hold the connector's sealed revision, so this preserves the same
-/// complete provider/format/version/value tuple without inventing a second
+/// complete connector/format/version/value tuple without inventing a second
 /// identity conversion.
 pub fn persist_exact_connector_revision(
     revision: &ConnectorExactSemanticRevision,
 ) -> Result<(MvObjectIdentity, NativeDataVersion), ConnectorError> {
     let object = revision.object_identity();
     let data = revision.data_version();
-    if object.provider() != data.provider() {
-        return invalid("exact connector revision facts belong to different providers");
+    if object.connector() != data.connector() {
+        return invalid("exact connector revision facts belong to different connectors");
     }
     let object = MvObjectIdentity::try_new(encode_connector_fact(object)?)
         .map_err(|error| invalid_error(error.to_string()))?;
@@ -76,11 +76,11 @@ pub fn restore_exact_query_revision(
 ) -> Result<ConnectorExactSemanticRevision, ConnectorError> {
     let object = decode_fact(object.as_bytes())?;
     let data = decode_fact(data.as_bytes())?;
-    if object.provider != data.provider {
-        return invalid("persisted exact revision facts belong to different providers");
+    if object.connector != data.connector {
+        return invalid("persisted exact revision facts belong to different connectors");
     }
     ConnectorExactSemanticRevision::try_from_persisted_facts(
-        ConnectorProviderId::parse(&object.provider)?,
+        ConnectorName::parse(&object.connector)?,
         object.format,
         object.version,
         Bytes::from(object.value),
@@ -90,11 +90,11 @@ pub fn restore_exact_query_revision(
     )
 }
 
-/// Does this persisted object identity name the exact provider object?
+/// Does this persisted object identity name the exact connector object?
 ///
 /// The envelope around the value is the application's own, so opening it is
-/// not a provider decode. The value inside stays opaque and is compared byte
-/// for byte against the identity the provider reported.
+/// not a connector decode. The value inside stays opaque and is compared byte
+/// for byte against the identity the connector reported.
 pub fn persisted_object_names(
     identity: &MvObjectIdentity,
     object: &novarocks_connector_types::ConnectorTableObjectId,
@@ -102,9 +102,9 @@ pub fn persisted_object_names(
     Ok(decode_fact(identity.as_bytes())?.value == object.as_bytes().as_ref())
 }
 
-/// The provider object a persisted identity names.
+/// The connector object a persisted identity names.
 ///
-/// Opening the application's own envelope is not a provider decode: the value
+/// Opening the application's own envelope is not a connector decode: the value
 /// inside is handed back unchanged and stays opaque.
 pub fn restore_persisted_object(
     identity: &MvObjectIdentity,
@@ -114,11 +114,11 @@ pub fn restore_persisted_object(
     ))
 }
 
-fn encode_fact(format: &ProviderFactFormat, value: &[u8]) -> Result<Vec<u8>, ConnectorError> {
-    let provider = format.provider().as_bytes();
+fn encode_fact(format: &ConnectorFactFormat, value: &[u8]) -> Result<Vec<u8>, ConnectorError> {
+    let connector = format.connector().as_bytes();
     let format_name = format.format().as_bytes();
-    if provider.is_empty()
-        || provider.len() > u16::MAX as usize
+    if connector.is_empty()
+        || connector.len() > u16::MAX as usize
         || format_name.is_empty()
         || format_name.len() > MAX_CONNECTOR_SEMANTIC_FACT_FORMAT_BYTES
         || value.is_empty()
@@ -128,11 +128,11 @@ fn encode_fact(format: &ProviderFactFormat, value: &[u8]) -> Result<Vec<u8>, Con
         return invalid("exact query revision fact is outside the persistence bounds");
     }
     let mut encoded = Vec::with_capacity(
-        FACT_ENVELOPE_MAGIC.len() + 8 + provider.len() + format_name.len() + value.len(),
+        FACT_ENVELOPE_MAGIC.len() + 8 + connector.len() + format_name.len() + value.len(),
     );
     encoded.extend_from_slice(FACT_ENVELOPE_MAGIC);
-    push_len(&mut encoded, provider.len())?;
-    encoded.extend_from_slice(provider);
+    push_len(&mut encoded, connector.len())?;
+    encoded.extend_from_slice(connector);
     push_len(&mut encoded, format_name.len())?;
     encoded.extend_from_slice(format_name);
     encoded.extend_from_slice(&format.version().to_be_bytes());
@@ -145,7 +145,7 @@ fn encode_connector_fact(
     fact: &novarocks_connector_types::ConnectorSemanticFact,
 ) -> Result<Vec<u8>, ConnectorError> {
     encode_fact_parts(
-        fact.provider().as_str(),
+        fact.connector().as_str(),
         fact.format(),
         fact.version(),
         fact.value().as_ref(),
@@ -153,15 +153,15 @@ fn encode_connector_fact(
 }
 
 pub(crate) fn encode_fact_parts(
-    provider: &str,
+    connector: &str,
     format_name: &str,
     version: u16,
     value: &[u8],
 ) -> Result<Vec<u8>, ConnectorError> {
-    let provider = provider.as_bytes();
+    let connector = connector.as_bytes();
     let format_name = format_name.as_bytes();
-    if provider.is_empty()
-        || provider.len() > u16::MAX as usize
+    if connector.is_empty()
+        || connector.len() > u16::MAX as usize
         || format_name.is_empty()
         || format_name.len() > MAX_CONNECTOR_SEMANTIC_FACT_FORMAT_BYTES
         || value.is_empty()
@@ -171,11 +171,11 @@ pub(crate) fn encode_fact_parts(
         return invalid("exact revision fact is outside the persistence bounds");
     }
     let mut encoded = Vec::with_capacity(
-        FACT_ENVELOPE_MAGIC.len() + 8 + provider.len() + format_name.len() + value.len(),
+        FACT_ENVELOPE_MAGIC.len() + 8 + connector.len() + format_name.len() + value.len(),
     );
     encoded.extend_from_slice(FACT_ENVELOPE_MAGIC);
-    push_len(&mut encoded, provider.len())?;
-    encoded.extend_from_slice(provider);
+    push_len(&mut encoded, connector.len())?;
+    encoded.extend_from_slice(connector);
     push_len(&mut encoded, format_name.len())?;
     encoded.extend_from_slice(format_name);
     encoded.extend_from_slice(&version.to_be_bytes());
@@ -185,7 +185,7 @@ pub(crate) fn encode_fact_parts(
 }
 
 pub(crate) struct DecodedFact {
-    pub(crate) provider: String,
+    pub(crate) connector: String,
     pub(crate) format: String,
     pub(crate) version: u16,
     pub(crate) value: Vec<u8>,
@@ -196,7 +196,7 @@ pub(crate) fn decode_fact(encoded: &[u8]) -> Result<DecodedFact, ConnectorError>
         return corrupt("persisted exact revision fact has an unknown envelope");
     }
     let mut cursor = FACT_ENVELOPE_MAGIC.len();
-    let provider = take_string(encoded, &mut cursor, "provider")?;
+    let connector = take_string(encoded, &mut cursor, "connector")?;
     let format = take_string(encoded, &mut cursor, "format")?;
     let version = u16::from_be_bytes(take(encoded, &mut cursor, 2)?.try_into().unwrap());
     let value_len = usize::from(u16::from_be_bytes(
@@ -210,7 +210,7 @@ pub(crate) fn decode_fact(encoded: &[u8]) -> Result<DecodedFact, ConnectorError>
         return corrupt("persisted exact revision fact has a non-canonical envelope");
     }
     Ok(DecodedFact {
-        provider,
+        connector,
         format,
         version,
         value,
@@ -277,8 +277,8 @@ mod tests {
 
     use super::*;
 
-    fn format(provider: &str, name: &str, version: u16) -> ProviderFactFormat {
-        ProviderFactFormat::try_new_versioned(provider, name, version).unwrap()
+    fn format(connector: &str, name: &str, version: u16) -> ConnectorFactFormat {
+        ConnectorFactFormat::try_new_versioned(connector, name, version).unwrap()
     }
 
     #[test]
@@ -297,7 +297,7 @@ mod tests {
         let (stored_object, stored_data) = persist_exact_query_revision(&object, &data).unwrap();
         let restored = restore_exact_query_revision(&stored_object, &stored_data).unwrap();
 
-        assert_eq!(restored.object_identity().provider().as_str(), "iceberg");
+        assert_eq!(restored.object_identity().connector().as_str(), "iceberg");
         assert_eq!(restored.object_identity().format(), "table-object");
         assert_eq!(restored.object_identity().version(), 3);
         assert_eq!(restored.object_identity().value().as_ref(), b"object-7");
@@ -307,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn persisted_revision_rejects_truncation_and_cross_provider_pairs() {
+    fn persisted_revision_rejects_truncation_and_cross_connector_pairs() {
         let object = ObjectIdentity::try_new(
             format("iceberg", "table-object", 1),
             Arc::<[u8]>::from(&b"object"[..]),

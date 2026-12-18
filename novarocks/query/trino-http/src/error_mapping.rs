@@ -614,7 +614,7 @@ fn project_message(
         return project(code, diagnostics::bound_display(&message), location);
     }
     let effect = if code == Code::TableAlreadyExists {
-        // The provider's same-name rejection has a standard public message.
+        // The connector's same-name rejection has a standard public message.
         // Keep any stronger cumulative effect that forbids a statement retry.
         effect.filter(|effect| effect.do_not_retry())
     } else {

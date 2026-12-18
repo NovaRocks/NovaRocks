@@ -19,7 +19,7 @@
 use std::fmt;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatisticsPublicationFact {
-    /// The Provider completed without applying an external mutation.
+    /// The Connector completed without applying an external mutation.
     NoOp,
     KnownUncommitted,
     KnownCommitted,
@@ -31,7 +31,7 @@ pub struct StatisticsFailure {
     pub error: novarocks_query::session_error::QueryServiceError,
 }
 
-/// One bounded observation, not the originating Provider resource owner.
+/// One bounded observation, not the originating Connector resource owner.
 /// The actual Session keeps that original cause until its real close.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct StatisticsPublicationFailure {
@@ -51,7 +51,7 @@ impl StatisticsPublicationFailure {
         message
     }
 
-    /// Called outside repository locks while borrowing the actual Provider
+    /// Called outside repository locks while borrowing the actual Connector
     /// outcome. Formatting is diagnostic only and cannot change its facts.
     pub fn capture(
         fact: novarocks_failure_types::FailureFact,
@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(
             dropped.load(Ordering::SeqCst),
             1,
-            "history must not pin the Provider tree"
+            "history must not pin the Connector tree"
         );
         assert_eq!(historical.fact(), fact);
         assert_eq!(

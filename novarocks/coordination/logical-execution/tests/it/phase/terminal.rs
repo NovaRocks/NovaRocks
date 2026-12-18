@@ -136,8 +136,8 @@ fn assert_original_failure(r: &AttemptFixture, original: &ExecutionFailure) {
     assert_eq!(first.activation, activation(1));
     assert!(!first.authority_open);
     assert_eq!(first.accepted_failure, Some(original.input()));
-    assert_eq!(first.participations, roster(1));
-    assert!(!first.all_participations_closed);
+    assert_eq!(first.node_executions, roster(1));
+    assert!(!first.all_node_executions_closed);
     assert!(!first.cleanup_complete);
     assert!(!r.f.effects.iter().any(|e| matches!(
         e.body,
@@ -219,7 +219,7 @@ fn independent_drop_failure_is_retained_with_the_same_original_backend_report() 
     let attempt = r.f.core.facts().attempt();
     assert_eq!(attempt.accepted_failure, Some(original.input()));
     assert_eq!(attempt.backend_run_failure, Some(&report));
-    assert!(!attempt.all_participations_closed);
+    assert!(!attempt.all_node_executions_closed);
     assert!(!attempt.cleanup_complete);
     assert!(!r.f.core.facts().protocol_join_ready());
     assert!(!r.f.effects.iter().any(|effect| matches!(

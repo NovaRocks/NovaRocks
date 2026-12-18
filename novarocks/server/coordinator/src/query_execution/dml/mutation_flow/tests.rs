@@ -151,10 +151,10 @@ fn non_null_col(name: &str) -> ColumnDef {
     }
 }
 
-fn iceberg_target() -> crate::catalog_application::resolver::TargetBackend {
-    crate::catalog_application::resolver::TargetBackend {
-        provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-            .expect("static Iceberg provider ID"),
+fn iceberg_target() -> crate::catalog_application::resolver::ResolvedTableTarget {
+    crate::catalog_application::resolver::ResolvedTableTarget {
+        connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+            .expect("static Iceberg connector name"),
         catalog: "ice".to_string(),
         namespace: "db1".to_string(),
         table: "t".to_string(),
@@ -695,7 +695,7 @@ fn merge_match_query_projects_nullable_target_columns() {
 
 // ---- the merge-on-read write-session data plane ----------------------
 //
-// The session under test is scripted rather than provider-backed: what these
+// The session under test is scripted rather than connector-backed: what these
 // cases are about is which branch a row reaches, how many times the
 // connector is asked to commit, and whether it is asked at all -- none of
 // which needs a real Iceberg table.
@@ -707,19 +707,19 @@ struct FakeRowMutationWriter(u32);
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct FakeRowMutationFragment;
 
-struct FakeRowMutationProvider {
-    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+struct FakeRowMutationConnector {
+    descriptor: novarocks_connector_types::CatalogConnectorBinding,
     catalog_handle: novarocks_connector_types::CatalogHandle,
 }
 
-impl novarocks_connector_api::connector::write_stack::ProviderWriteRuntime
-    for FakeRowMutationProvider
+impl novarocks_connector_api::connector::write_stack::TypedConnectorWriteRuntime
+    for FakeRowMutationConnector
 {
     type CommitSession = FakeRowMutationCommit;
     type WriterHandle = FakeRowMutationWriter;
     type CommitFragment = FakeRowMutationFragment;
 
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         &self.descriptor
     }
 
@@ -730,8 +730,7 @@ impl novarocks_connector_api::connector::write_stack::ProviderWriteRuntime
 
 fn row_mutation_catalog_handle() -> novarocks_connector_types::CatalogHandle {
     novarocks_connector_types::CatalogHandle::new(
-        novarocks_connector_types::ConnectorInstanceId::parse("mor_session_unit")
-            .expect("instance id"),
+        novarocks_connector_types::CatalogName::parse("mor_session_unit").expect("catalog name"),
         novarocks_connector_types::CatalogVersion::from_bytes([9; 32]),
     )
 }
@@ -742,7 +741,7 @@ fn row_mutation_payload(
 ) -> novarocks_connector_types::ConnectorEncodedPayload {
     novarocks_connector_types::ConnectorEncodedPayload::new(
         novarocks_connector_types::ConnectorEnvelopeHeader::new(
-            novarocks_connector_types::ConnectorProviderId::parse("fake").expect("provider id"),
+            novarocks_connector_types::ConnectorName::parse("fake").expect("connector name"),
             row_mutation_catalog_handle(),
             category,
         ),
@@ -753,8 +752,7 @@ fn row_mutation_payload(
 fn row_mutation_catalog_properties() -> novarocks_connector_types::CatalogProperties {
     novarocks_connector_types::CatalogProperties::new(
         row_mutation_catalog_handle(),
-        novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-            .expect("static provider ID"),
+        novarocks_connector_types::ConnectorName::parse("iceberg").expect("static connector name"),
         1,
         Vec::new(),
         Vec::new(),
@@ -763,14 +761,14 @@ fn row_mutation_catalog_properties() -> novarocks_connector_types::CatalogProper
 }
 
 fn row_mutation_adapter()
--> novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<FakeRowMutationProvider> {
+-> novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<FakeRowMutationConnector> {
     let handle = row_mutation_catalog_handle();
     novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter::new(Arc::new(
-        FakeRowMutationProvider {
-            descriptor: novarocks_connector_types::ConnectorInstanceDescriptor {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("fake")
-                    .expect("provider id"),
-                instance_id: handle.catalog_name().clone(),
+        FakeRowMutationConnector {
+            descriptor: novarocks_connector_types::CatalogConnectorBinding {
+                connector_name: novarocks_connector_types::ConnectorName::parse("fake")
+                    .expect("connector name"),
+                catalog_name: handle.catalog_name().clone(),
             },
             catalog_handle: handle,
         },
@@ -790,9 +788,9 @@ struct RowMutationSessionCalls {
 /// would give every route the other branch's writer.
 struct FakeRowMutationControl {
     adapter: novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<
-        FakeRowMutationProvider,
+        FakeRowMutationConnector,
     >,
-    binding_key: novarocks_connector_types::ConnectorProviderBindingKey,
+    binding_key: novarocks_connector_types::LocalConnectorBindingKey,
     routed: bool,
     calls: Arc<Mutex<RowMutationSessionCalls>>,
     finish_outcome: Mutex<
@@ -823,7 +821,7 @@ const MOR_DELETE_ORDINAL: u32 = 1;
 
 fn mor_branch(
     adapter: &novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<
-        FakeRowMutationProvider,
+        FakeRowMutationConnector,
     >,
     ordinal: u32,
     routed: bool,
@@ -903,7 +901,7 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl
         novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
         novarocks_connector_types::ConnectorError,
     > {
-        unreachable!("scripted row-mutation fixture performs no asynchronous Provider I/O")
+        unreachable!("scripted row-mutation fixture performs no asynchronous Connector I/O")
     }
     fn cleanup_responsibility(
         &self,
@@ -1104,7 +1102,7 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl
         })
     }
 
-    fn binding_key(&self) -> &novarocks_connector_types::ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &novarocks_connector_types::LocalConnectorBindingKey {
         &self.binding_key
     }
 
@@ -1202,7 +1200,7 @@ impl novarocks_connector_api::connector::ConnectorWriteHandleWireEncoder
 
 struct FakeRowMutationDecoder {
     adapter: novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<
-        FakeRowMutationProvider,
+        FakeRowMutationConnector,
     >,
 }
 
@@ -1228,7 +1226,7 @@ impl novarocks_connector_api::connector::ConnectorWriteFragmentWireDecoder
 struct UnusedLegacyWriteControl;
 
 impl novarocks_connector_api::connector::ConnectorWriteControl for UnusedLegacyWriteControl {
-    fn binding_key(&self) -> &novarocks_connector_types::ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &novarocks_connector_types::LocalConnectorBindingKey {
         unreachable!("the legacy control is not exercised by a write session")
     }
 }
@@ -1247,9 +1245,9 @@ fn row_mutation_session_fixture(
     let calls = Arc::new(Mutex::new(RowMutationSessionCalls::default()));
     let control = Arc::new(FakeRowMutationControl {
         adapter: adapter.clone(),
-        binding_key: novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: row_mutation_catalog_handle().catalog_name().clone(),
-            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+        binding_key: novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: row_mutation_catalog_handle().catalog_name().clone(),
+            incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
         },
         routed,
         calls: Arc::clone(&calls),
@@ -1310,7 +1308,7 @@ fn known_uncommitted_outcome() -> novarocks_connector_api::connector::ExternalMu
 /// Each merge-on-read branch feeds the writer holding its own sealed
 /// ordinal, and the router sees them in ordinal order.
 ///
-/// The scripted provider returns its branches in descending ordinal order,
+/// The scripted connector returns its branches in descending ordinal order,
 /// so a builder that read a branch's identity from its position in the list
 /// would pair the delete route with the data writer and vice versa.
 #[test]
@@ -1326,7 +1324,7 @@ fn a_row_mutation_session_routes_each_branch_to_its_own_write_target_ordinal() {
         vec![MOR_DATA_ORDINAL, MOR_DELETE_ORDINAL],
     );
     for (write_target, route) in &routed {
-        // The route the branch carries is the one the provider signed for
+        // The route the branch carries is the one the connector signed for
         // that exact ordinal, not the one sitting at the same position.
         assert_eq!(
             route.route_id(),
@@ -1351,7 +1349,7 @@ fn a_row_mutation_branch_without_routing_facts_fails_closed() {
     let error = change_stream_routed_targets(&fixture.session)
         .expect_err("an unrouted branch must fail closed");
     assert!(
-        error.contains("carries no provider routing facts"),
+        error.contains("carries no connector routing facts"),
         "{error}"
     );
 }
