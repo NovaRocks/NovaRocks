@@ -1199,6 +1199,11 @@ impl CurrentSourceCapture for CurrentSources {
 }
 #[async_trait]
 impl StatementSystemTableSource for CoordinatorSystemTableFacts {
+    fn query_id(&self) -> Option<&str> {
+        let planning = self.scope.planning.as_ref()?;
+        Some(planning.cancellation.decision()?.query_id().as_ref())
+    }
+
     fn runtime_metadata(&self) -> Option<crate::system_tables::RuntimeMetadataObservation<'_>> {
         self.owners.runtime_metadata.as_deref().map(|metadata| {
             crate::system_tables::RuntimeMetadataObservation {

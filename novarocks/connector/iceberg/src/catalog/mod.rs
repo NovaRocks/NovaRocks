@@ -92,6 +92,28 @@ pub(crate) enum SnapshotLoading {
     Refs,
 }
 
+/// Carries provenance until the caller knows whether this is a column
+/// listing. Only the owner of the target operation can mark its failure.
+#[derive(Debug)]
+pub(crate) enum TableLoadError {
+    Target(ConnectorError),
+    Other(ConnectorError),
+}
+
+impl From<ConnectorError> for TableLoadError {
+    fn from(error: ConnectorError) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<TableLoadError> for ConnectorError {
+    fn from(error: TableLoadError) -> Self {
+        match error {
+            TableLoadError::Target(original) | TableLoadError::Other(original) => original,
+        }
+    }
+}
+
 /// A namespace this catalog can be asked about.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(crate) struct CatalogNamespaceName {
@@ -551,6 +573,19 @@ pub(crate) trait NovaRocksCatalog: Debug + Send + Sync + 'static {
         _snapshots: SnapshotLoading,
     ) -> Result<crate::loaded_table::IcebergLoadedTable, ConnectorError> {
         self.load_table_for_read(table, binding).await
+    }
+
+    /// Preserve the distinction between an upstream table failure and
+    /// the surrounding admission, authorization and credential operations.
+    async fn observe_table_for_read(
+        &self,
+        table: CatalogTableName,
+        binding: crate::access_binding::IcebergReadBinding,
+        snapshots: SnapshotLoading,
+    ) -> Result<crate::loaded_table::IcebergLoadedTable, TableLoadError> {
+        self.load_table_for_read_with_snapshots(table, binding, snapshots)
+            .await
+            .map_err(Into::into)
     }
 
     /// Load one table for an admitted read without retaining that read's

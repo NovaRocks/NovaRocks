@@ -22,6 +22,8 @@ use crate::iceberg::spec::{
     SnapshotReference, SnapshotRetention, SortOrder, Summary, TableMetadataBuilder, Type,
 };
 
+mod discovery;
+
 fn legacy_properties(hidden: &str, key: &str) -> HashMap<String, String> {
     HashMap::from([
         ("novarocks.mv.hidden-columns".into(), hidden.into()),
@@ -52,7 +54,7 @@ fn assert_discovered_columns(properties: HashMap<String, String>) {
     };
     use std::sync::atomic::Ordering;
 
-    let (executor, _warehouse, metadata) = provider();
+    let (executor, warehouse, metadata) = provider();
     executor.block_on(async {
         let namespace = CatalogNamespaceName::new("discovery");
         let schema = Schema::builder()
@@ -109,6 +111,12 @@ fn assert_discovered_columns(properties: HashMap<String, String>) {
         };
         let (_release, port) = footer_port(&metadata);
         let cpu: Arc<dyn ProviderMetadataCpuPort> = port.clone();
+        let requests = || {
+            warehouse
+                .requests_to("GET", "/v1/namespaces/discovery/tables/t")
+                .len()
+        };
+        let start = requests();
         let observation = metadata
             .discover_table_async(
                 request.clone(),
@@ -125,6 +133,8 @@ fn assert_discovered_columns(properties: HashMap<String, String>) {
             .await
             .unwrap();
 
+        let typed = requests() - start;
+        assert_eq!(typed, 1);
         assert_eq!(observation.kind, DiscoveryRelationKind::Table);
         assert_eq!(observation.identity, request.table);
         assert!(observation.version.is_some());
@@ -157,6 +167,7 @@ fn assert_discovered_columns(properties: HashMap<String, String>) {
 
         let (_release, port) = footer_port(&metadata);
         let cpu: Arc<dyn ProviderMetadataCpuPort> = port;
+        let start = requests();
         let names_only = metadata
             .discover_table_async(
                 request.clone(),
@@ -168,6 +179,8 @@ fn assert_discovered_columns(properties: HashMap<String, String>) {
             )
             .await
             .unwrap();
+        let names = requests() - start;
+        assert_eq!(names, typed);
         assert_eq!(names_only.version, observation.version);
         assert_eq!(
             names_only

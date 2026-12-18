@@ -6,7 +6,9 @@ use crate::query::compiler::CoordinatorQueryCompilerError;
 use crate::system_tables::SystemValueRef;
 use arrow::datatypes::DataType;
 use novarocks_catalog_types::naming::{INFORMATION_SCHEMA, SYSTEM_CATALOG};
-use novarocks_connector_api::connector::{ConnectorOperationControl, DiscoveryColumnProjection};
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, DiscoveryColumnProjection, DiscoveryTableColumnsUnavailable,
+};
 use novarocks_query::{
     sql::{
         catalog::SessionCatalogService,
@@ -80,6 +82,12 @@ pub(super) struct ShowRows {
 }
 
 fn show_provider_error(error: SystemTableError) -> CoordinatorQueryCompilerError {
+    let error = match error {
+        SystemTableError::Provider(error) => {
+            DiscoveryTableColumnsUnavailable::restore(error).into()
+        }
+        other => other,
+    };
     CoordinatorQueryCompilerError::from_compile(sql_error(error))
 }
 
@@ -180,6 +188,30 @@ fn table_scope(
 }
 
 impl CoordinatorSystemTableFacts {
+    pub(super) async fn discover_show_columns(
+        &self,
+        catalog: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<DiscoveredRelation>, CoordinatorQueryCompilerError> {
+        self.discover_relation(
+            catalog,
+            schema,
+            table,
+            None,
+            DiscoveryProjection {
+                columns: Some(DiscoveryColumnProjection {
+                    data_type: true,
+                    comment: true,
+                    default_expression: false,
+                }),
+                view_definition: false,
+            },
+        )
+        .await
+        .map_err(show_provider_error)
+    }
+
     pub(in crate::query_execution::completion_facts) async fn prepare_show_query(
         &self,
         show: ShowInput,
@@ -255,25 +287,11 @@ impl CoordinatorSystemTableFacts {
                     }
                 } else {
                     facts.relation = Some(
-                        self.discover_relation(
-                            &catalog,
-                            &schema,
-                            &table,
-                            None,
-                            DiscoveryProjection {
-                                columns: Some(DiscoveryColumnProjection {
-                                    data_type: true,
-                                    comment: true,
-                                    default_expression: false,
-                                }),
-                                view_definition: false,
-                            },
-                        )
-                        .await
-                        .map_err(show_provider_error)?
-                        .ok_or_else(|| {
-                            missing_table(&show, node.span, &catalog, &schema, &table)
-                        })?,
+                        self.discover_show_columns(&catalog, &schema, &table)
+                            .await?
+                            .ok_or_else(|| {
+                                missing_table(&show, node.span, &catalog, &schema, &table)
+                            })?,
                     );
                 }
                 facts.schema = Some((catalog.clone(), schema.clone()));
