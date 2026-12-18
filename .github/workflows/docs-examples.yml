@@ -23,6 +23,16 @@ on:
       - 'docs/zh/user-guide/deployment/**'
       - 'tools/package-server.sh'
       - 'tools/ci/docs-examples.py'
+      - 'tools/ci/docs-reference.sh'
+      - 'docs/zh/user-guide/configuration/session.md'
+      - 'docs/guides/deployment/config-support.md'
+      - 'novarocks-server/library/examples/**'
+      - 'novarocks-server/library/src/provider_manifest.rs'
+      - 'novarocks/query/statements/src/sql/session/registry*'
+      - 'novarocks/query/statements/src/sql/session/registry/**'
+      - 'novarocks/connector/iceberg/src/catalog_config*'
+      - 'novarocks/connector/iceberg/src/catalog_config/**'
+      - 'novarocks/maintenance/mv/src/session_properties.rs'
       - '.github/workflows/docs-examples.yml'
       - 'novarocks-server/library/src/deployment_config/**'
       - 'novarocks-server/library/src/command.rs'
@@ -47,3 +57,4 @@ jobs:
           sudo apt-get install --yes clang cmake libclang-dev libssl-dev pkg-config
       - run: cargo build --locked -p novarocks-server --bin novarocks
       - run: python3 tools/ci/docs-examples.py target/debug/novarocks
+      - run: tools/ci/docs-reference.sh check
