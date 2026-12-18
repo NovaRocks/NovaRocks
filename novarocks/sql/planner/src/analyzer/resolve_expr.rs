@@ -2213,6 +2213,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     .at_type_mismatch(func.span));
                 }
                 if diagnostic.is_none() {
+                    // Design: ADR-0348 (docs/adr/ADR-0348-analyze-ordinary-arguments-before-reporting-unknown-functions.md)
                     // Ordinary arguments have a scope now. Direct lambdas need a
                     // selected signature before their bodies can be analyzed.
                     if func.is_plain_call() {

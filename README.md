@@ -198,8 +198,8 @@ trino --server http://127.0.0.1:8081 --user root
 Use the FE primary listener for SQL, health probes and management reads. READY reports the bound `http_port` and/or `https_port`. The example trusts self-reported users. See [HTTPS and authentication](docs/guides/deployment/distributed.md#客户端身份与主监听) before allowing remote access.
 `query.max-length` counts UTF-16 code units and defaults to 1,000,000.
 会话上下文使用 `USE <catalog>.<schema>`，已有 catalog 时也可使用 `USE <schema>`。
-已登记属性使用 `SET SESSION query_timeout = N`、`SET SESSION group_concat_max_len = N`
-等写法；值按属性声明接受类型正确的常量表达式，未知属性明确拒绝。会话属性的声明、求值与
+可以用 `SET SESSION query_max_run_time = '60s'` 设置查询的最长运行时间。
+属性值须为符合声明类型的常量表达式，未知属性会被拒绝。会话属性的声明、求值与
 所有权见 [ADR-0222](docs/adr/ADR-0222-session-property-declarations-and-required-constant-evaluation.md)。
 
 ## Local Iceberg REST + MinIO + Spark Environment

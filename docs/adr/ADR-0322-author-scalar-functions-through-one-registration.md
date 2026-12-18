@@ -5,6 +5,10 @@ domain: [sql-compiler, pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0348
+    scope: "Rule 5 only, diagnostic order for ordinary unknown calls. Keep family diagnostics, overload selection, argument count and ordering."
+    link: "ADR-0348-analyze-ordinary-arguments-before-reporting-unknown-functions.md"
 partially-supersedes:
   - id: ADR-0285
     scope: "Source of authored builtin declarations and checked implementations, ScalarV1 support rules and digest"

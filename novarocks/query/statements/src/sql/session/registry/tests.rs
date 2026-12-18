@@ -499,18 +499,15 @@ fn sql_effect_rendering_roundtrips_without_normalizing_varchar() {
     let text = registry
         .prepare_sql(
             "novarocks_sql_mode",
-            SessionPropertyValue::Varchar("group_concat_legacy".into()),
+            SessionPropertyValue::Varchar("sample_mode".into()),
         )
         .unwrap();
-    assert_eq!(text.raw_value(), "group_concat_legacy");
+    assert_eq!(text.raw_value(), "sample_mode");
     let mut state = SessionSqlState::default();
     text.project_into(&mut state).unwrap();
-    assert_eq!(
-        state.sql_semantics.sql_mode().assignment(),
-        "group_concat_legacy"
-    );
+    assert_eq!(state.sql_semantics.sql_mode().assignment(), "sample_mode");
     assert!(!state.sql_semantics.sql_mode().error_if_overflow());
-    assert_eq!(text.raw_value(), "group_concat_legacy");
+    assert_eq!(text.raw_value(), "sample_mode");
 }
 
 #[test]
@@ -978,10 +975,10 @@ fn checked_sql_constants_read_selected_ordinal_and_retain_complete_source() {
             "novarocks_sql_mode",
             Arc::new(StringArray::from(vec![
                 "unused",
-                "GROUP_CONCAT_LEGACY",
+                "SAMPLE_MODE",
                 "different",
             ])),
-            SessionPropertyValue::Varchar("GROUP_CONCAT_LEGACY".into()),
+            SessionPropertyValue::Varchar("SAMPLE_MODE".into()),
         ),
     ];
     for (name, array, expected) in cases {
