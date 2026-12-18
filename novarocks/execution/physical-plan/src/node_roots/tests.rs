@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Observe the private root visitor with unpublished call tables and exact node field order.
+
 //! Raw field-purpose projection at its actual owner. These cases do not
 //! claim complete relational admission or installed function/provider capability.
 use super::*;

@@ -23,17 +23,17 @@ use crate::test_units::{PureUnitFixture, compiled_root, input_ordinal, kind};
 use arrow_array::{Array, ListArray, MapArray, StringArray, StructArray};
 use arrow_schema::{DataType, Field};
 use novarocks_connector_api::PureProviderProgramCatalog;
-use novarocks_functions::{ConstantError, ConstantPool, PureEngineFunctionCatalog};
+use novarocks_functions::{ConstantPool, PureEngineFunctionCatalog};
 use novarocks_local_program::{
     KernelAbiVersion, LocalOperatorId, LocalOperatorOrigin, ProgramChannelLayoutRole,
     ProgramChannelSite, ProgramNodeId, ProgramNodeKind, UnpivotConstant as LocalConstant,
 };
 use novarocks_physical_plan::{
-    ConstantPoolId, ConstantPools, ConstantReference, ConstantReferenceError, FragmentBuilder,
-    FragmentCuts, FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentPackageError,
-    FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId, NodeKind, PipelineDopDomain,
-    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort,
-    UnpivotConstant, UnpivotSpec, UnpivotValueMapping, ValueId, ValueOrigin,
+    ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
+    FragmentPackage, FragmentPackageAdmission, FragmentPackageInput, FragmentSink,
+    FrozenFragmentPruning, NodeId, NodeKind, PipelineDopDomain, PlanLimits, PlanVersionId,
+    PropertyProofProjectionLimits, ResultField, ResultPort, UnpivotConstant, UnpivotSpec,
+    UnpivotValueMapping, ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
@@ -96,17 +96,7 @@ enum Shape {
     Valid,
     NestedConstant,
     LiteralSource,
-    EmptyMappings,
-    BadPassthrough,
-    BadValueNullability,
-    BadScalar,
-    BadMapOrder,
-    ZeroBounds,
     JoinedCollectionNullable,
-    MissingCollectionPool,
-    BadCollectionOrdinal,
-    BadCollectionType,
-    BadCollectionNullable,
 }
 struct Fixture {
     package: Arc<FragmentPackage>,
@@ -160,46 +150,24 @@ fn map_type() -> DataType {
         false,
     )
 }
-fn checked_list_pool(first: i32, nullable: bool, wrong_type: bool) -> ConstantPool {
-    let (ty, data) = if wrong_type {
-        let field = Arc::new(Field::new("item", DataType::Int64, false));
-        let raw = ListArray::from_iter_primitive::<arrow_array::types::Int64Type, _, _>([
-            Some(vec![Some(9999)]),
-            Some(vec![Some(i64::from(first)), Some(-2)]),
-            Some(vec![Some(i64::from(first) + 1), Some(-2)]),
-        ]);
-        let array = ListArray::try_new(
-            field.clone(),
-            raw.offsets().clone(),
-            raw.values().clone(),
-            None,
-        )
-        .unwrap();
-        (
-            FunctionValueType::new(DataType::List(field), nullable),
-            array.to_data(),
-        )
-    } else {
-        let DataType::List(field) = list_type() else {
-            unreachable!()
-        };
-        let raw = ListArray::from_iter_primitive::<arrow_array::types::Int32Type, _, _>([
-            Some(vec![Some(9999)]),
-            Some(vec![Some(first), Some(-2)]),
-            Some(vec![Some(first + 1), Some(-2)]),
-        ]);
-        let array = ListArray::try_new(
-            field.clone(),
-            raw.offsets().clone(),
-            raw.values().clone(),
-            None,
-        )
-        .unwrap();
-        (
-            FunctionValueType::new(DataType::List(field), nullable),
-            array.to_data(),
-        )
+fn checked_list_pool(first: i32) -> ConstantPool {
+    let DataType::List(field) = list_type() else {
+        unreachable!()
     };
+    let raw = ListArray::from_iter_primitive::<arrow_array::types::Int32Type, _, _>([
+        Some(vec![Some(9999)]),
+        Some(vec![Some(first), Some(-2)]),
+        Some(vec![Some(first + 1), Some(-2)]),
+    ]);
+    let array = ListArray::try_new(
+        field.clone(),
+        raw.offsets().clone(),
+        raw.values().clone(),
+        None,
+    )
+    .unwrap();
+    let ty = FunctionValueType::new(DataType::List(field), false);
+    let data = array.to_data();
     ConstantPool::try_new(
         Arc::new(ty.try_to_field("original-special-list").unwrap()),
         ty,
@@ -210,7 +178,7 @@ fn checked_list_pool(first: i32, nullable: bool, wrong_type: bool) -> ConstantPo
     )
     .unwrap()
 }
-fn checked_map_pool(bad_order: bool) -> ConstantPool {
+fn checked_map_pool() -> ConstantPool {
     let ty = FunctionValueType::new(map_type(), false);
     let DataType::Map(entries, _) = &ty.data_type() else {
         unreachable!()
@@ -218,11 +186,7 @@ fn checked_map_pool(bad_order: bool) -> ConstantPool {
     let DataType::Struct(fields) = entries.data_type() else {
         unreachable!()
     };
-    let keys = if bad_order {
-        vec!["unused", "zz", "z", "a", "z", "a"]
-    } else {
-        vec!["unused", "zz", "a", "z", "a", "z"]
-    };
+    let keys = vec!["unused", "zz", "a", "z", "a", "z"];
     let children = StructArray::try_new(
         fields.clone(),
         vec![
@@ -424,11 +388,7 @@ fn fixture(
     let types = [
         FunctionValueType::new(DataType::Utf8, false),
         FunctionValueType::new(DataType::Utf8, false),
-        if matches!(shape, Shape::BadValueNullability) {
-            integer.clone()
-        } else {
-            nullable.clone()
-        },
+        nullable.clone(),
         scalar_type.clone(),
         FunctionValueType::new(
             list_type(),
@@ -449,41 +409,17 @@ fn fixture(
                 .unwrap(),
         );
     }
-    let passthrough = vec![
-        (
-            if matches!(shape, Shape::BadPassthrough) {
-                child[0]
-            } else {
-                child[3]
-            },
-            output[0],
-        ),
-        (child[3], output[1]),
-    ];
-    let actual_mappings = if matches!(shape, Shape::EmptyMappings) {
-        0
-    } else {
-        mappings
-    };
+    let passthrough = vec![(child[3], output[0]), (child[3], output[1])];
     constants.insert(pool_id, pool)?;
     let map_pool_id = ConstantPoolId::new(u32::MAX - 1);
-    if actual_mappings != 0 {
-        constants.insert(
-            map_pool_id,
-            checked_map_pool(matches!(shape, Shape::BadMapOrder)),
-        )?;
-    }
+    constants.insert(map_pool_id, checked_map_pool())?;
     let mut items = Vec::new();
     let mut prior_list_pool = None;
-    for index in 0..actual_mappings {
+    for index in 0..mappings {
         // Each pair shares the original three-row backing and selects a
         // different nonzero ordinal. The unused row is never copied to LP.
         let list_pool_id = if index % 2 == 0 {
-            let pool = checked_list_pool(
-                index as i32,
-                matches!(shape, Shape::BadCollectionNullable),
-                matches!(shape, Shape::BadCollectionType),
-            );
+            let pool = checked_list_pool(index as i32);
             let ExprKind::Constant(reference) =
                 crate::test_constants::insert(&mut constants, pool.value(1).unwrap())
             else {
@@ -495,30 +431,19 @@ fn fixture(
             prior_list_pool.expect("same pair's original checked list backing")
         };
         let list_reference = ConstantReference {
-            pool: if matches!(shape, Shape::MissingCollectionPool) {
-                ConstantPoolId::new(u32::MAX - 2)
-            } else {
-                list_pool_id
-            },
-            ordinal: if matches!(shape, Shape::BadCollectionOrdinal) {
-                42
-            } else {
-                1 + (index % 2) as u32
-            },
+            pool: list_pool_id,
+            ordinal: 1 + (index % 2) as u32,
         };
-        let scalar_kind = if matches!(shape, Shape::BadScalar) {
-            ExprKind::input(child[3])
-        } else if index % 2 == 0 {
+        let scalar_kind = if index % 2 == 0 {
             literal.clone().unwrap_or(ExprKind::Constant(selected))
         } else {
             ExprKind::Constant(null)
         };
-        let scalar_ty =
-            if matches!(shape, Shape::BadScalar) || (index % 2 == 0 && literal.is_some()) {
-                FunctionValueType::new(DataType::Utf8, false)
-            } else {
-                scalar_type.clone()
-            };
+        let scalar_ty = if index % 2 == 0 && literal.is_some() {
+            FunctionValueType::new(DataType::Utf8, false)
+        } else {
+            scalar_type.clone()
+        };
         let scalar_root = builder
             .fixture_value_root(unpivot, scalar_ty, scalar_kind)
             .unwrap();
@@ -552,11 +477,7 @@ fn fixture(
         value_output: output[2],
         literal_outputs: vec![output[3], output[4], output[5]].into_boxed_slice(),
         mappings: items.into_boxed_slice(),
-        max_output_rows: if matches!(shape, Shape::ZeroBounds) {
-            0
-        } else {
-            1024
-        },
+        max_output_rows: 1024,
         max_output_bytes: 1 << 20,
     };
     let passthrough_map = passthrough.into_iter().collect();
@@ -569,9 +490,7 @@ fn fixture(
             NodeKind::Unpivot { spec },
         )
         .unwrap();
-    if actual_mappings != 0 {
-        builder.finish_fixture_unit(unpivot, &Control)?;
-    }
+    builder.finish_fixture_unit(unpivot, &Control)?;
     let (root, result_values) = if downstream {
         let root = NodeId::new(7);
         let values = project(
@@ -889,45 +808,6 @@ fn unpivot_downstream_value_uses_actual_output_ordinal_and_keeps_independent_pas
     assert!(final_node.output_layout().schema().field(1).is_nullable());
 }
 #[test]
-fn unpivot_real_static_author_refuses_nonliteral_constant_domain_nullability_map_order_and_zero_bounds()
- {
-    for shape in [
-        Shape::EmptyMappings,
-        Shape::BadPassthrough,
-        Shape::BadValueNullability,
-        Shape::BadScalar,
-        Shape::BadMapOrder,
-        Shape::ZeroBounds,
-    ] {
-        let error = match fixture(shape, 2, false) {
-            Ok(_) => panic!("malformed static source must be refused by its original owner"),
-            Err(error) => error,
-        };
-        let expected = match shape {
-            Shape::EmptyMappings => "unpivot requires mappings",
-            Shape::BadPassthrough => "unpivot passthrough changes the value type",
-            Shape::BadValueNullability => "unpivot value output nullability differs",
-            Shape::BadScalar => "Unpivot scalar root must name a checked constant definition",
-            Shape::BadMapOrder => "unpivot map keys must be non-empty and strictly increasing",
-            Shape::ZeroBounds => "unpivot row/byte bounds are zero",
-            _ => unreachable!(),
-        };
-        assert!(
-            error.to_string().contains(expected),
-            "original semantic fault must remain: {error}"
-        );
-        assert!(
-            error
-                .downcast_ref::<novarocks_physical_plan::FragmentStructureError>()
-                .is_some()
-                || error
-                    .downcast_ref::<novarocks_physical_plan::FragmentPackageError>()
-                    .is_some(),
-            "unexpected original rejection: {error}"
-        );
-    }
-}
-#[test]
 fn unpivot_special_reference_borrows_nonnullable_source_under_nullable_joined_output() {
     let source = fixture(Shape::JoinedCollectionNullable, 2, false).unwrap();
     let source_node = &source.package.fragment().nodes()[&source.unpivot];
@@ -973,53 +853,6 @@ fn unpivot_special_reference_borrows_nonnullable_source_under_nullable_joined_ou
     // the joined output's true nullable metadata.
     assert!(!original.value_type().nullable());
     assert_eq!(original.field_ref().name(), "original-special-list");
-}
-
-#[test]
-fn unpivot_special_reference_missing_pool_and_ordinal_are_exact_package_errors() {
-    for shape in [Shape::MissingCollectionPool, Shape::BadCollectionOrdinal] {
-        let error = match fixture(shape, 2, false) {
-            Ok(_) => panic!("invalid actual source reference must not publish a package"),
-            Err(error) => error,
-        };
-        let Some(FragmentPackageError::Constant(error)) =
-            error.downcast_ref::<FragmentPackageError>()
-        else {
-            panic!("reference fault must reach its exact package owner: {error}");
-        };
-        match shape {
-            Shape::MissingCollectionPool => assert!(matches!(error,
-                ConstantReferenceError::Table(novarocks_constant_types::ConstantTableError::MissingPool(id)) if id.get()==u32::MAX-2)),
-            Shape::BadCollectionOrdinal => assert!(matches!(
-                error,
-                ConstantReferenceError::Constant(ConstantError::Invalid(
-                    "constant ordinal is outside its pool"
-                ))
-            )),
-            _ => unreachable!(),
-        }
-    }
-}
-
-#[test]
-fn unpivot_special_reference_source_full_type_and_nullable_promise_are_mandatory() {
-    for shape in [Shape::BadCollectionType, Shape::BadCollectionNullable] {
-        let error = match fixture(shape, 2, false) {
-            Ok(_) => panic!("an invalid original special source must not publish a package"),
-            Err(error) => error,
-        };
-        assert!(
-            matches!(
-                error.downcast_ref::<FragmentPackageError>(),
-                Some(FragmentPackageError::Constant(
-                    ConstantReferenceError::InvalidConsumer(
-                        "Unpivot collection source differs from its exact non-null special type"
-                    )
-                ))
-            ),
-            "actual source profile must refuse before output or selected payload: {error}"
-        );
-    }
 }
 
 struct Trace {

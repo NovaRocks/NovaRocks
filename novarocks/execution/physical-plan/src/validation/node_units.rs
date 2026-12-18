@@ -184,9 +184,4 @@ pub(super) fn validate_node_unit_in(
 }
 
 #[cfg(test)]
-#[path = "node_units/empty_rows_tests.rs"]
-mod empty_rows_tests;
-
-#[cfg(test)]
-#[path = "node_units/port_type_owned_tests.rs"]
-mod port_type_owned_tests;
+mod tests;

@@ -25,9 +25,6 @@ use novarocks_scalar_types::{
     owned_resources::vec::{VecPushGrowthFacts, boxed_slice_in, push_growth, reserve_for_push_in},
 };
 
-#[cfg(test)]
-mod borrowed_diagnostic_tests;
-
 type DiagnosticAdmission<'a> =
     dyn FnMut(&ControlOwnedResourceFacts) -> Result<(), CompileControlError> + 'a;
 
@@ -648,3 +645,6 @@ impl fmt::Display for ValidationErrors {
 }
 
 impl std::error::Error for ValidationErrors {}
+
+#[cfg(test)]
+mod tests;

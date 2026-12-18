@@ -101,12 +101,6 @@ enum Shape {
     Conditional,
     ForeignMask,
     WrongMaskType,
-    EmptySubject,
-    EmptyKeys,
-    EmptyLabel,
-    WrongLabelCount,
-    EmptyMessage,
-    ForeignKey,
 }
 struct Fixture {
     package: Arc<FragmentPackage>,
@@ -257,24 +251,15 @@ fn fixture(shape: Shape, downstream: bool) -> Result<Fixture, Box<dyn std::error
             desired_rows,
             comparison,
         },
-        Shape::EmptySubject => RowCountAssertionSpec::Global {
-            subject: "".into(),
-            desired_rows: 1,
-            comparison: RowCountAssertion::Le,
-        },
         shape => {
             let count = match shape {
                 Shape::Keyed(count) => count,
-                Shape::EmptyKeys => 0,
                 _ => 4,
             };
-            let mut keys = (0..count)
+            let keys = (0..count)
                 .map(|index| [child[2], child[0], child[3], child[0]][index % 4])
                 .collect::<Vec<_>>();
-            if matches!(shape, Shape::ForeignKey) {
-                keys[0] = initial_values[0];
-            }
-            let mut labels = (0..count)
+            let labels = (0..count)
                 .map(|index| {
                     if count == 320 && index == 0 {
                         format!("{}λ\0end", "a".repeat(255)).into_boxed_str()
@@ -283,12 +268,6 @@ fn fixture(shape: Shape, downstream: bool) -> Result<Fixture, Box<dyn std::error
                     }
                 })
                 .collect::<Vec<_>>();
-            if matches!(shape, Shape::EmptyLabel) {
-                labels[1] = "".into();
-            }
-            if matches!(shape, Shape::WrongLabelCount) {
-                labels.pop();
-            }
             RowCountAssertionSpec::PerKeyAtMostOne {
                 declared_violation: None,
                 applicability: match shape {
@@ -302,11 +281,7 @@ fn fixture(shape: Shape, downstream: bool) -> Result<Fixture, Box<dyn std::error
                 },
                 keys: keys.into_boxed_slice(),
                 labels: labels.into_boxed_slice(),
-                message: if matches!(shape, Shape::EmptyMessage) {
-                    "".into()
-                } else {
-                    "actual duplicate key: λ\0".into()
-                },
+                message: "actual duplicate key: λ\0".into(),
             }
         }
     };
@@ -570,53 +545,6 @@ fn assert_rows_downstream_value_uses_original_passthrough_occurrence_and_keeps_s
             unit.scope(root.scope).unwrap().schema(),
             assertion.output_layout().schema()
         ));
-    }
-}
-
-#[test]
-fn assert_rows_original_static_owner_refuses_empty_and_foreign_source_fields() {
-    for (shape, expected) in [
-        (
-            Shape::EmptySubject,
-            "global row-count assertion subject is empty",
-        ),
-        (
-            Shape::EmptyKeys,
-            "keyed row-count assertion requires matching non-empty keys and labels",
-        ),
-        (
-            Shape::WrongLabelCount,
-            "keyed row-count assertion requires matching non-empty keys and labels",
-        ),
-        (
-            Shape::EmptyLabel,
-            "keyed row-count assertion labels and message must be non-empty",
-        ),
-        (
-            Shape::EmptyMessage,
-            "keyed row-count assertion labels and message must be non-empty",
-        ),
-        (
-            Shape::ForeignKey,
-            "keyed row-count assertion key is absent from its exact child port",
-        ),
-    ] {
-        let error = match fixture(shape, false) {
-            Ok(_) => panic!("invalid authored source"),
-            Err(error) => error,
-        };
-        assert!(
-            error.to_string().contains(expected),
-            "original exact rejection: {error}"
-        );
-        assert!(
-            error
-                .downcast_ref::<novarocks_physical_plan::FragmentStructureError>()
-                .is_some()
-                || error
-                    .downcast_ref::<novarocks_physical_plan::FragmentPackageError>()
-                    .is_some()
-        );
     }
 }
 

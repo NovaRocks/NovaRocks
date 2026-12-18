@@ -378,10 +378,6 @@ impl FragmentValidationIndexes {
     }
 }
 
-#[cfg(test)]
-#[path = "index_borrowed_tests.rs"]
-mod index_borrowed_tests;
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ValueMappingIndex {
     pub(crate) by_destination: BTreeMap<ValueId, BTreeMap<Option<ValueId>, usize>>,
@@ -760,3 +756,6 @@ pub(crate) fn bounded_count(
         ));
     }
 }
+
+#[cfg(test)]
+mod tests;

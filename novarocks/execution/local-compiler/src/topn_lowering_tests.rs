@@ -1289,16 +1289,6 @@ mod scan_split {
             Some(StaticSinkProgram::Result)
         ));
     }
-
-    #[test]
-    fn a_partial_budget_short_of_the_final_window_never_reaches_the_compiler() {
-        // The physical sequence trace, not the compiler, owns the pairing.
-        let error = packages(2).expect_err("partial limit must equal limit + offset");
-        assert!(
-            error.contains("TopN partial paths do not reduce exactly into their matching final"),
-            "{error}"
-        );
-    }
 }
 
 #[test]

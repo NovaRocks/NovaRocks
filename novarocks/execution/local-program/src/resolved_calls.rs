@@ -1019,6 +1019,3 @@ fn check_arrow(
         Err(ProgramResolvedCallsError::TypeMismatch)
     }
 }
-
-#[cfg(test)]
-pub(crate) mod relational_tests;

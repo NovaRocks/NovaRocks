@@ -118,11 +118,7 @@ fn project(
 struct Fixture {
     package: Arc<FragmentPackage>,
 }
-fn try_fixture(
-    count: usize,
-    downstream: bool,
-    repeated: bool,
-) -> Result<Fixture, Box<dyn std::error::Error>> {
+fn try_fixture(count: usize, downstream: bool) -> Result<Fixture, Box<dyn std::error::Error>> {
     let fid = FragmentId::new(81);
     let empty = NodeId::new(u32::MAX);
     let initial = NodeId::new(0);
@@ -243,11 +239,6 @@ fn try_fixture(
             },
         )
         .unwrap();
-    let mut output = vec![value, effect, nested_value];
-    // NodeOutput owns one exact ordinal; repetition is a structural refusal.
-    if repeated {
-        output.push(value);
-    }
     let events = (0..count)
         .map(|index| novarocks_physical_plan::ChangeEventSpec {
             predicate: if index % 2 == 0 {
@@ -322,7 +313,7 @@ fn try_fixture(
             },
             output: novarocks_physical_plan::OutputPort {
                 node: event_node,
-                columns: output.clone().into_boxed_slice(),
+                columns: Box::from([value, effect, nested_value]),
             },
             expressions: None,
             kind: novarocks_physical_plan::NodeKind::ChangeEventExpand {
@@ -405,8 +396,8 @@ fn try_fixture(
         package: Arc::new(package),
     })
 }
-fn fixture(count: usize, downstream: bool, repeated: bool) -> Fixture {
-    try_fixture(count, downstream, repeated).unwrap()
+fn fixture(count: usize, downstream: bool) -> Fixture {
+    try_fixture(count, downstream).unwrap()
 }
 fn compile(
     source: &Fixture,
@@ -454,7 +445,7 @@ impl PureCompileControl for Trace {
 
 #[test]
 fn complete_change_events_keep_original_order_effects_sparse_provenance_null_and_full_types() {
-    let source = fixture(3, false, false);
+    let source = fixture(3, false);
     let program = compile(&source, &Control).unwrap();
     let graph = program.graph();
     let node = &graph.nodes()[2];
@@ -506,7 +497,7 @@ fn complete_change_events_keep_original_order_effects_sparse_provenance_null_and
 
 #[test]
 fn downstream_reads_change_event_output_ordinal_not_original_input_slot() {
-    let source = fixture(3, true, false);
+    let source = fixture(3, true);
     let program = compile(&source, &Control).unwrap();
     let graph = program.graph();
     assert_eq!(graph.nodes().len(), 4);
@@ -524,22 +515,9 @@ fn downstream_reads_change_event_output_ordinal_not_original_input_slot() {
 }
 
 #[test]
-fn mandatory_source_refuses_repeated_node_output_before_compiler() {
-    let Err(error) = try_fixture(3, false, true) else {
-        panic!("invalid duplicate NodeOutput");
-    };
-    assert!(
-        error
-            .downcast_ref::<novarocks_physical_plan::FragmentStructureError>()
-            .is_some()
-    );
-    assert!(error.to_string().contains("is not produced by this node"));
-}
-
-#[test]
 fn change_events_preserve_parallel_driver_width_and_every_compile_callback_prefix() {
     for parallel in [false, true] {
-        let source = fixture(3, false, false);
+        let source = fixture(3, false);
         let invoke = |control: &dyn PureCompileControl| {
             let providers =
                 PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control)
@@ -579,7 +557,7 @@ fn change_events_preserve_parallel_driver_width_and_every_compile_callback_prefi
 
 #[test]
 fn wide_actual_change_event_list_crosses_quantum_without_partial_program() {
-    let source = fixture(320, false, false);
+    let source = fixture(320, false);
     let baseline = Trace::new(None, CompileControlError::Cancelled);
     compile(&source, &baseline).unwrap();
     let expected = baseline.events.lock().unwrap().clone();

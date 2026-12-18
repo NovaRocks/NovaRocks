@@ -15,8 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Replace sparse unit definitions through private fragment parts before checking guarantee proofs.
+
 #[cfg(test)]
-use crate::tests::unit_fixture::DefinitionFixture;
+use crate::testkit::unit_fixture::DefinitionFixture;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -45,19 +47,7 @@ impl PureCompileControl for Control {
     }
 }
 
-// These ceilings admit only the small, fully authored fixtures below. They
-// are an explicit source invoice, not a deployable default or a MEM grant.
-fn admission() -> FragmentPackageAdmission {
-    FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
+use crate::testkit::package::package_admission as admission;
 
 #[derive(Clone, Copy)]
 enum Predicate {
@@ -366,7 +356,7 @@ fn fixture_with_guarantee_count(
     guarantee_count: usize,
     sparse_last: bool,
 ) -> FragmentPackageInput {
-    let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
+    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let binding = connector_binding();
     let column = ProviderColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 33),
@@ -638,7 +628,7 @@ fn fixture_with_guarantee_count(
     // Scalar claims are in the installed unit. This fixture has no relational
     // call and therefore publishes a genuinely empty fragment call table.
     let fragment = fragment.with_calls_observed(Vec::new(), &Control).unwrap();
-    let read = package_contract::frozen_scan(&fragment);
+    let read = crate::testkit::package::frozen_scan(&fragment);
     let mut input = FragmentPackageInput {
         constants: fixture_constants.for_fragment(&fragment),
 

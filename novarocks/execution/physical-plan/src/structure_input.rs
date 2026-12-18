@@ -160,7 +160,3 @@ impl Fragment {
         Ok(fragment)
     }
 }
-
-#[cfg(test)]
-#[path = "structure_input/tests.rs"]
-mod tests;

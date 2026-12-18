@@ -15,9 +15,35 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod aggregate_sequence;
+mod assert_rows;
+mod builder;
+mod call_requests;
+mod change_events;
+mod constants;
+mod content_apply;
+mod exchange;
+mod failure_projection;
+mod fixtures;
+mod frozen_calls;
+mod mark_join;
 mod node_units;
-
+mod ordering;
+mod package_contract;
+mod partition_scan;
+mod partitioning;
+mod plan;
 mod predicate_sites;
-
+mod properties;
 mod property_law;
+mod pruning_structure;
+mod runtime_filter;
+mod runtime_filter_binding;
+mod runtime_filter_wait;
+mod set_operation;
+mod sink;
+mod structure_input;
+mod table_writer;
+mod topn;
+mod unpivot;
 mod wait_graph;
