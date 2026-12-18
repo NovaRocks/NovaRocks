@@ -249,6 +249,7 @@ pub(crate) fn completed_first_batch(
 /// Selects a finite direct hold only for the exact nominated admission participation.
 pub fn claim_rpc_ingress_hold(
     controls: &RpcTestControls,
+    budget: novarocks_rpc_codec::TransportBudget,
     request: &tonic::Request<proto::ApplyTaskOperationsRequest>,
 ) -> Result<Option<crate::test_controls::RpcHoldClaim>, tonic::Status> {
     let Some(token) = request.metadata().get("x-novarocks-ingress-hold-token") else {
@@ -257,23 +258,31 @@ pub fn claim_rpc_ingress_hold(
     let token = token
         .to_str()
         .map_err(|_| tonic::Status::invalid_argument("RPC ingress hold token is not ASCII"))?;
-    claim_batch_hold(controls, request.get_ref(), "ingress-hold", Some(token))
+    claim_batch_hold(
+        controls,
+        budget,
+        request.get_ref(),
+        "ingress-hold",
+        Some(token),
+    )
 }
 pub fn claim_rpc_registry_hold(
     controls: &RpcTestControls,
+    budget: novarocks_rpc_codec::TransportBudget,
     request: &proto::ApplyTaskOperationsRequest,
 ) -> Result<Option<crate::test_controls::RpcHoldClaim>, tonic::Status> {
-    claim_batch_hold(controls, request, "registry-hold", None)
+    claim_batch_hold(controls, budget, request, "registry-hold", None)
 }
 fn claim_batch_hold(
     controls: &RpcTestControls,
+    budget: novarocks_rpc_codec::TransportBudget,
     request: &proto::ApplyTaskOperationsRequest,
     action: &str,
     token: Option<&str>,
 ) -> Result<Option<crate::test_controls::RpcHoldClaim>, tonic::Status> {
     let operations = novarocks_rpc_codec::operation::decode_ordinary_operation_batch(
         request,
-        novarocks_rpc_codec::TransportBudget::DEFAULT,
+        budget,
         novarocks_rpc_codec::FieldPath::root("hold_target"),
         std::time::Instant::now(),
     )

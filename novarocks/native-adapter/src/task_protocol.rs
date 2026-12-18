@@ -155,19 +155,15 @@ pub(crate) async fn apply_task_operations_with_ownership_at(
     ownership: Option<Arc<RpcIngressOwnership>>,
 ) -> Result<proto::ApplyTaskOperationsResponse, tonic::Status> {
     applier.validate_ingress_ownership(ownership.as_ref())?;
+    let budget = apply_budget(ownership.as_deref())?;
     let root = FieldPath::root("apply_task_operations");
-    let decoded = decode_ordinary_operation_batch(
-        &request,
-        TransportBudget::DEFAULT,
-        root.clone(),
-        timing.arrival,
-    )
-    .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
+    let decoded = decode_ordinary_operation_batch(&request, budget, root.clone(), timing.arrival)
+        .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
     let response = ApplyResponseBudget::new(
         request.response_max_bytes,
         decoded.operations.len() + usize::from(decoded.creation_header.is_some()),
         false,
-        ownership.as_deref(),
+        budget,
         root,
     )?;
     let operations = decoded.operations;
@@ -214,9 +210,10 @@ pub(crate) async fn apply_task_control_operations_with_ownership_at(
     ownership: Option<Arc<RpcIngressOwnership>>,
 ) -> Result<proto::ApplyTaskOperationsResponse, tonic::Status> {
     applier.validate_ingress_ownership(ownership.as_ref())?;
+    let budget = apply_budget(ownership.as_deref())?;
     let operations = decode_control_operation_batch(
         &request,
-        TransportBudget::DEFAULT,
+        budget,
         FieldPath::root("apply_task_control_operations"),
     )
     .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
@@ -224,10 +221,18 @@ pub(crate) async fn apply_task_control_operations_with_ownership_at(
         request.response_max_bytes,
         operations.len(),
         true,
-        ownership.as_deref(),
+        budget,
         FieldPath::root("apply_task_control_operations"),
     )?;
     apply_decoded_operations(applier, None, operations, timing, ownership, response).await
+}
+
+fn apply_budget(owner: Option<&RpcIngressOwnership>) -> Result<TransportBudget, tonic::Status> {
+    match owner {
+        Some(ingress) => ingress.apply_budget(),
+        // Only component recorders can pass validation without an ingress owner.
+        None => Ok(TransportBudget::DEFAULT),
+    }
 }
 
 struct ApplyResponseBudget {
@@ -244,18 +249,13 @@ impl ApplyResponseBudget {
         declared: u64,
         count: usize,
         control: bool,
-        owner: Option<&RpcIngressOwnership>,
+        budget: TransportBudget,
         path: FieldPath,
     ) -> Result<Self, tonic::Status> {
         let declared = decode_apply_response_limit(declared, path)
             .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?
             .get() as usize;
-        let server_limit = owner.map_or(
-            TransportBudget::DEFAULT
-                .message_limits()
-                .response_max_bytes(control),
-            RpcIngressOwnership::response_max_bytes,
-        );
+        let server_limit = budget.message_limits().response_max_bytes(control);
         let limit = declared.min(server_limit);
         let refusal_bytes =
             wire_size::minimum_reply_capacity_refusal().map_err(receipt_size_error)?;

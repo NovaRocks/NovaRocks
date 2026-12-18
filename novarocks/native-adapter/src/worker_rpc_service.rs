@@ -442,7 +442,11 @@ impl NovaRocksGrpc for WorkerRpcService {
         })?;
         #[cfg(novarocks_dev_controls)]
         let hold_token = if let Some(controls) = self.test_controls.as_ref() {
-            crate::task_protocol_fault::claim_rpc_ingress_hold(controls, &request)?
+            crate::task_protocol_fault::claim_rpc_ingress_hold(
+                controls,
+                ownership.apply_budget()?,
+                &request,
+            )?
         } else {
             None
         };
@@ -450,7 +454,11 @@ impl NovaRocksGrpc for WorkerRpcService {
         let raw = request.into_inner();
         #[cfg(novarocks_dev_controls)]
         let registry_hold_token = if let Some(controls) = self.test_controls.as_ref() {
-            crate::task_protocol_fault::claim_rpc_registry_hold(controls, &raw)?
+            crate::task_protocol_fault::claim_rpc_registry_hold(
+                controls,
+                ownership.apply_budget()?,
+                &raw,
+            )?
         } else {
             None
         };

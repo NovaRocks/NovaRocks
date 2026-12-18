@@ -581,3 +581,93 @@ async fn a_partial_create_batch_keeps_every_original_decision_in_order() {
     );
     assert_eq!(author.called(), [header, a, c]);
 }
+
+#[tokio::test]
+async fn apply_decoders_enforce_the_listener_limit_for_each_method() {
+    use crate::{rpc_ingress::RpcIngressService, rpc_server::RpcIngressConfig};
+    use axum::{
+        body::Body,
+        http::{Request, Response},
+    };
+    use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod};
+    use prost::Message;
+    use tower::ServiceExt;
+
+    for control_lane in [false, true] {
+        let (method, domain) = if control_lane {
+            (
+                RpcMethod::ApplyTaskControlOperations,
+                RpcEndpointDomain::WorkerControl,
+            )
+        } else {
+            (
+                RpcMethod::ApplyTaskOperations,
+                RpcEndpointDomain::WorkerData,
+            )
+        };
+        let p = participation();
+        let op = id();
+        let ordinary_request = ordinary(vec![create(p, 1, op)]);
+        let control_request = control(vec![release(p, op)]);
+        let size = if control_lane {
+            control_request.encoded_len()
+        } else {
+            ordinary_request.encoded_len()
+        };
+        for limit in [size - 1, size] {
+            let service = tower::service_fn(|request: Request<Body>| async move {
+                let mut response = Response::new(tonic::body::empty_body());
+                let owner = request
+                    .extensions()
+                    .get::<Arc<RpcIngressOwnership>>()
+                    .unwrap();
+                response.extensions_mut().insert(Arc::clone(owner));
+                Ok::<_, std::convert::Infallible>(response)
+            });
+            let config = RpcIngressConfig {
+                ordinary_request_max_bytes: if control_lane { size + 1 } else { limit },
+                control_request_max_bytes: if control_lane { limit } else { 1 },
+                ..RpcIngressConfig::default()
+            };
+            let service = RpcIngressService::new(service, config, "test", false, domain);
+            let request = Request::builder()
+                .uri(method.contract().path)
+                .body(Body::empty())
+                .unwrap();
+            let mut response = service.oneshot(request).await.unwrap();
+            let owner = response
+                .extensions_mut()
+                .remove::<Arc<RpcIngressOwnership>>()
+                .unwrap();
+            let author = RecordingAuthor::new(if limit == size {
+                vec![Accepted]
+            } else {
+                vec![]
+            });
+            let result = if control_lane {
+                apply_task_control_operations_with_ownership_at(
+                    &author,
+                    control_request.clone(),
+                    timing(),
+                    Some(owner),
+                )
+                .await
+            } else {
+                apply_task_operations_with_ownership_at(
+                    &author,
+                    ordinary_request.clone(),
+                    timing(),
+                    Some(owner),
+                )
+                .await
+            };
+            if limit == size {
+                assert_eq!(results(&result.unwrap()), [(op, Accepted)]);
+                assert_eq!(author.called(), [op]);
+            } else {
+                assert_eq!(result.unwrap_err().code(), tonic::Code::InvalidArgument);
+                assert!(author.called().is_empty());
+            }
+        }
+    }
+}

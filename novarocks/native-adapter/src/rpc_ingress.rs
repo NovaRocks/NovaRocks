@@ -100,8 +100,8 @@ pub struct RpcIngressOwnership {
     _permit: RunningPermit,
     arrival: Instant,
     deadline: Instant,
-    control_response_max_bytes: Option<usize>,
-    response_max_bytes: usize,
+    control: bool,
+    message_limits: crate::TransportMessageLimits,
 }
 
 impl novarocks_worker::WorkerIngressBacking for RpcIngressOwnership {}
@@ -116,11 +116,21 @@ impl RpcIngressOwnership {
     }
 
     pub(crate) const fn response_max_bytes(&self) -> usize {
-        self.response_max_bytes
+        self.message_limits.response_max_bytes(self.control)
     }
 
     pub(crate) const fn control_response_max_bytes(&self) -> Option<usize> {
-        self.control_response_max_bytes
+        if self.control {
+            Some(self.response_max_bytes())
+        } else {
+            None
+        }
+    }
+
+    /// Both Apply decoders use the same role-local limits as the listener.
+    pub(crate) fn apply_budget(&self) -> Result<novarocks_rpc_codec::TransportBudget, Status> {
+        novarocks_rpc_codec::TransportBudget::new(self.message_limits)
+            .ok_or_else(|| Status::internal("invalid Apply ingress message limits"))
     }
 }
 
@@ -490,13 +500,8 @@ where
                 listener_connection: request.extensions().get::<ListenerConnectionId>().copied(),
                 arrival,
                 deadline,
-                // The generated control listener uses this same ceiling.
-                control_response_max_bytes: class
-                    .is_control()
-                    .then_some(config.control_response_max_bytes),
-                response_max_bytes: config
-                    .message_limits()
-                    .response_max_bytes(class.is_control()),
+                control: class.is_control(),
+                message_limits: config.message_limits(),
             });
             let body_limit = match class {
                 MethodClass::Control | MethodClass::ControlStream => {
@@ -1231,8 +1236,8 @@ mod tests {
             listener_connection: None,
             arrival: Instant::now(),
             deadline: Instant::now() + Duration::from_secs(1),
-            control_response_max_bytes: None,
-            response_max_bytes: 1024,
+            control: false,
+            message_limits: RpcIngressConfig::default().message_limits(),
         });
         let mut body = OwnedResponseBody::new(
             tonic::body::boxed(OneDataFrame(Some(Bytes::from_static(b"payload")))),
