@@ -70,7 +70,7 @@ fn cv(array: ArrayRef, ty: FunctionValueType, ordinal: u32) -> ConstantValue {
         Arc::new(
             Field::new("actual.source", array.data_type().clone(), ty.nullable()).with_metadata(
                 std::collections::HashMap::<String, String>::from([(
-                    "connector.fact".into(),
+                    "provider.fact".into(),
                     "retained".into(),
                 )]),
             ),
@@ -316,7 +316,7 @@ fn actual_unpivot_cv_controls_preserve_success_ordinary_tail_and_wide_type_quant
                 Arc::new(
                     Field::new(format!("child_{index}"), DataType::Utf8, false).with_metadata(
                         std::collections::HashMap::<String, String>::from([(
-                            "connector.attribute".into(),
+                            "provider.attribute".into(),
                             "kept".into(),
                         )]),
                     ),
@@ -485,7 +485,7 @@ fn dictionary_field(id: i64, ordered: bool, annotated: bool) -> Field {
         ordered,
     )
     .with_metadata(if annotated {
-        HashMap::from([("connector.fact".into(), "kept".into())])
+        HashMap::from([("provider.fact".into(), "kept".into())])
     } else {
         HashMap::new()
     })

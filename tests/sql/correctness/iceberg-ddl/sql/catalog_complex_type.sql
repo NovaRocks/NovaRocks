@@ -16,7 +16,7 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Validate Iceberg complex-type readback and the frozen provider schema.
+-- Validate Iceberg complex-type readback and the frozen connector schema.
 -- query 1
 CREATE SCHEMA ice_rest.iceberg_db_${uuid0};
 CREATE TABLE ice_rest.iceberg_db_${uuid0}.ice_tbl_${uuid0} (

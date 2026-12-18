@@ -894,7 +894,7 @@ mod value_tests {
         logical: ValueLogicalType,
         nullable: bool,
     ) -> Arc<Field> {
-        let mut metadata = [("connector.field-id".into(), "73".into())]
+        let mut metadata = [("provider.field-id".into(), "73".into())]
             .into_iter()
             .collect::<std::collections::HashMap<_, _>>();
         if let Some(domain) = logical.metadata_value() {
@@ -1116,7 +1116,7 @@ mod value_tests {
                             String,
                             String,
                         >::from([
-                            ("connector.field-id".into(), "91".into()),
+                            ("provider.field-id".into(), "91".into()),
                         ])),
                     ]
                     .into(),

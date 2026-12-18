@@ -770,7 +770,7 @@ fn metadata_cv_source_cross_entry(functions: &Arc<PureEngineFunctionCatalog>, sp
         assert!(staging.capacity() >= 16);
         staging
     } else {
-        [("connector.fact".into(), "kept".into())].into()
+        [("provider.fact".into(), "kept".into())].into()
     };
     let raw_field = Arc::new(
         Field::new(
@@ -933,7 +933,7 @@ fn metadata_cv_source_cross_entry(functions: &Arc<PureEngineFunctionCatalog>, sp
         assert!(field.metadata().is_empty());
         assert!(field.metadata().as_arc().is_none());
     } else {
-        assert_eq!(field.metadata()["connector.fact"], "kept");
+        assert_eq!(field.metadata()["provider.fact"], "kept");
     }
 }
 

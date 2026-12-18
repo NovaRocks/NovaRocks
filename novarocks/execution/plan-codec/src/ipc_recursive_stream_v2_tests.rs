@@ -117,7 +117,7 @@ fn nested() -> ArrayRef {
     let json = Arc::new(
         Field::new("document", DataType::Utf8, true).with_metadata(HashMap::from([
             (NR_LOGICAL_TYPE_KEY.into(), "json".into()),
-            ("connector".into(), "actual-child".into()),
+            ("provider".into(), "actual-child".into()),
         ])),
     );
     let entries: ArrayRef = Arc::new(StructArray::new(

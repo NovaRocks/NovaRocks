@@ -138,12 +138,12 @@ fn public_schema() -> Schema {
             .enumerate()
             .map(|(id, name)| {
                 Field::new(name, DataType::Int64, false).with_metadata(HashMap::from([(
-                    "connector.field-id".into(),
+                    "provider.field-id".into(),
                     (id + 1).to_string(),
                 )]))
             })
             .collect::<Vec<_>>(),
-        HashMap::from([("connector.schema".into(), "generation-1".into())]),
+        HashMap::from([("provider.schema".into(), "generation-1".into())]),
     )
 }
 
@@ -447,7 +447,7 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
                 vec![ordinal].into_boxed_slice(),
                 Some((ordinal + 1) as i32),
                 None,
-                HashMap::from([("connector.field-id".into(), (ordinal + 1).to_string())]),
+                HashMap::from([("provider.field-id".into(), (ordinal + 1).to_string())]),
                 &[],
                 storage.clone(),
             )

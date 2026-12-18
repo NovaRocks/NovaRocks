@@ -396,7 +396,7 @@ fn partial_array_agg_refuses_original_order_channels() {
     let field = Arc::new(
         Field::new("original_cv", DataType::Int64, true).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                "connector-origin".into(),
+                "provider-origin".into(),
                 "original".into(),
             )]),
         ),

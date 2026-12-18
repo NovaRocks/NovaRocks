@@ -953,7 +953,7 @@ fn complete_read_preserves_public_unknown_metadata_without_reauthoring_it() {
     let mut fixture = Fixture::table();
     let mut metadata = fixture.fields[0].metadata().clone();
     metadata.insert(
-        "connector.uninterpreted".to_string(),
+        "provider.uninterpreted".to_string(),
         "retain exact source annotation".to_string(),
     );
     fixture.fields[0] = Arc::new(fixture.fields[0].as_ref().clone().with_metadata(metadata));
@@ -977,7 +977,7 @@ fn complete_read_preserves_public_unknown_metadata_without_reauthoring_it() {
             .field_fact(&[0])
             .unwrap()
             .attributes()
-            .get("connector.uninterpreted")
+            .get("provider.uninterpreted")
             .unwrap(),
         "retain exact source annotation"
     );

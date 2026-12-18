@@ -2248,7 +2248,7 @@ mod tests {
             catalog_name: bare.descriptor().catalog_name.clone(),
             incarnation: bare.incarnation(),
         };
-        let content = Arc::new(String::from("connector-private-owner"));
+        let content = Arc::new(String::from("provider-private-owner"));
         let weak = Arc::downgrade(&content);
         let attached = bare
             .clone()
@@ -2271,9 +2271,9 @@ mod tests {
                 .value::<String>("analytics")
                 .unwrap()
                 .as_str(),
-            "connector-private-owner"
+            "provider-private-owner"
         );
-        assert!(!format!("{attached:?}").contains("connector-private-owner"));
+        assert!(!format!("{attached:?}").contains("provider-private-owner"));
         drop(attached);
         assert!(weak.upgrade().is_some());
         drop(clone);

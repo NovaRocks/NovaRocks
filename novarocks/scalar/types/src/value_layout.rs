@@ -980,7 +980,7 @@ mod tests {
                 String,
                 String,
             >::from([
-                ("connector.field_id".into(), "123".into()),
+                ("provider.field_id".into(), "123".into()),
                 // A layout author must not parse or validate this annotation.
                 (crate::NR_LOGICAL_TYPE_KEY.into(), "uninterpreted".into()),
             ])),

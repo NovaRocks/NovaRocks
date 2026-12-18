@@ -337,7 +337,7 @@ fn read_checked_header(projected: &FlatConstantStream<'_, '_>, field: Arc<Field>
 fn verified_header_reuse_reads_exact_original_field_without_schema_conversion() {
     let field = Arc::new(
         Field::new("exact", DataType::Float32, true)
-            .with_metadata(HashMap::from([("connector".into(), "untouched".into())])),
+            .with_metadata(HashMap::from([("provider".into(), "untouched".into())])),
     );
     let array: ArrayRef = Arc::new(Float32Array::from(vec![
         Some(f32::from_bits(0xffc00071)),

@@ -662,7 +662,7 @@ fn bool_cast_compile_three_causes_keep_entry_metadata_quantum_and_exact_primary_
                 .map(|i| {
                     Arc::new(
                         Field::new(format!("actual-{i}"), DataType::Boolean, true).with_metadata(
-                            HashMap::from([("connector".to_owned(), "actual-source".to_owned())]),
+                            HashMap::from([("provider".to_owned(), "actual-source".to_owned())]),
                         ),
                     )
                 })

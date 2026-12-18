@@ -102,10 +102,10 @@ const NODE_EXECUTION_HEADER_ACK_DROPPED_MARKER: &str =
 /// process its evidence must come from, and nothing here assumes how many
 /// Backends a plan reaches.
 const CATALOG_FAILURE_BACKEND: usize = 1;
-const TYPED_SPLIT_ACCEPTED: &str = novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED;
-const TYPED_SPLIT_NO_MORE: &str = novarocks_observation_markers::TASK_SPLIT_NO_MORE;
-const TYPED_PAGE_SOURCE_OPEN: &str = novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_OPEN;
-const TYPED_PAGE_SOURCE_CLOSE: &str = novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_CLOSE;
+use novarocks_observation_markers::{
+    CONNECTOR_PAGE_SOURCE_CLOSE, CONNECTOR_PAGE_SOURCE_OPEN, TASK_SPLIT_ASSIGNMENT_ACCEPTED,
+    TASK_SPLIT_NO_MORE,
+};
 const CONNECTOR_READER_CLOSE: &str = novarocks_observation_markers::CONNECTOR_UNIT_READER_CLOSE;
 const FILE_CACHE_KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
 const FILE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
@@ -143,7 +143,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(AccessDomainCacheIsolation::default()),
         Box::new(PredicatePageIndexPruning),
         Box::new(StaticPageIndexDefaults::default()),
-        Box::new(TypedReadData::default()),
+        Box::new(IcebergScanData::default()),
         Box::new(MultiSplitDop::default()),
     ]
 }
@@ -257,7 +257,7 @@ impl Scenario for MultiSplitDop {
                 .with_context(|| format!("read UEA-5D multi-split fixture at DOP {dop}"))?;
                 ensure!(
                     rows == [(300_000, 45_000_150_000)],
-                    "DOP {dop} typed read returned {rows:?}, expected count and sum"
+                    "DOP {dop} connector read returned {rows:?}, expected count and sum"
                 );
 
                 let logs = wait_for_backend_logs_while(
@@ -270,20 +270,20 @@ impl Scenario for MultiSplitDop {
                             .iter()
                             .map(|log| (*log).to_owned())
                             .collect::<Vec<_>>();
-                        Ok(assert_typed_split_evidence(&added).is_ok())
+                        Ok(assert_connector_split_evidence(&added).is_ok())
                     },
                 )?;
                 let added = appended_since(&logs, &before, "UEA-5D DOP read")?
                     .into_iter()
                     .map(str::to_owned)
                     .collect::<Vec<_>>();
-                assert_typed_split_evidence(&added)?;
+                assert_connector_split_evidence(&added)?;
                 let actual_dop_marker = format!("dop={dop}");
                 ensure!(
                     added.iter().any(|log| {
                         let scan_instances = log
                             .lines()
-                            .filter(|line| line.contains(TYPED_SPLIT_ACCEPTED))
+                            .filter(|line| line.contains(TASK_SPLIT_ASSIGNMENT_ACCEPTED))
                             .filter_map(|line| line.split_once("task_key=").map(|(_, rest)| rest))
                             .filter_map(|rest| rest.split_whitespace().next())
                             .collect::<Vec<_>>();
@@ -306,10 +306,10 @@ impl Scenario for MultiSplitDop {
                         .map(|log| {
                             log.lines()
                                 .filter(|line| {
-                                    line.contains(TYPED_SPLIT_ACCEPTED)
-                                        || line.contains(TYPED_SPLIT_NO_MORE)
-                                        || line.contains(TYPED_PAGE_SOURCE_OPEN)
-                                        || line.contains(TYPED_PAGE_SOURCE_CLOSE)
+                                    line.contains(TASK_SPLIT_ASSIGNMENT_ACCEPTED)
+                                        || line.contains(TASK_SPLIT_NO_MORE)
+                                        || line.contains(CONNECTOR_PAGE_SOURCE_OPEN)
+                                        || line.contains(CONNECTOR_PAGE_SOURCE_CLOSE)
                                         || line.contains(
                                             novarocks_observation_markers::TASK_PREPARED_DOP,
                                         )
@@ -348,11 +348,11 @@ impl Scenario for MultiSplitDop {
 /// file would produce exactly the same rows. The evidence that distinguishes
 /// the two is which processes accepted split assignments.
 #[derive(Default)]
-struct TypedReadData {
+struct IcebergScanData {
     controls: connector_control_plan::Owner,
 }
 
-impl TypedReadData {
+impl IcebergScanData {
     fn control_recipe() -> Recipe {
         Recipe::statements(vec![Spec::observed(
             count_sql("typed_read_catalog", "typed_read_db", "typed_read_data"),
@@ -361,7 +361,7 @@ impl TypedReadData {
     }
 }
 
-impl Scenario for TypedReadData {
+impl Scenario for IcebergScanData {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("iceberg.read")
     }
@@ -372,12 +372,12 @@ impl Scenario for TypedReadData {
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
-                "reader and Task protocol for the typed Iceberg read",
+                "reader and Task protocol for the Iceberg scan",
             ))
     }
 
     fn name(&self) -> &'static str {
-        "connector/iceberg-typed-read-data"
+        "connector/iceberg-scan-data"
     }
 
     fn child_environment(&self) -> CrossProcessChildEnvironment {
@@ -411,7 +411,7 @@ impl Scenario for TypedReadData {
             const CATALOG: &str = "typed_read_catalog";
             const DATABASE: &str = "typed_read_db";
             const TABLE: &str = "typed_read_data";
-            let warehouse = create_warehouse(context, "iceberg-typed-read-data")?;
+            let warehouse = create_warehouse(context, "iceberg-scan-data")?;
 
             // Three files, three backends: fewer splits than backends could not
             // show distribution even if it worked.
@@ -450,13 +450,14 @@ impl Scenario for TypedReadData {
             }
 
             context.action("assert splits reached more than one backend process");
-            let logs = wait_for_backend_logs(context, "observe typed split assignments", |logs| {
-                logs.iter()
-                    .filter(|log| log.contains(TYPED_SPLIT_ACCEPTED))
-                    .count()
-                    >= 2
-            })?;
-            assert_typed_split_evidence(&logs)?;
+            let logs =
+                wait_for_backend_logs(context, "observe connector split assignments", |logs| {
+                    logs.iter()
+                        .filter(|log| log.contains(TASK_SPLIT_ASSIGNMENT_ACCEPTED))
+                        .count()
+                        >= 2
+                })?;
+            assert_connector_split_evidence(&logs)?;
 
             await_resource_convergence(context, &baseline, "connector read")?;
             check_worker_caches(context, FILE_CACHE_BYTES, &logs)?;
@@ -637,7 +638,7 @@ fn check_worker_caches(
             sample("novarocks_memory_pool_accounted_bytes")?.context("missing pool accounting")?;
         let residual =
             sample("novarocks_memory_pool_residual_bytes")?.context("missing pool residual")?;
-        let splits = log.matches(TYPED_SPLIT_ACCEPTED).count();
+        let splits = log.matches(TASK_SPLIT_ASSIGNMENT_ACCEPTED).count();
         context.action(format!(
             "BE[{index}] split_assignments={splits} cache_enabled={enabled} budget={reserved} indexed={indexed} tagged={tagged:?} excess={excess:?} pool={pool} accounted={accounted} residual={residual}"
         ));
@@ -680,22 +681,22 @@ fn check_worker_caches(
 /// Counting opens against closes is what separates "read and released" from
 /// "read and leaked"; counting accepted backends is what separates a
 /// distributed read from one backend doing all of it.
-fn assert_typed_split_evidence(logs: &[String]) -> Result<()> {
+fn assert_connector_split_evidence(logs: &[String]) -> Result<()> {
     let mut accepting_backends = 0_usize;
     for (index, log) in logs.iter().enumerate() {
-        let accepted = log.matches(TYPED_SPLIT_ACCEPTED).count();
+        let accepted = log.matches(TASK_SPLIT_ASSIGNMENT_ACCEPTED).count();
         if accepted == 0 {
             continue;
         }
         accepting_backends += 1;
-        if !log.contains(TYPED_SPLIT_NO_MORE) {
+        if !log.contains(TASK_SPLIT_NO_MORE) {
             bail!(
                 "BE[{index}] accepted {accepted} split assignments but was never told the \
                  assignment is terminal, so its scan could still be waiting"
             );
         }
-        let opens = log.matches(TYPED_PAGE_SOURCE_OPEN).count();
-        let closes = log.matches(TYPED_PAGE_SOURCE_CLOSE).count();
+        let opens = log.matches(CONNECTOR_PAGE_SOURCE_OPEN).count();
+        let closes = log.matches(CONNECTOR_PAGE_SOURCE_CLOSE).count();
         if opens == 0 {
             bail!(
                 "BE[{index}] accepted {accepted} split assignments and opened no page source: \
@@ -4673,7 +4674,7 @@ impl Scenario for StaticPageIndexDefaults {
                             line.contains(CONNECTOR_READER_CLOSE)
                                 && line
                                     .split_whitespace()
-                                    .any(|part| part == "instance=cfg3e_page_index")
+                                    .any(|part| part == "catalog_name=cfg3e_page_index")
                         })
                         .collect()
                 })
@@ -5477,7 +5478,7 @@ fn static_catalog_profile(control: &mut SqlSession, query: &str) -> Result<Strin
 fn assert_static_reader_opened_on_every_backend(logs: &[String], catalog: &str) -> Result<()> {
     for (index, log) in logs.iter().enumerate() {
         if reader_open_lines(log, catalog).next().is_none() {
-            bail!("BE[{index}] did not open a typed reader for static catalog {catalog}");
+            bail!("BE[{index}] did not open a connector reader for static catalog {catalog}");
         }
     }
     Ok(())
@@ -5728,7 +5729,7 @@ fn wait_for_open_reader_on_every_backend(
     catalog: &str,
     operation: &str,
 ) -> Result<Vec<String>> {
-    let marker = format!("{CONNECTOR_READER_OPEN} connector=iceberg instance={catalog}");
+    let marker = format!("{CONNECTOR_READER_OPEN} connector_name=iceberg catalog_name={catalog}");
     wait_for_backend_logs(context, operation, |logs| {
         logs.iter().all(|log| log.contains(&marker))
     })
@@ -6429,8 +6430,8 @@ fn reader_catalog_versions_after(
 fn reader_open_lines<'a>(log: &'a str, catalog: &str) -> impl Iterator<Item = &'a str> {
     log.lines().filter(move |line| {
         line.contains(CONNECTOR_READER_OPEN)
-            && line.contains("connector=iceberg")
-            && line.contains(&format!("instance={catalog}"))
+            && line.contains("connector_name=iceberg")
+            && line.contains(&format!("catalog_name={catalog}"))
     })
 }
 
@@ -6503,8 +6504,8 @@ fn reader_counts_for_catalog_version(log: &str, catalog: &str, version: &str) ->
         log.lines()
             .filter(|line| {
                 line.contains(event)
-                    && line.contains("connector=iceberg")
-                    && line.contains(&format!("instance={catalog}"))
+                    && line.contains("connector_name=iceberg")
+                    && line.contains(&format!("catalog_name={catalog}"))
                     && reader_catalog_version(line) == Some(version)
             })
             .count()
@@ -6518,14 +6519,14 @@ mod tests {
 
     fn open_line(catalog: &str, version: &str, sequence: u32) -> String {
         format!(
-            "{CONNECTOR_READER_OPEN} connector=iceberg instance={catalog} \
+            "{CONNECTOR_READER_OPEN} connector_name=iceberg catalog_name={catalog} \
              catalog_version={version} scheduled_split_sequence_id={sequence}\n"
         )
     }
 
     fn close_line(catalog: &str, version: &str, sequence: u32) -> String {
         format!(
-            "{CONNECTOR_READER_CLOSE} connector=iceberg instance={catalog} \
+            "{CONNECTOR_READER_CLOSE} connector_name=iceberg catalog_name={catalog} \
              catalog_version={version} scheduled_split_sequence_id={sequence}\n"
         )
     }

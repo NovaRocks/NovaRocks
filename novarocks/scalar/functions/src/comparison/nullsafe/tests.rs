@@ -842,7 +842,7 @@ fn compile_original_three_causes_keep_entry_observed_metadata_quantum_and_tail()
                 .map(|i| {
                     Arc::new(
                         Field::new(format!("source-{i}"), DataType::Int64, true).with_metadata(
-                            HashMap::from([("connector".to_owned(), "actual-source".to_owned())]),
+                            HashMap::from([("provider".to_owned(), "actual-source".to_owned())]),
                         ),
                     )
                 })

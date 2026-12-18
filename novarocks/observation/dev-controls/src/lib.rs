@@ -106,7 +106,7 @@ pub enum QueryLifecycleFaultKind {
     /// Fails an admitted Task, then withholds only that exact Task's original
     /// final counters until its finite runner action ends.
     TaskExecutionFailureHoldFinalCounters,
-    /// Holds the exact original typed reader's asynchronous close.
+    /// Holds the exact original connector reader's asynchronous close.
     ConnectorReadReaderCloseHold,
     /// Park the first cleanup phase of the selected original Root.
     RootStagePending,

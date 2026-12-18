@@ -381,7 +381,7 @@ fn role_directory_freezes_declarations_before_using_one_role_reference_cache() {
     write(
         root,
         "role/secrets.toml",
-        "[site]\nsecrets-connector.name=\"env\"\n",
+        "[site]\nsecrets-provider.name=\"env\"\n",
     );
     write(root, "role/catalog/a.properties", definition);
     write(root, "role/catalog/b.properties", "connector.name=broken\n");

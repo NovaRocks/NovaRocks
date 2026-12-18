@@ -1285,7 +1285,7 @@ fn merge_catalog_properties(
         match by_handle.get(&handle) {
             Some(existing) if existing != &properties => {
                 return Err(contract_error(
-                    "typed scans freeze conflicting materialization inputs for one catalog handle",
+                    "connector scans freeze conflicting materialization inputs for one catalog handle",
                 ));
             }
             Some(_) => {}

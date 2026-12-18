@@ -638,7 +638,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
                         .map(|field| field.split_once('=').unwrap())
                         .collect::<BTreeMap<_, _>>();
                     assert_eq!(fields.len(), 4);
-                    assert_eq!(fields["provider"], "fixture");
+                    assert_eq!(fields["connector_name"], "fixture");
                     assert_eq!(fields["plan_node"].parse::<i32>().unwrap(), NODE);
                     assert_eq!(
                         fields["scheduled_split_sequence_id"]

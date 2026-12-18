@@ -96,7 +96,7 @@ fn authored_schema_package(unrelated: bool) -> (Vec<u8>, u32) {
                 id: Some(source + ordinal),
                 source_shape_schema_id: Some(schema + ordinal),
                 schema_attributes: vec![ArrowFieldMetadataEntry {
-                    key: "connector.schema".into(),
+                    key: "provider.schema".into(),
                     value: format!("source {ordinal}"),
                 }],
                 field_facts: vec![wire::PublicSourceFieldFactsDefinition {
@@ -107,7 +107,7 @@ fn authored_schema_package(unrelated: bool) -> (Vec<u8>, u32) {
                         json: Some("7".into()),
                     }),
                     attributes: vec![ArrowFieldMetadataEntry {
-                        key: "connector.field".into(),
+                        key: "provider.field".into(),
                         value: "source original".into(),
                     }],
                 }],
@@ -199,14 +199,14 @@ fn selected_schema_after_exit(
     assert_eq!(
         selected
             .schema_attributes()
-            .get("connector.schema")
+            .get("provider.schema")
             .map(String::as_str),
         Some("source 0")
     );
     assert_eq!(
         selected.field_facts()[0]
             .attributes()
-            .get("connector.field")
+            .get("provider.field")
             .map(String::as_str),
         Some("source original")
     );
@@ -272,7 +272,7 @@ fn candidate_source_field_fact_and_default_do_not_pin_schema_or_namespace() {
     assert_eq!(field.field_path(), &[0]);
     assert_eq!(field.field_id(), Some(70));
     assert_eq!(
-        field.attributes().get("connector.field").map(String::as_str),
+        field.attributes().get("provider.field").map(String::as_str),
         Some("source original")
     );
     let before = tracker.current();

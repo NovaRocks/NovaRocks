@@ -414,7 +414,7 @@ mod signed_input_type_tests {
         .expect("independent complete declaration");
         ConnectorWriteFieldRequest::try_new_typed(
             Field::new(name, DataType::FixedSizeBinary(16), nullable).with_metadata(
-                [("connector.attribute".to_owned(), "opaque".to_owned())]
+                [("provider.attribute".to_owned(), "opaque".to_owned())]
                     .into_iter()
                     .collect::<std::collections::HashMap<String, String>>(),
             ),
@@ -460,7 +460,7 @@ mod signed_input_type_tests {
                 };
                 assert_eq!(binding.execution_type(), expected.execution_type());
                 assert_eq!(binding.field(), expected.field());
-                assert_eq!(binding.field().metadata()["connector.attribute"], "opaque");
+                assert_eq!(binding.field().metadata()["provider.attribute"], "opaque");
                 assert_eq!(
                     binding.execution_type().unwrap().data_type(),
                     &DataType::FixedSizeBinary(16)

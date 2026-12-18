@@ -53,7 +53,7 @@ fn pool() -> ConstantPool {
     let array = Int64Array::from(vec![11, 42, 71]);
     let field = Field::new("actual_source", DataType::Int64, false).with_metadata(
         std::collections::HashMap::<String, String>::from([(
-            "connector.id".to_owned(),
+            "provider.id".to_owned(),
             "source-42".to_owned(),
         )]),
     );

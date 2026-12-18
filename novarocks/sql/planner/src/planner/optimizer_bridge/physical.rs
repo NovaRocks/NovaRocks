@@ -1161,7 +1161,7 @@ mod tests {
             DataType::Struct(
                 vec![Field::new("nested", DataType::Utf8, false).with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "connector.field-id".into(),
+                        "provider.field-id".into(),
                         "17".into(),
                     )]),
                 )]
@@ -1175,7 +1175,7 @@ mod tests {
                 DataType::Struct(
                     vec![Field::new("nested", DataType::Utf8, false).with_metadata(
                         std::collections::HashMap::<String, String>::from([(
-                            "connector.field-id".into(),
+                            "provider.field-id".into(),
                             "18".into(),
                         )]),
                     )]

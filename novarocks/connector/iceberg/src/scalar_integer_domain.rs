@@ -789,7 +789,7 @@ mod tests {
         let base = crate::schema_mapping::sql_read_schema_from_iceberg(&storage).unwrap();
         let mut fields = base.fields().iter().cloned().collect::<Vec<_>>();
         let mut annotations = fields[0].metadata().clone();
-        annotations.insert("connector.annotation".to_string(), "retained".to_string());
+        annotations.insert("provider.annotation".to_string(), "retained".to_string());
         annotations.insert("default.annotation".to_string(), "0102".to_string());
         fields[0] = Arc::new(
             fields[0]
@@ -806,7 +806,7 @@ mod tests {
                 true,
             )
             .with_metadata(HashMap::from([(
-                "connector.dictionary".into(),
+                "provider.dictionary".into(),
                 "retained".into(),
             )])),
         );

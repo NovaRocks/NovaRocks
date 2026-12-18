@@ -429,13 +429,13 @@ fn connector_completion_uses_complete_types_without_source_attribute_identity() 
     for length in [1, (16 * 1024) + 1] {
         let source = arrow::datatypes::Field::new("nested", DataType::Int32, false).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                "connector.attribute".into(),
+                "provider.attribute".into(),
                 "v".repeat(length),
             )]),
         );
         let same = ValueType::new(DataType::Struct(vec![source.clone()].into()), false);
         assert_eq!(same, near);
-        assert_eq!(source.metadata()["connector.attribute"].len(), length);
+        assert_eq!(source.metadata()["provider.attribute"].len(), length);
         let (_, needs) = collect_connector_test_needs(
             connector_type_scan(same, 1),
             0,

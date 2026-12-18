@@ -76,7 +76,7 @@ fn parts(
     .unwrap();
     let shape = ConnectorSourceSchemaShape::try_new(
         Arc::new(Schema::new(vec![Field::new(
-            "connector-value",
+            "provider-value",
             carrier,
             false,
         )])),
@@ -85,8 +85,7 @@ fn parts(
     .unwrap();
     let default = ConnectorSourceInitialDefault::json(Arc::from("[null]"), pure());
     let text = "原始\0".repeat(300);
-    let (field_attributes, field_invoice) =
-        fresh_attributes(&[("connector.opaque", text.as_str())]);
+    let (field_attributes, field_invoice) = fresh_attributes(&[("provider.opaque", text.as_str())]);
     let (schema_attributes, schema_invoice) = fresh_attributes(&[("source-version", "exact")]);
     let fields = vec![
         ConnectorSourceFieldFacts::try_new_observed(
@@ -94,7 +93,7 @@ fn parts(
             Some(id),
             Some(default),
             field_attributes,
-            &["connector.id", "connector.default"],
+            &["provider.id", "provider.default"],
             pure(),
             field_invoice,
             |_| Ok::<_, ConnectorError>(()),
@@ -145,7 +144,7 @@ fn public_typed_read_separates_source_identity_from_complete_execution_binding()
             .schema()
             .field(0)
             .name(),
-        "connector-value"
+        "provider-value"
     );
     assert_eq!(first.schema().field(0).name(), "scan-value");
     assert!(first.matches_value_type(0, &ty));
@@ -475,7 +474,7 @@ fn last_typed_public_reference_keeps_created_labels_and_original_schema_independ
             .schema()
             .field(0)
             .name(),
-        "connector-value"
+        "provider-value"
     );
     assert!(retained.matches_value_type(0, &ty));
     drop(retained);

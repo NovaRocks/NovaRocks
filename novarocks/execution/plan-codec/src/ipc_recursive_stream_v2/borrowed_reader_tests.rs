@@ -211,7 +211,7 @@ fn borrowed_recursive_reader_preserves_nested_type_failures_and_original_control
     }
     // Source attributes and dictionary encoding do not change execution identity.
     let source_only_child = Arc::new(child.as_ref().clone().with_metadata(HashMap::from([(
-        "connector".into(),
+        "provider".into(),
         "changed-source".into(),
     )])));
     for equivalent in [

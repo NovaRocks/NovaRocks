@@ -454,7 +454,7 @@ fn merge_wide_nested_state_uses_real_type_walk_quantum_and_exact_metadata() {
             Arc::new(
                 Field::new(format!("field{n}"), DataType::Int64, false).with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "connector-id".into(),
+                        "provider-id".into(),
                         n.to_string(),
                     )]),
                 ),
@@ -494,7 +494,7 @@ fn merge_wide_nested_state_uses_real_type_walk_quantum_and_exact_metadata() {
             String,
             String,
         >::from([(
-            "connector-id".into(),
+            "provider-id".into(),
             "wrong".into(),
         )])),
     );

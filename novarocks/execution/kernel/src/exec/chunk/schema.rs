@@ -2443,7 +2443,7 @@ mod tests {
             construction_bytes: 4096,
         };
         let item =
-            ArrowMetadataOwner::try_new(vec![("connector.field-id".into(), "17".into())], limits)
+            ArrowMetadataOwner::try_new(vec![("provider.field-id".into(), "17".into())], limits)
                 .unwrap()
                 .into_field("item".into(), DataType::Utf8, false);
         let list = ArrowMetadataOwner::try_new(vec![], limits)
@@ -2509,7 +2509,7 @@ mod tests {
         };
         assert!(!Arc::ptr_eq(&old_item, item));
         assert!(!Arc::ptr_eq(&old_list, &fields[0]));
-        assert_eq!(item.metadata()["connector.field-id"], "17");
+        assert_eq!(item.metadata()["provider.field-id"], "17");
         assert_eq!(logical_type_of_field(item), None);
         let json = &aligned.slots()[1];
         assert_eq!(json.data_type(), &DataType::LargeBinary);

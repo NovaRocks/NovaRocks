@@ -252,7 +252,7 @@ fn physical_call_request_never_turns_reference_type_or_address_errors_into_nonco
     ));
     let field = Arc::new(
         Field::new("nested_source", DataType::Int64, true)
-            .with_metadata(HashMap::from([("connector.field-id".into(), "19".into())])),
+            .with_metadata(HashMap::from([("provider.field-id".into(), "19".into())])),
     );
     let array = StructArray::from(vec![(
         field.clone(),
@@ -274,7 +274,7 @@ fn physical_call_request_never_turns_reference_type_or_address_errors_into_nonco
         DataType::Struct(
             vec![Arc::new(
                 Field::new("different_source_name", DataType::Int64, true)
-                    .with_metadata(HashMap::from([("connector.field-id".into(), "20".into())])),
+                    .with_metadata(HashMap::from([("provider.field-id".into(), "20".into())])),
             )]
             .into(),
         ),
@@ -291,7 +291,7 @@ fn physical_call_request_lambda_keeps_nested_field_names_metadata_logical_tags_a
     let item = Arc::new(
         Field::new("actual_json_item", DataType::LargeBinary, true).with_metadata(HashMap::from([
             ("nr_logical_type".into(), "json".into()),
-            ("connector.id".into(), "53".into()),
+            ("provider.id".into(), "53".into()),
         ])),
     );
     let parameter = declared_json_list(true, true);
@@ -338,7 +338,7 @@ fn physical_call_request_lambda_keeps_nested_field_names_metadata_logical_tags_a
         parameter_types[0].child_at(0).unwrap().logical_type(),
         ValueLogicalType::Json
     );
-    assert_eq!(item.metadata()["connector.id"], "53");
+    assert_eq!(item.metadata()["provider.id"], "53");
     // This port preserves declared lambda types; it does not validate body or
     // lexical references or infer an installed higher-order owner.
 }

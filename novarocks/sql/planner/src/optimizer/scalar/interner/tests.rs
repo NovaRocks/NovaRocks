@@ -212,7 +212,7 @@ fn full_types_metadata_and_nullability_are_exact_even_in_the_same_bucket() {
     let column = || ScalarNode::ColumnRef(crate::column_id::ColumnId(1));
     let field = |value: &str| {
         Arc::new(Field::new("item", DataType::Utf8, false).with_metadata(
-            std::collections::HashMap::from([("connector".into(), value.into())]),
+            std::collections::HashMap::from([("provider".into(), value.into())]),
         ))
     };
     let first_ty = FunctionValueType::new(DataType::List(field("first")), false);

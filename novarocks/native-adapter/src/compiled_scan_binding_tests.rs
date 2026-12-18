@@ -146,12 +146,12 @@ fn public_schema() -> Schema {
             .enumerate()
             .map(|(id, name)| {
                 Field::new(name, DataType::Int64, false).with_metadata(HashMap::from([(
-                    "connector.field-id".into(),
+                    "provider.field-id".into(),
                     (id + 1).to_string(),
                 )]))
             })
             .collect::<Vec<_>>(),
-        HashMap::from([("connector.schema".into(), "generation-1".into())]),
+        HashMap::from([("provider.schema".into(), "generation-1".into())]),
     )
 }
 
@@ -284,7 +284,7 @@ pub(crate) fn freeze_scan_fields(
         .enumerate()
         .map(|(ordinal, field)| {
             let (attributes, source_bytes) = bounded_source_attributes(vec![(
-                "connector.field-id".into(),
+                "provider.field-id".into(),
                 (ordinal + 1).to_string(),
             )]);
             assert_eq!(
@@ -314,7 +314,7 @@ pub(crate) fn freeze_scan_fields(
         })
         .collect::<Box<[_]>>();
     let (schema_attributes, schema_source_bytes) =
-        bounded_source_attributes(vec![("connector.schema".into(), "generation-1".into())]);
+        bounded_source_attributes(vec![("provider.schema".into(), "generation-1".into())]);
     assert_eq!(
         &schema_attributes,
         &std::collections::HashMap::<String, String>::from(original.metadata())

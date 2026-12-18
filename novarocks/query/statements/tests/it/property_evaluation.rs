@@ -67,7 +67,7 @@ fn constant(array: ArrayRef, logical: ValueLogicalType) -> ConstantValue {
     assert_eq!(array.len(), 2);
     let mut field = Arc::new(
         Field::new("source_property", array.data_type().clone(), true).with_metadata(
-            HashMap::from([("original-connector".into(), "retained".into())]),
+            HashMap::from([("original-provider".into(), "retained".into())]),
         ),
     );
     let ty = if logical == ValueLogicalType::Physical {
@@ -78,7 +78,7 @@ fn constant(array: ArrayRef, logical: ValueLogicalType) -> ConstantValue {
     if logical != ValueLogicalType::Physical {
         let declared = ty.try_to_field("source_property").unwrap();
         let mut metadata = declared.metadata().clone();
-        metadata.insert("original-connector", "retained");
+        metadata.insert("original-provider", "retained");
         field = Arc::new(declared.with_metadata(metadata));
     }
     let policy = novarocks_constant_types::ConstantValidation::bounded(
@@ -109,7 +109,7 @@ fn constant(array: ArrayRef, logical: ValueLogicalType) -> ConstantValue {
     let value = pool.value(1).unwrap();
     assert_eq!(value.ordinal(), 1);
     assert_eq!(value.pool().backing_identity(), pool.backing_identity());
-    assert_eq!(value.field().metadata()["original-connector"], "retained");
+    assert_eq!(value.field().metadata()["original-provider"], "retained");
     value
 }
 fn text(value: Option<&str>) -> ConstantValue {
@@ -165,7 +165,7 @@ impl DdlPropertyConstantPort for Port<'_> {
         self.seen.push(expression);
         if let Ok(value) = &call.result {
             assert_eq!(value.ordinal(), 1);
-            assert_eq!(value.field().metadata()["original-connector"], "retained");
+            assert_eq!(value.field().metadata()["original-provider"], "retained");
             let alias = value.clone();
             assert!(Arc::ptr_eq(
                 alias.pool().field_ref(),

@@ -146,7 +146,7 @@ fn binary_result_labels_keep_selected_display_and_original_statement_alias() {
     ] {
         let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true);
         let pool = ConstantPool::try_new(
-            Arc::new(ty.try_to_field("connector.binary").unwrap()),
+            Arc::new(ty.try_to_field("provider.binary").unwrap()),
             ty.clone(),
             BinaryArray::from(vec![Some(b"poison.unselected".as_slice()), selected]).to_data(),
             crate::constant::test_constant_policy(),

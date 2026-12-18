@@ -462,7 +462,7 @@ fn installed_exact_unnest_preserves_whole_relation_and_nested_full_type() {
     let original = [list(false)];
     let field = Arc::new(
         Field::new("connector_child", DataType::Utf8, false).with_metadata(HashMap::from([(
-            "connector.source".into(),
+            "provider.source".into(),
             "retained-é".into(),
         )])),
     );
@@ -506,7 +506,7 @@ fn installed_exact_some_none_request_keeps_original_nonzero_field_and_backing() 
     let ty = FunctionValueType::new(DataType::Utf8, false);
     let field = Arc::new(
         Field::new("original_utf8", DataType::Utf8, false).with_metadata(HashMap::from([(
-            "connector.unknown".into(),
+            "provider.unknown".into(),
             "full-field".into(),
         )])),
     );

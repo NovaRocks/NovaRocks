@@ -43,7 +43,7 @@ pub(in crate::planner::distributed::build) fn selected_source_owner() -> (
         ty.try_to_field("source_ordinal_not_zero")
             .unwrap()
             .with_metadata(std::collections::HashMap::<String, String>::from([(
-                "connector-origin".to_owned(),
+                "provider-origin".to_owned(),
                 "original".to_owned(),
             )])),
     );
@@ -83,7 +83,7 @@ fn foreign_namespace(
     let field = if changed_field {
         Arc::new(emitted.pool().field_ref().as_ref().clone().with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                "connector-origin".to_owned(),
+                "provider-origin".to_owned(),
                 "foreign".to_owned(),
             )]),
         ))
@@ -180,7 +180,7 @@ fn operational_channels_nonzero_some_preserves_full_source_field_and_backing() {
             .pool()
             .field_ref()
             .metadata()
-            .get("connector-origin")
+            .get("provider-origin")
             .unwrap(),
         "original"
     );

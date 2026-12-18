@@ -300,7 +300,7 @@ fn actual_metadata_decline_and_successful_output_pool_keep_all_callback_prefixes
     let list = ValueTypeRef::try_new(ValueKind::List(json), true, storage.clone()).unwrap();
     let field = Field::new("item", DataType::LargeBinary, true).with_metadata([
         (novarocks_scalar_types::NR_LOGICAL_TYPE_KEY, "json"),
-        ("connector.fact", "positive source metadata"),
+        ("provider.fact", "positive source metadata"),
     ]);
     let layout = ValueLayout::try_new(&DataType::List(Arc::new(field)), storage).unwrap();
     let declaration = FunctionValueType::try_from_value(list, layout).unwrap();

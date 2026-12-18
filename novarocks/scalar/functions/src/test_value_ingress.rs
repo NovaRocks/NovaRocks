@@ -79,7 +79,7 @@ mod tests {
             Arc::new(
                 Field::new("external_item", DataType::Int64, true).with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "connector-id".into(),
+                        "provider-id".into(),
                         "external-owner".into(),
                     )]),
                 ),

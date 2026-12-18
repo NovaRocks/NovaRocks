@@ -30,7 +30,7 @@
 -- `ScanSource::IcebergDeltaTable` -> `TPlanNodeType::ICEBERG_DELTA_SCAN_NODE`).
 --
 -- SQL planner tests cover the delta source and EXPLAIN plan shape with
--- frozen test-catalog snapshots. Query 7 verifies that the live provider
+-- frozen test-catalog snapshots. Query 7 verifies that the live connector
 -- refuses fabricated snapshot bounds before a plan is presented.
 --
 -- Row correctness and internal-column hygiene (positive
@@ -97,7 +97,7 @@ USE ice_rest.ns_${uuid0};
 SELECT k1, v2 FROM orders LIMIT 1;
 
 -- query 7
--- The live provider validates the exact change window even for EXPLAIN.
+-- The live connector validates the exact change window even for EXPLAIN.
 -- Snapshot 0 is not a real revision of this table, so the request must fail
 -- closed rather than yielding a plan that looks executable.
 -- @expect_error=iceberg snapshot 0 does not exist

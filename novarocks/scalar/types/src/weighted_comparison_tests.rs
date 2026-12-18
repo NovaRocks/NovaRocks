@@ -50,7 +50,7 @@ fn author(json: bool) -> FunctionValueType {
                 Field::new(
                     name,
                     DataType::List(Arc::new(Field::new(
-                        "connector-item",
+                        "provider-item",
                         DataType::Dictionary(
                             Box::new(DataType::Int8),
                             Box::new(DataType::LargeBinary),

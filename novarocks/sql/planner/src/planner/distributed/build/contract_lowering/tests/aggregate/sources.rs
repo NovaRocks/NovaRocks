@@ -579,7 +579,7 @@ fn state_sources_none_and_nonzero_cv_keep_own_backing_and_same_lineage_new_revis
             String,
             String,
         >::from([(
-            "connector-origin".into(),
+            "provider-origin".into(),
             "original".into(),
         )])),
     );

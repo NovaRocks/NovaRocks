@@ -577,7 +577,7 @@ pub(crate) mod tests {
         let mut metadata = std::collections::HashMap::with_capacity(10_000);
         let mut value = String::with_capacity(10_000);
         value.push_str("value");
-        metadata.insert("connector".into(), value);
+        metadata.insert("provider".into(), value);
         let field = Field::new("json", DataType::LargeBinary, true).with_metadata(metadata.clone());
         let schema = Schema::new_with_metadata(vec![field], metadata);
         let facts =
@@ -585,12 +585,12 @@ pub(crate) mod tests {
                 .unwrap();
         assert_eq!(facts.schema().metadata().len(), 1);
         assert_eq!(
-            facts.schema().metadata()["connector"].capacity(),
+            facts.schema().metadata()["provider"].capacity(),
             "value".len()
         );
         assert_eq!(facts.schema().fields()[0].metadata().len(), 1);
         assert_eq!(
-            facts.schema().fields()[0].metadata()["connector"].capacity(),
+            facts.schema().fields()[0].metadata()["provider"].capacity(),
             "value".len()
         );
         assert!(

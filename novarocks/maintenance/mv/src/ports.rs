@@ -329,7 +329,7 @@ mod tests {
         use novarocks_sql::{analyze_error::AnalyzeError, compiler::SqlCompileError};
         let SqlCompileError::Analyze(analyze) =
             SqlCompileError::from(FunctionBindingError::UnavailableImplementation(
-                FunctionOverloadId::try_new("fixture/mv/connector/missing-pure-v1").unwrap(),
+                FunctionOverloadId::try_new("fixture/mv/provider/missing-pure-v1").unwrap(),
             ))
         else {
             panic!("missing implementation must retain analysis identity");

@@ -184,7 +184,7 @@ fn nested(child_nullable: bool, json: bool, dictionary_id: i64, annotation: &str
                 true,
             )
             .with_metadata(HashMap::from([(
-                "connector.annotation".into(),
+                "provider.annotation".into(),
                 annotation.into(),
             )])),
             Field::new("payload", DataType::LargeBinary, true),

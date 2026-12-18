@@ -68,7 +68,7 @@ fn shared_nested_fields_keep_original_law_and_exact_borrowed_occurrence_events()
     let shared = Arc::new(
         Field::new("json", DataType::LargeBinary, true).with_metadata(HashMap::from([
             (NR_LOGICAL_TYPE_KEY.to_owned(), "json".to_owned()),
-            ("connector".to_owned(), "same-original-field".to_owned()),
+            ("provider".to_owned(), "same-original-field".to_owned()),
         ])),
     );
     let valid = FunctionValueType::from_legacy_declared_projection(

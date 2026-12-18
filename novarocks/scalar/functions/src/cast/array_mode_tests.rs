@@ -1641,22 +1641,22 @@ mod common_retention {
         // Raw connector annotations are not part of canonical FVT. Keep this
         // source declaration independent instead of asserting raw tags on FVT.
         let raw_leaf = Arc::new(
-            arrow_schema::Field::new("connector-name", DataType::Decimal128(20, 1), true)
+            arrow_schema::Field::new("provider-name", DataType::Decimal128(20, 1), true)
                 .with_metadata(std::collections::HashMap::from([(
-                    "connector".into(),
+                    "provider".into(),
                     "original".into(),
                 )])),
         );
         let raw = DataType::List(Arc::new(arrow_schema::Field::new(
-            "outer-connector",
+            "outer-provider",
             DataType::List(Arc::clone(&raw_leaf)),
             true,
         )));
         let canonical = FunctionValueType::new(raw, false);
         let result = common_list_type(DataType::Float64, true, false);
-        assert_eq!(raw_leaf.name(), "connector-name");
+        assert_eq!(raw_leaf.name(), "provider-name");
         assert_eq!(
-            raw_leaf.metadata().get("connector").map(String::as_str),
+            raw_leaf.metadata().get("provider").map(String::as_str),
             Some("original")
         );
         for materialized in [false, true] {

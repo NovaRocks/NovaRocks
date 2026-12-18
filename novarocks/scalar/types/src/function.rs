@@ -847,7 +847,7 @@ mod tests {
                             String,
                             String,
                         >::from([
-                            ("connector".to_owned(), annotation.to_owned()),
+                            ("provider".to_owned(), annotation.to_owned()),
                         ])),
                         if logical.is_empty() {
                             Field::new("payload", DataType::LargeBinary, false)
@@ -995,7 +995,7 @@ mod tests {
         let item = Field::new("connector_item", DataType::LargeBinary, false).with_metadata(
             std::collections::HashMap::<String, String>::from([
                 (NR_LOGICAL_TYPE_KEY.to_owned(), "json".to_owned()),
-                ("connector.field_id".to_owned(), "91".to_owned()),
+                ("provider.field_id".to_owned(), "91".to_owned()),
             ]),
         );
         let nested = Field::new(

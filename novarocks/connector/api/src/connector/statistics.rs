@@ -1266,7 +1266,7 @@ mod tests {
                             NR_LOGICAL_TYPE_KEY.into(),
                             "unknown-source-attribute".into(),
                         ),
-                        ("connector.field-id".into(), "71".into()),
+                        ("provider.field-id".into(), "71".into()),
                     ]),
                 ),
                 Field::new_dict(

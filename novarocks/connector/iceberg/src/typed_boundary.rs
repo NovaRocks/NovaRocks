@@ -219,7 +219,7 @@ pub struct IcebergTypedBoundary {
     /// capability process-local while ensuring split enumeration does not
     /// reopen REST metadata after the attempt's credential manifest is sealed.
     request_pinned_physical_tables: Option<RequestPinnedPhysicalTables>,
-    split_source_options: IcebergSplitEnumeratorOptions,
+    split_enumerator_options: IcebergSplitEnumeratorOptions,
     prepared_source_accesses: Option<PreparedSourceAccesses>,
 }
 
@@ -259,7 +259,7 @@ impl IcebergTypedBoundary {
             runtime,
             request_context: None,
             request_pinned_physical_tables: None,
-            split_source_options: IcebergSplitEnumeratorOptions::default(),
+            split_enumerator_options: IcebergSplitEnumeratorOptions::default(),
             prepared_source_accesses: None,
         }
     }
@@ -276,7 +276,7 @@ impl IcebergTypedBoundary {
             runtime: Arc::clone(&self.runtime),
             request_context: Some(request_context),
             request_pinned_physical_tables: Some(Arc::new(Mutex::new(HashMap::new()))),
-            split_source_options: self.split_source_options,
+            split_enumerator_options: self.split_enumerator_options,
             prepared_source_accesses: Some(Arc::new(Mutex::new(Vec::new()))),
         }
     }
@@ -296,7 +296,7 @@ impl IcebergTypedBoundary {
             runtime: Arc::clone(&self.runtime),
             request_context: Some(request_context),
             request_pinned_physical_tables: Some(tables),
-            split_source_options: self.split_source_options,
+            split_enumerator_options: self.split_enumerator_options,
             prepared_source_accesses: Some(Arc::new(Mutex::new(Vec::new()))),
         }
     }
@@ -629,11 +629,11 @@ impl IcebergTypedBoundary {
 
     /// Session knobs that change how files are cut, never what they contain.
     #[must_use]
-    pub const fn with_split_source_options(
+    pub const fn with_split_enumerator_options(
         mut self,
         options: IcebergSplitEnumeratorOptions,
     ) -> Self {
-        self.split_source_options = options;
+        self.split_enumerator_options = options;
         self
     }
 
@@ -978,7 +978,7 @@ impl IcebergTypedBoundary {
     }
 
     /// Enumerate one frozen change window as the difference of its endpoints.
-    async fn change_window_split_source(
+    async fn change_window_split_enumerator(
         &self,
         handle: &IcebergChangeWindowHandle,
     ) -> Result<IcebergChangeWindowSplitEnumerator, ConnectorError> {
@@ -999,7 +999,7 @@ impl IcebergTypedBoundary {
                 to_visible: &to_visible,
             },
             &partition_types,
-            self.split_source_options,
+            self.split_enumerator_options,
         )?;
         Ok(IcebergChangeWindowSplitEnumerator::new(plan))
     }
@@ -1091,7 +1091,7 @@ impl std::fmt::Debug for IcebergTypedBoundary {
             .debug_struct("IcebergTypedBoundary")
             .field("catalog_name", &self.descriptor.catalog_name)
             .field("runtime", &self.runtime)
-            .field("split_source_options", &self.split_source_options)
+            .field("split_enumerator_options", &self.split_enumerator_options)
             .finish()
     }
 }
@@ -2958,7 +2958,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSpli
                         frozen.table,
                         &handle,
                         context,
-                        self.split_source_options,
+                        self.split_enumerator_options,
                         preparation,
                         self.as_ref(),
                     )
@@ -3017,7 +3017,8 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSpli
                     as Box<dyn TypedConnectorSplitSource<Self>>)
             }));
         }
-        if let Some(empty) = known_empty_prepared_table_source(&request, self.split_source_options)?
+        if let Some(empty) =
+            known_empty_prepared_table_source(&request, self.split_enumerator_options)?
         {
             return Ok(Box::pin(async move { Ok(empty) }));
         }
@@ -3082,7 +3083,7 @@ impl IcebergTypedBoundary {
         }
         let result: Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError> = match table {
             crate::typed_read::IcebergRuntimeRelation::ChangeWindow(handle) => Ok(Box::new(
-                IcebergRuntimeSplitSource::new(self.change_window_split_source(handle).await?),
+                IcebergRuntimeSplitSource::new(self.change_window_split_enumerator(handle).await?),
             )),
             crate::typed_read::IcebergRuntimeRelation::SystemTable(scan) => {
                 self.system_relation_runtime_split_source(scan).await
@@ -3118,7 +3119,7 @@ impl IcebergTypedBoundary {
                     IcebergRuntimeSplitSource::new(IcebergSplitEnumerator::with_pruning(
                         &enumeration_handle,
                         planned.files,
-                        self.split_source_options,
+                        self.split_enumerator_options,
                         planned.pruning,
                         enumeration_coverage,
                     )?)
@@ -3206,7 +3207,7 @@ impl IcebergTypedBoundary {
                         to_visible: &files,
                     },
                     &change_window_partition_types(handle.to_read_domain())?,
-                    self.split_source_options,
+                    self.split_enumerator_options,
                 )?;
                 Ok(Box::new(
                     IcebergRuntimeSplitSource::new(IcebergChangeWindowSplitEnumerator::new(plan))
@@ -3233,7 +3234,7 @@ impl IcebergTypedBoundary {
                     IcebergRuntimeSplitSource::new(IcebergSplitEnumerator::with_pruning(
                         &enumeration_handle,
                         files,
-                        self.split_source_options,
+                        self.split_enumerator_options,
                         pruning,
                         request.enumeration_coverage || handle.is_mv_content_target(),
                     )?)

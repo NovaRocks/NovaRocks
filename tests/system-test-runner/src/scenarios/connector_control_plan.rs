@@ -825,15 +825,15 @@ mod tests {
     use super::super::{
         AccessDomainCacheIsolation, CatalogFeRestartCache, CatalogReadWriteRuntime,
         CatalogReadyLifecycle, CatalogVersionDrain, DistributedReaderCancel,
-        DistributedReaderKillConnection, MultiSplitDop, StaticCredentialGeneration, TypedReadData,
-        VendedRestReadWritePem,
+        DistributedReaderKillConnection, IcebergScanData, MultiSplitDop,
+        StaticCredentialGeneration, VendedRestReadWritePem,
     };
 
     #[test]
     fn every_connector_scene_fits_the_declaration_byte_bound() {
         let recipes = [
             MultiSplitDop::control_recipe(),
-            TypedReadData::control_recipe(),
+            IcebergScanData::control_recipe(),
             DistributedReaderCancel::control_recipe(),
             DistributedReaderKillConnection::control_recipe(),
             CatalogVersionDrain::control_recipe(),

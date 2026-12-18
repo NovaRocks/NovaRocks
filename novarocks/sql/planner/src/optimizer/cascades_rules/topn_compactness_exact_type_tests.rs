@@ -125,7 +125,7 @@ fn dictionary(id: i64, ordered: bool, nullable: bool, name: &str, metadata: &str
             ordered,
         )
         .with_metadata(std::collections::HashMap::<String, String>::from([(
-            "connector.fact".into(),
+            "provider.fact".into(),
             metadata.into(),
         )])),
     )]))
@@ -332,7 +332,7 @@ fn wide_type() -> FunctionValueType {
             Arc::new(
                 Field::new(format!("field_{index}"), DataType::Int64, true).with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "connector.fact".into(),
+                        "provider.fact".into(),
                         format!("fact_{index}"),
                     )]),
                 ),

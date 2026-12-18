@@ -1440,7 +1440,7 @@ fn window_occurrences_wide_complete_source_types_sample_actual_comparison_quantu
         .map(|at| {
             Arc::new(
                 Field::new(format!("child-{at}"), DataType::Int64, true).with_metadata(
-                    std::collections::HashMap::from([("connector.id".into(), at.to_string())]),
+                    std::collections::HashMap::from([("provider.id".into(), at.to_string())]),
                 ),
             )
         })

@@ -1354,7 +1354,7 @@ mod bridge_tests {
                             String,
                             String,
                         >::from([
-                            ("connector.field-id".into(), annotation.into()),
+                            ("provider.field-id".into(), annotation.into()),
                         ])),
                     )]
                     .into(),

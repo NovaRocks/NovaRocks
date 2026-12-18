@@ -150,7 +150,7 @@ mod tests {
                 }],
                 fields: vec![t::FieldDefinition {
                     id: u32::MAX,
-                    name: "connector.source".into(),
+                    name: "provider.source".into(),
                     nullable: true,
                     carrier_type_id: Some(0),
                     logical_type_id: None,
@@ -169,7 +169,7 @@ mod tests {
                     }],
                     fields: vec![t::FieldDefinition {
                         id: u32::MAX,
-                        name: "connector.source".into(),
+                        name: "provider.source".into(),
                         nullable: true,
                         carrier_type_id: Some(0),
                         logical_type_id: None,
@@ -181,7 +181,7 @@ mod tests {
                 field_facts: vec![t::SourceArrowFieldFacts {
                     field_id: Some(u32::MAX),
                     metadata: vec![ArrowFieldMetadataEntry {
-                        key: "connector.attribute".into(),
+                        key: "provider.attribute".into(),
                         value: "original value".into(),
                     }],
                     dictionary_id: None,
@@ -369,7 +369,7 @@ mod tests {
         assert!(Arc::ptr_eq(&fields[0], &fields[1]));
         assert!(fields[0].metadata().as_arc().is_none());
         assert_eq!(
-            original_source_field.metadata()["connector.attribute"],
+            original_source_field.metadata()["provider.attribute"],
             "original value"
         );
         assert!(field_weak.upgrade().is_some());

@@ -280,7 +280,7 @@ mod tests {
             let field = Field::new(name, child.data_type().clone(), false);
             let field = if dirty {
                 field.with_metadata(std::collections::HashMap::<String, String>::from([(
-                    "connector.fact".to_owned(),
+                    "provider.fact".to_owned(),
                     "retained".to_owned(),
                 )]))
             } else {
@@ -333,7 +333,7 @@ mod tests {
                     unreachable!()
                 };
                 if source_field.metadata().as_arc().is_some() {
-                    assert_eq!(source_field.metadata()["connector.fact"], "retained");
+                    assert_eq!(source_field.metadata()["provider.fact"], "retained");
                     assert!(
                         !Arc::ptr_eq(source.values(), actual.values()),
                         "validated ArrayData reconstruction shares buffers, not child wrapper identity"

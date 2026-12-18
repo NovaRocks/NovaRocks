@@ -93,7 +93,7 @@ impl From<NamespaceErrorKind> for DiagnosticKind {
             }
             NamespaceErrorKind::InvalidNamespace => Self::InvalidNamespace,
             NamespaceErrorKind::DuplicateNamespace => Self::DuplicateNamespace,
-            NamespaceErrorKind::UnsupportedConnector => Self::UnsupportedSecretProvider,
+            NamespaceErrorKind::UnsupportedProvider => Self::UnsupportedSecretProvider,
         }
     }
 }

@@ -487,7 +487,7 @@ mod tests {
             Field::new("original_item", DataType::Utf8, true).with_metadata(
                 [(
                     crate::NR_LOGICAL_TYPE_KEY.into(),
-                    "unknown-connector-attribute".into(),
+                    "unknown-provider-attribute".into(),
                 )]
                 .into_iter()
                 .collect::<std::collections::HashMap<String, String>>(),

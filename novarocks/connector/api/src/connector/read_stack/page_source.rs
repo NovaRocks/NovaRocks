@@ -204,7 +204,7 @@ pub struct PageSourceMetrics {
     pub file: PageSourceFileMetrics,
 }
 
-/// Physical file-reader counters retained across the typed page-source
+/// Physical file-reader counters retained across the connector page-source
 /// boundary.
 ///
 /// These are execution facts rather than connector semantics: a connector may

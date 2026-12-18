@@ -305,7 +305,7 @@ fn normalized_value_layout_strips_encoding_and_source_metadata_preserving_union_
     let json = Arc::new(
         Field::new("json", DataType::LargeBinary, true).with_metadata(HashMap::from([
             (NR_LOGICAL_TYPE_KEY.into(), "json".into()),
-            ("connector".into(), "authored".into()),
+            ("provider".into(), "authored".into()),
         ])),
     );
     let dict = Arc::new(

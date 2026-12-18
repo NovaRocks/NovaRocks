@@ -311,7 +311,7 @@ fn topn_duplicate_passthrough_occurrences_keep_independent_slots_and_nested_fiel
     let field = Arc::new(
         Field::new("nested-original", DataType::Utf8, true).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                "connector.annotation".into(),
+                "provider.annotation".into(),
                 "source-text".into(),
             )]),
         ),

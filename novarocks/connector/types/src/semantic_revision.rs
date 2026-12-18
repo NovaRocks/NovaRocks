@@ -373,7 +373,7 @@ mod canonical_read_point_tests {
             TABLE_OBJECT_ID_FORMAT,
             SEMANTIC_FACT_VERSION_V1,
             Bytes::from_static(b"object"),
-            "connector-sequence-number",
+            "provider-sequence-number",
             SEMANTIC_FACT_VERSION_V1,
             Bytes::from_static(&[1, 0, 0, 0, 0, 0, 0, 0, 7]),
         )

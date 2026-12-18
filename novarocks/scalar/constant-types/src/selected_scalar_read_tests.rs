@@ -69,7 +69,7 @@ fn pool(array: ArrayRef, logical: ValueLogicalType) -> ConstantPool {
                 .metadata()
                 .iter()
                 .map(|(key, value)| (key.clone(), value.clone()))
-                .chain([("connector.fact".to_owned(), "preserved".to_owned())])
+                .chain([("provider.fact".to_owned(), "preserved".to_owned())])
                 .collect::<std::collections::HashMap<String, String>>(),
         );
     ConstantPool::try_new(
@@ -115,7 +115,7 @@ fn exact_utf8_carriers_borrow_selected_nonzero_ordinal_and_slice_without_reautho
         assert_eq!(value.ordinal(), 1);
         assert!(Arc::ptr_eq(value.pool().field_ref(), pool.field_ref()));
         assert_eq!(value.value_type(), pool.value_type());
-        assert_eq!(value.field().metadata()["connector.fact"], "preserved");
+        assert_eq!(value.field().metadata()["provider.fact"], "preserved");
         assert_eq!(
             read(&pool.value(0).unwrap(), &Control::default()).unwrap(),
             None

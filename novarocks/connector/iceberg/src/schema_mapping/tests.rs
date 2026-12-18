@@ -371,7 +371,7 @@ fn read_field_projection_preserves_connector_metadata_and_dictionary_facts() {
     let source = Field::new("u", DataType::FixedSizeBinary(16), false).with_metadata(
         std::collections::HashMap::<String, String>::from([
             (PARQUET_FIELD_ID_META_KEY.into(), "91".into()),
-            ("connector.annotation".into(), "opaque-source-fact".into()),
+            ("provider.annotation".into(), "opaque-source-fact".into()),
             (
                 ICEBERG_INITIAL_DEFAULT_META_KEY.into(),
                 "\"00112233-4455-6677-8899-aabbccddeeff\"".into(),
@@ -394,7 +394,7 @@ fn read_field_projection_preserves_connector_metadata_and_dictionary_facts() {
         true,
     )
     .with_metadata(std::collections::HashMap::<String, String>::from([(
-        "connector.annotation".into(),
+        "provider.annotation".into(),
         "kept".into(),
     )]));
     let storage = NestedField::optional(72, "codes", Type::Primitive(PrimitiveType::String));

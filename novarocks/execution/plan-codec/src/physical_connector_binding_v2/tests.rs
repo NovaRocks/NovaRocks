@@ -218,7 +218,7 @@ fn connector_binding_namespace_receiving_requires_complete_catalog_and_sole_cano
     let decoded = decode_connector_bindings(encoded.as_wire(), SOURCE, limits(), &control).unwrap();
     assert_eq!(decoded.binding(0).unwrap(), Some(&source));
     let mut raw = expected(u32::MAX, "_a.b-c", "other_catalog");
-    raw.connector_name = "connector-a_b9".into();
+    raw.connector_name = "provider-a_b9".into();
     let token =
         decode_connector_bindings(std::slice::from_ref(&raw), SOURCE, limits(), &control).unwrap();
     assert_eq!(
@@ -229,7 +229,7 @@ fn connector_binding_namespace_receiving_requires_complete_catalog_and_sole_cano
             .descriptor()
             .connector_name
             .as_str(),
-        "connector-a_b9"
+        "provider-a_b9"
     );
     assert_eq!(
         token

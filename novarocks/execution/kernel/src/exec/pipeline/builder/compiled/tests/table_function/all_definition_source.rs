@@ -109,7 +109,7 @@ fn source_fixture() -> SourceFixture {
         Arc::new(
             Field::new("original_payload", DataType::Utf8, true).with_metadata(
                 std::collections::HashMap::<String, String>::from([(
-                    "connector.field_id".into(),
+                    "provider.field_id".into(),
                     "41".into(),
                 )]),
             ),
@@ -558,7 +558,7 @@ fn all_definition_source_preserves_actual_project_bindings_requests_and_typed_nu
         constant
             .field()
             .metadata()
-            .get("connector.field_id")
+            .get("provider.field_id")
             .unwrap(),
         "41"
     );

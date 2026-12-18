@@ -1644,7 +1644,7 @@ fn argument_observed_comparison_keeps_full_lambda_and_nominal_types() {
             DataType::Struct(
                 vec![Arc::new(
                     Field::new("child", DataType::Int64, true).with_metadata(
-                        [("connector".to_owned(), metadata.to_owned())]
+                        [("provider".to_owned(), metadata.to_owned())]
                             .into_iter()
                             .collect::<std::collections::HashMap<String, String>>(),
                     ),

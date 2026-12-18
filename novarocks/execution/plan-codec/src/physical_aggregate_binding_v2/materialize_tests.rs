@@ -742,7 +742,7 @@ fn logical_aggregate_types_keep_actual_source_encoding_and_attrs_separate() {
     let source = Arc::new(
         Field::new("source-column", carrier.clone(), true).with_metadata(HashMap::from([
             ("nr_logical_type".to_owned(), "json".to_owned()),
-            ("connector.opaque".to_owned(), "original".to_owned()),
+            ("provider.opaque".to_owned(), "original".to_owned()),
         ])),
     );
     let pure = ValueTypeStorageLifetime::pure();
@@ -766,7 +766,7 @@ fn logical_aggregate_types_keep_actual_source_encoding_and_attrs_separate() {
     assert_eq!(actual.logical_type(), ValueLogicalType::Physical);
     assert_eq!(source.data_type(), &carrier);
     assert_eq!(source.metadata()["nr_logical_type"], "json");
-    assert_eq!(source.metadata()["connector.opaque"], "original");
+    assert_eq!(source.metadata()["provider.opaque"], "original");
     let matches = |carrier: &DataType| {
         value_layout_matches_carrier_observed(actual.typed_binding().layout(), carrier, |_| {
             Ok::<(), ValueTypeError>(())

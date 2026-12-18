@@ -226,7 +226,7 @@ pub(super) fn typed_public_schema_with_types(
         novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<String, String>(1)
             .unwrap();
     let mut attributes = HashMap::with_capacity(1);
-    let key = "connector.schema";
+    let key = "provider.schema";
     let value = "generation-1";
     attributes.insert(key.to_owned(), value.to_owned());
     let source_bytes = table.layout.unwrap().size() + key.len() + value.len();
@@ -1064,7 +1064,7 @@ fn residual_scan_compiles_to_the_connector_layout_seal_address_and_residual_root
     assert_eq!(
         source_facts
             .schema_attributes()
-            .get("connector.schema")
+            .get("provider.schema")
             .map(String::as_str),
         Some("generation-1")
     );

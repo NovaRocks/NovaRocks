@@ -133,11 +133,11 @@ fn schema() -> Schema {
     Schema::new_with_metadata(
         vec![
             Field::new("json_source", DataType::LargeBinary, true).with_metadata(HashMap::from([
-                ("connector.field-id".into(), "17".into()),
-                ("connector.note".into(), "retained".into()),
+                ("provider.field-id".into(), "17".into()),
+                ("provider.note".into(), "retained".into()),
             ])),
         ],
-        HashMap::from([("connector.schema".into(), "source-generation".into())]),
+        HashMap::from([("provider.schema".into(), "source-generation".into())]),
     )
 }
 fn frozen() -> FrozenConnectorRead {
@@ -385,7 +385,7 @@ fn final_read_links_reject_source_schema_and_same_carrier_logical_retagging() {
     );
     let mut meta = schema().metadata().clone();
     meta.insert(
-        "connector.schema".to_string(),
+        "provider.schema".to_string(),
         "foreign-generation".to_string(),
     );
     let foreign_meta = Schema::new_with_metadata(schema().fields().clone(), meta);

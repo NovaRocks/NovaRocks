@@ -945,7 +945,7 @@ fn require_backend_management_role(
 // Query plan build + execute (delegates to novarocks_sql::*)
 // ---------------------------------------------------------------------------
 
-/// The connector session one statement's typed scans are prepared under.
+/// The connector session one statement's connector scans are prepared under.
 ///
 /// Preparation runs before the coordinator mints a `QueryExecutionId`, so the
 /// statement has no execution identity yet: this session gets a fresh

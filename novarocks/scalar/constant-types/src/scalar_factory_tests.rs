@@ -62,7 +62,7 @@ fn field(ty: &FunctionValueType) -> Arc<Field> {
                 .metadata()
                 .iter()
                 .map(|(k, v)| (k.clone(), v.clone()))
-                .chain([("connector.annotation".to_owned(), "authored".to_owned())])
+                .chain([("provider.annotation".to_owned(), "authored".to_owned())])
                 .collect::<std::collections::HashMap<String, String>>(),
         ),
     )
@@ -114,7 +114,7 @@ fn unsigned_and_largeint_factories_keep_independent_domains_and_big_endian_paylo
         assert_eq!(
             cv.field()
                 .metadata()
-                .get("connector.annotation")
+                .get("provider.annotation")
                 .map(String::as_str),
             Some("authored")
         );

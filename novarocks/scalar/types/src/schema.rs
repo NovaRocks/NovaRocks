@@ -933,7 +933,7 @@ mod tests {
                     ordered,
                 )
                 .with_metadata(std::collections::HashMap::<String, String>::from(
-                    [("connector.id".into(), "7".into())],
+                    [("provider.id".into(), "7".into())],
                 )),
             )
         };
@@ -984,7 +984,7 @@ mod tests {
                     .as_ref()
                     .clone()
                     .with_metadata(std::collections::HashMap::<String, String>::from([(
-                        "connector.id".into(),
+                        "provider.id".into(),
                         "8".into(),
                     )])),
             ),

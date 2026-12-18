@@ -44,7 +44,7 @@ UPDATE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} SET id=99 WH
 MERGE INTO ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} t USING (SELECT 1 AS id) s ON t.id=s.id WHEN NOT MATCHED THEN INSERT (id,v) VALUES (s.id,NULL);
 
 -- query 5
--- OPTIMIZE reports the provider schema refusal within the statement.
+-- OPTIMIZE reports the connector schema refusal within the statement.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} EXECUTE optimize;
 
@@ -108,7 +108,7 @@ COMMENT ON COLUMN ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0}.n
 COMMENT ON COLUMN ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0}.v IS 'external Variant remains readable';
 
 -- query 16
--- A same-type declaration is a no-op under the Provider schema contract.
+-- A same-type declaration is a no-op under the Connector schema contract.
 -- @skip_result_check=true
 ALTER TABLE ice_rest_add_files.${case_db}.java_variant_rejected_${uuid0} ALTER COLUMN v SET DATA TYPE VARIANT;
 

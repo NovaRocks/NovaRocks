@@ -292,7 +292,7 @@ fn source_type_requires_exact_nullable_nested_metadata_and_nominal_identity() {
         );
     }
     let child = Arc::new(Field::new("child", DataType::Int64, true).with_metadata(
-        std::collections::HashMap::<String, String>::from([("connector.id".into(), "a".into())]),
+        std::collections::HashMap::<String, String>::from([("provider.id".into(), "a".into())]),
     ));
     let nested = FunctionValueType::new(DataType::List(child), true);
     let backing = plain(new_null_array(nested.data_type(), 1), true);
@@ -302,7 +302,7 @@ fn source_type_requires_exact_nullable_nested_metadata_and_nominal_identity() {
             DataType::List(Arc::new(
                 Field::new("child", DataType::Int64, true).with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "connector.id".into(),
+                        "provider.id".into(),
                         "b".into(),
                     )]),
                 ),
@@ -313,7 +313,7 @@ fn source_type_requires_exact_nullable_nested_metadata_and_nominal_identity() {
             DataType::List(Arc::new(
                 Field::new("child", DataType::Int64, false).with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "connector.id".into(),
+                        "provider.id".into(),
                         "a".into(),
                     )]),
                 ),
@@ -404,7 +404,7 @@ fn projection_retains_only_selected_sparse_pools_without_rebuilding_unused_backi
     let ty = FunctionValueType::new(DataType::Utf8, false);
     let field = Arc::new(ty.try_to_field("original").unwrap().with_metadata(
         std::collections::HashMap::<String, String>::from([(
-            "connector.fact".into(),
+            "provider.fact".into(),
             "unchanged".into(),
         )]),
     ));

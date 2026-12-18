@@ -586,7 +586,7 @@ fn float_compile_original_three_causes_keep_all_refusal_prefixes_and_metadata_qu
                 .map(|i| {
                     Arc::new(
                         Field::new(format!("source-{i}"), DataType::Float64, true).with_metadata(
-                            HashMap::from([("connector".to_owned(), "actual-source".to_owned())]),
+                            HashMap::from([("provider".to_owned(), "actual-source".to_owned())]),
                         ),
                     )
                 })

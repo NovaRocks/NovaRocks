@@ -301,12 +301,12 @@ fn nested_identity_lambda_expression() -> (TypedExpr, ValueType) {
     let field = Arc::new(
         Field::new("connector_leaf", DataType::Utf8, false).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                "connector.attribute".to_string(),
+                "provider.attribute".to_string(),
                 "original-é".to_string(),
             )]),
         ),
     );
-    assert_eq!(field.metadata()["connector.attribute"], "original-é");
+    assert_eq!(field.metadata()["provider.attribute"], "original-é");
     let parameter_type = ValueType::new(DataType::Struct(vec![field].into()), false);
     let lambda = TypedExpr {
         kind: ExprKind::LambdaFunction {

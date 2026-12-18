@@ -80,7 +80,7 @@ fn target_fields() -> Vec<Field> {
             String,
             String,
         >::from([(
-            "connector.field-id".to_string(),
+            "provider.field-id".to_string(),
             "1".to_string(),
         )])),
         Field::new("c2", DataType::Utf8, true),
@@ -117,7 +117,7 @@ fn draft_with_types(declared: [FunctionValueType; 2]) -> ConnectorWriteRecipeDra
                     if ordinal == 0 {
                         field =
                             field.with_metadata(std::collections::HashMap::<String, String>::from(
-                                [("connector.field-id".to_owned(), "1".to_owned())],
+                                [("provider.field-id".to_owned(), "1".to_owned())],
                             ));
                     }
                     ConnectorWriteFieldBinding::try_new_typed(
@@ -842,7 +842,7 @@ fn writer_fragment_compiles_a_positional_relation_over_synthetic_slot_reads() {
                 .unwrap()
                 .field()
                 .metadata()
-                .get("connector.field-id")
+                .get("provider.field-id")
                 .map(String::as_str),
             Some("1")
         );

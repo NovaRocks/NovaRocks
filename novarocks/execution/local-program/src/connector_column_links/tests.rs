@@ -56,8 +56,8 @@ fn connector_link_fields_preserve_dictionary_identity_and_connector_metadata() {
     let dictionary = DataType::Dictionary(Box::new(DataType::Int8), Box::new(DataType::Utf8));
     let expected = Field::new_dict("provider_name", dictionary.clone(), true, 23, true)
         .with_metadata(HashMap::from([
-            ("connector.field-id".into(), "17".into()),
-            ("connector.extension".into(), "unchanged".into()),
+            ("provider.field-id".into(), "17".into()),
+            ("provider.extension".into(), "unchanged".into()),
         ]));
     require_field(node, 0, &expected, &expected.clone(), &mut work).unwrap();
     let wrong_id = Field::new_dict("provider_name", dictionary, true, 24, true)

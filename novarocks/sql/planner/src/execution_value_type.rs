@@ -933,7 +933,7 @@ mod projection_observer_tests {
             vec![
                 Field::new(name.clone(), DataType::LargeBinary, false).with_metadata(
                     std::collections::HashMap::<String, String>::from([(
-                        "connector.attribute".into(),
+                        "provider.attribute".into(),
                         "original bytes".into(),
                     )]),
                 ),
@@ -967,7 +967,7 @@ mod projection_observer_tests {
         assert_eq!(
             fields[0]
                 .metadata()
-                .get("connector.attribute")
+                .get("provider.attribute")
                 .map(String::as_str),
             Some("original bytes")
         );

@@ -944,7 +944,7 @@ fn frozen_fragment_and_creation_metadata_keep_their_exact_fact_owners() {
             .any(|name| name == "required_providers")
     );
     assert!(
-        pool.get_message_by_name("novarocks.ConnectorComponentRequirement")
+        pool.get_message_by_name("novarocks.ProviderComponentRequirement")
             .is_none()
     );
 

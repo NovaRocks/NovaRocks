@@ -1093,7 +1093,7 @@ mod tests {
         let mut field = fields.fields()[1].as_ref().clone();
         let mut metadata = field.metadata().clone();
         metadata.insert(
-            "connector.opaque".to_string(),
+            "provider.opaque".to_string(),
             "not reconstructed".to_string(),
         );
         field = field.with_metadata(metadata);
@@ -1138,7 +1138,7 @@ mod tests {
                 .unwrap()
                 .field_fact(&[0])
                 .unwrap()
-                .attributes()["connector.opaque"],
+                .attributes()["provider.opaque"],
             "not reconstructed"
         );
     }
@@ -1656,7 +1656,7 @@ mod tests {
             output.push(Arc::clone(&fields.fields()[0]));
             let mut first = output[0].as_ref().clone();
             let mut metadata = first.metadata().clone();
-            metadata.insert("connector.dynamic".to_string(), "frozen".to_string());
+            metadata.insert("provider.dynamic".to_string(), "frozen".to_string());
             first = first.with_metadata(metadata);
             output[0] = Arc::new(first);
             let public = system_public(kind, output);

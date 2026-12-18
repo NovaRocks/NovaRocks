@@ -56,7 +56,7 @@ fn first_scan_chunk_keeps_the_split_observation_fields() {
     assert_eq!(
         marker.keys,
         [
-            "connector",
+            "connector_name",
             "plan_node",
             "scheduled_split_sequence_id",
             "rows"

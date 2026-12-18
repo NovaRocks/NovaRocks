@@ -365,7 +365,7 @@ fn actual_reader_exact_empty_timezone_and_nominal_metadata_retain_source_author(
                 DataType::Timestamp(TimeUnit::Nanosecond, Some("".into())),
                 true,
             ),
-            HashMap::from([("connector".into(), "unchanged".into())]),
+            HashMap::from([("provider".into(), "unchanged".into())]),
         ),
         (
             Arc::new(LargeBinaryArray::from(vec![Some(document), None])),
@@ -377,7 +377,7 @@ fn actual_reader_exact_empty_timezone_and_nominal_metadata_retain_source_author(
             .unwrap(),
             HashMap::from([
                 (NR_LOGICAL_TYPE_KEY.into(), "json".into()),
-                ("connector".into(), "unchanged".into()),
+                ("provider".into(), "unchanged".into()),
             ]),
         ),
     ];

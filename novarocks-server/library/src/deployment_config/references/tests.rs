@@ -83,10 +83,10 @@ fn declarations_replace_the_built_in_namespace() {
 }
 
 #[test]
-fn connector_declaration_errors_keep_only_safe_facts() {
+fn provider_declaration_errors_keep_only_safe_facts() {
     for (input, kind) in [
         (
-            "[broken]\nsecrets-connector.name = 'private-value",
+            "[broken]\nsecrets-provider.name = 'private-value",
             NamespaceErrorKind::InvalidToml,
         ),
         (
@@ -94,16 +94,16 @@ fn connector_declaration_errors_keep_only_safe_facts() {
             NamespaceErrorKind::InvalidDeclaration,
         ),
         (
-            "[\"private.value\"]\nsecrets-connector.name='env'",
+            "[\"private.value\"]\nsecrets-provider.name='env'",
             NamespaceErrorKind::InvalidNamespace,
         ),
         (
-            "[env]\nsecrets-connector.name='env'\n[ENV]\nsecrets-connector.name='env'",
+            "[env]\nsecrets-provider.name='env'\n[ENV]\nsecrets-provider.name='env'",
             NamespaceErrorKind::DuplicateNamespace,
         ),
         (
-            "[env]\nsecrets-connector.name='private-value'\nother-setting='private-value'",
-            NamespaceErrorKind::UnsupportedConnector,
+            "[env]\nsecrets-provider.name='private-value'\nother-setting='private-value'",
+            NamespaceErrorKind::UnsupportedProvider,
         ),
     ] {
         let Err(error) = EnvNamespaces::parse(Some(input.as_bytes())) else {

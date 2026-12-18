@@ -223,7 +223,7 @@ fn exact_overload_constant_request_preserves_original_selected_ordinal_field_and
     let ty = FunctionValueType::new(DataType::Utf8, false);
     let field = Arc::new(
         Field::new("original_source", DataType::Utf8, false).with_metadata(HashMap::from([(
-            "connector.unknown".into(),
+            "provider.unknown".into(),
             "full-source-field".into(),
         )])),
     );
@@ -280,7 +280,7 @@ fn exact_overload_constant_request_preserves_original_selected_ordinal_field_and
     assert_eq!(retained.pool().backing_identity(), backing);
     assert!(Arc::ptr_eq(retained.pool().field_ref(), &field));
     assert_eq!(
-        retained.pool().field_ref().metadata()["connector.unknown"],
+        retained.pool().field_ref().metadata()["provider.unknown"],
         "full-source-field"
     );
     // Selection borrows the request; it is neither a new CV nor provenance.
@@ -464,7 +464,7 @@ fn exact_overload_wide_invalid_result_observes_real_type_walk_without_new_text_p
         .map(|index| {
             Arc::new(
                 Field::new(format!("field_{index}"), DataType::Int64, true).with_metadata(
-                    HashMap::from([("connector.opaque".into(), format!("metadata_{index}"))]),
+                    HashMap::from([("provider.opaque".into(), format!("metadata_{index}"))]),
                 ),
             )
         })

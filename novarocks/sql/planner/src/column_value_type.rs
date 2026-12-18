@@ -262,7 +262,7 @@ mod tests {
         let child = Field::new("source_item", DataType::LargeBinary, false).with_metadata(
             std::collections::HashMap::<String, String>::from([
                 (NR_LOGICAL_TYPE_KEY.into(), "json".into()),
-                ("connector.id".into(), "73".into()),
+                ("provider.id".into(), "73".into()),
             ]),
         );
         let original = FunctionValueType::from_legacy_declared_projection(
@@ -285,7 +285,7 @@ mod tests {
     fn declared_children_separate_semantics_layout_and_connector_facts() {
         let item = Field::new("connector_element", DataType::LargeBinary, false).with_metadata(
             std::collections::HashMap::<String, String>::from([(
-                "connector.id".into(),
+                "provider.id".into(),
                 "37".into(),
             )]),
         );
@@ -308,7 +308,7 @@ mod tests {
             panic!("source changed");
         };
         assert_eq!(original.name(), "connector_element");
-        assert_eq!(original.metadata()["connector.id"], "37");
+        assert_eq!(original.metadata()["provider.id"], "37");
     }
     #[test]
     fn execution_domains_do_not_come_from_nested_annotations() {
