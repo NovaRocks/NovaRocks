@@ -58,7 +58,15 @@ struct Phase {
     snapshot: i64,
     manifest_list: String,
     manifests: Vec<Manifest>,
+    #[serde(default)]
+    files: Vec<LiveFile>,
     independent_rows: Vec<(i64, i32, String)>,
+}
+
+#[derive(Deserialize)]
+struct LiveFile {
+    path: String,
+    role: String,
 }
 
 #[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
@@ -136,6 +144,10 @@ fn label_objects(proxy: &DelayedS3Proxy, phases: &[Phase]) -> Result<BTreeMap<St
                 proxy.label_object(&proxy_path(path)?, &label)?;
                 entry.insert(label);
             }
+        }
+        for file in &phase.files {
+            proxy.label_object(&proxy_path(&file.path)?, &file.role)?;
+            labels.insert(file.path.clone(), file.role.clone());
         }
     }
     Ok(labels)
@@ -255,6 +267,7 @@ impl Scenario for IcebergManifestPruning {
         });
         declaration.owned_inputs.extend(
             [
+                "tests/sql/fixtures/iceberg-delete-applicability/manifest-pruning.scala",
                 "tests/sql/fixtures/iceberg-manifest-pruning/reference.py",
                 "tests/sql/fixtures/iceberg-manifest-pruning/pom.xml",
                 "tests/sql/fixtures/iceberg-manifest-pruning/ManifestPruningWriter.java",
@@ -674,6 +687,7 @@ mod tests {
             table: "producer.ns.orders".into(),
             snapshot: 48377,
             manifest_list: "s3://warehouse/manifest-list.avro".into(),
+            files: Vec::new(),
             manifests: vec![
                 Manifest {
                     kind: ManifestKind::Kept,

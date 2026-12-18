@@ -570,6 +570,9 @@ Application of Iceberg delete records to reads across formats and snapshots
 
 - `system-scenario:connector/iceberg-delete-applicability` · [definition](../system-test-runner/src/scenarios/iceberg_delete_applicability.rs)
 - `system-scenario:connector/iceberg-delete-warm-concurrent` · [definition](../system-test-runner/src/scenarios/iceberg_delete_warm.rs)
+- `system-scenario:connector/iceberg-large-read-default` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
+- `system-scenario:connector/iceberg-split-replay` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
+- `system-scenario:connector/iceberg-static-read-expanded` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
 
 ### `iceberg.dml`
 
