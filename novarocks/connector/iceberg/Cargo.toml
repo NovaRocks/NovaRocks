@@ -81,6 +81,7 @@ novarocks-scalar-types.workspace = true
 novarocks-value-arrays.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 novarocks-cluster-harness.workspace = true
 iceberg-catalog-rest = "0.11.0"
 tempfile.workspace = true

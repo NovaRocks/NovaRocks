@@ -33,6 +33,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
 
+pub(crate) const MV_INDEX_FIRST_SCAN_HOLD_TAG: &str = "test-capability:mv-index-first-scan-hold";
 pub(crate) const MV_DOCUMENT_OBSERVATION_TAG: &str = "test-capability:mv-document-observation";
 
 pub(crate) fn validate_test_capability_tags(tags: &[String]) -> Result<()> {
@@ -42,7 +43,7 @@ pub(crate) fn validate_test_capability_tags(tags: &[String]) -> Result<()> {
                 "ordinary @tags value {tag:?} is not supported; declare test features in suite.toml"
             );
         }
-        if tag != MV_DOCUMENT_OBSERVATION_TAG {
+        if tag != MV_DOCUMENT_OBSERVATION_TAG && tag != MV_INDEX_FIRST_SCAN_HOLD_TAG {
             bail!("unknown reserved test capability tag: {tag}");
         }
     }

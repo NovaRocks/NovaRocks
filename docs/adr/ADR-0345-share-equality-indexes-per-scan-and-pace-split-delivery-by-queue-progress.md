@@ -1,5 +1,5 @@
 ---
-id: ADR-0344
+id: ADR-0345
 title: "Share equality indexes per scan and pace split delivery by queue progress"
 domain: [provider-spi, distributed-query-lifecycle, memory-governance]
 status: active

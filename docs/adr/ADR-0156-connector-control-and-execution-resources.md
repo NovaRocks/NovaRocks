@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0344
+  - id: ADR-0345
     scope: "Static read payload sizing only. Keep operation control and binding against admitted BE resources."
-    link: "ADR-0344-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
+    link: "ADR-0345-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
 date: 2026-09-23
 provenance:
   - "discussion: UEA-4A-4 spec v9 与 plan v9"

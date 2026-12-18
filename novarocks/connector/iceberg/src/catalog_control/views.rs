@@ -1034,14 +1034,14 @@ mod tests {
         assert_eq!(definition.raw_sql.as_ref(), "SELECT  /* preserve */ 1 AS a");
     }
 
-    mod local_refusal {
+    pub(super) mod local_refusal {
         use super::*;
         use crate::catalog::error::CatalogOutcome;
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
         use novarocks_connector_api::connector::ConnectorMutationFailureKind as Kind;
 
         /// `db.v`, whose current version also carries a Spark definition.
-        fn load_view_value() -> serde_json::Value {
+        pub(in crate::catalog_control::views) fn load_view_value() -> serde_json::Value {
             serde_json::json!({
                 "metadata-location": "s3://warehouse/db/v/metadata/00001.json",
                 "config": {},
@@ -1076,7 +1076,9 @@ mod tests {
             Reply::json(200, &load_view_value())
         }
 
-        fn rest_runtime(server: &TestServer) -> (tokio::runtime::Runtime, IcebergMetadataContext) {
+        pub(in crate::catalog_control::views) fn rest_runtime(
+            server: &TestServer,
+        ) -> (tokio::runtime::Runtime, IcebergMetadataContext) {
             let executor = tokio::runtime::Runtime::new().expect("runtime");
             let handle = executor.handle().clone();
             let endpoints = executor
@@ -1167,7 +1169,7 @@ mod tests {
                     .map(|request| request.target.as_str())
                     .collect::<Vec<_>>(),
                 [
-                    "/v1/namespaces/db/views?pageSize=1",
+                    "/v1/namespaces/db/views?pageSize=1&pageToken=",
                     "/v1/namespaces/db/views?pageSize=1&pageToken=p1"
                 ]
             );
@@ -1279,7 +1281,10 @@ mod tests {
                         .on("GET", "/v1/namespaces/db/views", Reply::status(403)),
                 );
                 assert_eq!(occupancy(&server).unwrap(), expected, "{names:?}");
-                assert_occupancy_requests(&server, &["GET /v1/namespaces/db/tables?pageSize=2"]);
+                assert_occupancy_requests(
+                    &server,
+                    &["GET /v1/namespaces/db/tables?pageSize=2&pageToken="],
+                );
             }
         }
 
@@ -1320,9 +1325,9 @@ mod tests {
                 assert_occupancy_requests(
                     &server,
                     &[
-                        "GET /v1/namespaces/db/tables?pageSize=2",
+                        "GET /v1/namespaces/db/tables?pageSize=2&pageToken=",
                         "GET /v1/namespaces/db/tables?pageSize=2&pageToken=next+%2B",
-                        "GET /v1/namespaces/db/views?pageSize=2",
+                        "GET /v1/namespaces/db/views?pageSize=2&pageToken=",
                         "GET /v1/namespaces/db/views?pageSize=2&pageToken=next+%2B",
                     ],
                 );
@@ -1460,12 +1465,12 @@ mod tests {
                 &server,
                 &[
                     "GET /v1/namespaces/db",
-                    "GET /v1/namespaces/db/tables?pageSize=2",
-                    "GET /v1/namespaces/db/views?pageSize=2",
+                    "GET /v1/namespaces/db/tables?pageSize=2&pageToken=",
+                    "GET /v1/namespaces/db/views?pageSize=2&pageToken=",
                     "POST /v1/namespaces/db/tables",
                     "GET /v1/namespaces/db",
                     "DELETE /v1/namespaces/db",
-                    "GET /v1/namespaces/db/tables?pageSize=2",
+                    "GET /v1/namespaces/db/tables?pageSize=2&pageToken=",
                 ],
             );
         }
@@ -1516,7 +1521,7 @@ mod tests {
                 assert_occupancy_requests(
                     &server,
                     &[
-                        "GET /v1/namespaces/db/tables?pageSize=2",
+                        "GET /v1/namespaces/db/tables?pageSize=2&pageToken=",
                         "GET /v1/namespaces/db/tables?pageSize=2&pageToken=advance",
                     ],
                 );
@@ -1580,288 +1585,11 @@ mod tests {
                 assert_occupancy_requests(
                     &server,
                     &[
-                        "GET /v1/namespaces/db/tables?pageSize=2",
-                        "GET /v1/namespaces/db/views?pageSize=2",
+                        "GET /v1/namespaces/db/tables?pageSize=2&pageToken=",
+                        "GET /v1/namespaces/db/views?pageSize=2&pageToken=",
                     ],
                 );
             }
-        }
-
-        #[test]
-        fn mv_reference_inventory_preserves_exact_nested_namespace_and_page_tokens() {
-            use novarocks_connector_api::connector::ConnectorMvStorageReferenceRequest;
-            use novarocks_connector_types::ConnectorMvStorageReferenceSearch;
-            use novarocks_connector_types::ConnectorTableIdentity;
-            use serde_json::json;
-
-            let mut view = load_view_value();
-            view["metadata"]["versions"][0]["storage-table"] =
-                json!({"namespace": ["a"], "name": "__novarocks_mv_storage_kept", "catalog": null});
-            let server = TestServer::start(
-                Script::new()
-                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
-                    .on_sequence(
-                        "GET",
-                        "/v1/namespaces",
-                        vec![
-                            Reply::json(
-                                200,
-                                &json!({"namespaces": [["a"]], "next-page-token": "root +"}),
-                            ),
-                            Reply::json(200, &json!({"namespaces": [["b"]]})),
-                            Reply::json(200, &json!({"namespaces": [["b", "nested"]]})),
-                        ],
-                    )
-                    .on(
-                        "GET",
-                        "/v1/namespaces/a/views",
-                        Reply::json(200, &json!({"identifiers": []})),
-                    )
-                    .on(
-                        "GET",
-                        "/v1/namespaces/b/views",
-                        Reply::json(200, &json!({"identifiers": []})),
-                    )
-                    .on(
-                        "GET",
-                        "/v1/namespaces/b%1Fnested/views",
-                        Reply::json(
-                            200,
-                            &json!({
-                                "identifiers": [{"namespace": ["b", "nested"], "name": "v"}]
-                            }),
-                        ),
-                    )
-                    .on(
-                        "GET",
-                        "/v1/namespaces/b%1Fnested/views/v",
-                        Reply::json(200, &view),
-                    ),
-            );
-            let (executor, runtime) = rest_runtime(&server);
-            let provider = view_provider(runtime);
-            let request = listing_request(&provider, test_context());
-            let outcome = executor
-                .block_on(
-                    provider.find_mv_storage_reference(ConnectorMvStorageReferenceRequest {
-                        storage: ConnectorTableIdentity {
-                            instance_id: request.namespace.instance_id,
-                            namespace: Arc::from("a"),
-                            table: Arc::from("__novarocks_mv_storage_kept"),
-                        },
-                        context: request.context,
-                    }),
-                )
-                .unwrap();
-            let ConnectorMvStorageReferenceSearch::Referenced {
-                namespace, view, ..
-            } = outcome
-            else {
-                panic!("the nested view retains the exact original private table");
-            };
-            assert_eq!(namespace.as_ref(), [Arc::from("b"), Arc::from("nested")]);
-            assert_eq!(view.as_ref(), "v");
-            let requests = server.requests_to("GET", "/v1/namespaces");
-            assert_eq!(requests.len(), 3);
-            assert!(requests[1].target.contains("pageToken=root+%2B"));
-            assert!(requests[2].target.contains("parent=b"));
-        }
-
-        #[test]
-        fn mv_reference_inventory_requires_closed_and_authorized_pages() {
-            use novarocks_connector_api::connector::ConnectorMvStorageReferenceRequest;
-            use novarocks_connector_types::ConnectorMvStorageReferenceSearch;
-            use novarocks_connector_types::ConnectorTableIdentity;
-            use serde_json::json;
-            for (terminal, expected) in [
-                (Reply::json(200, &json!({"identifiers": []})), None),
-                (
-                    Reply::status(403),
-                    Some(ConnectorErrorKind::PermissionDenied),
-                ),
-                (
-                    Reply::json(200, &json!({"identifiers": [], "next-page-token": "next"})),
-                    Some(ConnectorErrorKind::CorruptData),
-                ),
-            ] {
-                let server = TestServer::start(
-                    Script::new()
-                        .on("GET", "/v1/config", Reply::config(&[], &[], None))
-                        .on_sequence(
-                            "GET",
-                            "/v1/namespaces",
-                            vec![
-                                Reply::json(200, &json!({"namespaces": [["db"]]})),
-                                Reply::json(200, &json!({"namespaces": []})),
-                            ],
-                        )
-                        .on_sequence(
-                            "GET",
-                            "/v1/namespaces/db/views",
-                            vec![
-                                Reply::json(
-                                    200,
-                                    &json!({"identifiers": [], "next-page-token": "next"}),
-                                ),
-                                terminal,
-                            ],
-                        ),
-                );
-                let (executor, runtime) = rest_runtime(&server);
-                let provider = view_provider(runtime);
-                let request = listing_request(&provider, test_context());
-                let outcome = executor.block_on(provider.find_mv_storage_reference(
-                    ConnectorMvStorageReferenceRequest {
-                        storage: ConnectorTableIdentity {
-                            instance_id: request.namespace.instance_id,
-                            namespace: request.namespace.namespace,
-                            table: Arc::from("__novarocks_mv_storage_unreferenced"),
-                        },
-                        context: request.context,
-                    },
-                ));
-                if let Some(kind) = expected {
-                    assert_eq!(outcome.unwrap_err().kind(), kind);
-                } else {
-                    assert_eq!(
-                        outcome.unwrap(),
-                        ConnectorMvStorageReferenceSearch::CompleteNoReference
-                    );
-                }
-                assert_eq!(server.count("GET", "/v1/namespaces/db/views"), 2);
-            }
-        }
-
-        #[test]
-        fn mv_reference_inventory_refuses_unclassified_views_and_unresolved_local_aliases() {
-            use novarocks_connector_api::connector::ConnectorMvStorageReferenceRequest;
-            use novarocks_connector_types::ConnectorTableIdentity;
-            use serde_json::json;
-            let malformed =
-                json!({"metadata": {"view-uuid": "fa6506c3-7681-40c8-86dc-e36561f83385"}});
-            for (view, expected) in [
-                (malformed, ConnectorErrorKind::CorruptData),
-                (
-                    {
-                        let mut view = load_view_value();
-                        view["metadata"]["versions"][0]["storage-table"] = json!({
-                            "namespace": ["db"], "name": "__novarocks_mv_storage_target", "catalog": "outside"
-                        });
-                        view
-                    },
-                    ConnectorErrorKind::Unsupported,
-                ),
-                (
-                    {
-                        let mut view = load_view_value();
-                        view["metadata"]["versions"][0]["storage-table"] = json!({
-                            "namespace": ["DB"], "name": "__novarocks_mv_storage_TARGET"
-                        });
-                        view
-                    },
-                    ConnectorErrorKind::Unsupported,
-                ),
-            ] {
-                let server = TestServer::start(
-                    Script::new()
-                        .on("GET", "/v1/config", Reply::config(&[], &[], None))
-                        .on(
-                            "GET",
-                            "/v1/namespaces",
-                            Reply::json(200, &json!({"namespaces": [["db"]]})),
-                        )
-                        .on(
-                            "GET",
-                            "/v1/namespaces/db/views",
-                            Reply::json(
-                                200,
-                                &json!({
-                                    "identifiers": [{"namespace": ["db"], "name": "v"}]
-                                }),
-                            ),
-                        )
-                        .on("GET", "/v1/namespaces/db/views/v", Reply::json(200, &view)),
-                );
-                let (executor, runtime) = rest_runtime(&server);
-                let provider = view_provider(runtime);
-                let request = listing_request(&provider, test_context());
-                let refusal = executor
-                    .block_on(provider.find_mv_storage_reference(
-                        ConnectorMvStorageReferenceRequest {
-                            storage: ConnectorTableIdentity {
-                                instance_id: request.namespace.instance_id,
-                                namespace: request.namespace.namespace,
-                                table: Arc::from("__novarocks_mv_storage_target"),
-                            },
-                            context: request.context,
-                        },
-                    ))
-                    .unwrap_err();
-                assert_eq!(refusal.kind(), expected);
-            }
-        }
-
-        #[test]
-        fn mv_raw_table_inventory_preserves_private_names_and_denied_continuations() {
-            use novarocks_connector_api::connector::{
-                ConnectorListTablesRequest, ConnectorListingPageSize,
-                ConnectorMvInventoryTablePageRequest,
-            };
-            use serde_json::json;
-            let server = TestServer::start(
-                Script::new()
-                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
-                    .on_sequence(
-                        "GET",
-                        "/v1/namespaces/db/tables",
-                        vec![
-                            Reply::json(200, &json!({
-                                "identifiers": [
-                                    {"namespace": ["db"], "name": "__novarocks_mv_storage_private"},
-                                    {"namespace": ["db"], "name": "__novarocks_mv_state_private"},
-                                ],
-                                "next-page-token": "next"
-                            })),
-                            Reply::status(403),
-                        ],
-                    ),
-            );
-            let (executor, runtime) = rest_runtime(&server);
-            let provider = view_provider(runtime);
-            let request = listing_request(&provider, test_context());
-            let listing = ConnectorListTablesRequest {
-                namespace: request.namespace,
-                page_size: ConnectorListingPageSize::new(2).unwrap(),
-                context: request.context,
-            };
-            let page = executor
-                .block_on(provider.list_mv_inventory_table_page(
-                    ConnectorMvInventoryTablePageRequest {
-                        listing: listing.clone(),
-                        page_token: None,
-                    },
-                ))
-                .unwrap();
-            assert_eq!(
-                page.tables
-                    .iter()
-                    .map(|table| table.table.as_ref())
-                    .collect::<Vec<_>>(),
-                [
-                    "__novarocks_mv_storage_private",
-                    "__novarocks_mv_state_private",
-                ]
-            );
-            let denied = executor
-                .block_on(provider.list_mv_inventory_table_page(
-                    ConnectorMvInventoryTablePageRequest {
-                        listing,
-                        page_token: page.next_page_token,
-                    },
-                ))
-                .unwrap_err();
-            assert_eq!(denied.kind(), ConnectorErrorKind::PermissionDenied);
-            assert_eq!(server.count("GET", "/v1/namespaces/db/tables"), 2);
         }
 
         fn refused_as_invalid(
@@ -2077,7 +1805,7 @@ mod tests {
         })
     }
 
-    fn listing_request(
+    pub(super) fn listing_request(
         provider: &IcebergMetadata,
         context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> ConnectorListViewsRequest {

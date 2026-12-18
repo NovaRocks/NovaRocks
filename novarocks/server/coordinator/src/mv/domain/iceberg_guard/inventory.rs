@@ -19,9 +19,9 @@ use std::{collections::HashSet, sync::Arc};
 
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorDocumentStorage, ConnectorListTablesRequest,
-    ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorMvInventoryTablePageRequest,
-    ConnectorOperationControl, ConnectorRequestContext, ConnectorTableRequest,
-    ConnectorViewPageRequest, KeyedDocumentReadError, KeyedDocumentView,
+    ConnectorListViewsRequest, ConnectorListingMode, ConnectorListingPageSize,
+    ConnectorMvInventoryTablePageRequest, ConnectorOperationControl, ConnectorRequestContext,
+    ConnectorTableRequest, ConnectorViewPageRequest, KeyedDocumentReadError, KeyedDocumentView,
     aggregate_state_storage_owner, is_aggregate_state_table_name, is_mv_storage_table_name,
 };
 use novarocks_connector_types::ConnectorViewIdentity;
@@ -175,37 +175,92 @@ async fn observe_exact_documents(
         .map_err(keyed_error)
 }
 
-pub(crate) struct PublicMvViewCursor {
-    namespace: Arc<str>,
-    page: std::vec::IntoIter<ConnectorViewIdentity>,
-    next_page: Option<Arc<str>>,
-    seen_tokens: std::collections::HashSet<Arc<str>>,
-    seen_views: std::collections::HashSet<Arc<str>>,
-    terminal: bool,
-    remaining_bytes: usize,
+/// A failed page invalidates this inventory. The caller must discard the
+/// entire cursor and its observations on error, including earlier pages.
+struct Inventory {
+    request: Option<ConnectorListingMode>,
+    tokens: HashSet<Arc<str>>,
+    names: HashSet<Arc<str>>,
 }
 
-impl PublicMvViewCursor {
-    pub(crate) fn new(
-        namespace: &str,
-        context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Self {
+impl Inventory {
+    fn new(first: ConnectorListingMode) -> Self {
         Self {
-            namespace: namespace.into(),
-            page: Vec::new().into_iter(),
-            next_page: None,
-            seen_tokens: Default::default(),
-            seen_views: Default::default(),
-            terminal: false,
-            remaining_bytes: context.max_total_payload_bytes(),
+            request: Some(first),
+            tokens: HashSet::new(),
+            names: HashSet::new(),
         }
     }
 
-    pub(crate) async fn next(
+    fn accept_page(&mut self, next: Option<Arc<str>>, count: usize) -> Result<(), ConnectorError> {
+        let mode = self.request.take().expect("inventory request in progress");
+        if let Some(token) = next {
+            if mode == ConnectorListingMode::Complete
+                || token.is_empty()
+                || !self.tokens.insert(token.clone())
+                || count > ConnectorListingPageSize::DEFAULT.get()
+            {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::CorruptData,
+                    "Invalid continuation in MV inventory",
+                ));
+            }
+            self.request = Some(ConnectorListingMode::Page(Some(token)));
+        }
+        Ok(())
+    }
+
+    fn accept_name(
+        &mut self,
+        namespace: &ConnectorNamespaceIdentity,
+        instance: &novarocks_connector_types::ConnectorInstanceId,
+        schema: &str,
+        name: &Arc<str>,
+    ) -> Result<(), ConnectorError> {
+        if instance != &namespace.instance_id
+            || schema != namespace.namespace.as_ref()
+            || name.is_empty()
+            || !self.names.insert(name.clone())
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::CorruptData,
+                "MV inventory repeated a name or escaped its namespace",
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct PublicMvViewCursor {
+    namespace: Arc<str>,
+    page: std::vec::IntoIter<ConnectorViewIdentity>,
+    inventory: Inventory,
+}
+
+impl PublicMvViewCursor {
+    pub(crate) fn new(namespace: &str, mode: ConnectorListingMode) -> Self {
+        Self {
+            namespace: namespace.into(),
+            page: Vec::new().into_iter(),
+            inventory: Inventory::new(mode),
+        }
+    }
+
+    pub(crate) fn has_next_page(&self) -> bool {
+        self.inventory.request.is_some()
+    }
+
+    /// A background reader creates a fresh context for every page, even
+    /// when the previous page contained no names.
+    pub(crate) async fn next_page(
         &mut self,
         pin: &ConnectorControlPlanningPin,
-        context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<Option<ConnectorViewIdentity>, ConnectorError> {
+        context: &ConnectorRequestContext,
+    ) -> Result<Option<Vec<ConnectorViewIdentity>>, ConnectorError> {
+        let Some(mode) = self.inventory.request.clone() else {
+            return Ok(None);
+        };
+        context.check_active()?;
         let views = pin.binding().view_metadata().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
@@ -216,60 +271,40 @@ impl PublicMvViewCursor {
             instance_id: pin.binding().descriptor().instance_id.clone(),
             namespace: self.namespace.clone(),
         };
-        while self.page.len() == 0 && !self.terminal {
+        let page = views
+            .list_view_page(ConnectorViewPageRequest {
+                listing: ConnectorListViewsRequest {
+                    namespace: namespace.clone(),
+                    page_size: ConnectorListingPageSize::DEFAULT,
+                    context: context.clone(),
+                },
+                mode,
+            })
+            .await?;
+        self.inventory
+            .accept_page(page.next_page_token, page.views.len())?;
+        for item in &page.views {
             context.check_active()?;
-            let page_size = ConnectorListingPageSize::DEFAULT;
-            let response = views
-                .list_view_page(ConnectorViewPageRequest {
-                    listing: ConnectorListViewsRequest {
-                        namespace: namespace.clone(),
-                        page_size,
-                        context: context.clone(),
-                    },
-                    page_token: self.next_page.take(),
-                })
-                .await?;
-            let corrupt = || {
-                ConnectorError::new(
-                    ConnectorErrorKind::CorruptData,
-                    "MV inventory returned an invalid or repeating view page",
-                )
+            self.inventory.accept_name(
+                &namespace,
+                &item.instance_id,
+                &item.namespace,
+                &item.view,
+            )?;
+        }
+        Ok(Some(page.views))
+    }
+
+    pub(crate) async fn next(
+        &mut self,
+        pin: &ConnectorControlPlanningPin,
+        context: &ConnectorRequestContext,
+    ) -> Result<Option<ConnectorViewIdentity>, ConnectorError> {
+        while self.page.len() == 0 {
+            let Some(page) = self.next_page(pin, context).await? else {
+                break;
             };
-            let charge = |remaining: &mut usize, bytes: usize| {
-                *remaining = remaining.checked_sub(bytes).ok_or_else(|| {
-                    ConnectorError::new(
-                        ConnectorErrorKind::ResourceExhausted,
-                        "MV view listing exceeded the original metadata byte budget",
-                    )
-                })?;
-                Ok::<_, ConnectorError>(())
-            };
-            if let Some(token) = &response.next_page_token {
-                charge(&mut self.remaining_bytes, token.len())?;
-                if token.is_empty()
-                    || !self.seen_tokens.insert(token.clone())
-                    || response.views.len() > page_size.get()
-                {
-                    return Err(corrupt());
-                }
-            }
-            for item in &response.views {
-                context.check_active()?;
-                charge(
-                    &mut self.remaining_bytes,
-                    item.view.len() + std::mem::size_of::<Arc<str>>(),
-                )?;
-                if item.instance_id != namespace.instance_id
-                    || item.namespace != namespace.namespace
-                    || item.view.is_empty()
-                    || !self.seen_views.insert(item.view.clone())
-                {
-                    return Err(corrupt());
-                }
-            }
-            self.terminal = response.next_page_token.is_none();
-            self.next_page = response.next_page_token;
-            self.page = response.views.into_iter();
+            self.page = page.into_iter();
         }
         Ok(self.page.next())
     }
@@ -278,18 +313,14 @@ impl PublicMvViewCursor {
 pub(crate) struct RawMvTableCursor {
     namespace: ConnectorNamespaceIdentity,
     current: std::vec::IntoIter<ConnectorTableIdentity>,
-    next_page: Option<Arc<str>>,
-    terminal: bool,
-    seen_tokens: HashSet<Arc<str>>,
-    seen_tables: HashSet<Arc<str>>,
-    remaining: usize,
+    inventory: Inventory,
 }
 
 impl RawMvTableCursor {
     pub(crate) fn new(
         pin: &ConnectorControlPlanningPin,
         namespace: &str,
-        context: &ConnectorRequestContext,
+        mode: ConnectorListingMode,
     ) -> Self {
         Self {
             namespace: ConnectorNamespaceIdentity {
@@ -297,11 +328,7 @@ impl RawMvTableCursor {
                 namespace: namespace.into(),
             },
             current: Vec::new().into_iter(),
-            next_page: None,
-            terminal: false,
-            seen_tokens: HashSet::new(),
-            seen_tables: HashSet::new(),
-            remaining: context.max_total_payload_bytes(),
+            inventory: Inventory::new(mode),
         }
     }
 
@@ -314,59 +341,40 @@ impl RawMvTableCursor {
             .binding()
             .view_metadata()
             .ok_or_else(|| orphan_refused("Catalog lacks MV inventory"))?;
-        while self.current.len() == 0 && !self.terminal {
+        while self.current.len() == 0 {
+            let Some(mode) = self.inventory.request.clone() else {
+                break;
+            };
             context.check_active()?;
-            let page_size = ConnectorListingPageSize::DEFAULT;
             let page = inventory
                 .list_mv_inventory_table_page(ConnectorMvInventoryTablePageRequest {
                     listing: ConnectorListTablesRequest {
                         namespace: self.namespace.clone(),
-                        page_size,
+                        page_size: ConnectorListingPageSize::DEFAULT,
                         context: context.clone(),
                     },
-                    page_token: self.next_page.take(),
+                    mode,
                 })
                 .await?;
-            if let Some(next) = &page.next_page_token {
-                charge_inventory(
-                    &mut self.remaining,
-                    next.len() + std::mem::size_of::<Arc<str>>(),
-                    context,
-                )?;
-                if next.is_empty()
-                    || !self.seen_tokens.insert(next.clone())
-                    || page.tables.len() > page_size.get()
-                {
-                    return Err(ConnectorError::new(
-                        ConnectorErrorKind::CorruptData,
-                        "Iceberg MV table inventory returned an invalid continuation",
-                    ));
-                }
-            }
+            self.inventory
+                .accept_page(page.next_page_token, page.tables.len())?;
             for table in &page.tables {
-                charge_inventory(
-                    &mut self.remaining,
-                    table.table.len() + std::mem::size_of::<Arc<str>>(),
-                    context,
+                context.check_active()?;
+                self.inventory.accept_name(
+                    &self.namespace,
+                    &table.instance_id,
+                    &table.namespace,
+                    &table.table,
                 )?;
-                if table.instance_id != self.namespace.instance_id
-                    || table.namespace != self.namespace.namespace
-                    || table.table.is_empty()
-                    || !self.seen_tables.insert(table.table.clone())
-                {
-                    return Err(ConnectorError::new(
-                        ConnectorErrorKind::CorruptData,
-                        "Iceberg MV table inventory repeated or escaped its namespace",
-                    ));
-                }
             }
-            self.terminal = page.next_page_token.is_none();
-            self.next_page = page.next_page_token;
             self.current = page.tables.into_iter();
         }
         Ok(self.current.next())
     }
 }
+
+#[cfg(test)]
+mod tests;
 
 async fn find_same_namespace_owner(
     pin: &ConnectorControlPlanningPin,
@@ -379,9 +387,10 @@ async fn find_same_namespace_owner(
         .binding()
         .view_metadata()
         .ok_or_else(|| orphan_refused("Catalog lacks MV inventory"))?;
-    let mut cursor = RawMvTableCursor::new(pin, &target.namespace, context);
+    let mut cursor = RawMvTableCursor::new(pin, &target.namespace, ConnectorListingMode::Complete);
     let mut found = None;
     while let Some(table) = cursor.next(pin, context).await? {
+        context.check_active()?;
         // A manually renamed S may be in the same namespace under an
         // ordinary name. Only an all-name inventory can prove absence.
         let observed = inventory
@@ -403,21 +412,6 @@ async fn find_same_namespace_owner(
         }
     }
     Ok(found)
-}
-
-fn charge_inventory(
-    remaining: &mut usize,
-    amount: usize,
-    context: &ConnectorRequestContext,
-) -> Result<(), ConnectorError> {
-    context.check_active()?;
-    *remaining = remaining.checked_sub(amount).ok_or_else(|| {
-        ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            "Iceberg private MV inventory exceeds statement metadata budget",
-        )
-    })?;
-    Ok(())
 }
 
 pub(crate) async fn confirm_private_mv_drop(
@@ -617,8 +611,8 @@ pub(crate) async fn prepare_namespace_cascade(
     let mut views = Vec::new();
     let mut tables = Vec::new();
     let mut local_storage = HashSet::new();
-    let mut remaining = context.max_total_payload_bytes();
-    let mut view_cursor = PublicMvViewCursor::new(&namespace.namespace, &context);
+    let mut view_cursor =
+        PublicMvViewCursor::new(&namespace.namespace, ConnectorListingMode::Complete);
     while let Some(identity) = view_cursor.next(pin, &context).await? {
         let view = observe_public_view(pin, identity, context.clone(), None)
             .await?
@@ -631,11 +625,7 @@ pub(crate) async fn prepare_namespace_cascade(
                 "Iceberg CASCADE could not classify the complete original view metadata",
             ));
         }
-        charge_inventory(
-            &mut remaining,
-            std::mem::size_of::<IcebergCascadeChild>() + view.identity.view.len(),
-            &context,
-        )?;
+        context.check_active()?;
         match &view.kind {
             ConnectorObjectKind::MaterializedView { storage_table } => {
                 if storage_table.catalog.is_none()
@@ -657,8 +647,11 @@ pub(crate) async fn prepare_namespace_cascade(
         .view_metadata()
         .ok_or_else(|| orphan_refused("Catalog lacks MV inventory"))?;
     let lease = pin.derive_document_storage_lease()?;
-    let mut table_cursor = RawMvTableCursor::new(pin, &namespace.namespace, &context);
+    let mut table_cursor =
+        RawMvTableCursor::new(pin, &namespace.namespace, ConnectorListingMode::Complete);
     while let Some(table) = table_cursor.next(pin, &context).await? {
+        context.check_active()?;
+        // Iceberg validates the address of every listed child before returning the complete list.
         if is_mv_storage_table_name(&table.table)
             || is_aggregate_state_table_name(&table.table)
             || local_storage.contains(&table.table)
@@ -673,13 +666,7 @@ pub(crate) async fn prepare_namespace_cascade(
                 context: context.clone(),
             })
             .await?;
-        charge_inventory(
-            &mut remaining,
-            std::mem::size_of::<IcebergCascadeChild>()
-                + table.table.len()
-                + object_id.as_bytes().len(),
-            &context,
-        )?;
+        context.check_active()?;
         match read_exact_documents(&lease, table.clone(), object_id.clone(), &context).await {
             Ok(observed)
                 if super::is_materialized_view_documents(&observed)

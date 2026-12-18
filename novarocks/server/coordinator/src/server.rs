@@ -96,6 +96,8 @@ pub struct CoordinatorServingConfig {
     /// Executable-frozen version exposed by the Trino information endpoint.
     pub node_version: NodeVersion,
     pub client_query_history: Option<novarocks_query::query_control::ClientQueryHistoryConfig>,
+    /// Delay from completion of one regular MV discovery round to the next.
+    pub mv_reconciliation_interval: Duration,
     /// Maximum time admitted FE workload leases may continue after drain starts.
     pub coordinator_drain_timeout: Duration,
     /// Upper bound for terminal resource cleanup after graceful/deadline drain.
@@ -116,6 +118,11 @@ struct CoordinatorRoleProducts {
     /// The complete catalog lifecycle moves here only after all fallible
     /// product construction has succeeded, so Host retains it for startup
     /// rollback and role products retain it for serving shutdown.
+    reconciliation: crate::mv::reconciliation::Reconciler,
+    #[cfg(test)]
+    catalog_shutdown_calls: usize,
+    #[cfg(test)]
+    release_before_second_pass: Option<tokio::sync::oneshot::Sender<()>>,
     catalog_runtime: CoordinatorCatalogRoleRuntime,
     catalog_service: Arc<crate::catalog_application::query_catalog::QueryCatalogService>,
     unified_statistics: Arc<crate::connector::UnifiedStatisticsResolver>,
@@ -148,6 +155,23 @@ impl CoordinatorRoleProducts {
     ) -> Result<(), CoordinatorApplicationError> {
         crate::application::trace_shutdown_stage("role_products_started");
         self.mv_product_service.begin_stopping();
+        self.reconciliation
+            .shutdown_until(deadline)
+            .await
+            .map_err(CoordinatorApplicationError::server)?;
+        #[cfg(test)]
+        {
+            self.catalog_shutdown_calls += 1;
+        }
+        #[cfg(novarocks_dev_controls)]
+        if let Some(c) = self
+            .mv_rewrite
+            .controls
+            .as_ref()
+            .and_then(|m| m.index.as_ref())
+        {
+            c.event("catalog-close", serde_json::Value::Null);
+        }
         crate::application::trace_shutdown_stage("product_catalog_join_started");
         let result = self.catalog_runtime.shutdown_until(deadline).await;
         crate::application::trace_shutdown_stage("product_catalog_join_returned");
@@ -160,6 +184,7 @@ impl CoordinatorRoleProducts {
 
     fn request_stop_for_process_exit(&self) {
         self.mv_product_service.begin_stopping();
+        self.reconciliation.stop();
         self.catalog_runtime.request_stop_for_process_exit();
     }
 }
@@ -399,6 +424,8 @@ async fn build_coordinator_role_products(
     // at the tail means an earlier failure still reaches Host's exact reverse
     // cleanup path, while a serving role owns the catalog lifecycle and its
     // MV product.
+    let reconciliation = crate::mv::reconciliation::Reconciler::new(host, mv_rewrite_index.clone())
+        .map_err(CoordinatorApplicationError::server)?;
     let catalog_runtime = host.take_catalog_role_runtime()?;
     let mv_execution_services = crate::query::mv_action::MvExecutionServices {
         query_memory_budget_bytes: host.optimizer_query_mem_limit_bytes(),
@@ -425,6 +452,11 @@ async fn build_coordinator_role_products(
     };
     Ok(CoordinatorRoleProducts {
         apply_operations_bytes,
+        #[cfg(test)]
+        catalog_shutdown_calls: 0,
+        #[cfg(test)]
+        release_before_second_pass: None,
+        reconciliation,
         mv_execution_services,
         catalog_runtime,
         catalog_service,
@@ -664,6 +696,14 @@ async fn shutdown_coordinator_role_products_to_convergence(
         ?deadline,
         "coordinator role-product shutdown did not converge; retaining the exact role product owner for one final pass"
     );
+    #[cfg(test)]
+    if let Some(release) = products.release_before_second_pass.take() {
+        assert_eq!(products.catalog_shutdown_calls, 0);
+        release.send(()).unwrap();
+        while !products.reconciliation.finished() {
+            tokio::task::yield_now().await;
+        }
+    }
     match products.shutdown_until(deadline).await {
         Ok(()) => Err(first_error),
         Err(final_error) => {
@@ -724,6 +764,8 @@ pub struct CoordinatorManagementServer {
     serving_reader: Arc<LateBoundCoordinatorServingSnapshotReader>,
     cluster_reader: Arc<crate::topology::LateBoundWorkerClusterSnapshotReader>,
     convergence_reader: Arc<crate::metrics::LateBoundQueryLifecycleConvergenceReader>,
+    #[cfg(test)]
+    listener_error: Option<String>,
     metrics_http_server: PrimaryHttpServers,
     primary_access: HttpAccess,
     sql: tokio::sync::watch::Sender<Option<axum::Router>>,
@@ -889,6 +931,8 @@ pub fn start_coordinator_management_server(
         serving_reader,
         cluster_reader,
         convergence_reader,
+        #[cfg(test)]
+        listener_error: None,
         metrics_http_server,
         primary_access,
         sql,
@@ -936,6 +980,10 @@ impl CoordinatorManagementServer {
             && diagnostics.finished()
         {
             return Ok(Some("private diagnostics terminated".into()));
+        }
+        #[cfg(test)]
+        if let Some(error) = self.listener_error.take() {
+            return Ok(Some(error));
         }
         self.metrics_http_server
             .poll_failure()
@@ -1036,6 +1084,8 @@ pub async fn serve_ready_coordinator_session_factory(
         #[cfg(novarocks_dev_controls)]
         Arc::clone(&config.native_trust),
         ClientServiceInputs {
+            reconciliation: &mut products.reconciliation,
+            interval: config.mv_reconciliation_interval,
             trino_service: config.trino_service,
             session_factory,
             query_control: products.query_control.clone(),
@@ -1060,7 +1110,9 @@ pub async fn serve_ready_coordinator_session_factory(
     combine_server_and_shutdown(server_result, product_shutdown)
 }
 
-struct ClientServiceInputs {
+struct ClientServiceInputs<'a> {
+    reconciliation: &'a mut crate::mv::reconciliation::Reconciler,
+    interval: Duration,
     trino_service: novarocks_trino_http::TrinoServiceSettings,
     session_factory: Arc<dyn QuerySessionFactory>,
     query_control: novarocks_query::session_control::QueryControlService,
@@ -1068,7 +1120,7 @@ struct ClientServiceInputs {
 
 async fn run_client_listeners_with_supervision(
     #[cfg(novarocks_dev_controls)] native_trust: Arc<RpcTrust>,
-    listeners: ClientServiceInputs,
+    listeners: ClientServiceInputs<'_>,
     shutdown: &RoleStop,
     management_server: &mut CoordinatorManagementServer,
     host: &CoordinatorApplicationHost,
@@ -1080,6 +1132,8 @@ async fn run_client_listeners_with_supervision(
         return Ok(());
     }
     let ClientServiceInputs {
+        reconciliation,
+        interval,
         trino_service,
         session_factory,
         query_control,
@@ -1096,6 +1150,8 @@ async fn run_client_listeners_with_supervision(
             management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
             return Ok(());
         }
+        let metrics = reconciliation.install(&management_server.metrics_registry)
+            .map_err(CoordinatorApplicationError::server)?;
         management_server.metrics_registry.install_query_history(query_control)
             .map_err(CoordinatorApplicationError::server)?;
         management_server.metrics_registry.install_trino(&trino_server.observation())
@@ -1131,6 +1187,7 @@ async fn run_client_listeners_with_supervision(
             return Ok(());
         }
         emit_coordinator_trino_ready(management_server);
+        shutdown.before_stop(||reconciliation.start(host,interval,metrics));
         #[cfg(novarocks_dev_controls)]
         if let Some(session) = host.test_session.as_ref()
             && novarocks_native_adapter::role_test_control::release_shared_panic(session.scope()).await.map_err(CoordinatorApplicationError::server)? {
@@ -1139,6 +1196,7 @@ async fn run_client_listeners_with_supervision(
         tokio::select! {
             biased;
             _ = shutdown.wait() => {
+                reconciliation.stop();
                 crate::application::trace_shutdown_stage("shutdown_signal_observed");
                 let stopped_at = shutdown.requested_at().expect("role stop has been accepted");
                 let limit=stopped_at+drain_timeout;
@@ -1160,7 +1218,8 @@ async fn run_client_listeners_with_supervision(
                 host.mark_serving_stopping();
                 Ok(())
             }
-            error = wait_for_coordinator_listener_failure(management_server, &mut trino_server, host) => {
+            error = wait_for_coordinator_listener_failure(management_server, &mut trino_server, host, reconciliation) => {
+                reconciliation.stop();
                 host.begin_final_stop(shutdown,Instant::now()+cleanup_timeout,true);
                 management_server.metrics_http_server.begin_drain_at(Instant::now(), cleanup_timeout);
                 host.begin_serving_drain(drain_timeout);
@@ -1172,6 +1231,7 @@ async fn run_client_listeners_with_supervision(
             }
         }
     }.await;
+    reconciliation.stop();
     if result.is_err() {
         management_server.begin_final_cleanup(host, shutdown, cleanup_timeout);
     }
@@ -1220,8 +1280,12 @@ async fn wait_for_coordinator_listener_failure(
     management_server: &mut CoordinatorManagementServer,
     trino_server: &mut novarocks_trino_http::TrinoService,
     host: &CoordinatorApplicationHost,
+    reconciliation: &crate::mv::reconciliation::Reconciler,
 ) -> String {
     loop {
+        if reconciliation.finished() {
+            return "MV reconciliation exited unexpectedly".to_string();
+        }
         if let Some(error) = trino_server.poll_failure() {
             return error;
         }
@@ -1406,6 +1470,7 @@ pub(crate) use tests::with_statement_service;
 
 #[cfg(test)]
 mod tests {
+    mod reconciliation;
     use novarocks_query::api::ExecutionFailurePresentation;
     use std::num::NonZeroUsize;
     use std::sync::{Arc, Mutex};

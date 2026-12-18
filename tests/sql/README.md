@@ -70,6 +70,8 @@ HMS 的 `iceberg-hms` suite 以封闭的 `hms-read-only-compatibility-v1` case �
 
 一次调用固定拓扑和对象存储。同一实际 fixture 变体和启动配置的成员共享一批，上一批角色、代理及 fixture 真正退出后才启动下一批。MinIO 普通 REST 使用私有 REST 和私有 MinIO。READY 批次在私有 REST 登记已核对的表并继续读原共享 MinIO。声明私有 MV 隔离的成员使用专用 REST。发布代理只替换引擎的 REST 端点，Spark 等同批 producer 沿用物理端点。OSS 的普通 REST 使用机器级服务，要求 READY 或私有 MV 的成员在预检时给出准确拒绝。
 
+`-- @tags=test-capability:mv-index-first-scan-hold` 仅用于本用例明确重启的 FE。runner 在该代启动前授权，首轮在读取目录名单前等待。把标签放在需要冷索引或独占前台故障的首、末步骤上，单步只标一次。该代最后一个标记步骤后释放，下一代须独立声明。自动发现和后台发布顺序由 System 场景验证。
+
 能力需求来自 merge/过滤后真正选中的有限步骤、已有指令与原生 capability tag；普通 SQL 仍使用同一主产物，内部断言不能因缺测试产物而跳过。feature 编入、profile、suite 名或旧环境不授予控制，裸测试 CALL 也没有自动权限。`test-capability:mv-document-observation` 只声明非破坏观察，不授予 wipe；未知 `test-capability:` 值明确拒绝。`mv_storage_contract_shared_document_revisions.sql` query 5/6 已就近声明此 tag，并保留原六个普通标签；两步只请求非破坏观察，SQL/expected/oracle 不变。G2 的完整 storage-contract 十个 case 已通过，验证范围与未运行项见 [G2 验证记录](../../docs/guides/development/tst-g2-validation-status.md)。
 
 每次 FE/BE launch/restart 在 spawn 前读真实产物自报，保存原双流、实际退出和角色映射；会话绑定实际 Process 与准确 statement/动作目标。自报的 profile 声明、binary cfg、package 局部事实及 null/unknown 分列，明确不作发布认证。缺授权、错误产物、原期限到期和实际资源/进程清理失败都保留原始失败，不能用未命中注入的正常结果代替通过。

@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0344
+  - id: ADR-0345
     scope: "Include per-node split progress at installation and thereafter. Preserve immutable revisions, resumption and reply capacity checks."
-    link: "ADR-0344-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
+    link: "ADR-0345-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
 partially-supersedes:
   - id: ADR-0161
     scope: "Rule 8 on covered observation and the cumulative membership-list representation in rule 10"

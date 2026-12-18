@@ -493,7 +493,7 @@ struct TaskState {
 
 /// The snapshot and these unique, not-yet-covered sends are disjoint.
 /// A receipt settles an operation but cannot tell which queue state it saw.
-// Design: ADR-0344 (docs/adr/ADR-0344-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md)
+// Design: ADR-0345 (docs/adr/ADR-0345-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md)
 #[derive(Debug, Default)]
 struct NodeWindow {
     uncovered: VecDeque<(u64, u64)>,

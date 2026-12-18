@@ -50,6 +50,13 @@ pub struct ConnectorNamespaceIdentity {
     pub namespace: Arc<str>,
 }
 
+/// One catalog's visible root namespaces and its original opaque continuation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorNamespaceListPage {
+    pub namespaces: Vec<ConnectorNamespaceIdentity>,
+    pub next_page_token: Option<Arc<str>>,
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ConnectorTableIdentity {
     pub instance_id: ConnectorInstanceId,

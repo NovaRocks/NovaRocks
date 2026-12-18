@@ -35,7 +35,7 @@ pub use application::{
     connector_write_default_at, validate_request_context,
 };
 pub(crate) use application::{
-    connector_request_context_for_execution_on_runtime,
+    background_request_context, connector_request_context_for_execution_on_runtime,
     connector_request_context_for_query_on_runtime, connector_write_column, connector_write_input,
     context_for_planning_pin, context_for_planning_pin_typed, metadata_binding_typed,
     metadata_load_connector_table_with_planning_pin_typed, metadata_namespace_exists_async,

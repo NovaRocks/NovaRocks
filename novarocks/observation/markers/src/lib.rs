@@ -174,6 +174,7 @@ marker_registry! {
     MV_DOCUMENT_EXPIRY_PLANNED => ("NOVAROCKS_MV_DOCUMENT_EXPIRY_PLANNED", MaterializedView, FaultInjection, ["token"]),
     MV_NAME_STARTUP_GRACE => ("NOVAROCKS_MV_NAME_STARTUP_GRACE", MaterializedView, Unconditional, ["state", "incarnation", "prior_incarnations", "discovery_complete", "end_reason"]),
     MV_PUBLICATION_CONFIRMED => ("NOVAROCKS_MV_PUBLICATION_CONFIRMED", MaterializedView, FaultInjection, ["action", "phase", "publication_id"]),
+    MV_INDEX_EVENT => ("NOVAROCKS_MV_INDEX_EVENT", MaterializedView, FaultInjection, ["event", "session", "launch", "process", "token", "round", "detail"]),
     MV_RECOVERY_PHASE => ("NOVAROCKS_MV_RECOVERY_PHASE", MaterializedView, FaultInjection, ["phase", "token"]),
     PREPARED_FAILURE_EXIT_RELEASED => ("NOVAROCKS_PREPARED_FAILURE_EXIT_RELEASED", Task, FaultInjection, ["backend", "execution_id", "reason", "stage", "task", "token"]),
     ROOT_ACK_ACCEPTED => ("NOVAROCKS_ROOT_ACK_ACCEPTED", Task, Observation(RootAcknowledgement), ["accepted_consumed", "attempt", "requested", "root"]),

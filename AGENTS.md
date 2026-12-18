@@ -306,6 +306,9 @@ SQL client
   `novarocks/maintenance/mv/src/activity.rs` 按原在途语句保护私有表清理。
   `novarocks/maintenance/mv/src/rewrite_index.rs` 按基表反查公开名字。SQL 完成分析后请求一次，
   FE 在 `mv/domain/rewrite_prep.rs` 从当前准入分区取前 16 个名字，在原语句逐项回湖核验。
+  `novarocks/server/coordinator/src/mv/reconciliation/` 在 FE 就绪后按目录串行发现公开名，
+  常规轮、准入与失败补扫共用一个任务。`RewriteRound::publish` 核对实例后按名合并。
+  后台按页读取，删除前请求完整清单。FE 先等对账退出再关闭 catalog。见 [ADR-0344](docs/adr/ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md)。
   点名读取、刷新、管理与清理均独立于索引。见 [ADR-0338](docs/adr/ADR-0338-verify-mv-rewrites-against-the-lake-without-frontend-storage.md)。
   同 FE 上的操作也按湖上条件竞争，原请求效果与写后重读分别结算。
   已验证范围、既有失败、能力限制与正式准入资格分别核对。

@@ -836,6 +836,24 @@ impl IcebergMetadataContext {
         table: &str,
         request_context: &ConnectorRequestContext,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
+        self.observe_discovery_table_with_snapshots(
+            namespace,
+            table,
+            request_context,
+            crate::catalog::SnapshotLoading::Refs,
+        )
+        .await
+    }
+
+    /// Catalog observations carry raw identifiers, even when the caller
+    /// requests full history to validate a particular table's documents.
+    pub(crate) async fn observe_discovery_table_with_snapshots(
+        &self,
+        namespace: &str,
+        table: &str,
+        request_context: &ConnectorRequestContext,
+        snapshots: crate::catalog::SnapshotLoading,
+    ) -> Result<IcebergPhysicalTable, ConnectorError> {
         ConnectorOperationControl::check_active(request_context)?;
         let loaded = self
             .observe_table_original_with_snapshots_async(
@@ -843,7 +861,7 @@ impl IcebergMetadataContext {
                 table,
                 request_context.vended_credential_lease_collection(),
                 Some(request_context),
-                crate::catalog::SnapshotLoading::Refs,
+                snapshots,
                 true,
             )
             .await?;

@@ -34,6 +34,7 @@ mod executors;
 mod http;
 pub(crate) mod lifecycle_debug;
 mod management;
+pub(crate) mod mv_reconciliation;
 mod process_memory;
 mod query_history;
 pub(crate) mod rpc_transport;
@@ -146,6 +147,7 @@ pub(crate) struct CoordinatorMetricsRegistry {
     control_runtime: Option<CoordinatorRuntimeMetrics>,
     query_history: std::sync::OnceLock<query_history::QueryHistoryGauges>,
     cluster_memory: std::sync::OnceLock<crate::cluster_memory::Metrics>,
+    mv_reconciliation: std::sync::OnceLock<Arc<mv_reconciliation::Metrics>>,
 }
 
 impl CoordinatorMetricsRegistry {
@@ -200,6 +202,7 @@ impl CoordinatorMetricsRegistry {
             control_runtime,
             query_history: std::sync::OnceLock::new(),
             cluster_memory: std::sync::OnceLock::new(),
+            mv_reconciliation: std::sync::OnceLock::new(),
         }))
     }
 
@@ -230,6 +233,20 @@ impl CoordinatorMetricsRegistry {
             .map_err(|_| "cluster memory observation already installed".into())
     }
 
+    pub(crate) fn install_mv_reconciliation(
+        &self,
+        count_entries: impl Fn() -> usize + Send + Sync + 'static,
+    ) -> Result<Arc<mv_reconciliation::Metrics>, String> {
+        let metrics = Arc::new(
+            mv_reconciliation::Metrics::register(&self.registry, count_entries)
+                .map_err(|error| error.to_string())?,
+        );
+        self.mv_reconciliation
+            .set(metrics.clone())
+            .map_err(|_| "MV reconciliation metrics already installed".to_string())?;
+        Ok(metrics)
+    }
+
     pub(crate) fn install_query_history(
         &self,
         owner: novarocks_query::session_control::QueryControlService,
@@ -256,6 +273,9 @@ impl CoordinatorMetricsRegistry {
             metrics.sample();
         }
         if let Some(metrics) = self.cluster_memory.get() {
+            metrics.sample();
+        }
+        if let Some(metrics) = self.mv_reconciliation.get() {
             metrics.sample();
         }
         self.registry.gather()
