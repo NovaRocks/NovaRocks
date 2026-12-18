@@ -2235,7 +2235,10 @@ impl<'a> super::AnalyzerContext<'a> {
                     func.span,
                 ));
             };
-            let collection = collection.iter().map(|arg| self.analyze_expr(arg, scope)).collect::<Result<Vec<_>, _>>()?;
+            let collection = collection
+                .iter()
+                .map(|arg| self.analyze_expr(arg, scope))
+                .collect::<Result<Vec<_>, _>>()?;
             return self.analyze_collection_lambda(func, name, collection, lambda, scope);
         }
 

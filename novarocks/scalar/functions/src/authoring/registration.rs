@@ -714,12 +714,9 @@ impl FunctionBindingResolver for AuthoredScalar {
             control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
             return Err(FunctionBindingError::NoMatchingOverload);
         };
-        lambda.signature.begin(
-            ordinary,
-            lambda_ordinal,
-            lambda_arity,
-            control,
-        )
+        lambda
+            .signature
+            .begin(ordinary, lambda_ordinal, lambda_arity, control)
     }
 
     fn resolve(

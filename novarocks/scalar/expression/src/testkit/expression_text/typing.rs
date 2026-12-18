@@ -579,7 +579,10 @@ impl<'a> TextTyping<'a> {
         work: &mut CompileCheckpoints<'_>,
         depth: usize,
     ) -> Result<TextNode, TextError> {
-        let collections = collection.iter().map(|expr| self.lower(expr, work, depth)).collect::<Result<Vec<_>, _>>()?;
+        let collections = collection
+            .iter()
+            .map(|expr| self.lower(expr, work, depth))
+            .collect::<Result<Vec<_>, _>>()?;
         let types = |args: &[TextNode]| args.iter().map(|n| n.typing.clone()).collect::<Vec<_>>();
         let (candidate, conversion) = crate::typing::begin_collection_lambda(
             &self.context,
@@ -589,7 +592,11 @@ impl<'a> TextTyping<'a> {
             work,
         )
         .map_err(|cause| typing_error(cause, span))?;
-        let mut converted = collections.into_iter().zip(conversion).map(|(n,c)| apply_conversion(n,c)).collect::<Vec<_>>();
+        let mut converted = collections
+            .into_iter()
+            .zip(conversion)
+            .map(|(n, c)| apply_conversion(n, c))
+            .collect::<Vec<_>>();
         let parameter_types = candidate.parameter_types();
         if lambda.arguments.len() != parameter_types.len() {
             return Err(typing_error(

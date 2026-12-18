@@ -415,7 +415,7 @@ impl<K> Frame<K> {
             ControlShape::Coalesce
                 | ControlShape::NullIf
                 | ControlShape::OrderedNull
-            | ControlShape::HigherOrder { .. }
+                | ControlShape::HigherOrder { .. }
                 | ControlShape::Let
                 | ControlShape::CandidateGroup
                 | ControlShape::Conjunction
@@ -557,7 +557,7 @@ impl<K> Frame<K> {
                 ControlShape::Coalesce
                     | ControlShape::NullIf
                     | ControlShape::OrderedNull
-            | ControlShape::HigherOrder { .. }
+                    | ControlShape::HigherOrder { .. }
                     | ControlShape::Let
                     | ControlShape::CandidateGroup
                     | ControlShape::Conjunction
@@ -1982,43 +1982,68 @@ impl TreeDriver<'_, '_> {
         if let Some(host) = work.scalar_host.as_deref() {
             host.validate_frame_allocator(Some(allocator))?;
         }
-        let mut inherited=std::mem::take(&mut frame.errors);
-        let active_ordinals=std::mem::take(&mut frame.remaining);
-        let narrowed=active_ordinals.len()!=selection.len();
+        let mut inherited = std::mem::take(&mut frame.errors);
+        let active_ordinals = std::mem::take(&mut frame.remaining);
+        let narrowed = active_ordinals.len() != selection.len();
         let _selection_scratch = if narrowed {
-            super::mapped::reserve(Some(allocator),super::mapped::bytes::<usize>(active_ordinals.len())?)?
-        } else { None };
-        let mut active_rows=super::mapped::buffer(if narrowed {active_ordinals.len()} else {0})?;
-        let call_selection=if narrowed {
+            super::mapped::reserve(
+                Some(allocator),
+                super::mapped::bytes::<usize>(active_ordinals.len())?,
+            )?
+        } else {
+            None
+        };
+        let mut active_rows =
+            super::mapped::buffer(if narrowed { active_ordinals.len() } else { 0 })?;
+        let call_selection = if narrowed {
             for &parent in &active_ordinals {
-                active_rows.push(selection.row(parent).ok_or_else(||internal("lambda parent outside selection"))?);
+                active_rows.push(
+                    selection
+                        .row(parent)
+                        .ok_or_else(|| internal("lambda parent outside selection"))?,
+                );
                 work.step()?;
             }
-            Selection::try_sparse_observed(selection.batch_rows(),&active_rows,||work.step())?
-        } else {selection};
+            Selection::try_sparse_observed(selection.batch_rows(), &active_rows, || work.step())?
+        } else {
+            selection
+        };
         if active_ordinals.is_empty() {
             let mut errors = super::mapped::buffer(inherited.len())?;
             for error in inherited.into_values() {
                 errors.push(error);
                 work.step()?;
             }
-            return Ok(OwnedValue::Selected(new_null_array(prepared.contract().result_type().data_type(),selection.len()),errors.into_boxed_slice()));
+            return Ok(OwnedValue::Selected(
+                new_null_array(
+                    prepared.contract().result_type().data_type(),
+                    selection.len(),
+                ),
+                errors.into_boxed_slice(),
+            ));
         }
-        let children=std::mem::take(&mut frame.children);
-        let mut values=Vec::with_capacity(children.len());
+        let children = std::mem::take(&mut frame.children);
+        let mut values = Vec::with_capacity(children.len());
         for child in children {
-            let value=if child.ordinals.len()==call_selection.len() {
+            let value = if child.ordinals.len() == call_selection.len() {
                 child.value
             } else {
-                ordered_null::project_argument(child.value,&child.ordinals,&active_ordinals,selection,&active_rows,work)?
+                ordered_null::project_argument(
+                    child.value,
+                    &child.ordinals,
+                    &active_ordinals,
+                    selection,
+                    &active_rows,
+                    work,
+                )?
             };
-            values.push(value.into_value_mapped(call_selection,work)?);
+            values.push(value.into_value_mapped(call_selection, work)?);
             work.step()?;
         }
         let mut compact = Vec::with_capacity(values.len());
         for value in &values {
             let projected = match value.uncontinued() {
-                Value::Mapped(value) => Some(value.materialize(0..call_selection.len(),work)?),
+                Value::Mapped(value) => Some(value.materialize(0..call_selection.len(), work)?),
                 _ => None,
             };
             compact.push(
@@ -2322,10 +2347,20 @@ impl TreeDriver<'_, '_> {
                 };
                 let (rows, child_domain, child_activation) =
                     child_context(&frame, invocation.control, &ordinals, original_domain, work)?;
+                #[cfg(test)]
+                if matches!(invocation.control, ControlShape::HigherOrder { .. }) {
+                    super::lambda_observation::record(|| {
+                        super::lambda_observation::Event::Collection {
+                            ordinal: frame.next - 1,
+                            rows: rows.clone(),
+                        }
+                    });
+                }
                 let guarded_domain = matches!(
                     invocation.control,
                     ControlShape::OrderedRegexp
                         | ControlShape::OrderedNull
+                        | ControlShape::HigherOrder { .. }
                         | ControlShape::CandidateGroup
                 ) || invocation.control == ControlShape::Let
                     && frame.next == 2;

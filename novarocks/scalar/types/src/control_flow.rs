@@ -991,8 +991,12 @@ fn control_argument_guard(shape: ControlShape, ordinal: usize) -> Option<GuardKi
             if ordinal == body_ordinal as usize {
                 Some(GuardKind::LambdaInvocation)
             } else if ordinal > 0 && ordinal < body_ordinal as usize {
-                Some(GuardKind::OrderedNullAfterArgument { ordinal: (ordinal-1) as u32 })
-            } else { None }
+                Some(GuardKind::OrderedNullAfterArgument {
+                    ordinal: (ordinal - 1) as u32,
+                })
+            } else {
+                None
+            }
         }
         ControlShape::Case { simple, arms, .. } => {
             if simple && ordinal == 0 {
@@ -1317,6 +1321,27 @@ mod tests {
             control_argument_semantics(ControlShape::TypeOnly, 1, 0, EvaluationDemand::Value),
             Err(ExpressionControlFlowError::InvalidControlShape)
         );
+    }
+
+    #[test]
+    fn higher_order_guard_separates_strict_inputs_from_body_demand() {
+        let shape = ControlShape::HigherOrder {
+            body_ordinal: 2,
+            body_demand: EvaluationDemand::Value,
+        };
+        for (ordinal, guard) in [
+            None,
+            Some(GuardKind::OrderedNullAfterArgument { ordinal: 0 }),
+            Some(GuardKind::LambdaInvocation),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                control_argument_semantics(shape, 3, ordinal, EvaluationDemand::Value),
+                Ok((EvaluationDemand::Value, guard))
+            );
+        }
     }
 
     #[test]

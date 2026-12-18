@@ -66,7 +66,8 @@ impl FunctionBundleContributor for CollectionFunctions {
     ) -> Result<(), FunctionCatalogError> {
         projection::register(builder)?;
         builder.register(table_unnest_owner::definition()?)?;
-        for name in ["none_match", "reduce", "zip_with", "map_zip_with"] {
+        {
+            let name = "reduce";
             let id = novarocks_functions::FunctionOverloadId::try_new(format!(
                 "builtin.scalar/{name}/lambda-v1"
             ))

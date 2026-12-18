@@ -1187,14 +1187,23 @@ pub fn begin_collection_lambda(
     arity: usize,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(HigherOrderBindingCandidate, Vec<Conversion>), TypingError> {
-    let arguments = collections.iter().map(ChildTyping::argument).collect::<Vec<_>>();
+    let arguments = collections
+        .iter()
+        .map(ChildTyping::argument)
+        .collect::<Vec<_>>();
     work.flush()?;
     let candidate = context.catalog.begin_higher_order_binding(
-        name, &arguments, arguments.len(), arity, work.control(),
+        name,
+        &arguments,
+        arguments.len(),
+        arity,
+        work.control(),
     )?;
-    let conversions = collections.iter().zip(candidate.collection_targets()).map(|(child, target)| {
-        conversion::coerce_argument(context, child, target, work)
-    }).collect::<Result<Vec<_>, _>>()?;
+    let conversions = collections
+        .iter()
+        .zip(candidate.collection_targets())
+        .map(|(child, target)| conversion::coerce_argument(context, child, target, work))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok((candidate, conversions))
 }
 
@@ -1208,7 +1217,10 @@ pub fn finish_collection_lambda(
 ) -> Result<ResolvedFunctionBinding, TypingError> {
     work.step()?;
     work.flush()?;
-    let mut arguments = collections.iter().map(ChildTyping::argument).collect::<Vec<_>>();
+    let mut arguments = collections
+        .iter()
+        .map(ChildTyping::argument)
+        .collect::<Vec<_>>();
     arguments.push(FunctionArgument::Lambda {
         parameter_types: candidate.parameter_types().clone(),
         result_type: body_type.clone(),

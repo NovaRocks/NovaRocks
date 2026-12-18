@@ -52,6 +52,7 @@ use novarocks_functions::{
     HigherOrderCallContract, LambdaBodyContract, authoring::PureCompileControl,
 };
 
+mod paired;
 mod sort;
 
 type Scratch<T> = AllocVec<T, HostAggregateAllocator>;
@@ -66,6 +67,10 @@ pub(super) enum Operation {
     Transform,
     Filter,
     Any,
+    NoneMatch,
+    FirstMatch,
+    Zip,
+    MapZip,
     All,
     Sort,
     MapFilter,
@@ -75,7 +80,7 @@ pub(super) enum Operation {
 impl Operation {
     fn decisive(self) -> Option<bool> {
         match self {
-            Self::Any => Some(true),
+            Self::Any | Self::NoneMatch | Self::FirstMatch => Some(true),
             Self::All => Some(false),
             _ => None,
         }
@@ -119,6 +124,26 @@ pub(super) fn prepare_kernel(
             KeyPreparationFailure::Caller(cause) => compile_failure(cause),
             KeyPreparationFailure::Unsupported(_) => {
                 invalid("transform_keys has no prepared key identity")
+            }
+        })?;
+        Some(Arc::new(keys))
+    } else if operation == Operation::MapZip
+        && body.parameter_types()[0].data_type() != &DataType::Null
+    {
+        let keys = PreparedKeyOperations::prepare_collection_key_observed(
+            &body.parameter_types()[0],
+            KeyRelation::Equal,
+            &mut |units| {
+                for _ in 0..units {
+                    work.step()?;
+                }
+                Ok(())
+            },
+        )
+        .map_err(|error| match error {
+            KeyPreparationFailure::Caller(error) => compile_failure(error),
+            KeyPreparationFailure::Unsupported(_) => {
+                invalid("map_zip_with has no prepared key equality")
             }
         })?;
         Some(Arc::new(keys))
@@ -204,6 +229,14 @@ impl HigherOrderKernelInstance for Instance {
                     input,
                     Arc::clone(&self.contract),
                     self.recipe.batch_parents,
+                    shared,
+                    &mut work,
+                )?)
+            } else if matches!(self.recipe.operation, Operation::Zip | Operation::MapZip) {
+                Box::new(paired::Paired::new(
+                    input,
+                    Arc::clone(&self.contract),
+                    self.recipe.clone(),
                     shared,
                     &mut work,
                 )?)
@@ -571,6 +604,14 @@ impl<'input> Linear<'input> {
                 if predicate.is_null(ordinal) {
                     row.saw_null = true;
                 } else if predicate.value(ordinal) == decisive {
+                    if operation == Operation::FirstMatch {
+                        emit(
+                            &mut row.pieces[0],
+                            &self.columns.batch_sources()[0],
+                            input_position,
+                            &self.storage,
+                        )?;
+                    }
                     row.decision = Some(decisive);
                     row.next = row.end;
                 }
@@ -617,86 +658,38 @@ impl<'input> Linear<'input> {
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<HigherOrderOutput<'input>, KernelFailure> {
         let ty = self.contract.result_type().data_type();
-        let result = if let Some(decisive) = self.recipe.operation.decisive() {
+        let result = if self.recipe.operation == Operation::FirstMatch {
+            let mut segments = self.storage.vec(self.parents.len())?;
+            for row in &self.parents {
+                work.step()?;
+                let hit = row.pieces[0].first();
+                segments.push(ExtendSegment {
+                    source: 0,
+                    start: hit.map_or(0, |piece| piece.start),
+                    len: usize::from(hit.is_some()),
+                    repeats: 1,
+                    nulls: usize::from(hit.is_none()),
+                });
+            }
+            array_from_segments_in(
+                self.columns.batch_sources(),
+                &segments,
+                self.parents.len(),
+                &self.storage.host,
+                &self.storage.allocator,
+                work,
+            )?
+        } else if let Some(decisive) = self.recipe.operation.decisive() {
             boolean_output(
-                self.parents.iter().map(|row| row.matched(decisive)),
+                self.parents.iter().map(|row| {
+                    row.matched(decisive)
+                        .map(|v| v ^ (self.recipe.operation == Operation::NoneMatch))
+                }),
                 &self.storage,
                 work,
             )?
         } else {
-            let mut lengths = self.storage.vec(self.parents.len())?;
-            for row in &self.parents {
-                lengths.push(row.length());
-                work.step()?;
-            }
-            match ty {
-                DataType::List(field) => {
-                    let fallback = match self.recipe.operation {
-                        Operation::Transform => self.contract.body_result_type().data_type(),
-                        _ => self.columns.batch_sources()[0].data_type(),
-                    };
-                    let (sources, segments) = pieces_for(
-                        self.parents
-                            .iter()
-                            .filter(|row| row.error.is_none())
-                            .map(|row| row.pieces[0].as_slice()),
-                        fallback,
-                        &self.storage,
-                        work,
-                    )?;
-                    list_from_segments_in(
-                        field,
-                        &sources,
-                        &segments,
-                        &lengths,
-                        &self.storage.host,
-                        &self.storage.allocator,
-                        work,
-                    )?
-                }
-                DataType::Map(entries, _) => {
-                    let DataType::Struct(fields) = entries.data_type() else {
-                        return Err(internal("collection MAP lost its original fields"));
-                    };
-                    let mut count = 0;
-                    for length in &lengths {
-                        count = novarocks_functions::aggregate_scalar::checked_map_output_offset(
-                            count,
-                            length.unwrap_or(0),
-                        )?;
-                        work.step()?;
-                    }
-                    let child = |ordinal: usize, work: &mut EvaluationCheckpoints<'_>| {
-                        let (sources, segments) = pieces_for(
-                            self.parents
-                                .iter()
-                                .filter(|row| row.error.is_none())
-                                .map(|row| row.pieces[ordinal].as_slice()),
-                            fields[ordinal].data_type(),
-                            &self.storage,
-                            work,
-                        )?;
-                        array_from_segments_in(
-                            &sources,
-                            &segments,
-                            count as usize,
-                            &self.storage.host,
-                            &self.storage.allocator,
-                            work,
-                        )
-                    };
-                    let children = [child(0, work)?, child(1, work)?];
-                    map_from_struct_children_in(
-                        ty,
-                        children,
-                        &lengths,
-                        &self.storage.host,
-                        &self.storage.allocator,
-                        work,
-                    )?
-                }
-                _ => return Err(internal("invalid collection lambda result carrier")),
-            }
+            collection_output(ty, &self.parents, &self.storage, work)?
         };
         finish_output(
             self.selection,
@@ -706,6 +699,83 @@ impl<'input> Linear<'input> {
             &self.storage,
             work,
         )
+    }
+}
+
+fn collection_output(
+    ty: &DataType,
+    parents: &[Parent<'_>],
+    storage: &Storage,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<ArrayRef, KernelFailure> {
+    let mut lengths = storage.vec(parents.len())?;
+    for row in parents {
+        lengths.push(row.length());
+        work.step()?;
+    }
+    match ty {
+        DataType::List(field) => {
+            let (sources, segments) = pieces_for(
+                parents
+                    .iter()
+                    .filter(|row| row.error.is_none())
+                    .map(|row| row.pieces[0].as_slice()),
+                field.data_type(),
+                storage,
+                work,
+            )?;
+            list_from_segments_in(
+                field,
+                &sources,
+                &segments,
+                &lengths,
+                &storage.host,
+                &storage.allocator,
+                work,
+            )
+        }
+        DataType::Map(entries, _) => {
+            let DataType::Struct(fields) = entries.data_type() else {
+                return Err(internal("collection MAP lost its original fields"));
+            };
+            let mut count = 0;
+            for length in &lengths {
+                count = novarocks_functions::aggregate_scalar::checked_map_output_offset(
+                    count,
+                    length.unwrap_or(0),
+                )?;
+                work.step()?;
+            }
+            let child = |ordinal: usize, work: &mut EvaluationCheckpoints<'_>| {
+                let (sources, segments) = pieces_for(
+                    parents
+                        .iter()
+                        .filter(|row| row.error.is_none())
+                        .map(|row| row.pieces[ordinal].as_slice()),
+                    fields[ordinal].data_type(),
+                    storage,
+                    work,
+                )?;
+                array_from_segments_in(
+                    &sources,
+                    &segments,
+                    count as usize,
+                    &storage.host,
+                    &storage.allocator,
+                    work,
+                )
+            };
+            let children = [child(0, work)?, child(1, work)?];
+            map_from_struct_children_in(
+                ty,
+                children,
+                &lengths,
+                &storage.host,
+                &storage.allocator,
+                work,
+            )
+        }
+        _ => Err(internal("invalid collection lambda result carrier")),
     }
 }
 

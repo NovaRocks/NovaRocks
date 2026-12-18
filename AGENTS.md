@@ -447,6 +447,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/scalar/collection-functions/src/**` 登记数组和 MAP 的逐行计算。
   `relation.rs` 与 `map.rs` 按重载使用类型化索引。条目按位置读字段，并集由原宿主准入，
   见 [ADR-0347](docs/adr/ADR-0347-use-typed-collection-keys-and-host-admission.md)。
+  `collection_lambda/kernel/paired.rs` 按父行分别读取两侧集合，先探测键再调用原函数体。
+  `value-arrays/src/hash_eq/key/probe.rs` 与 `functions/src/trino_hash.rs` 共同处理可观察的槽位和键哈希。
+  静态严格 NULL 与逐行需求见 [ADR-0349](docs/adr/ADR-0349-order-collection-inputs-and-map-probes.md)。
   `order.rs` 同时接入自然排序和原高阶比较器，后者保留独立的 lambda 绑定和请求。
   `functions/src/authoring/row/nested/operations.rs` 准备元素比较、排序和文本转换。
   可选常量折叠须核对实际宿主需求。递归共同转换与时间写入位于

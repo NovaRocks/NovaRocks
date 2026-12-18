@@ -50,13 +50,8 @@ impl ScalarBindingCatalog for StatementScalarCatalog<'_> {
         lambda_arity: usize,
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingCandidate, FunctionBindingError> {
-        self.0.begin_higher_order_binding(
-            name,
-            ordinary,
-            lambda_ordinal,
-            lambda_arity,
-            control,
-        )
+        self.0
+            .begin_higher_order_binding(name, ordinary, lambda_ordinal, lambda_arity, control)
     }
 
     fn finish_higher_order_binding(
@@ -143,14 +138,8 @@ impl AnalyzerContext<'_> {
             let children = typed_children(context, &args, true, work)?;
             let (candidate, conversion) =
                 typing::begin_collection_lambda(context, name, &children, arity, work)?;
-            let converted = apply_conversions(
-                args,
-                conversion,
-                &self.binding_finalizer(),
-                &[],
-                span,
-                work,
-            )?;
+            let converted =
+                apply_conversions(args, conversion, &self.binding_finalizer(), &[], span, work)?;
             Ok((candidate, converted))
         })?;
         self.observe_argument_types(ordinals, converted.iter().map(|arg| Some(&arg.value_type)))?;

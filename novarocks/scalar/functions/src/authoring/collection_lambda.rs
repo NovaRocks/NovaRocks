@@ -109,6 +109,19 @@ impl CollectionLambdaSignature {
         fixed_body: Option<FixedBody>,
         result_shape: ResultShape,
     ) -> Result<Self, FunctionCatalogError> {
+        let valid_inputs = match result_shape {
+            ResultShape::Zip => !map && arity == 2,
+            ResultShape::MapZip => map && arity == 3,
+            ResultShape::FirstMatch => !map && arity == 1,
+            _ if map => arity == 2,
+            _ => matches!(arity, 1 | 2),
+        };
+        if !valid_inputs {
+            return Err(FunctionCatalogError::InvalidStableIdentity {
+                subject: "collection lambda input shape",
+                value: arguments.into(),
+            });
+        }
         let function = crate::authoring::registration::function_identity(name)?;
         let overload = crate::authoring::registration::overload_identity(
             name,
@@ -140,8 +153,10 @@ impl CollectionLambdaSignature {
 
     pub(crate) fn effects(&self) -> FunctionEffectDeclaration {
         let own_row_error = if matches!(self.fixed_body, Some(FixedBody::Integer))
-            || matches!(self.result_shape, ResultShape::MapKeyOfBody | ResultShape::MapZip)
-        {
+            || matches!(
+                self.result_shape,
+                ResultShape::MapKeyOfBody | ResultShape::MapZip
+            ) {
             FunctionIntrinsicRowError::MayRaise
         } else {
             FunctionIntrinsicRowError::NoRowError
@@ -179,11 +194,18 @@ impl CollectionLambdaSignature {
             .strip_prefix('(')
             .and_then(|arguments| arguments.strip_suffix(')'))
             .expect("collection lambda declaration encloses its argument list");
-        crate::FunctionPublicSignature::new(
-            arguments.replacen(",function(", ", function(", 1),
-            self.result,
-            "",
-        )
+        let mut depth = 0;
+        let mut display = String::with_capacity(arguments.len() + self.input_count());
+        for c in arguments.chars() {
+            display.push(c);
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                ',' if depth == 0 => display.push(' '),
+                _ => {}
+            }
+        }
+        crate::FunctionPublicSignature::new(display, self.result, "")
     }
 
     pub(crate) fn implementation(
@@ -252,13 +274,32 @@ fn value_type(argument: &FunctionArgument) -> Result<&FunctionValueType, Functio
     }
 }
 
-fn child(source: &FunctionValueType, ordinal: usize, work: &mut CompileCheckpoints<'_>) -> Result<FunctionValueType, FunctionBindingError> {
-    source.child_at_with_construction(ordinal, ValueTypeStorageLifetime::pure(), Some(&mut |r| observe_construction(r,work)))
-        .map_err(construction_error)?.ok_or(FunctionBindingError::NoMatchingOverload)
+fn child(
+    source: &FunctionValueType,
+    ordinal: usize,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<FunctionValueType, FunctionBindingError> {
+    source
+        .child_at_with_construction(
+            ordinal,
+            ValueTypeStorageLifetime::pure(),
+            Some(&mut |r| observe_construction(r, work)),
+        )
+        .map_err(construction_error)?
+        .ok_or(FunctionBindingError::NoMatchingOverload)
 }
 
-fn nullable(value: &FunctionValueType, work: &mut CompileCheckpoints<'_>) -> Result<FunctionValueType, FunctionBindingError> {
-    value.with_nullable_with_construction(true, ValueTypeStorageLifetime::pure(), Some(&mut |r| observe_construction(r, work))).map_err(construction_error)
+fn nullable(
+    value: &FunctionValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<FunctionValueType, FunctionBindingError> {
+    value
+        .with_nullable_with_construction(
+            true,
+            ValueTypeStorageLifetime::pure(),
+            Some(&mut |r| observe_construction(r, work)),
+        )
+        .map_err(construction_error)
 }
 
 impl CollectionLambdaSignature {
@@ -273,10 +314,20 @@ impl CollectionLambdaSignature {
         &self,
         request: FunctionBindingRequest<'a>,
     ) -> Result<BoundLambdaArguments<'a>, FunctionBindingError> {
-        let [inputs @ .., FunctionArgument::Lambda { parameter_types, result_type }] = request.arguments else {
+        let [
+            inputs @ ..,
+            FunctionArgument::Lambda {
+                parameter_types,
+                result_type,
+            },
+        ] = request.arguments
+        else {
             return Err(FunctionBindingError::NoMatchingOverload);
         };
-        if request.logical_argument_count != inputs.len()+1 || inputs.len() != self.input_count() || parameter_types.len() != self.arity {
+        if request.logical_argument_count != inputs.len() + 1
+            || inputs.len() != self.input_count()
+            || parameter_types.len() != self.arity
+        {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
         for input in inputs {
@@ -296,36 +347,81 @@ impl CollectionLambdaSignature {
     ) -> Result<HigherOrderBindingShape, FunctionBindingError> {
         binding_control::scope(control, |work| {
             work.step()?;
-            if ordinary.len() != self.input_count() || lambda_ordinal != ordinary.len() || lambda_arity != self.arity {
+            if ordinary.len() != self.input_count()
+                || lambda_ordinal != ordinary.len()
+                || lambda_arity != self.arity
+            {
                 return Err(FunctionBindingError::NoMatchingOverload);
             }
-            let collection_targets = self.targets(ordinary,work)?;
-            let first = child(&collection_targets[0],0,work)?;
+            let collection_targets = self.targets(ordinary, work)?;
+            let first = child(&collection_targets[0], 0, work)?;
             let parameter_types = match self.result_shape {
-                ResultShape::Zip => [nullable(&first,work)?, nullable(&child(&collection_targets[1],0,work)?,work)?].into(),
-                ResultShape::MapZip => [first,nullable(&child(&collection_targets[0],1,work)?,work)?,nullable(&child(&collection_targets[1],1,work)?,work)?].into(),
-                _ if self.map => [first, child(&collection_targets[0],1,work)?].into(),
-                _ if self.arity == 2 => [first.clone_observed(|| work.step())?,first].into(),
+                ResultShape::Zip => [
+                    nullable(&first, work)?,
+                    nullable(&child(&collection_targets[1], 0, work)?, work)?,
+                ]
+                .into(),
+                ResultShape::MapZip => [
+                    first,
+                    nullable(&child(&collection_targets[0], 1, work)?, work)?,
+                    nullable(&child(&collection_targets[1], 1, work)?, work)?,
+                ]
+                .into(),
+                _ if self.map => [first, child(&collection_targets[0], 1, work)?].into(),
+                _ if self.arity == 2 => [first.clone_observed(|| work.step())?, first].into(),
                 _ => [first].into(),
             };
-            Ok(HigherOrderBindingShape { overload: self.overload(), collection_targets, parameter_types })
+            Ok(HigherOrderBindingShape {
+                overload: self.overload(),
+                collection_targets,
+                parameter_types,
+            })
         })
     }
 
-    fn targets(&self, inputs:&[FunctionArgument], work:&mut CompileCheckpoints<'_>) -> Result<Box<[FunctionValueType]>,FunctionBindingError> {
-        let mut targets=inputs.iter().map(|arg| {
-            let source=value_type(arg)?;
-            if !self.accepts_collection(source) {return Err(FunctionBindingError::NoMatchingOverload);}
-            self.collection_target(source,work)
-        }).collect::<Result<Vec<_>,_>>()?;
-        if matches!(self.result_shape,ResultShape::MapZip) {
-            let left=child(&targets[0],0,work)?;
-            let right=child(&targets[1],0,work)?;
-            let key=novarocks_scalar_types::trino_common_type_with_construction(&left,&right,ValueTypeStorageLifetime::pure(),Some(&mut |r| observe_construction(r,work))).map_err(construction_error)?.ok_or(FunctionBindingError::NoMatchingOverload)?;
-            let key=key.with_nullable_with_construction(false,ValueTypeStorageLifetime::pure(),Some(&mut |r| observe_construction(r,work))).map_err(construction_error)?;
+    fn targets(
+        &self,
+        inputs: &[FunctionArgument],
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Box<[FunctionValueType]>, FunctionBindingError> {
+        let mut targets = inputs
+            .iter()
+            .map(|arg| {
+                let source = value_type(arg)?;
+                if !self.accepts_collection(source) {
+                    return Err(FunctionBindingError::NoMatchingOverload);
+                }
+                self.collection_target(source, work)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if matches!(self.result_shape, ResultShape::MapZip) {
+            let left = child(&targets[0], 0, work)?;
+            let right = child(&targets[1], 0, work)?;
+            let key = novarocks_scalar_types::trino_common_type_with_construction(
+                &left,
+                &right,
+                ValueTypeStorageLifetime::pure(),
+                Some(&mut |r| observe_construction(r, work)),
+            )
+            .map_err(construction_error)?
+            .ok_or(FunctionBindingError::NoMatchingOverload)?;
+            let key = key
+                .with_nullable_with_construction(
+                    false,
+                    ValueTypeStorageLifetime::pure(),
+                    Some(&mut |r| observe_construction(r, work)),
+                )
+                .map_err(construction_error)?;
             for target in &mut targets {
-                let fields=MapFields::from_carrier(target.data_type()).ok_or(FunctionBindingError::NoMatchingOverload)?;
-                *target=make_map_type(&key,&child(target,1,work)?,target.nullable(),fields,work)?;
+                let fields = MapFields::from_carrier(target.data_type())
+                    .ok_or(FunctionBindingError::NoMatchingOverload)?;
+                *target = make_map_type(
+                    &key,
+                    &child(target, 1, work)?,
+                    target.nullable(),
+                    fields,
+                    work,
+                )?;
             }
         }
         Ok(targets.into_boxed_slice())
@@ -378,18 +474,23 @@ impl CollectionLambdaSignature {
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
         binding_control::scope(control, |work| {
             let (inputs, parameters, body) = self.argument_facts(request)?;
-            let targets = self.targets(inputs,work)?;
+            let targets = self.targets(inputs, work)?;
             let sources = targets.iter().collect::<Vec<_>>();
             self.validate_arguments(&sources, parameters, body, work)?;
-            let result = self.result_type(sources[0],sources.iter().any(|s| s.nullable()), body, work)?;
-            let mut arguments=targets.into_vec().into_iter().map(FunctionArgumentType::Value).collect::<Vec<_>>();
+            let result =
+                self.result_type(sources[0], sources.iter().any(|s| s.nullable()), body, work)?;
+            let mut arguments = targets
+                .into_vec()
+                .into_iter()
+                .map(FunctionArgumentType::Value)
+                .collect::<Vec<_>>();
             arguments.push(FunctionArgumentType::Lambda {
                 parameter_types: parameters.clone(),
-                result_type: body.clone_observed(||work.step())?,
+                result_type: body.clone_observed(|| work.step())?,
             });
-            let selected=FunctionBindingSelection {
-                overload:self.overload(),
-                argument_types:arguments.into(),
+            let selected = FunctionBindingSelection {
+                overload: self.overload(),
+                argument_types: arguments.into(),
                 result_type: FunctionResultType::Scalar(result),
                 aggregate: None,
             };
@@ -407,26 +508,40 @@ impl CollectionLambdaSignature {
         let mut observe = || work.step().map_err(FunctionBindingError::from);
         for (ordinal, parameter) in parameters.iter().enumerate() {
             let (input, field, padded) = match self.result_shape {
-                ResultShape::Zip => (ordinal,0,true),
-                ResultShape::MapZip if ordinal > 0 => (ordinal-1,1,true),
-                _ => (0,if self.map {ordinal} else {0},false),
+                ResultShape::Zip => (ordinal, 0, true),
+                ResultShape::MapZip if ordinal > 0 => (ordinal - 1, 1, true),
+                _ => (0, if self.map { ordinal } else { 0 }, false),
             };
-            let expected = required_child(sources[input].typed_binding().borrowed(),field)?;
+            let expected = required_child(sources[input].typed_binding().borrowed(), field)?;
             let actual = parameter.typed_binding().borrowed();
             let same = if padded {
-                parameter.nullable() && expected.same_physical_binding_ignoring_root_nullability_observed(actual,&mut observe)?
+                parameter.nullable()
+                    && expected.same_physical_binding_ignoring_root_nullability_observed(
+                        actual,
+                        &mut observe,
+                    )?
             } else {
-                expected.exactly_equals_observed(actual,&mut observe)?
+                expected.exactly_equals_observed(actual, &mut observe)?
             };
-            if !same { return Err(FunctionBindingError::NoMatchingOverload); }
-        }
-        if matches!(self.result_shape,ResultShape::MapZip) {
-            let key=&parameters[0];
-            if !required_child(sources[1].typed_binding().borrowed(),0)?.exactly_equals_observed(key.typed_binding().borrowed(),&mut observe)? {
+            if !same {
                 return Err(FunctionBindingError::NoMatchingOverload);
             }
-            if key.data_type()!=&DataType::Null && KeyRelation::Equal.validate_collection_key_observed(key.value_type(),|_| work.step())?.is_err(){
-                return Err(FunctionBindingError::UnavailableImplementation(self.overload()));
+        }
+        if matches!(self.result_shape, ResultShape::MapZip) {
+            let key = &parameters[0];
+            if !required_child(sources[1].typed_binding().borrowed(), 0)?
+                .exactly_equals_observed(key.typed_binding().borrowed(), &mut observe)?
+            {
+                return Err(FunctionBindingError::NoMatchingOverload);
+            }
+            if key.data_type() != &DataType::Null
+                && KeyRelation::Equal
+                    .validate_collection_key_observed(key.value_type(), |_| work.step())?
+                    .is_err()
+            {
+                return Err(FunctionBindingError::UnavailableImplementation(
+                    self.overload(),
+                ));
             }
         }
         if let Some(fixed) = self.fixed_body
@@ -460,8 +575,10 @@ impl CollectionLambdaSignature {
             ResultShape::Match => {
                 FunctionValueType::new(DataType::Boolean, nullable_inputs || body.nullable())
             }
-            ResultShape::FirstMatch => nullable(&child(source,0,work)?,work)?,
-            ResultShape::ListOfBody | ResultShape::Zip => make_list_type(body, nullable_inputs, work)?,
+            ResultShape::FirstMatch => nullable(&child(source, 0, work)?, work)?,
+            ResultShape::ListOfBody | ResultShape::Zip => {
+                make_list_type(body, nullable_inputs, work)?
+            }
             ResultShape::MapKeyOfBody | ResultShape::MapValueOfBody | ResultShape::MapZip => {
                 let replace_key = matches!(self.result_shape, ResultShape::MapKeyOfBody);
                 let original = MapFields::from_carrier(source.data_type())
@@ -485,7 +602,15 @@ impl CollectionLambdaSignature {
                         work,
                     )?
                 } else {
-                    make_map_type(&kept, body, nullable_inputs, original.with_sorted(original.sorted && !matches!(self.result_shape, ResultShape::MapZip)), work)?
+                    make_map_type(
+                        &kept,
+                        body,
+                        nullable_inputs,
+                        original.with_sorted(
+                            original.sorted && !matches!(self.result_shape, ResultShape::MapZip),
+                        ),
+                        work,
+                    )?
                 }
             }
         };
@@ -505,7 +630,10 @@ impl CollectionLambdaSignature {
                 ));
             }
             let (inputs, parameters, body) = self.argument_facts(request)?;
-            let sources=inputs.iter().map(value_type).collect::<Result<Vec<_>,_>>()?;
+            let sources = inputs
+                .iter()
+                .map(value_type)
+                .collect::<Result<Vec<_>, _>>()?;
             self.validate_arguments(&sources, parameters, body, work)?;
             let [
                 selected_inputs @ ..,
@@ -522,17 +650,21 @@ impl CollectionLambdaSignature {
             let mut observe = || work.step().map_err(FunctionBindingError::from);
             if selected.aggregate.is_some()
                 || selected_parameters.len() != parameters.len()
-                || selected_inputs.len()!=sources.len()
+                || selected_inputs.len() != sources.len()
                 || !selected_body.exactly_equals_checked_observed(body, &mut observe)?
             {
                 return Err(binding_error(
                     "selected collection lambda has different argument types",
                 ));
             }
-            for (selected,source) in selected_inputs.iter().zip(&sources) {
-                let FunctionArgumentType::Value(target)=selected else {return Err(FunctionBindingError::NoMatchingOverload);};
-                if !target.exactly_equals_checked_observed(source,&mut observe)? {
-                    return Err(binding_error("selected collection lambda has a different input"));
+            for (selected, source) in selected_inputs.iter().zip(&sources) {
+                let FunctionArgumentType::Value(target) = selected else {
+                    return Err(FunctionBindingError::NoMatchingOverload);
+                };
+                if !target.exactly_equals_checked_observed(source, &mut observe)? {
+                    return Err(binding_error(
+                        "selected collection lambda has a different input",
+                    ));
                 }
             }
             for (selected, source) in selected_parameters.iter().zip(parameters.iter()) {
@@ -547,7 +679,13 @@ impl CollectionLambdaSignature {
                     "selected collection lambda has a relation result",
                 ));
             };
-            if !self.matches_result(sources[0], sources.iter().any(|s| s.nullable()), body, output, work)? {
+            if !self.matches_result(
+                sources[0],
+                sources.iter().any(|s| s.nullable()),
+                body,
+                output,
+                work,
+            )? {
                 return Err(binding_error(
                     "selected collection lambda has a different result type",
                 ));
@@ -567,10 +705,9 @@ impl CollectionLambdaSignature {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<bool, FunctionBindingError> {
         let mut observe = || work.step().map_err(FunctionBindingError::from);
-        if matches!(self.result_shape,ResultShape::FirstMatch) {
-            return Ok(output.nullable() && required_child(source.typed_binding().borrowed(),0)?.same_physical_binding_ignoring_root_nullability_observed(output.typed_binding().borrowed(),observe)?);
-        }
-        if output.logical_type() != ValueLogicalType::Physical {
+        if !matches!(self.result_shape, ResultShape::FirstMatch)
+            && output.logical_type() != ValueLogicalType::Physical
+        {
             return Ok(false);
         }
         let source_view = source.typed_binding().borrowed();
@@ -583,7 +720,12 @@ impl CollectionLambdaSignature {
                 Ok(output.data_type() == &DataType::Boolean
                     && output.nullable() == (nullable_inputs || body.nullable()))
             }
-            ResultShape::FirstMatch => unreachable!(),
+            ResultShape::FirstMatch => Ok(output.nullable()
+                && required_child(source_view, 0)?
+                    .same_physical_binding_ignoring_root_nullability_observed(
+                        output_view,
+                        observe,
+                    )?),
             ResultShape::ListOfBody | ResultShape::Zip => {
                 let DataType::List(item) = output.data_type() else {
                     return Ok(false);
@@ -605,7 +747,10 @@ impl CollectionLambdaSignature {
                 observe()?;
                 if output.nullable() != nullable_inputs
                     || output_fields
-                        != source_fields.with_sorted(matches!(self.result_shape,ResultShape::MapValueOfBody) && source_fields.sorted)
+                        != source_fields.with_sorted(
+                            matches!(self.result_shape, ResultShape::MapValueOfBody)
+                                && source_fields.sorted,
+                        )
                 {
                     return Ok(false);
                 }
@@ -722,12 +867,8 @@ impl FunctionBindingResolver for CollectionLambdaOwner {
         lambda_arity: usize,
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingShape, FunctionBindingError> {
-        self.signature.begin(
-            ordinary,
-            lambda_ordinal,
-            lambda_arity,
-            control,
-        )
+        self.signature
+            .begin(ordinary, lambda_ordinal, lambda_arity, control)
     }
 
     fn resolve(

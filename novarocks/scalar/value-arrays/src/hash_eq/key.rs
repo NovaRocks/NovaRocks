@@ -46,8 +46,10 @@ use crate::{
 };
 
 mod canonical;
+mod probe;
 mod retained;
 pub use canonical::{KeyWriter, VariantLeafWriter};
+pub use probe::{ProbeLeaf, ProbeLeafHash, trino_map_slot};
 pub use retained::{RetainedKeyChild, RetainedKeyContents, RetainedKeyValue};
 
 #[derive(Debug)]
@@ -372,7 +374,7 @@ impl PreparedKeyOperations {
             allocator,
             json,
             compare_variant,
-            hash_variant,
+            hash: MapHash::Collection(hash_variant),
         }
         .compare(left.position(rows.0)?, right.position(rows.1)?)
     }
@@ -396,7 +398,7 @@ impl PreparedKeyOperations {
             allocator: &Global,
             json: None,
             compare_variant: &mut unsupported_variant_comparison,
-            hash_variant: &mut unsupported_variant_hash,
+            hash: MapHash::Collection(&mut unsupported_variant_hash),
         };
         for (&(left_row, right_row), output) in pairs.iter().zip(&mut output) {
             *output = comparison.compare(left.position(left_row)?, right.position(right_row)?)?;
@@ -423,7 +425,7 @@ impl PreparedKeyOperations {
             allocator: &Global,
             json: None,
             compare_variant: &mut unsupported_variant_comparison,
-            hash_variant: &mut unsupported_variant_hash,
+            hash: MapHash::Collection(&mut unsupported_variant_hash),
         };
         let mut uncertain = false;
         let mut scan = |operation: &mut ComparisonWork<'_, '_, '_, '_, '_, '_, E, Global>,
@@ -603,7 +605,7 @@ impl PreparedKeyOperations {
             allocator,
             json: None,
             compare_variant,
-            hash_variant: &mut unsupported_variant_hash,
+            hash: MapHash::Collection(&mut unsupported_variant_hash),
         }
         .compare(
             Position::retained(declaration, Some(left)),
@@ -707,7 +709,7 @@ impl BoundKeyPair<'_> {
             allocator: &Global,
             json: None,
             compare_variant: &mut unsupported_variant_comparison,
-            hash_variant: &mut unsupported_variant_hash,
+            hash: MapHash::Collection(&mut unsupported_variant_hash),
         }
         .compare(left, right)
     }
@@ -727,7 +729,7 @@ impl BoundKeyPair<'_> {
             allocator,
             json,
             compare_variant,
-            hash_variant: &mut unsupported_variant_hash,
+            hash: MapHash::Collection(&mut unsupported_variant_hash),
         }
         .compare(self.left.position(rows.0)?, self.right.position(rows.1)?)
     }
@@ -1232,6 +1234,11 @@ fn hash_key<E>(
     Ok(KeyHash { hash, matchable })
 }
 
+enum MapHash<'a, 'h, E> {
+    Collection(&'a mut VariantLeafHash<'h, E>),
+    Probe(&'a mut ProbeLeafHash<'h, E>),
+}
+
 struct ComparisonWork<'a, 'g, 'w, 'json, 'v, 'h, E, A> {
     relation: KeyRelation,
     growth: &'a mut Growth<'g, E>,
@@ -1239,7 +1246,7 @@ struct ComparisonWork<'a, 'g, 'w, 'json, 'v, 'h, E, A> {
     allocator: &'a A,
     json: Option<&'json mut dyn JsonKeyStorage<E>>,
     compare_variant: &'a mut VariantLeafComparison<'v, E>,
-    hash_variant: &'a mut VariantLeafHash<'h, E>,
+    hash: MapHash<'a, 'h, E>,
 }
 
 fn merge(left: KeyComparison, right: KeyComparison) -> KeyComparison {
@@ -1318,7 +1325,10 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, '_, E, A> {
         let mut result = KeyComparison::True;
         for (left, right) in pairs {
             result = merge(result, self.compare(left, right)?);
-            if result == KeyComparison::False {
+            if result == KeyComparison::False
+                || (matches!(self.hash, MapHash::Probe(_))
+                    && result == KeyComparison::Indeterminate)
+            {
                 break;
             }
         }
@@ -1337,7 +1347,10 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, '_, E, A> {
             return Ok(KeyComparison::True);
         }
         let result = self.match_map_entries(&left, &right, true)?;
-        if result == KeyComparison::False || self.relation == KeyRelation::Identical {
+        if matches!(self.hash, MapHash::Probe(_))
+            || result == KeyComparison::False
+            || self.relation == KeyRelation::Identical
+        {
             return Ok(result);
         }
         // A left key could have UNKNOWN against all right keys even though
@@ -1350,7 +1363,10 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, '_, E, A> {
             .json
             .as_mut()
             .map(|storage| &mut **storage as &mut dyn JsonKeyStorage<E>);
-        Ok(collection_hash(key, json, self.work, self.hash_variant)?.hash)
+        match &mut self.hash {
+            MapHash::Collection(hash) => Ok(collection_hash(key, json, self.work, hash)?.hash),
+            MapHash::Probe(hash) => probe::probe_hash(key, self.work, hash),
+        }
     }
 
     fn match_map_entries(
@@ -1370,8 +1386,14 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, '_, E, A> {
                 KeyLookup::Missing => return Ok(KeyComparison::False),
                 KeyLookup::Indeterminate => KeyComparison::Indeterminate,
             };
+            if part == KeyComparison::Indeterminate && index.probe {
+                return Ok(part);
+            }
             result = merge(result, part);
-            if result == KeyComparison::False {
+            if result == KeyComparison::False
+                || (matches!(self.hash, MapHash::Probe(_))
+                    && result == KeyComparison::Indeterminate)
+            {
                 break;
             }
         }
@@ -1388,7 +1410,15 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, '_, E, A> {
         let mut slot = index.slot(hash);
         while let Some(candidate) = index.slots[slot] {
             (self.work)(1).map_err(ValueFailure::Caller)?;
-            if candidate.hash == hash {
+            if index.probe {
+                match self.compare(map.key(candidate.row), key)? {
+                    KeyComparison::True => return Ok(KeyLookup::Found(candidate.row)),
+                    KeyComparison::False => {}
+                    KeyComparison::Unknown | KeyComparison::Indeterminate => {
+                        return Ok(KeyLookup::Indeterminate);
+                    }
+                }
+            } else if candidate.hash == hash {
                 match self.compare(key, map.key(candidate.row))? {
                     KeyComparison::True => return Ok(KeyLookup::Found(candidate.row)),
                     KeyComparison::False
@@ -1398,7 +1428,8 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, '_, E, A> {
             }
             slot = index.next(slot);
         }
-        if self.relation == KeyRelation::Identical
+        if index.probe
+            || self.relation == KeyRelation::Identical
             || (index.determinate && determinate(key, self.work)?)
         {
             return Ok(KeyLookup::Missing);
@@ -1460,6 +1491,7 @@ struct Candidate {
 struct MatchIndex<A: Allocator> {
     slots: AllocatedVec<Option<Candidate>, A>,
     determinate: bool,
+    probe: bool,
 }
 
 impl<A: Allocator + Clone> MatchIndex<A> {
@@ -1467,11 +1499,18 @@ impl<A: Allocator + Clone> MatchIndex<A> {
         keys: &MapValue<'_>,
         operation: &mut ComparisonWork<'_, '_, '_, '_, '_, '_, E, A>,
     ) -> Result<Self, ValueFailure<E>> {
+        let probe = matches!(operation.hash, MapHash::Probe(_));
         let capacity = keys
             .rows
             .len()
             .checked_mul(2)
-            .and_then(usize::checked_next_power_of_two)
+            .and_then(|size| {
+                if probe {
+                    Some(size)
+                } else {
+                    size.checked_next_power_of_two()
+                }
+            })
             .ok_or(invalid(ValueViolation::Bounds))?;
         let layout = std::alloc::Layout::array::<Option<Candidate>>(capacity)
             .map_err(|_| invalid(ValueViolation::Bounds))?;
@@ -1493,10 +1532,11 @@ impl<A: Allocator + Clone> MatchIndex<A> {
         let mut index = Self {
             slots,
             determinate: true,
+            probe,
         };
         for row in keys.rows.clone() {
             let key = keys.key(row);
-            if operation.relation == KeyRelation::Equal && index.determinate {
+            if !probe && operation.relation == KeyRelation::Equal && index.determinate {
                 index.determinate = determinate(key, operation.work)?;
             }
             let hash = operation.map_key_hash(key)?;
@@ -1511,12 +1551,19 @@ impl<A: Allocator + Clone> MatchIndex<A> {
     }
 
     fn slot(&self, hash: u64) -> usize {
+        if self.probe {
+            return trino_map_slot(hash, self.slots.len());
+        }
         // Mix high bits down before the power-of-two reduction.
         novarocks_scalar_types::avalanche_hash_u64(hash) as usize & (self.slots.len() - 1)
     }
 
     fn next(&self, slot: usize) -> usize {
-        (slot + 1) & (self.slots.len() - 1)
+        if slot + 1 == self.slots.len() {
+            0
+        } else {
+            slot + 1
+        }
     }
 }
 

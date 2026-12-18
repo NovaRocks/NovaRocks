@@ -54,3 +54,115 @@ id	retained	first_item	second_item	same_order
 -- types	bigint	boolean
 sorted_count	stable_order
 20000	true
+
+-- query 23
+-- types	boolean	boolean	boolean	boolean	integer	integer	integer	array(integer)
+unknown_result	stopped	empty_result	no_match	head	first_true	null_hit	folded_body
+NULL	false	true	true	NULL	2	NULL	[10]
+
+-- query 24
+-- types	integer	integer	integer	boolean	array(integer)	array(integer)	array(varchar)
+id	head	first_above	absent	padded	reversed_pair	mixed
+0	0	1	false	[4,1]	[0,5]	["a",null]
+1	1	NULL	false	[4]	[2]	["z"]
+
+-- query 25
+-- types	integer	map(integer, integer)	map(bigint, bigint)
+id	merged	common_key
+0	{"1":5,"2":6,"3":4}	{"1":4}
+1	{"1":4,"2":5,"3":5}	{"1":2}
+
+-- query 28
+-- types	integer	array(integer)	map(integer, integer)
+id	zipped	merged
+1	NULL	NULL
+2	NULL	NULL
+3	[2]	{"1":2}
+
+-- query 29
+-- types	array(integer)	map(integer, integer)
+zipped	merged
+NULL	NULL
+
+-- query 32
+-- types	integer	boolean	boolean	integer	integer	array(integer)	array(integer)	map(integer, integer)	map(integer, integer)
+id	outer_try	inner_try	first_outer	first_inner	zip_outer	zip_inner	map_outer	map_inner
+0	NULL	false	NULL	1	NULL	[null,1]	NULL	{"0":null,"1":1}
+1	false	false	1	1	[1]	[1]	{"1":1}	{"1":1}
+
+-- query 38
+-- types	array(integer)	array(integer)
+kept	stopped
+[2]	NULL
+
+-- query 40
+-- types	integer	integer	integer	integer
+id	both_values	left_value	right_value
+0	5	2	3
+1	5	2	3
+
+-- query 41
+-- types	integer	integer	integer	integer
+id	both_values	left_value	right_value
+0	5	2	3
+1	5	2	3
+
+-- query 42
+-- types	integer	integer	integer	integer
+id	both_values	left_value	right_value
+0	5	2	3
+1	5	2	3
+
+-- query 43
+-- types	integer	integer	integer	integer
+id	both_values	left_value	right_value
+0	5	2	3
+1	5	2	3
+
+-- query 44
+-- types	integer	integer	integer	integer
+id	both_values	left_value	right_value
+0	5	2	3
+1	5	2	3
+
+-- query 45
+-- types	integer	array(integer)	map(integer, integer)
+id	zipped	merged
+1	NULL	NULL
+2	NULL	NULL
+3	NULL	NULL
+
+-- query 48
+-- types	bigint
+key_count
+2
+
+-- query 49
+-- types	bigint
+key_count
+2
+
+-- query 52
+-- types	bigint
+key_count
+2
+
+-- query 54
+-- types	bigint
+key_count
+2
+
+-- query 55
+-- types	map(bigint, bigint)
+reversed_key
+{"1":2}
+
+-- query 58
+-- types	bigint
+key_count
+2
+
+-- query 64
+-- types	bigint
+key_count
+2

@@ -1347,7 +1347,8 @@ impl EngineFunctionCatalog {
                 effect.argument_control,
                 novarocks_scalar_types::ArgumentControl::HigherOrder { body_ordinal, .. }
                     if u32::try_from(lambda_ordinal) == Ok(body_ordinal)
-            ) || shape.parameter_types.len() != lambda_arity || shape.collection_targets.len() != ordinary.len()
+            ) || shape.parameter_types.len() != lambda_arity
+                || shape.collection_targets.len() != ordinary.len()
             {
                 return Err(invalid_binding(
                     "higher-order candidate differs from its declaration",
@@ -1381,7 +1382,13 @@ impl EngineFunctionCatalog {
                     "higher-order candidate has a different declaring owner",
                 ));
             }
-            let [ordinary @ .., FunctionArgument::Lambda { parameter_types, .. }] = request.arguments else {
+            let [
+                ordinary @ ..,
+                FunctionArgument::Lambda {
+                    parameter_types, ..
+                },
+            ] = request.arguments
+            else {
                 return Err(FunctionBindingError::NoMatchingOverload);
             };
             let mut observe = || work.step().map_err(FunctionBindingError::from);

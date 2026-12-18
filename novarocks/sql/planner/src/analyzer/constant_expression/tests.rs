@@ -563,3 +563,15 @@ fn required_scalar_unit_errors_keep_original_resource_fact_and_control_source() 
     };
     assert_eq!(actual, source);
 }
+
+#[test]
+fn required_constant_rejects_a_collection_predicate_even_with_literal_inputs() {
+    assert!(
+        syntax(
+            installed![Collection],
+            "array_first(ARRAY[1], x -> true)",
+            RequiredConstantTarget::Integer
+        )
+        .is_err()
+    );
+}
