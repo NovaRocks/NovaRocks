@@ -117,7 +117,7 @@ cargo +1.98.1 package --no-verify --exclude-lockfile --offline \
 - 四个 path 包不具有 registry 包的已知公告覆盖；源码身份清单和上游复核不能冒充 cargo-deny 对 registry 的安全证明。property macro 没有源码补丁，仍是维护成本明确的 vendor 依赖。
 - 原样移植需要后续 owner 再删除一次。选择依据是避免阻塞依赖新公开接缝的改造，不是认为永久修改 SDK 更好。
 - SDK 先缓冲整个 REST 响应体；提交在读取响应体失败时只能保留 PossiblyDispatched。临时结果收窄也会多保留未发布产物，不能反向把 Unknown 猜成未提交。外部年龄窗 GC 的边界继续见 [lake publication ADR](ADR-0110-lake-publication-crash-only-contract.md)。
-- 当前认证仍使用 SDK 的 session/merged properties；本 ADR 不提前交付新的会话权威。默认 `none` 不因服务端下发 token 启用认证，已经选中的 OAuth2 会话仍按 SDK 合并属性处理 token。详细配置变化见 [Catalog 指南](../guides/iceberg-v3/catalog.md#rest-认证)。
+- 当前认证仍使用 SDK 的 session/merged properties；本 ADR 不提前交付新的会话权威。默认 `none` 不因服务端下发 token 启用认证，已经选中的 OAuth2 会话仍按 SDK 合并属性处理 token。详细配置变化见 [Catalog 指南](../zh/user-guide/connectors/iceberg/catalog.md#rest-认证)。
 - Variant 暂无 Iceberg 数据路径功能承诺；相关写出/SQL 覆盖暂缺，恢复 owner 必须重新交付数据正确性覆盖。开启 Parquet encryption feature 也不自动宣布 NovaRocks 已支持加密读取。
 
 ## 何时重新评估

@@ -37,7 +37,7 @@ Iceberg REST catalog 支持读写 Iceberg v3 表，包括时间旅行、branch/t
 - ✅ 需要 SSB / TPC-H / TPC-DS 级别的分析查询性能（三套基准全部通过）
 - ✅ 需要在 Iceberg 上跑 INSERT / DELETE / UPDATE / MERGE INTO 全套 DML
 - ✅ 需要时间旅行（snapshot id / timestamp / branch / tag）
-- ✅ 需要通过 HMS 读取 Spark 等外部引擎写入的 Iceberg 表、元数据表与时间旅行，具体边界见 [Catalog 接入](catalog.md)
+- ✅ 需要通过 HMS 读取 Spark 等外部引擎写入的 Iceberg 表、元数据表与时间旅行，具体边界见 [Catalog 接入](../../zh/user-guide/connectors/iceberg/catalog.md)
 - ✅ 需要在 Iceberg 上做物化视图，且关心 IVM（增量刷新）能跟上基表的 MERGE / UPDATE 变化
 - ✅ 需要在 REST catalog 上通过语句过期快照、回收表内孤儿文件或聚簇重写数据 manifest。见 [维护](maintenance.md)。
 
@@ -69,6 +69,6 @@ Iceberg REST catalog 支持读写 Iceberg v3 表，包括时间旅行、branch/t
 
 如果你想——
 
-- **快速跑通**：[快速上手](quickstart.md)
+- **快速跑通**：[快速上手](../../zh/user-guide/getting-started/first-iceberg-table.md)
 - **判断某个能力能不能用**：[支持矩阵](reference/support-matrix.md) 或对应章节
 - **了解未实现项的现状和替代方案**：每个未实现项的章节都给出了 spec 引用 + 当前替代写法（如有）

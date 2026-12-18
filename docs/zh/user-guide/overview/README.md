@@ -66,6 +66,6 @@ BE 通过 `discovery.uri` 向 FE 公告自己的控制地址，FE 再核实该�
 3. **各角色能否找到 `lake`？** FE 和参与该查询的 BE 分别安装 [Catalog 配置](../../../guides/deployment/catalogs.md)。先核对名字、定义及元数据服务地址。
 4. **能否读取文件？** 能列出表名只说明元数据可见。检查执行查询的 BE 能否访问对象存储，尤其要核对容器内地址和该角色使用的凭据。
 
-当前可使用 Iceberg。具体操作受表版本、Catalog 类型和存储配置约束。[Paimon](../../../guides/connectors/paimon.md) 保留配置入口，目录浏览和读取暂停。StarRocks Connector 已退出当前服务的可用数据源。
+当前可使用 Iceberg。具体操作受表版本、Catalog 类型和存储配置约束。[Paimon](../connectors/paimon.md) 保留配置入口，目录浏览和读取暂停。StarRocks Connector 已退出当前服务的可用数据源。
 
 [第一次运行](../README.md#第一次运行) · [部署集群](../README.md#部署集群) · [查 SQL 和配置](../README.md#查-sql-和配置)

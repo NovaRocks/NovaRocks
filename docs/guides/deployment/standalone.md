@@ -83,7 +83,7 @@ Trino 的 SQL 方言、时间语义、元数据查询、预编译语句和多语
 
 ## 本地 Iceberg
 
-按 [Iceberg 快速上手](../iceberg-v3/quickstart.md) 启动本机 REST fixture，并使用同一份发布中的 coordinator、worker 角色目录。自行部署时在两份角色目录的 `catalog/` 中安装同名 Trino 定义，`iceberg.catalog.type` 显式选择 `rest` 或 `hive_metastore`。写入使用 REST。
+按 [Iceberg 快速上手](../../zh/user-guide/getting-started/first-iceberg-table.md) 启动本机 REST fixture，并使用同一份发布中的 coordinator、worker 角色目录。自行部署时在两份角色目录的 `catalog/` 中安装同名 Trino 定义，`iceberg.catalog.type` 显式选择 `rest` 或 `hive_metastore`。写入使用 REST。
 
 ## RPC 与主 HTTP 监听
 
@@ -144,7 +144,7 @@ cargo run -p novarocks-server -- all-in-one \
 投影保留，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复须等待
 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138 的授权读取边界；
 见 [ADR-0204](../../adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md) 与
-[Paimon Connector（读取暂停）](../connectors/paimon.md) 中保留的历史 fixture 和支持矩阵。StarRocks 源码仅供参考，Server 未注册该连接器。
+[Paimon Connector（读取暂停）](../../zh/user-guide/connectors/paimon.md) 中保留的历史 fixture 和支持矩阵。StarRocks 源码仅供参考，Server 未注册该连接器。
 
 ## 停止与排障
 

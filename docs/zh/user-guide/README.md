@@ -33,6 +33,10 @@ under the License.
 
 想用真实数据比较执行计划，可以在本机[手动部署 1 FE 和 3 BE，运行 SSB SF1](../../guides/deployment/manual-ssb.md)。这项实验需要额外准备数据湖服务和 SSB 数据。
 
+## 接入数据湖
+
+从[第一张 Iceberg 表](getting-started/first-iceberg-table.md)开始，或按已有环境选择[数据源](connectors/README.md)和[文件存储](storage/README.md)。
+
 ## 查 SQL 和配置
 
 NovaRocks 使用 Trino SQL 语法。语句是否可执行还取决于引擎、Connector、表格式版本和具体选项。
@@ -41,6 +45,6 @@ NovaRocks 使用 Trino SQL 语法。语句是否可执行还取决于引擎、Co
 |---|---|
 | 怎样写入表或修改数据？ | [Iceberg 写入与变更](../../guides/iceberg-v3/dml.md) · [表维护命令](../../guides/iceberg-v3/maintenance.md#-optimize) |
 | 怎样查询旧版本或查看数据文件？ | [时间旅行](../../guides/iceberg-v3/time-travel.md) · [元数据表](../../guides/iceberg-v3/metadata-tables.md) |
-| Catalog 怎么连，凭据放在哪里？ | [Iceberg REST](../../guides/deployment/catalogs.md#iceberg-rest-和独立凭据服务) · [Hive Metastore](../../guides/deployment/catalogs.md#iceberg-hms) · [Paimon 当前限制](../../guides/connectors/paimon.md) |
+| Catalog 怎么连，凭据放在哪里？ | [Iceberg REST](../../guides/deployment/catalogs.md#iceberg-rest-和独立凭据服务) · [Hive Metastore](../../guides/deployment/catalogs.md#iceberg-hms) · [Paimon 当前限制](connectors/paimon.md) |
 | 参数在哪个文件配置，适用于哪个角色？ | [部署配置支持矩阵](../../guides/deployment/config-support.md) · [节点和 Catalog 配置](../../guides/deployment/README.md#节点和-catalog-配置) |
 | 连接和认证失败时查哪里？ | [客户端身份与主监听](../../guides/deployment/distributed.md#客户端身份与主监听) · [内部通信](../../guides/deployment/internal-communication.md) · [常见问题](../../guides/deployment/distributed.md#常见问题) |

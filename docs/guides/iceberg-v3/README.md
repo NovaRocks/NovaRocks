@@ -42,12 +42,12 @@ under the License.
 ### 入门
 
 - [总览（NovaRocks 在 Iceberg 生态中的定位）](overview.md)
-- [快速上手（5 分钟跑通一个 Iceberg v3 表）](quickstart.md)
+- [创建并验证第一张 Iceberg v3 表](../../zh/user-guide/getting-started/first-iceberg-table.md)
 
 ### Catalog 与存储
 
-- [Catalog 接入](catalog.md) ——  REST 读写 / HMS 只读兼容
-- [对象存储与 FileIO](storage-and-fileio.md) —— 本地 / HDFS / S3 / OSS ✅；Azure / GCS / COS / OBS ❌
+- [Catalog 接入](../../zh/user-guide/connectors/iceberg/catalog.md) ——  REST 读写 / HMS 只读兼容
+- [对象存储与 FileIO](../../zh/user-guide/storage/README.md) —— 本地 / HDFS / S3 / OSS ✅；Azure / GCS / COS / OBS ❌
 
 ### 表与格式版本
 

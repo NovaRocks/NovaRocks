@@ -60,7 +60,7 @@ Spec 新增能力：
 | Unknown 类型 | ❌ | [data-types](data-types.md) |
 | Partition transform `void` | ❌ | [partitioning](partitioning.md) |
 | Partition stats puffin（`partition-stats-blob`） | ❌ | [Puffin Blob 类型](deletion-vectors.md#-puffin-blob-类型) |
-| `content-checksum` on manifest entries | ❌ | [storage-and-fileio](storage-and-fileio.md) |
+| `content-checksum` on manifest entries | ❌ | [storage-and-fileio](../../zh/user-guide/storage/README.md) |
 
 ``` sql
 CREATE TABLE t (id BIGINT, v INT) WITH (format_version = 3);

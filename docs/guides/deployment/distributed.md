@@ -573,7 +573,7 @@ SELECT 1;
 
 使用 `USE lake.sales` 选择有效的 catalog 和 schema。如果后续 `USE lake.missing` 返回 `NOT_FOUND`，会话仍可沿用原选择。执行 `SELECT current_catalog, current_schema` 可核对当前会话。普通表查询按对象层级返回 `CATALOG_NOT_FOUND`、`SCHEMA_NOT_FOUND` 或 `TABLE_NOT_FOUND`。
 
-如果集群连接了 external Iceberg catalog，再执行一条真实表查询，确认 coordinator 调度、worker 执行和外部存储访问均可用。配置了 Paimon catalog 时，确认 catalog 投影保留、目录及读取操作返回 `Unsupported`。Paimon 的恢复条件与恢复后的外部 GC/expiration 保留前提见 [Paimon Connector（读取暂停）](../connectors/paimon.md)。
+如果集群连接了 external Iceberg catalog，再执行一条真实表查询，确认 coordinator 调度、worker 执行和外部存储访问均可用。配置了 Paimon catalog 时，确认 catalog 投影保留、目录及读取操作返回 `Unsupported`。Paimon 的恢复条件与恢复后的外部 GC/expiration 保留前提见 [Paimon Connector（读取暂停）](../../zh/user-guide/connectors/paimon.md)。
 
 ## 发现与管理 worker
 
