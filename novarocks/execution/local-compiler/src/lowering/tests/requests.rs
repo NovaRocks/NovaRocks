@@ -15,202 +15,34 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Public compiler/preparation owner checks using the existing frozen RAND fixture.
-use super::*;
-use arrow_array::Array;
-use novarocks_functions::{
-    CheckedCallPreparationFailure, CheckedOwnerFailure, FunctionBindingCreationFailure,
-    FunctionBindingError, FunctionSpecializationFailure, PureKernelAbi,
-};
-use novarocks_local_program::LocalProgram;
-use novarocks_scalar_types::{
-    ValueSchemaCreation, ValueSchemaCreationFactory, ValueSchemaCreationScope,
-    ValueSchemaScopeBeginFailure, ValueTypeStorageHold, ValueTypeStorageLifetime,
-};
-use std::{
-    alloc::Layout,
-    cell::RefCell,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+//! Observe the private frozen request materializer and first creator refusal.
+
+use crate::test_catalogue::rng_subset;
+use crate::testkit::creator::*;
+use crate::testkit::project::*;
+use crate::{
+    FragmentCreationError, LocalCompileOptions, compile_fragment, compile_fragment_with_creation,
+    validate_fragment_providers,
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum Event {
-    Control(CompilePhase, u32),
-    Holder(usize, usize),
-    Exact(usize, usize, usize),
-    Opaque(usize, usize),
-}
-#[derive(Default)]
-struct Observations {
-    events: Mutex<Vec<Event>>,
-    stopped: AtomicBool,
-    control_stop: Mutex<Option<(usize, CompileControlError)>>,
-    request_stop: Mutex<Option<usize>>,
-    next_scope: AtomicUsize,
-    held: AtomicUsize,
-    scope_exits: AtomicUsize,
-    factory_exits: AtomicUsize,
-    scope_limit: AtomicUsize,
-}
-impl Observations {
-    fn start(&self) {
-        self.events.lock().unwrap().clear();
-        self.stopped.store(false, Ordering::SeqCst);
-    }
-    fn events(&self) -> Vec<Event> {
-        self.events.lock().unwrap().clone()
-    }
-    fn quote(
-        &self,
-        event: Event,
-        bytes: usize,
-        held: &AtomicUsize,
-        token: &Arc<()>,
-    ) -> Result<(), FirstH> {
-        assert!(
-            !self.stopped.load(Ordering::SeqCst),
-            "request after primary refusal"
-        );
-        let mut trace = self.events.lock().unwrap();
-        let at = trace.len();
-        trace.push(event);
-        let next = held
-            .load(Ordering::SeqCst)
-            .checked_add(bytes)
-            .filter(|bytes| *bytes <= self.scope_limit.load(Ordering::SeqCst));
-        if *self.request_stop.lock().unwrap() == Some(at) || next.is_none() {
-            self.stopped.store(true, Ordering::SeqCst);
-            return Err(FirstH(token.clone()));
-        }
-        held.store(next.unwrap(), Ordering::SeqCst);
-        self.held.fetch_add(bytes, Ordering::SeqCst);
-        Ok(())
-    }
-}
-impl PureCompileControl for Observations {
-    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert!(units <= 256);
-        assert!(
-            !self.stopped.load(Ordering::SeqCst),
-            "control after primary refusal"
-        );
-        let mut events = self.events.lock().unwrap();
-        let at = events.len();
-        events.push(Event::Control(phase, units));
-        match self.control_stop.lock().unwrap().clone() {
-            Some((stop, cause)) if stop == at => {
-                self.stopped.store(true, Ordering::SeqCst);
-                Err(cause)
-            }
-            _ => Ok(()),
-        }
-    }
-}
-#[derive(Debug)]
-struct FirstH(Arc<()>);
-struct Hold {
-    observations: Arc<Observations>,
-    bytes: AtomicUsize,
-}
-impl ValueTypeStorageHold for Hold {}
-impl Drop for Hold {
-    fn drop(&mut self) {
-        self.observations
-            .held
-            .fetch_sub(self.bytes.load(Ordering::SeqCst), Ordering::SeqCst);
-        self.observations.scope_exits.fetch_add(1, Ordering::SeqCst);
-    }
-}
-struct Scope {
-    id: usize,
-    hold: Arc<Hold>,
-    token: Arc<()>,
-}
-impl ValueSchemaCreationScope<FirstH> for Scope {
-    fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
-        ValueTypeStorageLifetime::held(self.hold.clone())
-    }
-    fn request_layout(&mut self, layout: Layout) -> Result<(), FirstH> {
-        self.hold.observations.quote(
-            Event::Exact(self.id, layout.size(), layout.align()),
-            layout.size(),
-            &self.hold.bytes,
-            &self.token,
-        )
-    }
-    fn observe_opaque_upper_bound(&mut self, bytes: usize) -> Result<(), FirstH> {
-        self.hold.observations.quote(
-            Event::Opaque(self.id, bytes),
-            bytes,
-            &self.hold.bytes,
-            &self.token,
-        )
-    }
-}
-struct Factory {
-    observations: Arc<Observations>,
-    token: Arc<()>,
-}
-impl Factory {
-    fn new() -> Self {
-        Self::with_scope_limit(65536)
-    }
-    fn with_scope_limit(scope_limit: usize) -> Self {
-        Self {
-            observations: Arc::new(Observations {
-                scope_limit: AtomicUsize::new(scope_limit),
-                ..Observations::default()
-            }),
-            token: Arc::new(()),
-        }
-    }
-    fn make(&self) -> Result<Scope, FirstH> {
-        let id = self.observations.next_scope.fetch_add(1, Ordering::SeqCst);
-        let layout =
-            novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<Hold>())
-                .unwrap();
-        // The real test holder Arc is quoted before allocation; quotes are
-        // conservative operations, not physical allocator receipts or grants.
-        let bytes = AtomicUsize::new(0);
-        self.observations.quote(
-            Event::Holder(id, layout.size()),
-            layout.size(),
-            &bytes,
-            &self.token,
-        )?;
-        Ok(Scope {
-            id,
-            hold: Arc::new(Hold {
-                observations: self.observations.clone(),
-                bytes,
-            }),
-            token: self.token.clone(),
-        })
-    }
-}
-impl Drop for Factory {
-    fn drop(&mut self) {
-        self.observations
-            .factory_exits
-            .fetch_add(1, Ordering::SeqCst);
-    }
-}
-impl ValueSchemaCreationFactory<FirstH> for Factory {
-    type Scope<'a> = Scope;
-    fn begin_scope(&self) -> Result<Scope, FirstH> {
-        self.make()
-    }
-    fn begin_scope_observed<O>(
-        &self,
-        observe: &mut dyn FnMut(Layout) -> Result<(), O>,
-    ) -> Result<Scope, ValueSchemaScopeBeginFailure<O, FirstH>> {
-        let layout =
-            novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<Hold>())
-                .unwrap();
-        observe(layout).map_err(ValueSchemaScopeBeginFailure::Observer)?;
-        self.make().map_err(ValueSchemaScopeBeginFailure::Creator)
-    }
-}
+use arrow_schema::DataType;
+use novarocks_expression_types::ExprKind;
+use novarocks_functions::{
+    CallEffectInput, CheckedCallPreparationFailure, CheckedOwnerFailure, ConstantValidation,
+    FunctionBindingCreationFailure, FunctionBindingError, FunctionSpecializationFailure,
+    KernelFailure, PureCallPreparation, PureEngineFunctionCatalog, ScopedExpressionEffects,
+};
+use novarocks_local_program::{LocalProgram, ProgramNodeKind};
+use novarocks_physical_plan::{FragmentPackage, NodeId};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
+    ValueSchemaCreation, ValueSchemaCreationFactory, ValueSchemaCreationScope,
+};
+use std::alloc::Layout;
+use std::cell::RefCell;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
 fn compile_created(
     source: Arc<FragmentPackage>,
     functions: &PureEngineFunctionCatalog,
@@ -336,45 +168,6 @@ fn preparation(
         control,
     )
 }
-fn assert_rand(prepared: &novarocks_functions::PureCallSpecialization) {
-    assert_eq!(prepared.source(), PurePreparationSource::Frozen);
-    assert_eq!(prepared.implementation().abi, PureKernelAbi::ScalarV1);
-    let expected = rng_subset();
-    let contract = prepared.call_contract();
-    let installed = expected
-        .installed_overload_observed(
-            contract.function_id(),
-            FunctionKind::Scalar,
-            &contract.selected().overload,
-            &FixtureControl,
-        )
-        .unwrap();
-    assert_eq!(prepared.implementation(), installed.implementation());
-    let novarocks_functions::PreparedPureKernel::Scalar(kernel) = prepared.prepared() else {
-        panic!("actual RAND scalar")
-    };
-    assert_eq!(
-        kernel.contract().result_type(),
-        &FunctionValueType::new(DataType::Float64, false)
-    );
-    let mut instance = ScalarEvaluationInstance::instantiate(kernel.clone()).unwrap();
-    let result = instance
-        .evaluate(Selection::all(3), &[], &EvaluationControl)
-        .unwrap();
-    assert!(result.errors().is_empty());
-    let values = result
-        .values()
-        .as_any()
-        .downcast_ref::<Float64Array>()
-        .unwrap();
-    assert_eq!(values.len(), 3);
-    assert!(
-        values
-            .values()
-            .iter()
-            .all(|value| (0.0..1.0).contains(value))
-    );
-}
 fn operation_quotes(events: &[Event]) -> Vec<(usize, usize)> {
     events
         .iter()
@@ -452,13 +245,13 @@ fn actual_public_frozen_preparation_uses_one_completed_signature_author_and_no_s
         assert_eq!(observations.scope_exits.load(Ordering::SeqCst), 2);
         drop(factory);
         assert_eq!(observations.factory_exits.load(Ordering::SeqCst), 1);
-        assert_rand(&prepared);
+        assert_rand(&rng_subset(), &prepared);
         prepared
     });
     drop(program);
     drop(source);
     drop(functions);
-    assert_rand(&late);
+    assert_rand(&rng_subset(), &late);
 }
 #[test]
 fn actual_public_frozen_preparation_primary_h_preserves_each_request_prefix() {
@@ -593,82 +386,6 @@ fn actual_public_frozen_preparation_control_prefixes_have_no_creator_or_footer_t
             }
         }
     });
-}
-#[test]
-fn actual_public_compiler_functions_keep_primary_h_and_real_bounded_scope_exit() {
-    let functions = rng_subset();
-    let source = package(&functions, 2);
-    let good = Factory::new();
-    let program = compile_created(source.clone(), &functions, &good).unwrap();
-    let trace = good.observations.events();
-    let mut phase = None;
-    let mut first = None;
-    for (at, event) in trace.iter().enumerate() {
-        match event {
-            Event::Control(current, _) => phase = Some(*current),
-            Event::Exact(..) | Event::Opaque(..)
-                if phase == Some(CompilePhase::FunctionSpecialization) =>
-            {
-                first = Some(at);
-                break;
-            }
-            _ => {}
-        }
-    }
-    let first = first.expect("actual compiler reaches the full function signature constructor");
-    assert_eq!(
-        program
-            .units()
-            .iter()
-            .map(|unit| unit.calls().len())
-            .sum::<usize>(),
-        2
-    );
-    for call in program
-        .units()
-        .iter()
-        .flat_map(|unit| unit.calls().values())
-    {
-        assert_rand(call);
-    }
-    drop(program);
-    assert_eq!(good.observations.held.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        good.observations.scope_exits.load(Ordering::SeqCst),
-        good.observations.next_scope.load(Ordering::SeqCst)
-    );
-    let function_control = trace
-        .iter()
-        .enumerate()
-        .find_map(|(at, event)| {
-            matches!(event,Event::Control(CompilePhase::FunctionSpecialization,units) if *units>0)
-                .then_some(at)
-        })
-        .expect("actual selected validation has a bounded positive checkpoint");
-    for cause in causes() {
-        let stopped = Factory::new();
-        *stopped.observations.control_stop.lock().unwrap() =
-            Some((function_control, cause.clone()));
-        assert!(
-            matches!(compile_created(source.clone(),&functions,&stopped),
-            Err(FragmentCreationError::Control(actual)) if actual==cause)
-        );
-        assert_eq!(stopped.observations.events(), trace[..=function_control]);
-        assert_eq!(stopped.observations.held.load(Ordering::SeqCst), 0);
-    }
-    let bad = Factory::new();
-    *bad.observations.request_stop.lock().unwrap() = Some(first);
-    let result = compile_created(source, &functions, &bad);
-    let Err(FragmentCreationError::Creator(FirstH(token))) = result else {
-        panic!("public compiler preserves function constructor H")
-    };
-    assert!(Arc::ptr_eq(&token, &bad.token));
-    assert_eq!(bad.observations.events(), trace[..=first]);
-    assert_eq!(bad.observations.held.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        bad.observations.scope_exits.load(Ordering::SeqCst),
-        bad.observations.next_scope.load(Ordering::SeqCst)
-    );
 }
 
 // A real original source request uses both shared Value and Lambda channels.
@@ -1047,7 +764,6 @@ fn original_request_header_gates_and_pending_control_precede_lazy_scope_creation
     drop(empty);
     assert_eq!(factory.observations.held.load(Ordering::SeqCst), 0);
 }
-
 #[test]
 fn actual_runtime_filter_canonical_keeps_complete_type_creator_and_first_h() {
     use crate::runtime_filter_lowering_tests::{Rf, broadcast};

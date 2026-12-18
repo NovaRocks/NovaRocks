@@ -15,55 +15,39 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::testkit::units::PureUnitFixture;
-use novarocks_expression::StaticExprKind;
-use novarocks_expression_types::{BoundFunction, ExprKind, ExpressionCallClaim, RootScope};
-
-use super::*;
+use crate::fragment_fixture::rng_subset;
 use arrow_array::{ArrayRef, Int64Array};
 use arrow_schema::DataType;
+use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_expression::StaticExprKind;
+use novarocks_expression_types::{BoundFunction, ExprKind, ExpressionCallClaim, RootScope};
 use novarocks_functions::{
     CallEffectInput, ConstantValue, EvaluatedArgument, FunctionArgument, FunctionBindingRequest,
     FunctionKind, FunctionResultType, KernelEvaluationControl, KernelFailure, PureCallPreparation,
     PureEngineFunctionCatalog, ScalarEvaluationInstance, ScopedExpressionEffects, SelectedValues,
     Selection,
 };
+use novarocks_local_compiler::testkit::project::*;
+use novarocks_local_compiler::testkit::units::PureUnitFixture;
+use novarocks_local_compiler::{
+    FragmentCompileError, compile_fragment, validate_fragment_providers,
+};
 use novarocks_local_program::{
     ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId, ProgramNodeKind,
 };
 use novarocks_physical_plan::{
-    FragmentBuilder, FragmentCuts, FragmentId, FragmentPackageInput, FragmentSink,
+    FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
     FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
     ValueDef, ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand, FunctionValueType,
-    PureCompileControl, SemanticParameters,
+    CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
+    FunctionValueType, PureCompileControl, SemanticParameters,
 };
-use std::{
-    collections::BTreeMap,
-    num::NonZeroUsize,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::collections::BTreeMap;
 
-struct FixtureControl;
-impl PureCompileControl for FixtureControl {
-    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-        Ok(())
-    }
-}
-fn rng_subset() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::rng_subset()
-}
-
-fn options(dop: usize) -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(dop).unwrap(),
-        root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        ..crate::testkit::options()
-    }
-}
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Clone, Copy)]
 enum BoundMode {
@@ -171,14 +155,24 @@ fn package_with_outputs(
         .fixture_value_root(
             first_project,
             extra_type.clone(),
-            crate::testkit::constants::i64(&mut constants, &extra_type, 999, options(1).constants),
+            novarocks_local_compiler::testkit::constants::i64(
+                &mut constants,
+                &extra_type,
+                999,
+                options(1).constants,
+            ),
         )
         .unwrap();
     let bound_expr = builder
         .fixture_value_root(
             first_project,
             bound_type.clone(),
-            crate::testkit::constants::i64(&mut constants, &bound_type, 1, options(1).constants),
+            novarocks_local_compiler::testkit::constants::i64(
+                &mut constants,
+                &bound_type,
+                1,
+                options(1).constants,
+            ),
         )
         .unwrap();
     let bool_type = FunctionValueType::new(DataType::Boolean, false);
@@ -186,7 +180,7 @@ fn package_with_outputs(
         .fixture_value_root(
             first_project,
             bool_type.clone(),
-            crate::testkit::constants::boolean(
+            novarocks_local_compiler::testkit::constants::boolean(
                 &mut constants,
                 &bool_type,
                 true,
@@ -245,7 +239,7 @@ fn package_with_outputs(
             match mode {
                 BoundMode::Input => ExprKind::input(bound_value),
                 BoundMode::DirectConstant | BoundMode::LiteralWithoutConstant => {
-                    crate::testkit::constants::i64(
+                    novarocks_local_compiler::testkit::constants::i64(
                         &mut constants,
                         &bound_type,
                         1,
@@ -521,7 +515,7 @@ fn package_with_outputs(
                 annotations: Box::default(),
                 layouts: Default::default(),
             },
-            crate::testkit::ADMISSION,
+            novarocks_local_compiler::testkit::ADMISSION,
             &FixtureControl,
         )
         .unwrap(),

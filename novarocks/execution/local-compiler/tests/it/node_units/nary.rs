@@ -15,32 +15,34 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::testkit::units::{self, PureUnitFixture};
+use arrow_schema::DataType;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
-
-use super::*;
-use arrow_schema::DataType;
 use novarocks_functions::{
     CallEffectInput, FunctionArgumentType, FunctionBindingRequest, FunctionKind,
     PureCallPreparation, PureEngineFunctionCatalog, ScopedExpressionEffects,
 };
+use novarocks_local_compiler::testkit::units;
+use novarocks_local_compiler::testkit::units::PureUnitFixture;
+use novarocks_local_compiler::{
+    FragmentCompileError, compile_fragment, validate_fragment_providers,
+};
 use novarocks_local_program::{ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::{
-    Fragment, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
-    ValueDef, ValueId, ValueOrigin,
+    Fragment, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput,
+    FragmentSink, FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField,
+    ResultPort, ValueDef, ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, ControlShape, DecimalOverflowPolicy,
     EvaluationDemand, ExpressionControlFlow, FunctionValueType, PureCompileControl,
     SemanticParameters, ValueLogicalType,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-};
+use std::collections::BTreeMap;
+
+use std::sync::{Arc, Mutex};
 
 struct Control;
 impl PureCompileControl for Control {
@@ -49,7 +51,7 @@ impl PureCompileControl for Control {
     }
 }
 fn functions() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::rng_subset()
+    crate::fragment_fixture::rng_subset()
 }
 
 #[derive(Clone, Copy)]
@@ -121,10 +123,10 @@ fn fixture(
             .fixture_definition(
                 input,
                 ty.clone(),
-                crate::testkit::constants::null(
+                novarocks_local_compiler::testkit::constants::null(
                     &mut constants,
                     &ty,
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 ),
             )
             .unwrap();
@@ -352,7 +354,7 @@ fn package(fixture: Fixture) -> Arc<FragmentPackage> {
                 pruning: FrozenFragmentPruning::try_new(fragment_id, vec![], &Control).unwrap(),
                 layouts: Default::default(),
             },
-            crate::testkit::ADMISSION,
+            novarocks_local_compiler::testkit::ADMISSION,
             &Control,
         )
         .unwrap(),
@@ -368,7 +370,7 @@ fn compile(
     compile_fragment(
         validate_fragment_providers(package, &providers, &Control).unwrap(),
         functions,
-        crate::testkit::options(),
+        novarocks_local_compiler::testkit::options(),
         control,
     )
 }

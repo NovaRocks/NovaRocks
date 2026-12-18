@@ -15,7 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The fragment boundary forwards original unit diagnostics without another callback.
+//! Inspect private call errors and completion before they reach the caller.
+
+mod control;
+
+// The fragment boundary forwards original unit diagnostics without another callback.
 use super::*;
 use novarocks_expression::ExprCompileError;
 use novarocks_failure_types::FailureProjection;

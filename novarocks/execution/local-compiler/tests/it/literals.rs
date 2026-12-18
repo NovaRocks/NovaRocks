@@ -15,11 +15,27 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-use arrow_schema::TimeUnit;
+use crate::fragment_fixture::rng_subset;
+use arrow_schema::{DataType, TimeUnit};
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression::StaticExprKind;
+use novarocks_expression_types::ExprKind;
 use novarocks_functions::ConstantValue;
-use novarocks_scalar_types::ValueLogicalType;
+use novarocks_local_compiler::testkit::project::*;
+use novarocks_local_compiler::{
+    FragmentCompileError, compile_fragment, validate_fragment_providers,
+};
+use novarocks_physical_plan::{
+    FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
+    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
+    ValueOrigin,
+};
+use novarocks_scalar_types::{
+    CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl, SemanticParameters,
+    ValueLogicalType,
+};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 fn literal_package(value: ConstantValue) -> Arc<FragmentPackage> {
     use novarocks_physical_plan::{ConstantPoolId, ConstantPools, ConstantReference};
@@ -122,7 +138,7 @@ fn literal_package(value: ConstantValue) -> Arc<FragmentPackage> {
                 pruning,
                 layouts: Default::default(),
             },
-            crate::testkit::ADMISSION,
+            novarocks_local_compiler::testkit::ADMISSION,
             &FixtureControl,
         )
         .unwrap(),

@@ -91,5 +91,4 @@ pub(crate) fn materialize_call_request_created<
 }
 
 #[cfg(test)]
-#[path = "original_requests/tests.rs"]
 mod tests;

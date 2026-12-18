@@ -885,5 +885,4 @@ impl LoweredExpressions {
 pub(crate) mod checked_reference_tests;
 
 #[cfg(test)]
-#[path = "primary_cause_footer_tests.rs"]
-mod primary_cause_footer_tests;
+mod tests;

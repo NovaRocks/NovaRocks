@@ -15,31 +15,38 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::testkit::units::{self, PureUnitFixture};
+use arrow_schema::DataType;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
-
-use super::*;
-use arrow_schema::DataType;
 use novarocks_functions::{
     CallEffectInput, ConstantValue, FunctionArgument, FunctionArgumentType, FunctionBindingRequest,
     FunctionBindingSelection, FunctionKind, FunctionResultType, PureCallPreparation,
     PureEngineFunctionCatalog, PureKernelAbi, ScopedExpressionEffects,
 };
+use novarocks_local_compiler::testkit::units;
+use novarocks_local_compiler::testkit::units::PureUnitFixture;
+use novarocks_local_compiler::{
+    FragmentCompileError, compile_fragment, validate_fragment_providers,
+};
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{
-    Fragment, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, PipelineDopDomain, PlanVersionId, ResultField, ResultPort, ValueOrigin,
+    Fragment, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput,
+    FragmentSink, FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField,
+    ResultPort, ValueOrigin,
 };
 use novarocks_scalar_types::{
-    ArgumentControl, CallProofScope, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
-    EvaluationRegionId, ExpressionControlFlow, ExpressionControlFlowError, ExpressionEffectContext,
-    ExpressionEvaluationRegion, ExpressionInvocation, ExpressionUseId, FunctionIntrinsicRowError,
-    FunctionValueType, FunctionVolatility, GuardKind, RegionGuard, SemanticParameters,
+    ArgumentControl, CallProofScope, CompileControlError, CompilePhase, ControlShape,
+    DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionControlFlow,
+    ExpressionControlFlowError, ExpressionEffectContext, ExpressionEvaluationRegion,
+    ExpressionInvocation, ExpressionUseId, FunctionIntrinsicRowError, FunctionValueType,
+    FunctionVolatility, GuardKind, PureCompileControl, RegionGuard, SemanticParameters,
     ValueLogicalType, control_argument_semantics,
 };
-use std::sync::Mutex;
+use std::collections::BTreeMap;
+
+use std::sync::{Arc, Mutex};
 
 struct Control;
 impl PureCompileControl for Control {
@@ -49,7 +56,7 @@ impl PureCompileControl for Control {
 }
 // Actual owners and independently authored records only; this is not the Server seal.
 fn functions() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::controls(&["rand", "if", "round"])
+    crate::catalogue::controls(&["rand", "if", "round"])
 }
 
 struct Author {
@@ -253,7 +260,11 @@ fn add_input(
         .fixture_definition(
             NodeId::new(44),
             ty.clone(),
-            crate::testkit::constants::null(constants, &ty, crate::testkit::options().constants),
+            novarocks_local_compiler::testkit::constants::null(
+                constants,
+                &ty,
+                novarocks_local_compiler::testkit::options().constants,
+            ),
         )
         .unwrap();
     let expr = builder
@@ -358,30 +369,30 @@ fn fixture(
             .unwrap();
         let values = if matches!(form, Form::SimpleInteger) {
             [
-                crate::testkit::constants::i64(
+                novarocks_local_compiler::testkit::constants::i64(
                     &mut constants,
                     &ty,
                     7,
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 ),
-                crate::testkit::constants::i64(
+                novarocks_local_compiler::testkit::constants::i64(
                     &mut constants,
                     &ty,
                     9,
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 ),
             ]
         } else {
             [
-                crate::testkit::constants::null(
+                novarocks_local_compiler::testkit::constants::null(
                     &mut constants,
                     &ty,
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 ),
-                crate::testkit::constants::null(
+                novarocks_local_compiler::testkit::constants::null(
                     &mut constants,
                     &ty,
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 ),
             ]
         };
@@ -401,11 +412,11 @@ fn fixture(
                 literal(
                     &mut builder,
                     (fixed_boolean.clone()).clone(),
-                    crate::testkit::constants::boolean(
+                    novarocks_local_compiler::testkit::constants::boolean(
                         &mut constants,
                         &(fixed_boolean.clone()),
                         false,
-                        crate::testkit::options().constants,
+                        novarocks_local_compiler::testkit::options().constants,
                     ),
                 ),
             ],
@@ -417,32 +428,32 @@ fn fixture(
             let first = literal(
                 &mut builder,
                 (fixed_boolean.clone()).clone(),
-                crate::testkit::constants::boolean(
+                novarocks_local_compiler::testkit::constants::boolean(
                     &mut constants,
                     &(fixed_boolean.clone()),
                     true,
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 ),
             );
             let second = literal(
                 &mut builder,
                 (fixed_boolean.clone()).clone(),
-                crate::testkit::constants::boolean(
+                novarocks_local_compiler::testkit::constants::boolean(
                     &mut constants,
                     &(fixed_boolean.clone()),
                     false,
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 ),
             );
             let otherwise = has_else.then(|| {
                 literal(
                     &mut builder,
                     (fixed_boolean.clone()).clone(),
-                    crate::testkit::constants::boolean(
+                    novarocks_local_compiler::testkit::constants::boolean(
                         &mut constants,
                         &(fixed_boolean.clone()),
                         true,
-                        crate::testkit::options().constants,
+                        novarocks_local_compiler::testkit::options().constants,
                     ),
                 )
             });
@@ -470,11 +481,11 @@ fn fixture(
                 literal(
                     &mut builder,
                     (ty.clone()).clone(),
-                    crate::testkit::constants::f64_bits(
+                    novarocks_local_compiler::testkit::constants::f64_bits(
                         &mut constants,
                         &(ty.clone()),
                         0f64.to_bits(),
-                        crate::testkit::options().constants,
+                        novarocks_local_compiler::testkit::options().constants,
                     ),
                 )
             });
@@ -493,7 +504,7 @@ fn fixture(
                 Arc::new(integer.try_to_field("fixture").unwrap()),
                 integer.clone(),
                 -1,
-                crate::testkit::options().constants,
+                novarocks_local_compiler::testkit::options().constants,
                 CompilePhase::FunctionSpecialization,
                 &Control,
             )
@@ -501,7 +512,7 @@ fn fixture(
             let digits = literal(
                 &mut builder,
                 integer.clone(),
-                crate::testkit::constants::insert(&mut constants, digit.clone()),
+                novarocks_local_compiler::testkit::constants::insert(&mut constants, digit.clone()),
             );
             let round = author(
                 functions,
@@ -518,10 +529,10 @@ fn fixture(
                 literal(
                     &mut builder,
                     (result_type.clone()).clone(),
-                    crate::testkit::constants::null(
+                    novarocks_local_compiler::testkit::constants::null(
                         &mut constants,
                         &(result_type.clone()),
-                        crate::testkit::options().constants,
+                        novarocks_local_compiler::testkit::options().constants,
                     ),
                 )
             });
@@ -841,7 +852,7 @@ fn package(_functions: &PureEngineFunctionCatalog, fixture: Fixture) -> Arc<Frag
                 pruning: FrozenFragmentPruning::try_new(fragment_id, vec![], &Control).unwrap(),
                 layouts: Default::default(),
             },
-            crate::testkit::ADMISSION,
+            novarocks_local_compiler::testkit::ADMISSION,
             &Control,
         )
         .unwrap(),
@@ -868,7 +879,7 @@ fn compile(
     compile_fragment(
         validate_fragment_providers(source, &providers, &Control).unwrap(),
         functions,
-        crate::testkit::options(),
+        novarocks_local_compiler::testkit::options(),
         control,
     )
 }

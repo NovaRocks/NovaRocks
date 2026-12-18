@@ -295,3 +295,11 @@ fn node_units_keep_the_actual_column_after_a_repeated_publication() {
 fn catalogue() -> novarocks_functions::PureEngineFunctionCatalog {
     super::fragment_fixture::rng_subset()
 }
+
+mod case;
+
+mod unary;
+
+mod nary;
+
+mod control;

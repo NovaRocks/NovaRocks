@@ -15,20 +15,24 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_expression_types::ExprKind;
-
-use super::*;
-use crate::values::lower_values;
-use crate::{FragmentCompileError, compile_fragment};
-use arrow_array::{Float32Array, LargeBinaryArray, StringArray};
-use novarocks_local_program::SlotId;
+use arrow_array::{
+    Array, ArrayRef, Float32Array, Int64Array, LargeBinaryArray, StringArray, StructArray,
+};
+use arrow_schema::{DataType, Field};
+use novarocks_expression::StaticExprKind;
+use novarocks_local_compiler::testkit::fragment::*;
+use novarocks_local_compiler::testkit::values::*;
+use novarocks_local_compiler::{FragmentCompileError, compile_fragment};
 use novarocks_local_program::{
     LocalProgram, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId, ProgramNodeKind,
 };
-use novarocks_physical_plan::FragmentPackage;
-use novarocks_scalar_types::{FunctionArgumentType, ValueLogicalType};
+use novarocks_physical_plan::{FragmentPackage, NodeId};
+use novarocks_scalar_types::{
+    FunctionArgumentType, FunctionValueType, PureCompileControl, ValueLogicalType,
+};
+use std::collections::HashMap;
+use std::sync::Arc;
 
-use crate::testkit::values::*;
 #[test]
 fn persistent_grouping_hash_binds_ordered_child_channels_without_a_summary() {
     use novarocks_scalar_types::PartitionHashAlgorithm;
@@ -84,7 +88,12 @@ fn compile(
     package: Arc<FragmentPackage>,
     control: &dyn PureCompileControl,
 ) -> Result<LocalProgram, FragmentCompileError> {
-    compile_fragment(providers(package), &functions(), compile_options(), control)
+    compile_fragment(
+        providers(package),
+        &crate::fragment_fixture::rng_subset(),
+        compile_options(),
+        control,
+    )
 }
 fn values_node_dynamic_refs(
     program: &LocalProgram,
@@ -100,21 +109,6 @@ fn batch(program: &LocalProgram) -> &arrow_array::RecordBatch {
     };
     values.batch().unwrap()
 }
-fn direct(
-    package: &FragmentPackage,
-    lowered: &LoweredExpressions,
-    control: &dyn PureCompileControl,
-) -> Result<(ProgramNodeKind, novarocks_local_program::StaticLayout), FragmentCompileError> {
-    let node = &package.fragment().nodes()[&NodeId::new(u32::MAX)];
-    let slots: Vec<_> = (0..node.output.columns.len())
-        .map(|index| SlotId::new(index as u32))
-        .collect();
-    lower_values(package, node, lowered, &slots, control)
-}
-fn is_control(error: FragmentCompileError, cause: CompileControlError) {
-    assert!(matches!(error, FragmentCompileError::Control(actual) if actual == cause));
-}
-
 #[test]
 fn values_materialize_real_rows_columns_selected_ordinals_float_bits_and_json() {
     let integers = checked_pool(
@@ -412,177 +406,6 @@ fn values_project_filter_keep_sparse_source_channels_and_remaining_runtime_roots
 }
 
 #[test]
-fn values_original_control_every_materialization_callback_success_and_ordinary_tail() {
-    let source = integer_pool();
-    let package = build(
-        std::slice::from_ref(&source),
-        &[vec![(0, 1)], vec![(0, 2)]],
-        &[0],
-        false,
-    );
-    let lowered = lower(&package, &Control::good()).unwrap();
-    let mut wrong = lower(&package, &Control::good()).unwrap();
-    let first = *wrong
-        .roots(NodeId::new(u32::MAX))
-        .unwrap()
-        .values()
-        .next()
-        .unwrap();
-    let ty = FunctionValueType::new(DataType::Int64, true);
-    replace_constant(
-        &mut wrong,
-        first,
-        ConstantValue::from_i64(
-            Arc::new(ty.try_to_field("wrong").unwrap()),
-            ty,
-            42,
-            policy(),
-            CompilePhase::Validate,
-            &Control::good(),
-        )
-        .unwrap(),
-    );
-    for (lowered, ordinary) in [(&lowered, false), (&wrong, true)] {
-        let baseline = Control::good();
-        let result = direct(&package, lowered, &baseline);
-        if ordinary {
-            assert!(matches!(
-                result,
-                Err(FragmentCompileError::Invalid(
-                    "Values cell full type differs from output"
-                ))
-            ));
-        } else {
-            assert!(result.is_ok());
-        }
-        let trace = baseline.trace();
-        assert!(trace.last().unwrap().1 > 0 || !ordinary);
-        for position in 1..=trace.len() {
-            for cause in [
-                CompileControlError::Cancelled,
-                CompileControlError::DeadlineExceeded,
-                CompileControlError::ResourceExhausted,
-            ] {
-                let refused = Control::refusing(position, cause.clone());
-                is_control(direct(&package, lowered, &refused).unwrap_err(), cause);
-                assert_eq!(refused.trace(), trace[..position]);
-            }
-        }
-    }
-}
-
-#[test]
-fn values_wide_real_rows_observe_quantum_and_preserve_all_rows() {
-    let source = integer_pool();
-    let rows = vec![vec![(0, 1)]; 320];
-    let package = build(std::slice::from_ref(&source), &rows, &[0], false);
-    let lowered = lower(&package, &Control::good()).unwrap();
-    let baseline = Control::good();
-    let (kind, _) = direct(&package, &lowered, &baseline).unwrap();
-    let ProgramNodeKind::Values { values } = kind else {
-        panic!("values")
-    };
-    assert_eq!(values.batch().unwrap().num_rows(), 320);
-    assert!(
-        values
-            .batch()
-            .unwrap()
-            .column(0)
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .unwrap()
-            .values()
-            .iter()
-            .all(|value| *value == 42)
-    );
-    let trace = baseline.trace();
-    let positions: Vec<_> = trace
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (_, units))| (*units == 256).then_some(index + 1))
-        .collect();
-    assert!(!positions.is_empty());
-    for position in positions.into_iter().chain([1, trace.len()]) {
-        for cause in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            let refused = Control::refusing(position, cause.clone());
-            is_control(direct(&package, &lowered, &refused).unwrap_err(), cause);
-            assert_eq!(refused.trace(), trace[..position]);
-        }
-    }
-}
-
-#[test]
-fn values_cross_pool_nested_copy_keeps_exact_fields_values_and_control_failures() {
-    let field = Arc::new(Field::new("payload", DataType::Int64, false).with_metadata(
-        HashMap::from([("nested.unknown".into(), "keep-cross-pool".into())]),
-    ));
-    let array: ArrayRef = Arc::new(StructArray::new(
-        vec![field].into(),
-        vec![Arc::new(Int64Array::from(vec![10, 20]))],
-        None,
-    ));
-    let first = checked_pool(array.clone(), false, ValueLogicalType::Physical);
-    let second = checked_pool(array, false, ValueLogicalType::Physical);
-    assert_ne!(first.backing_identity(), second.backing_identity());
-    let package = build(&[first, second], &[vec![(0, 1)], vec![(1, 0)]], &[0], false);
-    let lowered = lower(&package, &Control::good()).unwrap();
-    let baseline = Control::good();
-    let (kind, _) = direct(&package, &lowered, &baseline).unwrap();
-    let ProgramNodeKind::Values { values } = kind else {
-        panic!("Values");
-    };
-    let output = values
-        .batch()
-        .unwrap()
-        .column(0)
-        .as_any()
-        .downcast_ref::<StructArray>()
-        .unwrap();
-    assert_eq!(
-        output.data_type(),
-        package
-            .fragment()
-            .values()
-            .values()
-            .next()
-            .unwrap()
-            .ty
-            .data_type()
-    );
-    assert_eq!(
-        output
-            .column(0)
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .unwrap()
-            .values()
-            .as_ref(),
-        &[20, 10]
-    );
-    assert_eq!(output.fields()[0].name(), "payload");
-    assert!(!output.fields()[0].is_nullable());
-    // Values exposes the frozen, metadata-free execution layout. The copy
-    // owner preserves source annotations before this sole normalization step.
-    assert!(output.fields()[0].metadata().is_empty());
-    let trace = baseline.trace();
-    for position in 1..=trace.len() {
-        for cause in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            let control = Control::refusing(position, cause.clone());
-            is_control(direct(&package, &lowered, &control).unwrap_err(), cause);
-            assert_eq!(control.trace(), trace[..position]);
-        }
-    }
-}
-
-#[test]
 fn values_empty_union_and_nested_empty_union_refuse_before_arrow_constructor() {
     let empty = DataType::Union(
         arrow_schema::UnionFields::empty(),
@@ -608,25 +431,6 @@ fn values_empty_union_and_nested_empty_union_refuse_before_arrow_constructor() {
         );
     }
 }
-
-#[test]
-fn values_empty_malformed_map_refuses_before_arrow_constructor() {
-    assert!(
-        FunctionValueType::try_from_legacy_declared_projection(
-            DataType::Map(
-                Arc::new(arrow_schema::Field::new("entries", DataType::Int64, false)),
-                false
-            ),
-            true,
-            ValueLogicalType::Physical,
-        )
-        .is_err()
-    );
-}
-
-#[cfg(test)]
-#[path = "values_cell_lowering_tests.rs"]
-mod values_cell_lowering_tests;
 
 #[test]
 fn actual_empty_values_keep_nested_nominal_binding_after_source_and_program_drop() {
@@ -735,3 +539,5 @@ fn values_empty_map64_backing_keeps_complete_type_without_constant_pool_admissio
         Some(ty.typed_binding())
     );
 }
+
+mod cells;

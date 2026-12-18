@@ -16,12 +16,20 @@
 // under the License.
 
 mod cast_lowering;
+mod catalogue;
+mod channels;
+mod creator;
 mod fragment_fixture;
+mod input_contracts;
+mod literals;
 mod multicast;
 mod node_units;
 mod ordering;
 mod output_layouts;
 mod placement;
+mod project;
+mod project_metadata;
 mod set_operations;
 mod stream_sink;
 mod unit_layouts;
+mod values;

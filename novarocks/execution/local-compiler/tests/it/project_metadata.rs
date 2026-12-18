@@ -16,12 +16,19 @@
 // under the License.
 
 //! Pure callback contracts; these do not claim a real memory Grant.
-use super::*;
-use crate::{
-    ProjectMetadataFailure, ProjectMetadataOutput, ProjectMetadataScope, ProjectOutputRequestFacts,
+
+use crate::fragment_fixture::rng_subset;
+use novarocks_functions::PureEngineFunctionCatalog;
+use novarocks_local_compiler::testkit::project::*;
+use novarocks_local_compiler::{
+    FragmentCompileError, ProjectMetadataFailure, ProjectMetadataOutput, ProjectMetadataScope,
+    ProjectOutputRequestFacts, compile_fragment, compile_fragment_with_project_metadata_host,
 };
-use novarocks_local_program::LocalProgram;
+use novarocks_local_program::{LocalProgram, ProgramNodeKind};
+use novarocks_physical_plan::{FragmentPackage, NodeId};
 use novarocks_scalar_types::owned_resources::metadata_materialization::MaterializedFieldNamespace;
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Debug)]
@@ -429,82 +436,4 @@ fn project_metadata_repeated_produced_value_keeps_original_pre_scope_refusal() {
         ));
     }
     assert!(host.0.is_empty());
-}
-fn recipe(
-    value: &FunctionValueType,
-    count: usize,
-) -> novarocks_scalar_types::CompleteMetadataRequestFacts {
-    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
-        &FixtureControl,
-        CompilePhase::LowerProgram,
-    )
-    .unwrap();
-    let facts = crate::project_metadata::project_output_requests(
-        NodeId::new(41),
-        0,
-        count,
-        std::iter::repeat_n((value, Some("same")), count).map(Ok),
-        &mut work,
-    )
-    .unwrap();
-    work.finish().unwrap();
-    facts.requests
-}
-#[test]
-fn project_metadata_recipe_counts_typed_occurrences_without_external_metadata_or_dictionary_boxes()
-{
-    let physical = FunctionValueType::new(DataType::Utf8, true);
-    let physical_binary = FunctionValueType::new(DataType::LargeBinary, true);
-    let dictionary = FunctionValueType::new(
-        DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8)),
-        true,
-    );
-    let json = FunctionValueType::try_with_logical_type(
-        DataType::LargeBinary,
-        true,
-        novarocks_scalar_types::ValueLogicalType::Json,
-    )
-    .unwrap();
-    let child = |metadata: std::collections::HashMap<String, String>| {
-        FunctionValueType::new(
-            DataType::Struct(
-                vec![Arc::new(
-                    arrow_schema::Field::new("child", DataType::Int64, true)
-                        .with_metadata(metadata),
-                )]
-                .into(),
-            ),
-            true,
-        )
-    };
-    let plain_child = child(Default::default());
-    let external_child = child(std::collections::HashMap::from([(
-        "source-key".into(),
-        "source-value".into(),
-    )]));
-    for count in [0, 1, 3, 128] {
-        let physical = recipe(&physical, count);
-        assert_eq!(
-            recipe(&dictionary, count),
-            physical,
-            "runtime dictionary encoding does not recreate logical layout boxes"
-        );
-        assert_eq!(
-            recipe(&json, count),
-            recipe(&physical_binary, count),
-            "complete nominal binding is shared without an execution metadata map"
-        );
-        assert_eq!(
-            recipe(&plain_child, count),
-            recipe(&external_child, count),
-            "external metadata belongs to the source owner, not the execution projection"
-        );
-        if count > 0 {
-            assert!(physical.allocation_requests_upper_bound > 0);
-        }
-    }
-    assert!(
-        recipe(&physical, 128).allocation_request_bytes_upper_bound
-            > recipe(&physical, 3).allocation_request_bytes_upper_bound
-    );
 }

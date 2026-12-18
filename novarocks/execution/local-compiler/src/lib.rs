@@ -235,24 +235,6 @@ pub fn validate_fragment_providers<E: Error + 'static>(
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-mod lowering_tests;
-
-#[cfg(test)]
-mod channel_tests;
-
-#[cfg(test)]
-mod control_call_tests;
-
-#[cfg(test)]
-mod nary_lowering_tests;
-
-#[cfg(test)]
-mod unary_lowering_tests;
-
-#[cfg(test)]
-mod case_lowering_tests;
-
 mod sort;
 mod stream_sink;
 mod system_relation;

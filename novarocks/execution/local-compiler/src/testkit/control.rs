@@ -15,22 +15,20 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_expression::evaluator_view::{UnitStateTemplate, state_template};
+// These tests seal actual builtin owners only. They do not claim the Server
+// catalogue or the Execution controller's guarded evaluation is complete.
+
+use crate::{FragmentCompileError, compile_fragment, validate_fragment_providers};
+use arrow_schema::DataType;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression_types::{
     BoundFunction, DefinitionControl, ExprId, ExprKind, ExpressionCallClaim, RootScope, SealedUnit,
     UnitError,
 };
-
-// These tests seal actual builtin owners only. They do not claim the Server
-// catalogue or the Execution controller's guarded evaluation is complete.
-use super::*;
-use arrow_schema::DataType;
 use novarocks_functions::{
     CallEffectInput, FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionResultType,
-    PureCallPreparation, PureEngineFunctionCatalog, PureKernelAbi, PurePreparationSource,
-    ScopedExpressionEffects,
+    PureCallPreparation, PureEngineFunctionCatalog, ScopedExpressionEffects,
 };
-use novarocks_local_program::ProgramNodeKind;
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
     FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
@@ -38,21 +36,17 @@ use novarocks_physical_plan::{
 };
 use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, ControlShape,
-    DecimalOverflowPolicy, EvaluationDemand, ExpressionUseId, FunctionInstanceState,
-    FunctionNullBehavior, FunctionValueType, FunctionVolatility, GuardKind, PureCompileControl,
-    RegionGuard, SemanticParameters,
+    DecimalOverflowPolicy, EvaluationDemand, ExpressionUseId, FunctionNullBehavior,
+    FunctionValueType, FunctionVolatility, PureCompileControl, SemanticParameters,
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 struct Control;
 impl PureCompileControl for Control {
     fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
         Ok(())
     }
-}
-
-fn catalogue() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::controls(&["if", "coalesce", "rand"])
 }
 
 fn value_argument(ty: &FunctionValueType) -> FunctionArgument {
@@ -82,14 +76,14 @@ fn physical_call(bound: &novarocks_functions::ResolvedFunctionBinding) -> BoundF
 }
 
 #[derive(Clone, Copy)]
-enum Claims {
+pub enum Claims {
     Accurate,
     WrongControl,
     WrongNullBehavior,
     WrongStability,
 }
 
-fn package(
+pub fn package(
     functions: &PureEngineFunctionCatalog,
     name: &str,
     claims: Claims,
@@ -419,7 +413,7 @@ fn package(
     ))
 }
 
-fn compile(
+pub fn compile(
     source: Arc<FragmentPackage>,
     functions: &PureEngineFunctionCatalog,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
@@ -431,137 +425,4 @@ fn compile(
         crate::testkit::options(),
         &Control,
     )
-}
-
-fn assert_control_call(name: &str, expected: ControlShape, argument_control: ArgumentControl) {
-    let functions = catalogue();
-    let source = package(&functions, name, Claims::Accurate).unwrap();
-    let program = compile(source, &functions).unwrap();
-    assert!(program.resolved_calls().calls().is_empty());
-    let project = &program.graph().nodes()[program.graph().root().index()];
-    let ProgramNodeKind::Project { exprs, .. } = project.kind() else {
-        panic!("actual control project")
-    };
-    let unit = program.unit(exprs[0].unit).unwrap();
-    let root = unit.root(exprs[0].root).unwrap();
-    assert_eq!(unit.calls().len(), 2);
-    let flow = unit.control_flow();
-    let parent = &flow.uses()[&root.use_id];
-    assert_eq!(parent.control, expected);
-    assert_eq!(parent.context.demand, EvaluationDemand::Value);
-    let call = &unit.calls()[&root.use_id];
-    assert_eq!(call.source(), PurePreparationSource::Frozen);
-    assert_eq!(call.implementation().abi, PureKernelAbi::ControlIntrinsicV1);
-    assert_eq!(
-        call.call_contract().effects().argument_control,
-        argument_control
-    );
-    assert_eq!(
-        call.call_contract().effects().null_behavior,
-        FunctionNullBehavior::ControlDefined
-    );
-    assert_eq!(
-        call.call_contract().effects().instance_state,
-        FunctionInstanceState::None
-    );
-    let effects = unit.effects()[&root.use_id]
-        .for_use(parent.context)
-        .unwrap();
-    assert_eq!(effects.value_stability, FunctionVolatility::Volatile);
-    assert!(effects.has_instance_state);
-    assert!(effects.observable_effects.rng_sampling);
-    let UnitStateTemplate::ControlIntrinsic {
-        scope,
-        call: retained,
-    } = state_template(unit, root.use_id).unwrap()
-    else {
-        panic!("actual control intrinsic")
-    };
-    assert_eq!(scope.occurrence, parent.context.use_id);
-    assert!(std::ptr::eq(retained, call.call_contract()));
-    let guarded = &flow.uses()[&parent.arguments[1]];
-    assert_eq!(guarded.context.demand, EvaluationDemand::Value);
-    assert_eq!(
-        flow.regions()[&guarded.context.region].guard.unwrap(),
-        RegionGuard {
-            owner: parent.context.use_id,
-            kind: if name == "if" {
-                GuardKind::IfThen
-            } else {
-                GuardKind::CoalesceAfterNull { ordinal: 1 }
-            }
-        }
-    );
-    if name == "if" {
-        assert_eq!(
-            flow.uses()[&parent.arguments[0]].context.demand,
-            EvaluationDemand::Value
-        );
-        let otherwise = &flow.uses()[&parent.arguments[2]];
-        assert_ne!(guarded.context.region, otherwise.context.region);
-        assert_eq!(
-            flow.regions()[&otherwise.context.region]
-                .guard
-                .unwrap()
-                .kind,
-            GuardKind::IfElse
-        );
-    } else {
-        assert_eq!(
-            flow.uses()[&parent.arguments[0]].context.region,
-            parent.context.region
-        );
-    }
-}
-
-#[test]
-fn if_compilation_retains_exact_guards_control_abi_and_volatile_child_summary() {
-    assert_control_call("if", ControlShape::If, ArgumentControl::If);
-}
-#[test]
-fn coalesce_compilation_retains_after_null_domain_and_volatile_child_summary() {
-    assert_control_call(
-        "coalesce",
-        ControlShape::Coalesce,
-        ArgumentControl::Coalesce,
-    );
-}
-#[test]
-fn frozen_control_claim_cannot_replace_actual_flow_shape() {
-    let functions = catalogue();
-    for name in ["if", "coalesce"] {
-        assert!(matches!(
-            package(&functions, name, Claims::WrongControl),
-            Err(UnitError::Invalid {message,..}) if message=="call claim context/control differs from its invocation"
-        ));
-    }
-}
-#[test]
-fn structurally_checked_changed_control_facts_fail_exact_owner_frozen_compilation() {
-    let functions = catalogue();
-    for name in ["if", "coalesce"] {
-        assert!(matches!(
-            package(&functions, name, Claims::WrongNullBehavior),
-            Err(UnitError::Effects(
-                novarocks_scalar_types::EffectContractError::ControlMismatch
-            ))
-        ));
-        let source = package(&functions, name, Claims::WrongStability).unwrap();
-        let error = compile(source, &functions).unwrap_err();
-        let FragmentCompileError::Owner {
-            phase: "expressions",
-            error,
-        } = error
-        else {
-            panic!("typed expression owner refusal: {error:?}")
-        };
-        assert!(matches!(
-            error.downcast_ref::<crate::expressions::ExpressionLoweringError>(),
-            Some(crate::expressions::ExpressionLoweringError::Unit(
-                novarocks_expression::ExprCompileError::Specialization(
-                    novarocks_functions::FunctionSpecializationFailure::InvalidInput(_)
-                )
-            ))
-        ));
-    }
 }
