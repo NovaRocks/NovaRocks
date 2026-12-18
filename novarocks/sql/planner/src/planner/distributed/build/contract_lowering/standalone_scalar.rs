@@ -289,5 +289,4 @@ pub(crate) fn lower_standalone_scalar_unit(
 }
 
 #[cfg(test)]
-#[path = "standalone_scalar/tests.rs"]
 pub(super) mod tests;

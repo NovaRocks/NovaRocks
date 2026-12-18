@@ -460,8 +460,7 @@ fn signature_observed(
 }
 
 #[cfg(test)]
-#[path = "physical_window_journal_tests.rs"]
-mod journal_tests;
+mod tests;
 
 fn aggregate_options_observed(
     function: &BoundFunction,

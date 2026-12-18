@@ -846,5 +846,4 @@ pub(crate) fn selected_binding_correspondence_observed(
 }
 
 #[cfg(test)]
-#[path = "physical_aggregate_journal_update_tests.rs"]
-mod journal_update_tests;
+mod tests;

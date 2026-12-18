@@ -507,5 +507,4 @@ pub(in crate::planner::distributed::build) fn transfer_component_request_for_tes
 }
 
 #[cfg(test)]
-#[path = "neutral_requests/tests.rs"]
 mod tests;

@@ -233,8 +233,4 @@ impl WriterOccurrenceContexts<'_, '_> {
 }
 
 #[cfg(test)]
-#[path = "relational_occurrences_tests.rs"]
-mod relational_tests;
-#[cfg(test)]
-#[path = "expression_occurrences_tests.rs"]
 mod tests;

@@ -14,7 +14,15 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-use super::*;
+
+use super::super::super::fixtures::{column, literal_int, stats, values};
+use super::super::*;
+use super::fixtures::{
+    checked_constant_for_test, column_ref, finish_for_test, literal_int32, redistribute,
+};
+use crate::analysis::ProjectItem;
+use crate::planner::payload::PlanProjectNode;
+use novarocks_physical_plan::{NodeKind, ValueOrigin};
 
 fn operation(
     kind: PlanSetOpKind,
@@ -218,5 +226,216 @@ fn split_union_branch_aligns_selected_null_at_the_sender() {
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
             .unwrap()
+    );
+}
+
+fn union_with_selected_variant_constant(ordinal: u32, project: bool) -> PhysicalPlanNode {
+    use arrow::array::{Array, LargeBinaryArray};
+    use novarocks_constant_types::ConstantPool;
+    let ty = ValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        novarocks_scalar_types::ValueLogicalType::Variant,
+    )
+    .unwrap();
+    // The other ordinal is deliberately non-NULL: the proof must read the
+    // selected value, not infer the pool or nominal domain is all NULL.
+    let array = LargeBinaryArray::from(vec![Some(&b"opaque"[..]), None]);
+    let pool = ConstantPool::try_new(
+        Arc::new(ty.try_to_field("variant").unwrap()),
+        ty.clone(),
+        array.to_data(),
+        crate::constant::test_constant_policy(),
+        CompilePhase::Validate,
+        &crate::compiler::SqlCompileControl::unbounded(),
+    )
+    .unwrap();
+    let selected = TypedExpr {
+        kind: ExprKind::Constant(pool.value(ordinal).unwrap()),
+        value_type: ty.clone(),
+    };
+    let mut right = column(2, "right", DataType::LargeBinary, true);
+    right.value_type = ty;
+    let branch = if project {
+        PhysicalPlanNode {
+            kind: PhysicalPlanKind::Project(PlanProjectNode {
+                items: vec![ProjectItem {
+                    expr: selected,
+                    output_name: right.name.clone(),
+                    output_column_id: right.column_id,
+                }],
+                output_qualifier: None,
+            }),
+            children: vec![values(vec![], vec![vec![]])],
+            output_columns: vec![right.clone()],
+            stats: stats(),
+            probe_runtime_filters: vec![],
+        }
+    } else {
+        values(vec![right.clone()], vec![vec![selected]])
+    };
+    let left = column(1, "left", DataType::Utf8, false);
+    let published = column(3, "result", DataType::Utf8, true);
+    PhysicalPlanNode {
+        kind: PhysicalPlanKind::SetOp(crate::planner::physical::PhysicalSetOpNode {
+            kind: PlanSetOpKind::UnionAll,
+            output_columns: vec![published.clone()],
+            child_output_columns: vec![vec![left.clone()], vec![right]],
+        }),
+        children: vec![
+            values(
+                vec![left],
+                vec![vec![TypedExpr {
+                    kind: ExprKind::Literal(LiteralValue::String("text".into())),
+                    value_type: ValueType::new(DataType::Utf8, false),
+                }]],
+            ),
+            branch,
+        ],
+        output_columns: vec![published],
+        stats: stats(),
+        probe_runtime_filters: vec![],
+    }
+}
+
+#[test]
+fn union_all_preserves_duplicate_output_occurrences() {
+    let output = column(1, "number", DataType::Int64, false);
+    let repeated_child = || PhysicalPlanNode {
+        kind: PhysicalPlanKind::Project(PlanProjectNode {
+            items: vec![
+                ProjectItem {
+                    expr: column_ref(&output),
+                    output_name: "first".into(),
+                    output_column_id: output.column_id,
+                },
+                ProjectItem {
+                    expr: column_ref(&output),
+                    output_name: "second".into(),
+                    output_column_id: output.column_id,
+                },
+            ],
+            output_qualifier: None,
+        }),
+        children: vec![values(vec![output.clone()], vec![vec![literal_int(7)]])],
+        output_columns: vec![output.clone(), output.clone()],
+        stats: stats(),
+        probe_runtime_filters: Vec::new(),
+    };
+    let set_op = PhysicalPlanNode {
+        kind: PhysicalPlanKind::SetOp(crate::planner::physical::PhysicalSetOpNode {
+            kind: PlanSetOpKind::UnionAll,
+            output_columns: vec![output.clone(), output.clone()],
+            child_output_columns: vec![
+                vec![output.clone(), output.clone()],
+                vec![output.clone(), output.clone()],
+            ],
+        }),
+        children: vec![repeated_child(), repeated_child()],
+        output_columns: vec![output.clone(), output],
+        stats: stats(),
+        probe_runtime_filters: Vec::new(),
+    };
+    let final_plan = finish_for_test(&set_op).unwrap();
+    let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
+    let root = fragment.nodes().get(&fragment.root()).unwrap();
+    let NodeKind::SetOp { input_mappings, .. } = &root.kind else {
+        panic!("expected SetOp root");
+    };
+    assert_eq!(root.output.columns[0], root.output.columns[1]);
+    assert_eq!(input_mappings[0][0], input_mappings[0][1]);
+    assert_eq!(input_mappings[1][0], input_mappings[1][1]);
+}
+
+#[test]
+fn union_all_retypes_only_selected_checked_nulls_at_branch_alignment() {
+    for project in [false, true] {
+        let plan = finish_for_test(&union_with_selected_variant_constant(1, project)).unwrap();
+        let fragment = plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
+        let root = fragment.nodes().get(&fragment.root()).unwrap();
+        let NodeKind::SetOp { input_mappings, .. } = &root.kind else {
+            panic!("SetOp root");
+        };
+        let aligned = fragment.values().get(&input_mappings[1][0]).unwrap();
+        assert_eq!(aligned.ty, ValueType::new(DataType::Utf8, true));
+        let ValueOrigin::Expr {
+            node: expression_node,
+            root: expression_root,
+        } = aligned.origin
+        else {
+            panic!("typed NULL projection");
+        };
+        let expression = fragment
+            .root_expression(expression_node, expression_root)
+            .unwrap();
+        assert!(matches!(expression.kind, ContractExprKind::Constant(_)));
+        assert!(
+            checked_constant_for_test(&plan, expression)
+                .is_null_observed(
+                    CompilePhase::Validate,
+                    &crate::compiler::SqlCompileControl::unbounded(),
+                )
+                .unwrap()
+        );
+        assert!(matches!(
+            fragment.nodes().get(&root.inputs[1]).unwrap().kind,
+            NodeKind::Project { .. }
+        ));
+    }
+}
+
+#[test]
+fn union_all_does_not_retype_a_nullable_nonnull_variant_as_text() {
+    for project in [false, true] {
+        let error = finish_for_test(&union_with_selected_variant_constant(0, project)).unwrap_err();
+        assert!(
+            matches!(&error, ContractLoweringError::InvalidFunctionBinding { .. }),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("target-carrier=Utf8"), "{error}");
+    }
+}
+
+#[test]
+fn union_all_widens_output_after_a_physical_branch_becomes_nullable() {
+    let left = column(1, "left", DataType::Int64, false);
+    let right = column(2, "right", DataType::Int64, true);
+    let published = column(3, "result", DataType::Int64, false);
+    let set_op = PhysicalPlanNode {
+        kind: PhysicalPlanKind::SetOp(crate::planner::physical::PhysicalSetOpNode {
+            kind: PlanSetOpKind::UnionAll,
+            output_columns: vec![published.clone()],
+            child_output_columns: vec![vec![left.clone()], vec![right.clone()]],
+        }),
+        children: vec![
+            values(vec![left], vec![vec![literal_int(7)]]),
+            values(
+                vec![right],
+                vec![vec![TypedExpr {
+                    kind: ExprKind::Literal(LiteralValue::Null),
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
+                        DataType::Int64,
+                        true,
+                    ),
+                }]],
+            ),
+        ],
+        output_columns: vec![published],
+        stats: stats(),
+        probe_runtime_filters: Vec::new(),
+    };
+    let final_plan = finish_for_test(&set_op).unwrap();
+    let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
+    let root = fragment.nodes().get(&fragment.root()).unwrap();
+    let NodeKind::SetOp { .. } = &root.kind else {
+        panic!("expected SetOp root");
+    };
+    assert!(
+        fragment
+            .values()
+            .get(&root.output.columns[0])
+            .unwrap()
+            .ty
+            .nullable()
     );
 }
