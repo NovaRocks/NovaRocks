@@ -25,9 +25,9 @@ use novarocks_functions::{
     KernelDiagnostic, KernelFailure, RowDataError, ScalarCallContract,
     authoring::{
         FunctionNullBehavior, IntervalPattern, PICOS_PER_DAY, PureCompileControl, ScalarResultType,
-        Signature, TemporalMicros, TemporalType, TemporalValue, TypeSpec, ValueKind,
+        Signature, TemporalMicros, TemporalType, TemporalValue, TypePath, TypeSpec, ValueKind,
         row::{
-            Array, BigInt, Date, Nested, NestedWriter, RowFailure, RowFunction, RowInputs,
+            Array, BigInt, Date, Integer, Nested, NestedWriter, RowFailure, RowFunction, RowInputs,
             RowResult, RowWork, SeriesValue, Temporal, kernel_reason::INVALID_FUNCTION_ARGUMENT,
         },
     },
@@ -42,6 +42,27 @@ const MAX_SEQUENCE: i128 = 10_000;
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
+    for (name, operation) in [
+        ("combinations", Expand::Combinations),
+        ("ngrams", Expand::Ngrams),
+    ] {
+        let profile = Profile::new(name)?;
+        let array = TypeSpec::List(Box::new(TypeSpec::Any("T")));
+        let signature = Signature::new(
+            vec![array.clone(), TypeSpec::Int32],
+            TypeSpec::List(Box::new(array)),
+        )
+        .with_direct_array_input(0);
+        let mut overload = profile.row(signature, MayRaise, operation);
+        overload.result_type = Some(|_, _, _| {
+            Ok(ScalarResultType::Array {
+                element: TypePath::new(0, &[]),
+                nullable: true,
+            })
+        });
+        profile.install(builder, Public, vec![overload])?;
+    }
+
     let sequence = Profile::new("sequence")?;
     let day = Some(TypeSpec::Interval(IntervalPattern::DayTimeStep, "q"));
     let month = Some(TypeSpec::Interval(IntervalPattern::YearMonthStep, "q"));
@@ -366,5 +387,108 @@ fn month_value(
         Value::Date(day) => Ok(SeriesValue::Date(day)),
         Value::Temporal(t @ TemporalValue::Timestamp(_)) => Ok(SeriesValue::Temporal(t)),
         _ => Err(internal("month sequence produced a foreign value")),
+    }
+}
+
+enum Expand {
+    Combinations,
+    Ngrams,
+}
+
+// Trino 484 limits the total number of output elements, not the number of lists.
+const MAX_WIDTH: usize = 5;
+const COMBINATION_ELEMENTS: usize = 100_000;
+const NGRAM_ELEMENTS: usize = 1_000_000;
+
+impl RowFunction for Expand {
+    type Inputs = (Array<Nested>, Integer);
+    type Output = Array<Array<Nested>>;
+    type State = ();
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        (array, n): <Self::Inputs as RowInputs>::Values<'batch, 'row, 'control>,
+        out: &mut NestedWriter<'row, 'control, Array<Array<Nested>>>,
+        work: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        let (Some(array), Some(n)) = (array, n) else {
+            return Ok(RowResult::Null);
+        };
+        let len = array.len();
+        let reason = DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT);
+        match self {
+            Self::Ngrams => {
+                if n <= 0 {
+                    return Err(invalid("N must be positive"));
+                }
+                let width = len.min(n as usize);
+                let count = len - width + 1;
+                let total = (count as u128) * (width as u128);
+                if total > NGRAM_ELEMENTS as u128 {
+                    return Err(work.diagnostic(reason,format_args!("ngrams result would have {total} elements, which exceeds the maximum of {NGRAM_ELEMENTS}")));
+                }
+                out.check_append(count)?;
+                for start in 0..count {
+                    out.element(|window| {
+                        crate::structure::append_range(window, &array, start..start + width, work)
+                    })?;
+                }
+            }
+            Self::Combinations => {
+                if n < 0 {
+                    return Err(work.diagnostic(
+                        reason,
+                        format_args!("combination size must not be negative: {n}"),
+                    ));
+                }
+                let width = n as usize;
+                if width > MAX_WIDTH {
+                    return Err(work.diagnostic(
+                        reason,
+                        format_args!("combination size must not exceed {MAX_WIDTH}: {n}"),
+                    ));
+                }
+                if width > len {
+                    return Ok(RowResult::Value(()));
+                }
+                let mut count = 1usize;
+                for i in 1..=width {
+                    count = count
+                        .checked_mul(len - width + i)
+                        .map(|product| product / i)
+                        .filter(|count| *count <= COMBINATION_ELEMENTS / width)
+                        .ok_or_else(|| invalid("combinations exceed max size"))?;
+                }
+                out.check_append(count)?;
+                // Advance the lowest movable position first. Width zero emits one empty list.
+                let mut indices: [usize; MAX_WIDTH + 1] = std::array::from_fn(|i| i);
+                indices[width] = len;
+                for _ in 0..count {
+                    out.element(|group| {
+                        for &index in &indices[..width] {
+                            group.element(|slot| slot.copy_layout_from(array.get(index)?))?;
+                        }
+                        Ok(())
+                    })?;
+                    if let Some(i) = (0..width).find(|&i| indices[i] + 1 < indices[i + 1]) {
+                        indices[i] += 1;
+                        for (j, index) in indices[..i].iter_mut().enumerate() {
+                            *index = j;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(RowResult::Value(()))
     }
 }

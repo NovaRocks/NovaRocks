@@ -39,6 +39,21 @@ const INVALID: DataFailureReason =
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
+    for (name, end) in [("array_first", End::First), ("array_last", End::Last)] {
+        let profile = Profile::new(name)?;
+        let item = TypeSpec::Any("E");
+        let signature = Signature::new(vec![TypeSpec::List(Box::new(item.clone()))], item)
+            .with_direct_array_input(0);
+        let mut overload = profile.row(signature, NoRowError, end);
+        overload.result_type = Some(|_, _, _| {
+            Ok(ScalarResultType::Child {
+                path: ITEM,
+                nullable: true,
+            })
+        });
+        profile.install(builder, Public, vec![overload])?;
+    }
+
     let element = Profile::new("element_at")?;
     let mut overloads = vec![array_access(&element, ArrayAccess::Element)];
     overloads.extend(map_access(&element, MapAccess::Element));
@@ -332,5 +347,43 @@ impl RowFunction for MapAccess {
             )));
         }
         Ok(RowResult::Null)
+    }
+}
+
+enum End {
+    First,
+    Last,
+}
+
+impl RowFunction for End {
+    type Inputs = Array<Nested>;
+    type Output = Nested;
+    type State = ();
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        input: <Self::Inputs as RowInputs>::Values<'batch, 'row, 'control>,
+        out: &mut NestedWriter<'row, 'control, Nested>,
+        _: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        let Some(array) = input.filter(|a| !a.is_empty()) else {
+            return Ok(RowResult::Null);
+        };
+        let index = match self {
+            Self::First => 0,
+            Self::Last => array.len() - 1,
+        };
+        out.copy_layout_from(array.get(index)?)?;
+        Ok(RowResult::Value(()))
     }
 }

@@ -20,16 +20,22 @@ use novarocks_functions::{
     DataFailureReason, EngineFunctionCatalogBuilder, FunctionBindingRequest, FunctionCatalogError,
     FunctionIntrinsicRowError::{MayRaise, NoRowError},
     FunctionVisibility::Public,
-    KernelFailure, PureImplementationId, RowDataError, ScalarCallContract,
+    FunctionVolatility, KernelDiagnostic, KernelFailure, PureImplementationId, RowDataError,
+    ScalarCallContract,
     authoring::{
-        FunctionNullBehavior, PureCompileControl, ScalarResultType, Signature, TypePath, TypeSpec,
-        TypeStep,
+        FunctionInstanceState, FunctionNullBehavior, PureCompileControl, ScalarResultType,
+        Signature, TypePath, TypeSpec, TypeStep,
         row::{
             ArgumentValues, Array, ArrayPreflight, ArrayView, BigInt, Nested, NestedArguments,
-            NestedWriter, Row, RowFailure, RowFunction, RowInputs, RowResult, RowWork,
-            kernel_reason,
+            NestedWriter, Row, RowFailure, RowFunction, RowInputs, RowKernelFactory, RowResult,
+            RowWork, StatefulRowFunction, kernel_reason,
         },
     },
+};
+
+use rand::{
+    Rng, SeedableRng,
+    rngs::{OsRng, StdRng},
 };
 
 const ZIP_FIELDS: [&str; 5] = ["T1", "T2", "T3", "T4", "T5"];
@@ -45,6 +51,39 @@ pub(super) fn register(
     literal.install(builder, Public, vec![constructor])?;
 
     let array = TypeSpec::List(Box::new(TypeSpec::Any("T")));
+    let elements = TypeSpec::List(Box::new(TypeSpec::Any("E")));
+    let trim = Profile::new("trim_array")?;
+    let mut trimmed = trim.row(
+        Signature::new(vec![elements.clone(), TypeSpec::Int64], elements.clone())
+            .with_direct_array_input(0),
+        MayRaise,
+        Trim,
+    );
+    trimmed.result_type = Some(|_, _, _| {
+        Ok(ScalarResultType::Argument {
+            index: 0,
+            nullable: true,
+        })
+    });
+    trim.install(builder, Public, vec![trimmed])?;
+
+    let shuffle = Profile::new("shuffle")?;
+    let mut shuffled = shuffle.overload(
+        Signature::new(vec![elements.clone()], elements).with_direct_array_input(0),
+        NoRowError,
+        RowKernelFactory::stateful(Shuffle),
+    );
+    shuffled.result_type = Some(|_, _, _| {
+        Ok(ScalarResultType::Argument {
+            index: 0,
+            nullable: true,
+        })
+    });
+    shuffled.effects.value_stability = FunctionVolatility::Volatile;
+    shuffled.effects.instance_state = FunctionInstanceState::ScalarInstance;
+    shuffled.effects.observable_effects.rng_sampling = true;
+    shuffle.install(builder, Public, vec![shuffled])?;
+
     let slice = Profile::new("slice")?;
     let mut range = slice.row(
         Signature::new(
@@ -147,7 +186,7 @@ fn invalid_argument(message: &'static str) -> RowFailure {
 
 // A single input declaration applies to every row of a slice or flatten.
 // Same-layout runs can stay as spans. A changed byte layout needs a writer.
-fn append_range(
+pub(super) fn append_range(
     out: &mut NestedWriter<'_, '_, Array<Nested>>,
     array: &ArrayView<'_, '_, Nested>,
     range: std::ops::Range<usize>,
@@ -347,6 +386,112 @@ impl RowFunction for Zip {
                 Ok(())
             })?;
         }
+        Ok(RowResult::Value(()))
+    }
+}
+
+struct Trim;
+
+impl RowFunction for Trim {
+    type Inputs = (Array<Nested>, BigInt);
+    type Output = Array<Nested>;
+    type State = ();
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        (array, size): <Self::Inputs as RowInputs>::Values<'batch, 'row, 'control>,
+        out: &mut NestedWriter<'row, 'control, Array<Nested>>,
+        work: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        let (Some(array), Some(size)) = (array, size) else {
+            return Ok(RowResult::Null);
+        };
+        let invalid = DataFailureReason::Domain(kernel_reason::INVALID_FUNCTION_ARGUMENT);
+        if size < 0 {
+            return Err(work.diagnostic(invalid, format_args!("size must not be negative: {size}")));
+        }
+        let Some(end) = usize::try_from(size)
+            .ok()
+            .and_then(|n| array.len().checked_sub(n))
+        else {
+            return Err(work.diagnostic(
+                invalid,
+                format_args!(
+                    "size must not exceed array cardinality {}: {size}",
+                    array.len()
+                ),
+            ));
+        };
+        append_range(out, &array, 0..end, work)?;
+        Ok(RowResult::Value(()))
+    }
+}
+
+struct Shuffle;
+
+impl StatefulRowFunction for Shuffle {
+    type Inputs = Array<Nested>;
+    type Output = Array<Nested>;
+    type State = ();
+    type Instance = Option<StdRng>;
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        instance: &mut Self::Instance,
+        input: <Self::Inputs as RowInputs>::Values<'batch, 'row, 'control>,
+        out: &mut NestedWriter<'row, 'control, Array<Nested>>,
+        work: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        let Some(array) = input else {
+            return Ok(RowResult::Null);
+        };
+        if array.len() < 2 {
+            append_range(out, &array, 0..array.len(), work)?;
+            return Ok(RowResult::Value(()));
+        }
+        out.check_append(array.len())?;
+        work.with_scratch(
+            array.len(),
+            |i| i,
+            |positions| {
+                let rng = match instance {
+                    Some(rng) => rng,
+                    None => instance.insert(StdRng::from_rng(OsRng).map_err(|_| {
+                        KernelFailure::Operational(KernelDiagnostic::new(
+                            "shuffle entropy source could not initialize its instance",
+                        ))
+                    })?),
+                };
+                for i in (1..positions.len()).rev() {
+                    work.charge(1)?;
+                    positions.swap(i, rng.gen_range(0..=i));
+                }
+                for &i in positions.iter() {
+                    out.element(|slot| slot.copy_layout_from(array.get(i)?))?;
+                }
+                Ok(())
+            },
+        )?;
         Ok(RowResult::Value(()))
     }
 }
