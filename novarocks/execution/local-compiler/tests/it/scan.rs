@@ -15,29 +15,26 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-read scans built through the real physical builders, package
-//! extraction and pure provider validation, then compiled into the final
-//! LocalProgram owner. The provider compiler is a pure contract fixture that
-//! canonicalizes private bytes; it is not an installed Iceberg or Paimon port.
-
-use novarocks_expression::StaticExprKind;
-
-use super::*;
-use crate::testkit::units::compiled_root;
 use novarocks_connector_types::*;
+use novarocks_expression::StaticExprKind;
 use novarocks_functions::PureEngineFunctionCatalog;
+use novarocks_local_compiler::testkit::scan::*;
+use novarocks_local_compiler::testkit::units::compiled_root;
+use novarocks_local_compiler::{
+    FragmentCompileError, compile_fragment, validate_fragment_providers,
+};
 use novarocks_local_program::{
     BindingRequirement, CompiledScanInput, LocalProgram, ProgramNodeId, ProgramNodeKind,
     ScanSourceKind, StaticSinkProgram,
 };
-use novarocks_physical_plan::*;
-use novarocks_scalar_types::EvaluationDemand;
-use std::collections::BTreeSet;
+use novarocks_scalar_types::{CompileControlError, EvaluationDemand, PureCompileControl};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
 pub(super) fn functions() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::predicate(novarocks_scalar_types::OperatorFunction::GreaterThan)
+    crate::catalogue::predicate(novarocks_scalar_types::OperatorFunction::GreaterThan)
 }
 
-use crate::testkit::scan::*;
 fn fixture(spec: Spec) -> Fixture {
     build_scan(spec, &functions())
 }
@@ -342,34 +339,6 @@ fn metadata_read_compiles_as_work_unit_scan() {
 }
 
 #[test]
-fn metadata_relation_with_a_non_system_kind_is_invalid() {
-    let fixture = fixture(Spec {
-        metadata: true,
-        kind: ConnectorReadRelationKind::SystemTable,
-        ..Spec::slice()
-    });
-    let mut node = fixture.package.fragment().nodes()[&SCAN].clone();
-    let NodeKind::Scan { relation, .. } = &mut node.kind else {
-        panic!("scan");
-    };
-    let Relation::Metadata(metadata) = relation.as_mut() else {
-        panic!("metadata");
-    };
-    metadata.read.relation = ConnectorReadRelationPayload::new(
-        ConnectorReadRelationKind::Table,
-        payload(&binding(), ConnectorCodecCategory::ReadTable, b"table"),
-        payload(&binding(), ConnectorCodecCategory::ReadView, b"view"),
-    );
-    let mut work = CompileCheckpoints::try_new(&FixtureControl, CompilePhase::Validate).unwrap();
-    assert!(matches!(
-        crate::scan::admit_scan(&node, None, &mut work),
-        Err(FragmentCompileError::Invalid(
-            "metadata relation is not a system table"
-        ))
-    ));
-}
-
-#[test]
 fn unsupported_scan_shapes_are_refused_explicitly() {
     refused(
         Spec {
@@ -461,36 +430,4 @@ fn every_scan_compile_callback_keeps_the_original_control_cause() {
             assert_eq!(*control.events.lock().unwrap(), expected[..=at]);
         }
     }
-}
-
-#[test]
-fn provider_read_recipes_must_cover_exactly_the_scan_nodes() {
-    let fixture = fixture(Spec::slice());
-    let validated = |edit: fn(&mut BTreeMap<NodeId, ConnectorReadProgramRecipe>)| {
-        let mut validated = validate_fragment_providers(
-            Arc::clone(&fixture.package),
-            &providers(),
-            &FixtureControl,
-        )
-        .unwrap();
-        edit(&mut validated.reads);
-        compile_fragment(validated, &functions(), options(None), &FixtureControl)
-    };
-    // A scan without its validated recipe is never lowered from the package.
-    assert!(matches!(
-        validated(|reads| reads.clear()),
-        Err(FragmentCompileError::Invalid(
-            "scan has no provider read recipe"
-        ))
-    ));
-    // A recipe naming no scan node is not silently dropped.
-    assert!(matches!(
-        validated(|reads| {
-            let recipe = reads[&SCAN].clone();
-            reads.insert(NodeId::new(99), recipe);
-        }),
-        Err(FragmentCompileError::Invalid(
-            "provider read recipe names no admitted scan node"
-        ))
-    ));
 }

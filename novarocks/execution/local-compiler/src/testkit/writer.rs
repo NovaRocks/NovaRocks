@@ -15,53 +15,53 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Writer-family fragments (`Values -> TableWriter -> Stream` and
-//! `ExchangeSource -> TableFinish -> Result`) built through the real physical
-//! builders, package extraction and pure provider validation, then compiled
-//! into the final LocalProgram owner. The provider compiler is a pure
-//! contract fixture that keeps the draft; it is not the installed Iceberg port.
-
-use super::*;
-use crate::writer::admit_writer_family;
+use crate::{
+    FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
+};
 use arrow_schema::{DataType, Field};
-use bytes::Bytes;
 use novarocks_connector_api::{
-    ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramDefinition,
+    ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
+    PureProviderProgramDefinition,
 };
 use novarocks_connector_types::*;
 use novarocks_expression_types::{
     BoundFunction, ExprKind, PhysicalCallRequest, RootOrdinal, RootScope,
 };
-use novarocks_functions::FunctionBundleContributor;
 use novarocks_functions::{
-    EngineFunctionCatalogBuilder, FunctionId, FunctionKind, FunctionOverloadId,
-    InstalledPureKernel, PureEngineFunctionCatalog, PureImplementationDeclaration,
-    PureImplementationId, PureKernelAbi,
+    AggregateBindingSelection, AggregateKernelPhase, AggregatePreparationOptions,
+    AggregateStateFormatIdentity, CallArgumentUses, CallEffectInput, EngineFunctionCatalogBuilder,
+    FunctionBindingRequest, FunctionBindingSelection, FunctionBundleContributor, FunctionId,
+    FunctionKind, FunctionOverloadId, FunctionResultType, InstalledPureKernel, PureCallPreparation,
+    PureEngineFunctionCatalog, PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
+    ScopedRelationalEffects,
 };
-use novarocks_local_program::{
-    BindingRequirement, LocalProgram, ProgramChannelLayoutRole, ProgramChannelSite,
-    ProgramNodeKind, ProgramRootRef, StaticSinkProgram,
+use novarocks_local_program::LocalProgram;
+use novarocks_physical_plan::{FragmentPackage, NodeId, *};
+use novarocks_scalar_types::{
+    CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
+    EvaluationDemand, ExpressionEffects, PureCompileControl, RelationCallId, RelationEffectContext,
+    SemanticParameters,
 };
-use novarocks_physical_plan::*;
-use novarocks_scalar_types::{RelationCallId, RelationEffectContext};
+use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
-const WRITER_FRAGMENT: FragmentId = FragmentId::new(1);
-const FINISH_FRAGMENT: FragmentId = FragmentId::new(2);
-const EDGE: EdgeId = EdgeId::new(7);
+pub const WRITER_FRAGMENT: FragmentId = FragmentId::new(1);
+pub const FINISH_FRAGMENT: FragmentId = FragmentId::new(2);
+pub const EDGE: EdgeId = EdgeId::new(7);
 
-struct FixtureControl;
+pub struct FixtureControl;
 impl PureCompileControl for FixtureControl {
     fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
         Ok(())
     }
 }
 
-fn ty(data_type: DataType, nullable: bool) -> ValueType {
+pub fn ty(data_type: DataType, nullable: bool) -> ValueType {
     ValueType::new(data_type, nullable)
 }
 
-fn binding() -> ConnectorWriteBinding {
+pub fn binding() -> ConnectorWriteBinding {
     let instance = ConnectorInstanceId::parse("lake").unwrap();
     ConnectorWriteBinding::new(
         ConnectorInstanceDescriptor {
@@ -74,7 +74,7 @@ fn binding() -> ConnectorWriteBinding {
 
 /// Provider source fields keep their attributes on the write recipe. Its
 /// separately authored execution bindings determine the static projection.
-fn target_fields() -> Vec<Field> {
+pub fn target_fields() -> Vec<Field> {
     vec![
         Field::new("c1", DataType::Int64, false).with_metadata(std::collections::HashMap::<
             String,
@@ -87,13 +87,13 @@ fn target_fields() -> Vec<Field> {
     ]
 }
 
-fn draft() -> ConnectorWriteRecipeDraft {
+pub fn draft() -> ConnectorWriteRecipeDraft {
     draft_with_types([
         FunctionValueType::new(DataType::Int64, false),
         FunctionValueType::new(DataType::Utf8, true),
     ])
 }
-fn draft_with_types(declared: [FunctionValueType; 2]) -> ConnectorWriteRecipeDraft {
+pub fn draft_with_types(declared: [FunctionValueType; 2]) -> ConnectorWriteRecipeDraft {
     let binding = binding();
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
@@ -101,7 +101,7 @@ fn draft_with_types(declared: [FunctionValueType; 2]) -> ConnectorWriteRecipeDra
             binding.catalog_handle().clone(),
             ConnectorCodecCategory::WriteHandle,
         ),
-        Bytes::from_static(b"writer-handle"),
+        b"writer-handle".as_slice().into(),
     );
     ConnectorWriteRecipeDraft::try_new(
         binding,
@@ -133,7 +133,7 @@ fn draft_with_types(declared: [FunctionValueType; 2]) -> ConnectorWriteRecipeDra
     .unwrap()
 }
 
-fn property(distribution: Distribution) -> PhysicalProperties {
+pub fn property(distribution: Distribution) -> PhysicalProperties {
     PhysicalProperties {
         distribution,
         row_multiplicity: RowMultiplicity::SingleCopy,
@@ -141,7 +141,7 @@ fn property(distribution: Distribution) -> PhysicalProperties {
     }
 }
 
-fn dop_domain() -> PipelineDopDomain {
+pub fn dop_domain() -> PipelineDopDomain {
     PipelineDopDomain {
         min: 1,
         max: 8,
@@ -151,7 +151,7 @@ fn dop_domain() -> PipelineDopDomain {
 
 /// The writer multiplex relation (`root == false`) or the Root result
 /// relation (`root == true`), exactly as the SPI defines them.
-fn relation_fields(
+pub fn relation_fields(
     builder: &mut FragmentBuilder,
     owner: NodeId,
     root: bool,
@@ -278,19 +278,19 @@ fn relation_fields(
         .collect()
 }
 
-struct Fixture {
-    writer: Arc<FragmentPackage>,
-    finish: Arc<FragmentPackage>,
+pub struct Fixture {
+    pub writer: Arc<FragmentPackage>,
+    pub finish: Arc<FragmentPackage>,
     /// Physical TableWriter / TableFinish node IDs.
-    writer_node: NodeId,
-    finish_node: NodeId,
+    pub writer_node: NodeId,
+    pub finish_node: NodeId,
 }
 
 /// `INSERT INTO t VALUES (1, 'a')` without statistics: the writer fragment
 /// writes one Values row of a non-null BIGINT and a non-null STRING into a
 /// NOT NULL `c1` and a nullable `c2`; the finish fragment publishes the Root
 /// result relation.
-fn fixture() -> Fixture {
+pub fn fixture() -> Fixture {
     fixture_with_types(
         [
             FunctionValueType::new(DataType::Int64, false),
@@ -300,7 +300,7 @@ fn fixture() -> Fixture {
     )
     .unwrap()
 }
-fn fixture_with_types(
+pub fn fixture_with_types(
     source_types: [FunctionValueType; 2],
     draft: ConnectorWriteRecipeDraft,
 ) -> Result<Fixture, Box<dyn std::error::Error>> {
@@ -583,7 +583,7 @@ fn fixture_with_types(
     })
 }
 
-trait WriterRootFixture {
+pub trait WriterRootFixture {
     fn add_root(
         &mut self,
         node: NodeId,
@@ -606,7 +606,7 @@ trait WriterRootFixture {
         placement: StagePlacementPolicy,
     ) -> Fragment;
 }
-fn seal_fixture_units(builder: &mut FragmentBuilder) {
+pub fn seal_fixture_units(builder: &mut FragmentBuilder) {
     let nodes = builder
         .construction_nodes()
         .map(|(id, _)| *id)
@@ -669,25 +669,6 @@ impl WriterRootFixture for FragmentBuilder {
         .unwrap()
     }
 }
-/// Borrow the actual compiled root's input position in its original runtime schema.
-fn root_input_ordinal(program: &LocalProgram, reference: ProgramRootRef) -> u32 {
-    let unit = program.unit(reference.unit).unwrap();
-    let root = unit.root(reference.root).unwrap();
-    assert!(matches!(
-        unit.definitions().node(root.definition).unwrap().kind(),
-        novarocks_expression::StaticExprKind::Input
-    ));
-    unit.input(root.use_id)
-        .expect("actual input-read root")
-        .ordinal
-}
-fn root_input_slot(
-    program: &LocalProgram,
-    reference: ProgramRootRef,
-    layout: &novarocks_local_program::StaticLayout,
-) -> novarocks_local_program::SlotId {
-    layout.slots()[root_input_ordinal(program, reference) as usize]
-}
 
 /// Keeps the draft unchanged; the public fields are borrowed as they are.
 struct Port;
@@ -702,7 +683,7 @@ impl ConnectorWriteRecipeCompiler for Port {
     }
 }
 
-fn providers() -> PureProviderProgramCatalog<ConnectorError> {
+pub fn providers() -> PureProviderProgramCatalog<ConnectorError> {
     let provider = ConnectorProviderId::parse("alpha").unwrap();
     PureProviderProgramCatalog::try_new(
         &[PureProviderManifestEntry::new(
@@ -723,374 +704,13 @@ fn providers() -> PureProviderProgramCatalog<ConnectorError> {
     .unwrap()
 }
 
-// A real RAND-only sealed subset; the fixtures call no function.
-fn functions() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::rng_subset()
-}
-
-fn options(pipeline_dop: usize, root_sink_dop: Option<usize>) -> LocalCompileOptions {
+pub fn options(pipeline_dop: usize, root_sink_dop: Option<usize>) -> LocalCompileOptions {
     LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(pipeline_dop).unwrap(),
         root_sink_dop: root_sink_dop.map(|dop| NonZeroUsize::new(dop).unwrap()),
         ..crate::testkit::options()
     }
 }
-
-fn compile(
-    package: &Arc<FragmentPackage>,
-    pipeline_dop: usize,
-    root_sink_dop: Option<usize>,
-) -> Result<LocalProgram, FragmentCompileError> {
-    let validated =
-        validate_fragment_providers(Arc::clone(package), &providers(), &FixtureControl).unwrap();
-    compile_fragment(
-        validated,
-        &functions(),
-        options(pipeline_dop, root_sink_dop),
-        &FixtureControl,
-    )
-}
-
-fn names(layout: &novarocks_local_program::StaticLayout) -> Vec<String> {
-    layout
-        .schema()
-        .fields()
-        .iter()
-        .map(|field| field.name().clone())
-        .collect()
-}
-
-const WRITER_RELATION: [&str; 4] = [
-    "kind",
-    "write_target_ordinal",
-    "row_count",
-    "commit_fragment",
-];
-
-#[test]
-fn writer_fragment_compiles_a_positional_relation_over_synthetic_slot_reads() {
-    let fixture = fixture();
-    for dop in [1, 4] {
-        let program = compile(&fixture.writer, dop, None).unwrap();
-        let graph = program.graph();
-        let root = graph.root();
-        let ProgramNodeKind::TableWriter {
-            input,
-            target,
-            expected_layout,
-            projection,
-            writer_multiplex_layout,
-            partial_aggregates,
-            partial_preparation,
-        } = graph.nodes()[root.index()].kind()
-        else {
-            panic!("the writer fragment roots at its TableWriter");
-        };
-        assert!(partial_aggregates.is_empty());
-        assert!(partial_preparation.is_none());
-        assert_eq!(target.get(), 0);
-        assert!(matches!(
-            graph.nodes()[input.index()].kind(),
-            ProgramNodeKind::Values { .. }
-        ));
-        // The successful projection declares the provider's complete W:
-        // c1 is required and c2 remains optional even for this non-NULL source.
-        // The synthetic reads below keep their original source declarations.
-        let fields = projection.layout.schema().fields();
-        assert_eq!(fields.len(), 2);
-        assert_eq!(
-            fields[0].as_ref(),
-            &Field::new("c1", DataType::Int64, false)
-        );
-        assert!(projection.layout.is_typed());
-        assert!(fields[0].metadata().is_empty());
-        assert_eq!(
-            program.write_recipes()[&root]
-                .draft()
-                .input()
-                .fields_iter()
-                .next()
-                .unwrap()
-                .field()
-                .metadata()
-                .get("provider.field-id")
-                .map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(fields[1].as_ref(), &target_fields()[1]);
-        assert_eq!(expected_layout.schema(), projection.layout.schema());
-        assert_eq!(expected_layout.slots(), projection.layout.slots());
-        // Each projected field is a synthetic slot read of its input
-        // occurrence, never a slot the projection itself produces.
-        let input_slots = graph.nodes()[input.index()].output_layout().slots();
-        for (ordinal, expr) in projection.expressions.iter().enumerate() {
-            assert_eq!(
-                root_input_slot(
-                    &program,
-                    *expr,
-                    graph.nodes()[input.index()].output_layout()
-                ),
-                input_slots[ordinal]
-            );
-            assert!(!projection.layout.slots().contains(&input_slots[ordinal]));
-        }
-        // The multiplex relation is named by its frozen fields with fresh slots.
-        assert_eq!(names(writer_multiplex_layout), WRITER_RELATION);
-        assert_eq!(
-            graph.nodes()[root.index()].output_layout().slots(),
-            writer_multiplex_layout.slots()
-        );
-        // The recipe moved into the writer, which is bound as a TableWriter.
-        assert_eq!(program.write_recipes().len(), 1);
-        assert_eq!(
-            program.write_recipes()[&root].draft().input().field_count(),
-            2
-        );
-        assert!(
-            graph
-                .requirements()
-                .entries()
-                .iter()
-                .any(|requirement| matches!(
-                    requirement,
-                    BindingRequirement::TableWriter { node, .. } if *node == root
-                ))
-        );
-        assert!(matches!(
-            graph.sink(),
-            Some(StaticSinkProgram::DataStream { .. })
-        ));
-        // Every projected read is bound to the writer input's occurrence.
-        let channels = program.channels();
-        for ordinal in 0..2u32 {
-            let reference = projection.expressions[ordinal as usize];
-            assert_eq!(root_input_ordinal(&program, reference), ordinal);
-            assert!(
-                channels
-                    .channel_type(ProgramChannelSite::Layout {
-                        node: root,
-                        role: ProgramChannelLayoutRole::WriterProjection,
-                        ordinal
-                    })
-                    .is_some()
-            );
-        }
-        let bound = projection
-            .expressions
-            .iter()
-            .map(|reference| {
-                root_input_slot(
-                    &program,
-                    *reference,
-                    graph.nodes()[input.index()].output_layout(),
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(bound, input_slots);
-    }
-}
-
-#[test]
-fn finish_fragment_reads_the_writer_relation_and_publishes_the_root_relation() {
-    let fixture = fixture();
-    let program = compile(&fixture.finish, 2, Some(1)).unwrap();
-    let graph = program.graph();
-    let root = graph.root();
-    let ProgramNodeKind::TableFinish {
-        count_mode: novarocks_local_program::FinishCountMode::WriterReported,
-        input_roles:
-            novarocks_local_program::FinishInputs {
-                writer_results: 0,
-                summaries:
-                    novarocks_physical_plan::PerKind {
-                        write_counts: None,
-                        delete_verification: None,
-                    },
-            },
-        summary_layouts:
-            novarocks_local_program::PerKind {
-                write_counts: None,
-                delete_verification: None,
-            },
-        inputs,
-        expected_targets,
-        writer_multiplex_layout,
-        root_result_layout,
-        final_aggregates,
-    } = graph.nodes()[root.index()].kind()
-    else {
-        panic!("the finish fragment roots at its TableFinish");
-    };
-    assert_eq!(expected_targets.len(), 1);
-    assert!(final_aggregates.calls.is_empty() && final_aggregates.unpivot.is_none());
-    let [input] = inputs.as_slice() else {
-        panic!("one writer-result receiver");
-    };
-    let receiver = &graph.nodes()[input.index()];
-    assert!(matches!(
-        receiver.kind(),
-        ProgramNodeKind::ExchangeSource { .. }
-    ));
-    // The receiver is the writer relation by name; the finish reads it as is.
-    assert_eq!(names(receiver.output_layout()), WRITER_RELATION);
-    assert_eq!(
-        writer_multiplex_layout.slots(),
-        receiver.output_layout().slots()
-    );
-    assert_eq!(
-        writer_multiplex_layout.schema(),
-        receiver.output_layout().schema()
-    );
-    // The Root relation keeps its exact nested child names.
-    assert_eq!(
-        names(root_result_layout),
-        [
-            "kind",
-            "write_target_ordinal",
-            "row_count",
-            "commit_fragment",
-            "input_fields",
-            "blob_type",
-            "body",
-            "properties",
-            "requested",
-            "matched",
-            "insufficient_keys",
-            "insufficient_fingerprint"
-        ]
-    );
-    let properties = root_result_layout.schema().field(7);
-    let DataType::Map(entries, false) = properties.data_type() else {
-        panic!("properties is a map");
-    };
-    assert_eq!(entries.name(), "entries");
-    let DataType::List(item) = root_result_layout.schema().field(4).data_type() else {
-        panic!("input_fields is a list");
-    };
-    assert_eq!(item.name(), "item");
-    assert!(program.write_recipes().is_empty());
-    assert!(
-        graph
-            .requirements()
-            .entries()
-            .iter()
-            .any(|requirement| matches!(
-                requirement,
-                BindingRequirement::TableFinish { node, .. } if *node == root
-            ))
-    );
-    assert!(matches!(graph.sink(), Some(StaticSinkProgram::Result)));
-    assert_eq!(
-        program.exchange_inputs()[input].receiver_node,
-        fixture.finish.fragment().nodes()[&fixture.finish_node].inputs[0].get()
-    );
-}
-
-fn unsupported(error: FragmentCompileError) -> &'static str {
-    match error {
-        FragmentCompileError::Unsupported { feature, .. } => feature,
-        other => panic!("expected an explicit refusal, got {other:?}"),
-    }
-}
-
-/// A partitioned writer input is co-located per instance only, so without a
-/// compiled local shuffle it runs on one driver.
-#[test]
-fn a_partitioned_writer_input_is_refused_at_more_than_one_driver() {
-    let fixture = fixture();
-    let mut control =
-        CompileCheckpoints::try_new(&FixtureControl, CompilePhase::LowerProgram).unwrap();
-    let recipe =
-        validate_fragment_providers(Arc::clone(&fixture.writer), &providers(), &FixtureControl)
-            .unwrap();
-    let recipe = recipe.writes().get(&fixture.writer_node).cloned();
-    let mut writer = fixture.writer.fragment().nodes()[&fixture.writer_node].clone();
-    let NodeKind::TableWriter { target } = &mut writer.kind else {
-        unreachable!()
-    };
-    target.required_distribution = Distribution::Hash {
-        keys: Box::from([target.input[0]]),
-        scheme: HashPartitionScheme {
-            space: PartitionSpaceId::try_new([41; 32]).unwrap(),
-            count: PartitionCountParameter {
-                id: PartitionCountParameterId::try_new([42; 32]).unwrap(),
-                admissible: PartitionCountDomain {
-                    min: 1,
-                    max: 64,
-                    requires_power_of_two: true,
-                },
-            },
-            definition: HashDefinition::exchange(),
-        },
-    };
-    admit_writer_family(
-        &fixture.writer,
-        &writer,
-        recipe.as_ref(),
-        NonZeroUsize::new(1).unwrap(),
-        &mut control,
-    )
-    .unwrap();
-    let error = admit_writer_family(
-        &fixture.writer,
-        &writer,
-        recipe.as_ref(),
-        NonZeroUsize::new(2).unwrap(),
-        &mut control,
-    )
-    .unwrap_err();
-    assert_eq!(
-        unsupported(error),
-        "partitioned writer input at pipeline DOP > 1"
-    );
-    control.finish().unwrap();
-}
-
-/// Neither family runs below its fragment root: one writer per fragment, and
-/// a finish never shares a fragment with a writer.
-#[test]
-fn a_writer_family_node_below_its_fragment_root_is_refused() {
-    let fixture = fixture();
-    let mut control =
-        CompileCheckpoints::try_new(&FixtureControl, CompilePhase::LowerProgram).unwrap();
-    let recipe =
-        validate_fragment_providers(Arc::clone(&fixture.writer), &providers(), &FixtureControl)
-            .unwrap();
-    let recipe = recipe.writes().get(&fixture.writer_node).cloned();
-    let mut writer = fixture.writer.fragment().nodes()[&fixture.writer_node].clone();
-    writer.id = NodeId::new(fixture.writer_node.get() + 100);
-    let error = admit_writer_family(
-        &fixture.writer,
-        &writer,
-        recipe.as_ref(),
-        NonZeroUsize::new(1).unwrap(),
-        &mut control,
-    )
-    .unwrap_err();
-    assert!(unsupported(error).contains("one writer per fragment"));
-    control.finish().unwrap();
-}
-
-// ---------------------------------------------------------------------------
-// Writer statistics: the Iceberg Theta sketch collected on write over `c1`
-// (BIGINT) and `c2` (STRING), exactly as the coordinator plans and freezes it.
-
-use novarocks_functions::{
-    AggregateBindingSelection, AggregateKernelPhase, AggregatePreparationOptions,
-    AggregateStateFormatIdentity, CallArgumentUses, CallEffectInput, FunctionBindingRequest,
-    FunctionBindingSelection, FunctionResultType, PureCallPreparation, PurePreparationSource,
-    ScopedRelationalEffects,
-};
-use novarocks_iceberg_functions::{
-    ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_IMPLEMENTATION_IDENTITY,
-    ICEBERG_THETA_STATE_FORMAT_IDENTITY, IcebergFunctionBundle,
-};
-use novarocks_local_program::{
-    ProgramCallSite, ProgramStateTemplate, UnpivotConstant as LocalConstant,
-};
-use novarocks_scalar_types::{
-    CallProofScope, DecimalOverflowPolicy, EvaluationDemand, ExpressionEffects, SemanticParameters,
-};
 
 const THETA_OVERLOADS: [&str; 17] = [
     "boolean",
@@ -1111,13 +731,17 @@ const THETA_OVERLOADS: [&str; 17] = [
     "large-binary",
     "fixed",
 ];
-const BLOB_TYPE: &str = "apache-datasketches-theta-v1";
+pub const BLOB_TYPE: &str = "apache-datasketches-theta-v1";
 
 /// The installed Iceberg bundle sealed with its own pure owner, as the
 /// process seals it.
-fn theta_catalog() -> PureEngineFunctionCatalog {
+fn theta_catalog(
+    bundle: &dyn FunctionBundleContributor,
+    implementation: &str,
+    state_format: &str,
+) -> PureEngineFunctionCatalog {
     let mut builder = EngineFunctionCatalogBuilder::new();
-    IcebergFunctionBundle.contribute(&mut builder).unwrap();
+    bundle.contribute(&mut builder).unwrap();
     builder
         .seal_pure(THETA_OVERLOADS.map(|suffix| InstalledPureKernel {
             function: FunctionId::try_new("parametric.aggregate/$iceberg_theta_stat/v1").unwrap(),
@@ -1125,12 +749,11 @@ fn theta_catalog() -> PureEngineFunctionCatalog {
             implementation: PureImplementationDeclaration {
                 overload:
                     FunctionOverloadId::try_new(format!("iceberg/theta-stat/{suffix}/v1")).unwrap(),
-                implementation:
-                    PureImplementationId::try_new(ICEBERG_THETA_IMPLEMENTATION_IDENTITY).unwrap(),
+                implementation: PureImplementationId::try_new(implementation).unwrap(),
                 abi: PureKernelAbi::AggregateV1,
             },
             aggregate_state_format: Some(
-                AggregateStateFormatIdentity::try_new(ICEBERG_THETA_STATE_FORMAT_IDENTITY).unwrap(),
+                AggregateStateFormatIdentity::try_new(state_format).unwrap(),
             ),
         }))
         .unwrap()
@@ -1138,6 +761,7 @@ fn theta_catalog() -> PureEngineFunctionCatalog {
 
 /// The Theta binding the coordinator resolves for one input type, at `phase`.
 fn theta_binding(
+    name: &str,
     catalog: &PureEngineFunctionCatalog,
     input: &ValueType,
     phase: AggregatePhase,
@@ -1149,7 +773,7 @@ fn theta_binding(
     let bound = catalog
         .metadata()
         .resolve_bound_trusted(
-            ICEBERG_THETA_AGGREGATE_NAME,
+            name,
             FunctionKind::Aggregate,
             FunctionBindingRequest {
                 arguments: &arguments,
@@ -1206,7 +830,7 @@ fn selection(binding: &AggregateBinding) -> Arc<FunctionBindingSelection> {
 }
 
 /// The original logical request of one writer call: its one value argument.
-fn theta_request(binding: &AggregateBinding) -> PhysicalCallRequest {
+pub fn theta_request(binding: &AggregateBinding) -> PhysicalCallRequest {
     let [novarocks_scalar_types::FunctionArgumentType::Value(input)] =
         binding.function.argument_types.as_ref()
     else {
@@ -1223,15 +847,15 @@ fn theta_request(binding: &AggregateBinding) -> PhysicalCallRequest {
     }
 }
 
-fn binary(nullable: bool) -> ValueType {
+pub fn binary(nullable: bool) -> ValueType {
     ty(DataType::Binary, nullable)
 }
 
-fn list_type() -> DataType {
+pub fn list_type() -> DataType {
     DataType::List(Arc::new(Field::new("item", DataType::Int32, false)))
 }
 
-fn map_type() -> DataType {
+pub fn map_type() -> DataType {
     DataType::Map(
         Arc::new(Field::new(
             "entries",
@@ -1248,8 +872,8 @@ fn map_type() -> DataType {
     )
 }
 
-const LIST_POOL: ConstantPoolId = ConstantPoolId::new(1);
-const MAP_POOL: ConstantPoolId = ConstantPoolId::new(2);
+pub const LIST_POOL: ConstantPoolId = ConstantPoolId::new(1);
+pub const MAP_POOL: ConstantPoolId = ConstantPoolId::new(2);
 
 /// One checked pool of each collection constant: input-field ID lists `[1]`
 /// and `[2]`, and one empty property map.
@@ -1311,12 +935,12 @@ fn pools() -> [(ConstantPoolId, ConstantPool); 2] {
     [(LIST_POOL, list), (MAP_POOL, map)]
 }
 
-struct StatisticsFixture {
-    writer: Arc<FragmentPackage>,
-    finish: Arc<FragmentPackage>,
-    writer_node: NodeId,
-    finish_node: NodeId,
-    catalog: PureEngineFunctionCatalog,
+pub struct StatisticsFixture {
+    pub writer: Arc<FragmentPackage>,
+    pub finish: Arc<FragmentPackage>,
+    pub writer_node: NodeId,
+    pub finish_node: NodeId,
+    pub catalog: PureEngineFunctionCatalog,
 }
 
 /// `INSERT INTO t VALUES (1, 'a')` into a target collecting a Theta sketch of
@@ -1324,8 +948,13 @@ struct StatisticsFixture {
 /// channels, and the finish fragment's two final calls feed one grouped
 /// Unpivot whose two mappings expand target 0's sketches into Root artifact
 /// rows with the input-field list, the blob-type literal and a property map.
-fn statistics_fixture() -> StatisticsFixture {
-    let catalog = theta_catalog();
+pub fn statistics_fixture(
+    bundle: &dyn FunctionBundleContributor,
+    name: &str,
+    implementation: &str,
+    state_format: &str,
+) -> StatisticsFixture {
+    let catalog = theta_catalog(bundle, implementation, state_format);
     let draft = draft();
     let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
     let mut constants = novarocks_physical_plan::ConstantPools::empty();
@@ -1418,7 +1047,7 @@ fn statistics_fixture() -> StatisticsFixture {
     let partial_aggregates = (0..2)
         .map(|channel| WriterAggregateCall {
             input: values[channel],
-            binding: theta_binding(&catalog, &inputs[channel], partial),
+            binding: theta_binding(name, &catalog, &inputs[channel], partial),
             output: fields[4 + channel].value,
         })
         .collect::<Box<[_]>>();
@@ -1558,7 +1187,7 @@ fn statistics_fixture() -> StatisticsFixture {
     };
     let final_aggregates = (0..2)
         .map(|channel| {
-            let binding = theta_binding(&catalog, &inputs[channel], final_phase);
+            let binding = theta_binding(name, &catalog, &inputs[channel], final_phase);
             let output = builder
                 .add_value(
                     binding.function.result_type.clone(),
@@ -1901,7 +1530,7 @@ fn freeze_writer_calls(
         .collect()
 }
 
-fn compile_with(
+pub fn compile_with(
     package: &Arc<FragmentPackage>,
     catalog: &PureEngineFunctionCatalog,
     pipeline_dop: usize,
@@ -1915,573 +1544,4 @@ fn compile_with(
         options(pipeline_dop, root_sink_dop),
         &FixtureControl,
     )
-}
-
-/// Each partial call reads the projected field of its target input value and
-/// writes its auxiliary multiplex channel; each is prepared at its writer
-/// site in its Partial phase, under the frozen relational context.
-#[test]
-fn writer_partial_calls_read_the_projection_and_write_their_auxiliary_channels() {
-    let fixture = statistics_fixture();
-    for dop in [1, 4] {
-        let program = compile_with(&fixture.writer, &fixture.catalog, dop, None)
-            .unwrap_or_else(|error| panic!("the statistics writer compiles: {error}"));
-        let graph = program.graph();
-        let root = graph.root();
-        let ProgramNodeKind::TableWriter {
-            projection,
-            writer_multiplex_layout,
-            partial_aggregates,
-            ..
-        } = graph.nodes()[root.index()].kind()
-        else {
-            panic!("the writer fragment roots at its TableWriter");
-        };
-        assert_eq!(
-            names(writer_multiplex_layout),
-            [
-                "kind",
-                "write_target_ordinal",
-                "row_count",
-                "commit_fragment",
-                "auxiliary_channel_0",
-                "auxiliary_channel_1"
-            ]
-        );
-        assert_eq!(partial_aggregates.len(), 2);
-        for (channel, call) in partial_aggregates.iter().enumerate() {
-            assert_eq!(call.input_slot_id, projection.layout.slots()[channel]);
-            assert_eq!(
-                call.intermediate_slot_id,
-                writer_multiplex_layout.slots()[4 + channel]
-            );
-            assert_eq!(
-                call.resolved.state_format.as_str(),
-                ICEBERG_THETA_STATE_FORMAT_IDENTITY
-            );
-            assert_eq!(call.resolved.intermediate_type, DataType::Binary);
-            let site = ProgramCallSite::WriterPartial {
-                node: root,
-                call: channel as u32,
-            };
-            let Some(ProgramStateTemplate::Aggregate { kernel, .. }) = program.state_template(site)
-            else {
-                panic!("partial call {channel} has its prepared aggregate");
-            };
-            assert_eq!(kernel.contract().phase(), AggregateKernelPhase::Partial);
-        }
-    }
-}
-
-/// The actual source fixture authors its call and Value root domains once.
-/// Compilation consumes that exact receipt instead of rebuilding a context.
-#[test]
-fn a_writer_call_input_is_its_own_materialized_occurrence_and_the_frozen_preparation_accepts_it() {
-    let fixture = statistics_fixture();
-    for (package, phase) in [
-        (&fixture.writer, AggregateKernelPhase::Partial),
-        (&fixture.finish, AggregateKernelPhase::Final),
-    ] {
-        let root_sink = (phase == AggregateKernelPhase::Final).then_some(1);
-        let program = compile_with(package, &fixture.catalog, 1, root_sink)
-            .unwrap_or_else(|error| panic!("the statistics fragment compiles: {error}"));
-        let frozen = package
-            .calls()
-            .entries()
-            .values()
-            .map(|call| call.context)
-            .collect::<Vec<_>>();
-        assert_eq!(frozen.len(), 2);
-        let resolved = program.resolved_calls();
-        let mut prepared = 0;
-        for (site, call) in resolved.calls() {
-            if !matches!(
-                site,
-                ProgramCallSite::WriterPartial { .. } | ProgramCallSite::WriterFinal { .. }
-            ) {
-                continue;
-            }
-            prepared += 1;
-            let context = call.call_contract().context();
-            assert!(
-                frozen.iter().any(|original| context == (*original).into()),
-                "{site:?} keeps its frozen context"
-            );
-            assert_eq!(
-                call.specialization().source(),
-                PurePreparationSource::Frozen
-            );
-            let original = package
-                .calls()
-                .entries()
-                .values()
-                .find(|source| context == source.context.into())
-                .unwrap();
-            let input = original
-                .materialized_writer_input
-                .expect("actual writer Value receipt");
-            assert!(input.is_materialized_input_of(original.context));
-            assert_eq!(input.identity.call, original.context.identity.call);
-            assert_ne!(input.identity.role, original.context.identity.role);
-            assert_eq!(input.demand, EvaluationDemand::Value);
-            assert!(program.units().iter().all(|unit| unit.calls().is_empty()));
-        }
-        assert_eq!(prepared, 2);
-    }
-}
-
-/// Each final call merges its auxiliary receiver channel into a fresh
-/// internal final channel; the grouped Unpivot groups by the receiver's
-/// target ordinal, passes it through to the Root's, and expands each target
-/// mapping's final value with its list, blob-type root and map constants.
-#[test]
-fn finish_final_calls_and_the_grouped_unpivot_lower_onto_their_relations() {
-    let fixture = statistics_fixture();
-    let program = compile_with(&fixture.finish, &fixture.catalog, 1, Some(1))
-        .unwrap_or_else(|error| panic!("the statistics finish compiles: {error}"));
-    let graph = program.graph();
-    let root = graph.root();
-    let ProgramNodeKind::TableFinish {
-        inputs,
-        writer_multiplex_layout,
-        root_result_layout,
-        final_aggregates,
-        ..
-    } = graph.nodes()[root.index()].kind()
-    else {
-        panic!("the finish fragment roots at its TableFinish");
-    };
-    let receiver = graph.nodes()[inputs[0].index()].output_layout();
-    assert_eq!(writer_multiplex_layout.slots(), receiver.slots());
-    let unpivot = final_aggregates
-        .unpivot
-        .as_ref()
-        .expect("a grouped Unpivot");
-    let mut internal = Vec::new();
-    for (channel, call) in final_aggregates.calls.iter().enumerate() {
-        assert_eq!(
-            call.intermediate_input_slot_id,
-            receiver.slots()[4 + channel]
-        );
-        internal.push(call.final_output_slot_id);
-        let site = ProgramCallSite::WriterFinal {
-            node: root,
-            call: channel as u32,
-        };
-        let Some(ProgramStateTemplate::Aggregate { kernel, .. }) = program.state_template(site)
-        else {
-            panic!("final call {channel} has its prepared aggregate");
-        };
-        assert_eq!(kernel.contract().phase(), AggregateKernelPhase::Final);
-        // The final output is an internal typed channel of the call's result.
-        let output = program
-            .channels()
-            .channel_type(ProgramChannelSite::WriterFinalOutput {
-                node: root,
-                call: channel as u32,
-            })
-            .expect("a typed final output channel");
-        assert_eq!(output, &binary(false));
-    }
-    internal.push(unpivot.grouping_output_slot_id);
-    // Every internal channel is fresh: no relation slot carries it.
-    for slot in &internal {
-        assert!(!receiver.slots().contains(slot));
-        assert!(!root_result_layout.slots().contains(slot));
-    }
-    internal.sort();
-    internal.dedup();
-    assert_eq!(internal.len(), 3);
-    let root_slots = root_result_layout.slots();
-    assert_eq!(unpivot.grouping_input_slot_id, receiver.slots()[1]);
-    assert_eq!(unpivot.passthrough_output_slot_id, root_slots[1]);
-    assert_eq!(unpivot.value_output_slot_id, root_slots[6]);
-    assert_eq!(
-        unpivot.literal_output_slot_ids,
-        [root_slots[4], root_slots[5], root_slots[7]]
-    );
-    assert_eq!(
-        (unpivot.max_output_rows, unpivot.max_output_bytes),
-        (1024, 1 << 20)
-    );
-    assert_eq!(unpivot.mappings.len(), 2);
-    for (mapping, lowered) in unpivot.mappings.iter().enumerate() {
-        assert_eq!(lowered.grouping_key, 0);
-        assert_eq!(
-            lowered.input_value_slot_id,
-            final_aggregates.calls[mapping].final_output_slot_id
-        );
-        let [
-            LocalConstant::Int32List(fields),
-            LocalConstant::Scalar { expr_id, nullable },
-            LocalConstant::Utf8Map(properties),
-        ] = lowered.constants.as_slice()
-        else {
-            panic!("mapping {mapping} keeps its list, scalar and map constants");
-        };
-        assert_eq!(fields, &vec![mapping as i32 + 1]);
-        assert!(properties.is_empty());
-        assert!(!nullable);
-        // The blob type is the actual node-unit constant root, preserving its CV source.
-        let unit = program.unit(expr_id.unit).unwrap();
-        let root = unit.root(expr_id.root).unwrap();
-        assert!(unit.control_flow().root_use_ids().contains(&root.use_id));
-        let novarocks_expression::StaticExprKind::Constant(value) =
-            unit.definitions().node(root.definition).unwrap().kind()
-        else {
-            panic!("actual grouped Unpivot blob constant")
-        };
-        assert_eq!(value.try_utf8().unwrap(), Some(BLOB_TYPE));
-    }
-}
-
-/// Writer statistics shapes the compiled path does not own are refused by
-/// name before any channel exists: a non-Partial writer call, a partial call
-/// over a value outside its target input, more than one logical argument, a
-/// non-Final finish call, and a grouped Unpivot mapping for a target that is
-/// not one of the finish's statistics targets.
-#[test]
-fn unsupported_writer_statistics_shapes_are_refused_by_name() {
-    let fixture = statistics_fixture();
-    let mut control =
-        CompileCheckpoints::try_new(&FixtureControl, CompilePhase::LowerProgram).unwrap();
-    let dop = NonZeroUsize::new(1).unwrap();
-    let recipe =
-        validate_fragment_providers(Arc::clone(&fixture.writer), &providers(), &FixtureControl)
-            .unwrap();
-    let recipe = recipe.writes().get(&fixture.writer_node).cloned();
-    let writer = fixture.writer.fragment().nodes()[&fixture.writer_node].clone();
-    admit_writer_family(&fixture.writer, &writer, recipe.as_ref(), dop, &mut control).unwrap();
-    let refuse = |edit: &dyn Fn(&mut WriterTarget), control: &mut CompileCheckpoints<'_>| {
-        let mut writer = writer.clone();
-        let NodeKind::TableWriter { target } = &mut writer.kind else {
-            unreachable!()
-        };
-        edit(target);
-        unsupported(
-            admit_writer_family(&fixture.writer, &writer, recipe.as_ref(), dop, control)
-                .unwrap_err(),
-        )
-    };
-    assert_eq!(
-        refuse(
-            &|target| target.partial_aggregates[0].binding.phase = AggregatePhase::Single,
-            &mut control
-        ),
-        "writer partial aggregate outside its Partial phase"
-    );
-    assert_eq!(
-        refuse(
-            &|target| target.partial_aggregates[1].input = target.output_schema.fields[0].value,
-            &mut control
-        ),
-        "writer partial aggregate over a value outside its target input"
-    );
-    assert_eq!(
-        refuse(
-            &|target| target.partial_aggregates[0].binding.logical_argument_count = 2,
-            &mut control
-        ),
-        "writer aggregate over other than one logical value argument"
-    );
-
-    let finish = fixture.finish.fragment().nodes()[&fixture.finish_node].clone();
-    admit_writer_family(&fixture.finish, &finish, None, dop, &mut control).unwrap();
-    let refuse = |edit: &dyn Fn(&mut WriterFinishSpec), control: &mut CompileCheckpoints<'_>| {
-        let mut finish = finish.clone();
-        let NodeKind::TableFinish(spec) = &mut finish.kind else {
-            unreachable!()
-        };
-        edit(spec);
-        unsupported(admit_writer_family(&fixture.finish, &finish, None, dop, control).unwrap_err())
-    };
-    assert_eq!(
-        refuse(
-            &|spec| {
-                spec.final_aggregates[0].binding.phase = AggregatePhase::Partial {
-                    sequence: AggregateSequenceId::new(1),
-                }
-            },
-            &mut control
-        ),
-        "writer final aggregate outside its Final phase"
-    );
-    assert_eq!(
-        refuse(
-            &|spec| spec.final_aggregates[0].input = spec.input_schema.fields[2].value,
-            &mut control
-        ),
-        "writer final aggregate over a value outside its auxiliary writer channels"
-    );
-    assert_eq!(
-        refuse(
-            &|spec| {
-                spec.grouped_unpivot.as_mut().unwrap().mappings[1].write_target_ordinal =
-                    WriteTargetOrdinal::try_new(5).unwrap()
-            },
-            &mut control
-        ),
-        "writer grouped Unpivot mapping for a target outside the finish's statistics targets"
-    );
-    control.finish().unwrap();
-}
-
-#[test]
-fn actual_writer_compilation_keeps_source_types_and_checks_only_null_differences_at_output() {
-    use novarocks_scalar_types::{
-        ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
-        ValueTypeStorageLifetime,
-    };
-    fn nested(json: bool, child_nullable: bool) -> FunctionValueType {
-        let storage = ValueTypeStorageLifetime::pure();
-        let child = ValueTypeRef::try_new(
-            if json {
-                ValueKind::Nominal(ValueLogicalType::Json)
-            } else {
-                ValueKind::Binary
-            },
-            child_nullable,
-            storage.clone(),
-        )
-        .unwrap();
-        let value = ValueTypeRef::try_new(
-            ValueKind::Struct(Box::from([ValueField::new(
-                "payload",
-                child,
-                storage.clone(),
-            )])),
-            true,
-            storage.clone(),
-        )
-        .unwrap();
-        let layout = ValueLayout::try_new(
-            &DataType::Struct(
-                vec![Field::new("payload", DataType::LargeBinary, child_nullable)].into(),
-            ),
-            storage,
-        )
-        .unwrap();
-        FunctionValueType::try_from_value(value, layout).unwrap()
-    }
-    let source = [
-        FunctionValueType::new(DataType::Int64, true),
-        FunctionValueType::new(DataType::Utf8, false),
-    ];
-    let fixture = fixture_with_types(source, draft()).unwrap();
-    let program = compile(&fixture.writer, 1, None).unwrap();
-    let root = program.graph().root();
-    let ProgramNodeKind::TableWriter { projection, .. } =
-        program.graph().nodes()[root.index()].kind()
-    else {
-        panic!("actual writer")
-    };
-    assert!(!projection.layout.value_binding_at(0).unwrap().nullable());
-    assert!(
-        !program.write_recipes()[&root]
-            .draft()
-            .input()
-            .fields_iter()
-            .next()
-            .unwrap()
-            .execution_type()
-            .unwrap()
-            .nullable()
-    );
-    {
-        let (actual, expected) = (nested(false, true), nested(true, true));
-        let declared = draft_with_types([FunctionValueType::new(DataType::Int64, false), expected]);
-        let actual_source = [FunctionValueType::new(DataType::Int64, false), actual];
-        match fixture_with_types(actual_source, declared) {
-            Err(cause) => assert!(
-                cause.to_string().contains("type") || cause.to_string().contains("binding"),
-                "{cause}"
-            ),
-            Ok(fixture) => assert!(
-                compile(&fixture.writer, 1, None).is_err(),
-                "writer must refuse nested domain drift"
-            ),
-        }
-    }
-    for (source_nullable, required_nullable) in [(true, false), (false, true)] {
-        let source = nested(true, source_nullable);
-        let required = nested(true, required_nullable);
-        let declared = draft_with_types([
-            FunctionValueType::new(DataType::Int64, false),
-            required.clone(),
-        ]);
-        let fixture = fixture_with_types(
-            [
-                FunctionValueType::new(DataType::Int64, false),
-                source.clone(),
-            ],
-            declared,
-        )
-        .unwrap();
-        let program = compile(&fixture.writer, 1, None).unwrap();
-        let root = program.graph().root();
-        let ProgramNodeKind::TableWriter { projection, .. } =
-            program.graph().nodes()[root.index()].kind()
-        else {
-            panic!("actual writer")
-        };
-        assert!(
-            projection
-                .layout
-                .value_binding_at(1)
-                .unwrap()
-                .borrowed()
-                .exactly_equals_observed(required.typed_binding().borrowed(), || Ok::<_, ()>(()))
-                .unwrap(),
-            "the published projection must satisfy the original target requirement",
-        );
-        let reference = projection.expressions[1];
-        let unit = program.unit(reference.unit).unwrap();
-        let definition = unit.root(reference.root).unwrap().definition;
-        let Some(novarocks_scalar_types::FunctionArgumentType::Value(original)) =
-            unit.types().get(definition.index())
-        else {
-            panic!("the original projection expression remains typed")
-        };
-        assert_eq!(
-            original, &source,
-            "the source must not be restated as required"
-        );
-    }
-}
-
-#[path = "writer_lowering_tests/change_stream.rs"]
-mod change_stream;
-
-#[test]
-fn writer_statistics_read_projected_values_and_reject_the_original_source_port() {
-    let fixture = statistics_fixture();
-    let writer = &fixture.writer.fragment().nodes()[&fixture.writer_node];
-    let NodeKind::TableWriter { target } = &writer.kind else {
-        unreachable!()
-    };
-    for (ordinal, call) in target.partial_aggregates.iter().enumerate() {
-        assert_eq!(call.input, target.target_fields[ordinal].projected);
-        assert_ne!(call.input, target.target_fields[ordinal].input);
-        assert_eq!(
-            fixture.writer.fragment().values()[&call.input].ty,
-            target.target_fields[ordinal].ty
-        );
-    }
-    let mut control =
-        CompileCheckpoints::try_new(&FixtureControl, CompilePhase::LowerProgram).unwrap();
-    let mut invalid = writer.clone();
-    let NodeKind::TableWriter { target } = &mut invalid.kind else {
-        unreachable!()
-    };
-    target.partial_aggregates[0].input = target.target_fields[0].input;
-    let recipe =
-        validate_fragment_providers(Arc::clone(&fixture.writer), &providers(), &FixtureControl)
-            .unwrap();
-    assert_eq!(
-        unsupported(
-            admit_writer_family(
-                &fixture.writer,
-                &invalid,
-                recipe.writes().get(&fixture.writer_node),
-                NonZeroUsize::new(1).unwrap(),
-                &mut control
-            )
-            .unwrap_err()
-        ),
-        "writer partial aggregate over a value outside its target input"
-    );
-}
-
-#[test]
-fn writer_statistics_preserve_the_selected_signature_in_both_phases() {
-    use crate::writer_statistics::{
-        FinishStatisticsChannels, admit_finish_statistics, admit_partial_calls,
-        finish_statistics_slots, lower_finish_statistics, lower_partial_calls,
-    };
-    use novarocks_local_program::{ProgramNodeId, ProgramUnitId, SlotId};
-
-    let fixture = statistics_fixture();
-    let writer = &fixture.writer.fragment().nodes()[&fixture.writer_node];
-    let finish = &fixture.finish.fragment().nodes()[&fixture.finish_node];
-    let NodeKind::TableWriter { mut target } = writer.kind.clone() else {
-        unreachable!()
-    };
-    let NodeKind::TableFinish(mut spec) = finish.kind.clone() else {
-        unreachable!()
-    };
-    let key = "fixture.aggregate/sample/(bigint)->binary | (decimal(p,s))->binary";
-    for binding in [
-        &mut target.partial_aggregates[0].binding,
-        &mut spec.final_aggregates[0].binding,
-    ] {
-        binding.function.function_id = FunctionId::try_new("fixture.aggregate/sample/v1").unwrap();
-        binding.function.overload = FunctionOverloadId::try_new(key).unwrap();
-        binding.merge_state.as_mut().unwrap().state_format =
-            novarocks_functions::AggregateStateFormatIdentity::try_new("fixture/sample/state-v1")
-                .unwrap();
-    }
-    let mut work =
-        CompileCheckpoints::try_new(&FixtureControl, CompilePhase::LowerProgram).unwrap();
-    admit_partial_calls(writer, &target, &mut work).unwrap();
-    admit_finish_statistics(finish, &spec, &mut work).unwrap();
-    let mut request = |_| Ok::<_, std::convert::Infallible>(());
-    let mut opaque = |_| Ok::<_, std::convert::Infallible>(());
-    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
-        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-        &mut request,
-        &mut opaque,
-    );
-    let mut next = 0u32;
-    let mut slots = |len| {
-        (0..len)
-            .map(|_| {
-                next += 1;
-                SlotId(next)
-            })
-            .collect::<Vec<_>>()
-    };
-    let output = slots(target.output_schema.fields.len());
-    let partial = lower_partial_calls(
-        &target,
-        &slots(target.input.len()),
-        &output,
-        &mut work,
-        &mut creation,
-    )
-    .unwrap();
-    let mut expressions = crate::expressions::RootMap::new();
-    for mapping in &spec.grouped_unpivot.as_ref().unwrap().mappings {
-        for constant in &mapping.constants {
-            if let UnpivotConstant::Scalar(id) = constant {
-                expressions.insert(*id, ProgramRootRef::new(ProgramUnitId::new(0), *id));
-            }
-        }
-    }
-    let lowered = lower_finish_statistics(
-        &fixture.finish,
-        &spec,
-        FinishStatisticsChannels {
-            node: ProgramNodeId::new(0),
-            physical: fixture.finish_node,
-            input_slots: &output,
-            root_slots: &slots(spec.output_schema.fields.len()),
-            statistics_slots: &slots(finish_statistics_slots(&spec)),
-            expressions: &expressions,
-        },
-        &mut work,
-        &mut creation,
-    )
-    .unwrap();
-    work.finish().unwrap();
-    let final_call = &lowered.plan.calls[0];
-    for (resolved, frozen) in [
-        (&partial[0].resolved, partial[0].frozen.as_ref().unwrap()),
-        (&final_call.resolved, final_call.frozen.as_ref().unwrap()),
-    ] {
-        assert_eq!(resolved.overload.as_str(), key);
-        assert_eq!(frozen.selected().overload.as_str(), key);
-        assert_eq!(frozen.function_id().as_str(), "fixture.aggregate/sample/v1");
-        assert_eq!(resolved.state_format.as_str(), "fixture/sample/state-v1");
-        assert_eq!(resolved.intermediate_type, DataType::Binary);
-    }
 }

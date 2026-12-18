@@ -15,20 +15,24 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
 use novarocks_connector_api::{
     ConnectorReadProgramCompiler, ConnectorWriteRecipeCompiler, PureProviderCatalogError,
-    PureProviderManifestEntry, PureProviderProgramDefinition,
+    PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
+    PureProviderProgramError,
 };
 use novarocks_connector_types::*;
-use novarocks_physical_plan::*;
-use novarocks_scalar_types::{SemanticParameters, ValueLogicalType};
-use std::sync::{
-    Mutex,
-    atomic::{AtomicUsize, Ordering},
+use novarocks_local_compiler::{ProviderPreparationError, validate_fragment_providers};
+use novarocks_physical_plan::{FragmentPackage, NodeId, *};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, SemanticParameters,
+    ValueLogicalType,
 };
+use std::collections::BTreeMap;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct Control {
@@ -498,7 +502,7 @@ fn checked_package(
                 annotations: Box::default(),
                 layouts: Default::default(),
             },
-            crate::testkit::ADMISSION,
+            novarocks_local_compiler::testkit::ADMISSION,
             &FixtureControl,
         )
         .unwrap(),

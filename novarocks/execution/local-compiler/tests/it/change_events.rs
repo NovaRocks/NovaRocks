@@ -15,33 +15,30 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_expression_types::ExprKind;
-
-use super::*;
-use crate::testkit::units::{PureUnitFixture, compiled_root, input_ordinal};
 use arrow_array::{Array, ListArray};
 use arrow_schema::{DataType, Field};
 use novarocks_connector_api::PureProviderProgramCatalog;
-use novarocks_expression_types::RootScope;
+use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::{ConstantPool, PureEngineFunctionCatalog};
+use novarocks_local_compiler::testkit::units::{PureUnitFixture, compiled_root, input_ordinal};
+use novarocks_local_compiler::{
+    FragmentCompileError, compile_fragment, validate_fragment_providers,
+};
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
     FragmentPackage, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
     PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort, ValueId, ValueOrigin,
 };
-use novarocks_scalar_types::EvaluationDemand;
 use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
+    CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
+    SemanticParameters,
 };
-use std::{
-    collections::BTreeMap,
-    num::NonZeroUsize,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::collections::BTreeMap;
+
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 struct Control;
 impl PureCompileControl for Control {
@@ -51,7 +48,7 @@ impl PureCompileControl for Control {
 }
 
 fn functions() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::rng_subset()
+    crate::fragment_fixture::rng_subset()
 }
 
 fn project(
@@ -124,7 +121,7 @@ fn try_fixture(count: usize, downstream: bool) -> Result<Fixture, Box<dyn std::e
         )),
         nested.clone(),
         list.to_data(),
-        crate::testkit::options().constants,
+        novarocks_local_compiler::testkit::options().constants,
         CompilePhase::Validate,
         &Control,
     )
@@ -141,20 +138,20 @@ fn try_fixture(count: usize, downstream: bool) -> Result<Fixture, Box<dyn std::e
         empty,
         vec![
             (
-                crate::testkit::constants::i64(
+                novarocks_local_compiler::testkit::constants::i64(
                     &mut constants,
                     &integer,
                     11,
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 ),
                 integer.clone(),
             ),
             (ExprKind::Constant(selected), nested.clone()),
             (
-                crate::testkit::constants::null(
+                novarocks_local_compiler::testkit::constants::null(
                     &mut constants,
                     &text,
-                    crate::testkit::options().constants,
+                    novarocks_local_compiler::testkit::options().constants,
                 ),
                 text.clone(),
             ),
@@ -179,11 +176,11 @@ fn try_fixture(count: usize, downstream: bool) -> Result<Fixture, Box<dyn std::e
         .fixture_definition(
             event_node,
             FunctionValueType::new(DataType::Boolean, false),
-            crate::testkit::constants::boolean(
+            novarocks_local_compiler::testkit::constants::boolean(
                 &mut constants,
                 &FunctionValueType::new(DataType::Boolean, false),
                 true,
-                crate::testkit::options().constants,
+                novarocks_local_compiler::testkit::options().constants,
             ),
         )
         .unwrap();
@@ -362,7 +359,7 @@ fn try_fixture(count: usize, downstream: bool) -> Result<Fixture, Box<dyn std::e
             annotations: Box::default(),
             layouts: Default::default(),
         },
-        crate::testkit::ADMISSION,
+        novarocks_local_compiler::testkit::ADMISSION,
         &Control,
     )
     .unwrap();
@@ -382,7 +379,12 @@ fn compile(
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let checked =
         validate_fragment_providers(source.package.clone(), &providers, &Control).unwrap();
-    compile_fragment(checked, &functions(), crate::testkit::options(), control)
+    compile_fragment(
+        checked,
+        &functions(),
+        novarocks_local_compiler::testkit::options(),
+        control,
+    )
 }
 struct Trace {
     events: Mutex<Vec<(CompilePhase, u32)>>,
@@ -499,7 +501,7 @@ fn change_events_preserve_parallel_driver_width_and_every_compile_callback_prefi
                     .unwrap();
             let checked =
                 validate_fragment_providers(source.package.clone(), &providers, &Control).unwrap();
-            let mut selected_options = crate::testkit::options();
+            let mut selected_options = novarocks_local_compiler::testkit::options();
             if parallel {
                 selected_options.root_sink_dop = None;
                 selected_options.pipeline_dop = NonZeroUsize::new(2).unwrap();

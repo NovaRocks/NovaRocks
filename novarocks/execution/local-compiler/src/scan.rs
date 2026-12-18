@@ -236,3 +236,6 @@ fn lower_core_with_creation<H>(
         },
     })
 }
+
+#[cfg(test)]
+mod tests;

@@ -68,3 +68,4 @@ pub mod ordering;
 pub mod project;
 pub mod runtime_filter;
 pub mod table_function;
+pub mod writer;

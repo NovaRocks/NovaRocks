@@ -792,3 +792,6 @@ fn first_ordinal(
     }
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests;

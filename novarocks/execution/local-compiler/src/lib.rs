@@ -24,8 +24,6 @@ mod assert_rows;
 mod change_events;
 mod typed_layout;
 
-#[cfg(test)]
-mod change_events_lowering_tests;
 mod channels;
 mod creation;
 mod failure_projection;
@@ -50,9 +48,6 @@ mod writer_statistics;
 
 #[cfg(test)]
 mod window_lowering_tests;
-
-#[cfg(test)]
-mod writer_lowering_tests;
 
 pub use lowering::{
     FragmentCompileError, LocalCompileOptions, compile_fragment, compile_fragment_with_creation,
@@ -213,17 +208,11 @@ pub fn validate_fragment_providers<E: Error + 'static>(
     work.finish_result(result, ProviderPreparationError::Control)
 }
 
-#[cfg(test)]
-mod tests;
-
 mod sort;
 mod stream_sink;
 mod system_relation;
 mod topn;
 mod values;
-
-#[cfg(test)]
-mod scan_lowering_tests;
 
 #[cfg(test)]
 mod test_catalogue;
