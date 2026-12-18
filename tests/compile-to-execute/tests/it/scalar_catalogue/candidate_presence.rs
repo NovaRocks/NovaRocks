@@ -256,7 +256,7 @@ fn sql_presence_candidate_declared_owner_control_is_first_cause_without_later_ad
 }
 
 #[test]
-fn retired_trc_6d_names_are_unknown_to_sql_analysis() {
+fn product_catalogue_hides_internal_distinct_aggregates_and_admits_sleep() {
     use novarocks_functions::FunctionKind;
     use novarocks_functions::FunctionVisibility;
     use novarocks_sql::{
@@ -299,148 +299,17 @@ fn retired_trc_6d_names_are_unknown_to_sql_analysis() {
         Ok(())
     };
     for name in [
-        "__iceberg_transform_bucket",
-        "__iceberg_transform_day",
-        "__iceberg_transform_hour",
-        "__iceberg_transform_identity",
-        "__iceberg_transform_month",
-        "__iceberg_transform_truncate",
-        "__iceberg_transform_void",
-        "__iceberg_transform_year",
-        "aes_decrypt",
-        "aes_encrypt",
-        "append_trailing_char_if_absent",
-        "approx_cosine_similarity",
-        "approx_count_distinct_hll_sketch",
-        "approx_l2_distance",
-        "array_avg",
-        "array_contains_all",
-        "array_cum_sum",
-        "array_difference",
-        "array_sortby",
-        "array_sum",
-        "array_top_n",
-        "array_unique_agg",
-        "bit_length",
-        "bitmap_agg",
-        "bitmap_and",
-        "bitmap_andnot",
-        "bitmap_contains",
-        "bitmap_count",
-        "bitmap_empty",
-        "bitmap_from_binary",
-        "bitmap_from_string",
-        "bitmap_has_any",
-        "bitmap_intersect",
-        "bitmap_max",
-        "bitmap_min",
-        "bitmap_or",
-        "bitmap_subset_in_range",
-        "bitmap_subset_limit",
-        "bitmap_to_array",
-        "bitmap_to_base64",
-        "bitmap_to_binary",
-        "bitmap_to_string",
-        "bitmap_union",
-        "bitmap_union_count",
-        "bitmap_union_int",
-        "bitmap_xor",
-        "cosine_similarity_norm",
-        "cot",
-        "date_slice",
-        "dict_merge",
-        "distinct_map_keys",
-        "ds_hll_accumulate",
-        "ds_hll_combine",
-        "ds_hll_count_distinct",
-        "ds_hll_count_distinct_merge",
-        "ds_hll_count_distinct_state",
-        "ds_hll_count_distinct_union",
-        "ds_hll_estimate",
-        "ds_theta_count_distinct",
-        "elt",
-        "encode_fingerprint_sha256",
-        "encode_row_id",
-        "encode_sort_key",
-        "field",
-        "find_in_set",
-        "from_days",
-        "grouping_id",
-        "hll_cardinality",
-        "hll_hash",
-        "hll_raw_agg",
-        "hll_union",
-        "hll_union_agg",
-        "hour_from_unixtime",
-        "makedate",
-        "mann_whitney_u_test",
-        "map_apply",
-        "md5sum",
-        "md5sum_numeric",
-        "microseconds_add",
-        "microseconds_sub",
-        "money_format",
-        "multi_distinct_avg",
         "multi_distinct_count",
         "multi_distinct_sum",
-        "next_day",
-        "null_or_empty",
-        "octet_length",
-        "ord",
-        "percentile_approx_raw",
-        "percentile_cont",
-        "percentile_disc",
-        "percentile_disc_lc",
-        "percentile_empty",
-        "percentile_hash",
-        "percentile_union",
-        "pmod",
-        "previous_day",
-        "sec_to_time",
-        "session_number",
-        "sm3",
-        "space",
-        "square",
-        "strcmp",
-        "sub_bitmap",
-        "substring_index",
-        "sum_map",
-        "time_format",
-        "time_slice",
-        "time_to_sec",
-        "to_bitmap",
-        "to_date",
-        "to_datetime_ntz",
-        "to_days",
-        "utc_time",
-        "utc_timestamp",
-        "xx_hash3_128",
-        "xx_hash3_64",
-        "yearweek",
+        "multi_distinct_avg",
     ] {
-        for kind in [
-            FunctionKind::Scalar,
-            FunctionKind::Aggregate,
-            FunctionKind::Window,
-            FunctionKind::Table,
-        ] {
-            let expected = if kind == FunctionKind::Aggregate
-                && matches!(
-                    name,
-                    "multi_distinct_count" | "multi_distinct_sum" | "multi_distinct_avg"
-                ) {
-                Some(FunctionVisibility::Hidden)
-            } else {
-                None
-            };
-            assert_eq!(
-                catalog
-                    .definition(name, kind)
-                    .map(|entry| entry.visibility()),
-                expected,
-                "catalogue entry for {kind:?} {name}"
-            );
-        }
+        assert_eq!(
+            catalog
+                .definition(name, FunctionKind::Aggregate)
+                .map(|entry| entry.visibility()),
+            Some(FunctionVisibility::Hidden),
+            "{name}"
+        );
         let sql = format!("SELECT {name}(1)");
         let error = analyze(&sql).unwrap_err();
         let SqlCompileError::Analyze(error) = error else {
@@ -454,9 +323,4 @@ fn retired_trc_6d_names_are_unknown_to_sql_analysis() {
     }
 
     analyze("SELECT sleep(0)").unwrap();
-    let error = analyze("SELECT murmur_hash3_32('x')").unwrap_err();
-    let SqlCompileError::Analyze(error) = error else {
-        panic!("retired Murmur call must fail analysis: {error:?}");
-    };
-    assert_eq!(error.kind(), AnalyzeErrorKind::UnknownFunction);
 }

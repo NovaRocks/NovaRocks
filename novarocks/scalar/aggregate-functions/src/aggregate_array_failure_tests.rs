@@ -228,7 +228,6 @@ fn kernel_source_with_distinct(
         operation: match name {
             "array_agg" => Operation::Array,
             "array_agg_distinct" => Operation::Distinct,
-            "array_unique_agg" => Operation::Unique,
             _ => unreachable!(),
         },
         ascending: Box::new([]),
@@ -826,7 +825,6 @@ fn ordered_kernel_source(
         operation: match name {
             "array_agg" => Operation::Array,
             "array_agg_distinct" => Operation::Distinct,
-            "array_unique_agg" => Operation::Unique,
             _ => unreachable!(),
         },
         ascending: Box::new([true]),

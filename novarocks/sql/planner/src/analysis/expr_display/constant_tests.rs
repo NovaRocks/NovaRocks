@@ -161,27 +161,38 @@ fn selected_field_path_and_aggregate_labels_preserve_existing_source_spelling() 
         "c13.a"
     );
     assert_eq!(
-        agg_call_display_name_from_parts(
-            "array_unique_agg",
-            &[expr],
-            false,
-            &[],
-            &Control::default()
-        )
-        .unwrap(),
-        "array_unique_agg(c13.a)"
+        agg_call_display_name_from_parts("array_agg", &[expr], false, &[], &Control::default())
+            .unwrap(),
+        "array_agg(c13.a)"
     );
     let separator = source(DataType::Utf8, "|");
+    let value = TypedExpr {
+        value_type: FunctionValueType::new(DataType::Utf8, true),
+        ..column("value")
+    };
+    let flag = |value| TypedExpr {
+        value_type: FunctionValueType::new(DataType::Boolean, false),
+        kind: ExprKind::Literal(query_ir::LiteralValue::Bool(value)),
+    };
+    let args = [
+        value,
+        constant(separator.value(2).unwrap()),
+        flag(true),
+        TypedExpr {
+            value_type: FunctionValueType::new(DataType::Utf8, false),
+            kind: ExprKind::Literal(query_ir::LiteralValue::String("...".into())),
+        },
+        flag(false),
+    ];
+    let order = query_ir::SortItem {
+        expr: column("position"),
+        asc: false,
+        nulls_first: false,
+    };
     assert_eq!(
-        agg_call_display_name_from_parts(
-            "string_agg",
-            &[column("value"), constant(separator.value(2).unwrap())],
-            false,
-            &[],
-            &Control::default()
-        )
-        .unwrap(),
-        "group_concat(value SEPARATOR '|')"
+        agg_call_display_name_from_parts("listagg", &args, false, &[order], &Control::default())
+            .unwrap(),
+        "listagg(value, '|', TRUE, '...', FALSE order by position desc)"
     );
 }
 

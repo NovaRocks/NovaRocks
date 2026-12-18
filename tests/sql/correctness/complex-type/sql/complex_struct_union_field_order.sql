@@ -16,17 +16,15 @@
 -- under the License.
 
 -- Test Objective:
--- 1. Validate that UNION ALL correctly handles STRUCT columns with same field names
---    but declared in different orders, using STRUCT_CAST_BY_NAME mode.
--- 2. Cover parse_json + CAST to STRUCT, named_struct construction, nested STRUCT,
---    and NULL values across different field orders.
+-- 1. Check UNION ALL after aligning ROW fields by name in STRUCT_CAST_BY_NAME mode.
+-- 2. Cover json_parse and CAST to ROW, ROW constructors, nested rows, and NULLs.
 
 -- query 1
 -- @skip_result_check=true
 SET SESSION novarocks_sql_mode = 'STRUCT_CAST_BY_NAME';
 
 -- query 2
--- UNION ALL with different field order via parse_json + CAST
+-- Cast JSON to rows with different field orders and align the second input.
 with source_1 as (
     select json_parse('{"product_id": "id_100", "price": 100}') as dimensions
 ),
@@ -86,7 +84,7 @@ select s.x, s.y, s.z from (
 ) t order by s.x;
 
 -- query 5
--- Nested STRUCT with different field order
+-- Nested ROW with different field order
 with cte1 as (
     select CAST(ROW(1,ROW(100,200)) AS ROW(outer_a INTEGER,"inner" ROW(inner_x INTEGER,inner_y INTEGER))) as s
 ),

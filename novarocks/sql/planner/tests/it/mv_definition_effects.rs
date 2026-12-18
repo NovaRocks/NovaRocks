@@ -461,7 +461,6 @@ fn mv_syntax_uses_only_the_supplied_catalogue_for_public_functions() {
     let reduced_metadata = reduced.metadata();
     for (name, expected) in [
         ("sum", true),
-        ("count_distinct", false),
         ("approx_count_distinct", false),
         ("hll_ndv", false),
     ] {

@@ -102,9 +102,6 @@ impl ApproxPercentileOwner {
                 "percentile_approx_weighted" => {
                     super::aggregate_approx_percentile::ApproxPercentileOperation::Weighted
                 }
-                "percentile_union" => {
-                    super::aggregate_approx_percentile::ApproxPercentileOperation::Union
-                }
                 _ => unreachable!("checked immutable aggregate owner identity"),
             },
             implementations,

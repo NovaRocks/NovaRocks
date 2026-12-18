@@ -67,7 +67,7 @@ varchar	json	[1]	{"k":null}
 shortened	encoded
 "\"ab"	3100
 
--- query 21
+-- query 20
 -- types	integer	integer
 g	v
 0	7

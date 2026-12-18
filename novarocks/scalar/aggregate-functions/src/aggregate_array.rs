@@ -16,7 +16,7 @@
 // under the License.
 
 //! Selected ARRAY family through its original tracked rows and output codec.
-use super::aggregate_array_core::{self as core, ArrayAggConfig, ArrayAggKind, ArrayAggState};
+use super::aggregate_array_core::{self as core, ArrayAggConfig, ArrayAggState};
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
@@ -32,7 +32,6 @@ use std::sync::Arc;
 pub(super) enum Operation {
     Array,
     Distinct,
-    Unique,
 }
 #[derive(Debug)]
 pub(super) struct ArrayKernel {
@@ -64,30 +63,18 @@ fn observed<T>(
     observation.finish(result)
 }
 impl ArrayKernel {
-    fn kind(&self) -> ArrayAggKind<'_> {
-        match self.operation {
-            Operation::Array => ArrayAggKind::Array {
-                distinct: self
-                    .contract
-                    .state_interpretation()
-                    .map_or_else(|| self.contract.distinct(), |original| original.distinct),
-                ascending: &self.ascending,
-                nulls_first: &self.nulls_first,
-            },
-            Operation::Distinct => ArrayAggKind::Array {
-                distinct: true,
-                ascending: &self.ascending,
-                nulls_first: &self.nulls_first,
-            },
-            Operation::Unique => ArrayAggKind::Unique,
-        }
-    }
     fn config(&self) -> ArrayAggConfig<'_> {
         let DataType::List(item) = self.contract.final_type().data_type() else {
             unreachable!("validated ARRAY result")
         };
         ArrayAggConfig {
-            kind: self.kind(),
+            distinct: matches!(self.operation, Operation::Distinct)
+                || self
+                    .contract
+                    .state_interpretation()
+                    .map_or_else(|| self.contract.distinct(), |original| original.distinct),
+            ascending: &self.ascending,
+            nulls_first: &self.nulls_first,
             output_type: self.contract.final_type().data_type(),
             intermediate_type: self
                 .contract
@@ -115,7 +102,7 @@ impl ArrayKernel {
                 checked.push(&state.values);
             }
             let spec = self.config();
-            let json_distinct = matches!(spec.kind, ArrayAggKind::Array { distinct: true, .. })
+            let json_distinct = spec.distinct
                 && self
                     .contract
                     .logical_argument_types()
@@ -248,7 +235,6 @@ impl PreparedAggregateKernel for ArrayKernel {
             });
             core::update_row(
                 &mut state.values,
-                self.kind(),
                 addresses,
                 !input.order_arguments().is_empty(),
                 false,
@@ -302,7 +288,6 @@ impl PreparedAggregateKernel for ArrayKernel {
             }
             core::merge_row(
                 &mut state.values,
-                self.kind(),
                 argument.array(),
                 address,
                 &mut ScalarWork::new(Some(work)),
@@ -422,11 +407,6 @@ pub(super) fn validate_contract(
             "ARRAY aggregate state interpretation has a different channel shape",
         ));
     }
-    if matches!(operation, Operation::Unique) && order_count != 0 {
-        return Err(invalid(
-            "array_unique_agg has no installed ordered state profile",
-        ));
-    }
     for (index, arg) in arguments.iter().enumerate() {
         let FunctionArgumentType::Value(value) = arg else {
             return Err(invalid("ARRAY aggregate requires canonical value channels"));
@@ -451,26 +431,12 @@ pub(super) fn validate_contract(
             "ARRAY_AGG DISTINCT JSON has no function ORDER BY profile",
         ));
     }
-    if matches!(operation, Operation::Unique) && !matches!(value.data_type(), DataType::List(_)) {
-        return Err(invalid(
-            "array_unique_agg has no installed non-List input profile",
-        ));
-    }
     let DataType::List(item) = contract.final_type().data_type() else {
         return Err(invalid(
             "ARRAY aggregate selected result must be its exact nullable List profile",
         ));
     };
-    let expected_item = if matches!(operation, Operation::Unique) {
-        let DataType::List(source_item) = value.data_type() else {
-            return Err(invalid(
-                "array_unique_agg has no installed non-List input profile",
-            ));
-        };
-        source_item.data_type()
-    } else {
-        value.data_type()
-    };
+    let expected_item = value.data_type();
     if item.data_type() != expected_item || !contract.final_type().nullable() {
         return Err(invalid(
             "ARRAY aggregate selected result or state differs from its exact nullable profile",
@@ -544,7 +510,6 @@ fn validate_full_selected_types(
     let name = match operation {
         Operation::Array => "array_agg",
         Operation::Distinct => "array_agg_distinct",
-        Operation::Unique => "array_unique_agg",
     };
     let valid = crate::aggregate_types::matches_selected_array_types_observed(
         name, arguments, output, state, work,

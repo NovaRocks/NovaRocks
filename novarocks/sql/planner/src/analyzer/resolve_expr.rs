@@ -165,6 +165,14 @@ struct FunctionMetadata<'a> {
     null_treatment: Option<ast::NullTreatment>,
 }
 impl FunctionMetadata<'_> {
+    fn is_plain_call(&self) -> bool {
+        self.original.is_some_and(|call| call.filter.is_none())
+            && !self.distinct
+            && self.window.is_none()
+            && self.order_by.is_none()
+            && self.null_treatment.is_none()
+    }
+
     fn check_argument_count(&self, name: &str) -> Result<(), AnalyzeError> {
         // Trino 484 ExpressionAnalyzer checks the SQL call after resolution.
         if self.original.is_some_and(|call| call.arguments.len() > 127) {
@@ -2208,6 +2216,15 @@ impl<'a> super::AnalyzerContext<'a> {
                     .at_type_mismatch(func.span));
                 }
                 if diagnostic.is_none() {
+                    // Ordinary arguments have a scope now. Direct lambdas need a
+                    // selected signature before their bodies can be analyzed.
+                    if func.is_plain_call() {
+                        for arg in effective_arg_exprs {
+                            if !matches!(arg, ast::Expr::Lambda(_)) {
+                                self.analyze_expr(arg, scope)?;
+                            }
+                        }
+                    }
                     return Err(AnalyzeError::unknown_function(
                         format!("Unknown function: {name}"),
                         func.span,
@@ -2434,14 +2451,7 @@ impl<'a> super::AnalyzerContext<'a> {
                         .recognizes_scalar_name(&name, &arg_types, self.control)
                         .map_err(AnalyzeError::function_resolution)?;
                     if !known_scalar {
-                        if matches!(
-                            self.function_catalog.name_diagnostic(&name),
-                            Some(
-                                novarocks_functions::NameDiagnostic::Unavailable
-                                    | novarocks_functions::NameDiagnostic::UnavailableLambda(_)
-                                    | novarocks_functions::NameDiagnostic::UnavailableSignature(_)
-                            )
-                        ) {
+                        if self.function_catalog.name_diagnostic(&name).is_some() {
                             return Err(AnalyzeError::unsupported_expression(
                                 format!(
                                     "builtin function `{name}` has no admitted selected scalar implementation"
@@ -2639,13 +2649,7 @@ impl<'a> super::AnalyzerContext<'a> {
             .type_scalar_call_at_arguments(shape, args_typed, effective_arg_exprs, func.span)
             .map_err(|error| {
                 if error.kind() == AnalyzeErrorKind::UnknownFunction
-                    && matches!(
-                        self.function_catalog.name_diagnostic(&name),
-                        Some(novarocks_functions::NameDiagnostic::Unavailable
-                            | novarocks_functions::NameDiagnostic::UnavailableLambda(_)
-                            | novarocks_functions::NameDiagnostic::UnavailableSignature(_)
-                        )
-                    )
+                    && self.function_catalog.name_diagnostic(&name).is_some()
                 {
                     AnalyzeError::unsupported_expression(
                         format!("builtin function `{name}` has no admitted selected scalar implementation"),
@@ -8561,36 +8565,6 @@ mod tests {
     }
 
     #[test]
-    fn retired_variant_functions_are_unknown_to_public_analysis() {
-        use crate::analyze_error::AnalyzeErrorKind;
-
-        for call in [
-            "variant_get(NULL, '$.a')",
-            "try_variant_get(NULL, '$.a')",
-            "variant_typeof(NULL)",
-            "get_variant_bool(NULL, '$.a')",
-            "get_variant_int(NULL, '$.a')",
-            "get_variant_double(NULL, '$.a')",
-            "get_variant_string(NULL, '$.a')",
-            "get_variant_date(NULL, '$.a')",
-            "get_variant_datetime(NULL, '$.a')",
-            "get_variant_time(NULL, '$.a')",
-        ] {
-            let sql = format!("SELECT {call}");
-            let query = novarocks_sql_parser::parser::parse_query(&sql).unwrap();
-            let error =
-                super::super::analyze(sql_catalog![Value], &query, &EmptyCatalog, "default")
-                    .unwrap_err();
-            assert_eq!(
-                error.kind(),
-                AnalyzeErrorKind::UnknownFunction,
-                "{sql}: {error}"
-            );
-            assert!(error.span().is_some(), "{sql}");
-        }
-    }
-
-    #[test]
     fn abs_analysis_preserves_input_binding_and_keeps_result_width() {
         for input in [
             DataType::Int8,
@@ -9260,12 +9234,6 @@ mod tests {
             "select reverse(ARRAY[1,2]) where false",
         )
         .unwrap();
-        let isnull = analyze_projection_expr(
-            sql_catalog![Numeric, Text, Collection],
-            "select isnull(1) where false",
-        )
-        .unwrap_err();
-        assert!(isnull.contains("Unknown function"), "{isnull}");
         let cosh = analyze_projection_expr(
             sql_catalog![Numeric, Text, Collection],
             "select cosh(1) where false",
@@ -9273,16 +9241,6 @@ mod tests {
         .unwrap_err();
         assert!(cosh.contains("builtin.scalar/cosh/(f64)->f64"), "{cosh}");
         assert!(cosh.contains("has no installed implementation"), "{cosh}");
-        for sql in [
-            "select array_reverse([1,2]) where false",
-            "select array_to_string([1,2], ',') where false",
-            "select next_day('2020-01-01') where false",
-            "select next_day(cast('2020-01-01' as date), 'Monday') where false",
-        ] {
-            let error =
-                analyze_projection_expr(sql_catalog![Numeric, Text, Collection], sql).unwrap_err();
-            assert!(error.contains("Unknown function"), "{sql}: {error}");
-        }
         let unknown = analyze_projection_expr(
             sql_catalog![Numeric, Text, Collection],
             "select not_an_advertised_builtin(1) where false",

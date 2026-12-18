@@ -203,7 +203,6 @@ fn kernel(
         operation: match name {
             "percentile_approx" => ApproxPercentileOperation::Unweighted,
             "percentile_approx_weighted" => ApproxPercentileOperation::Weighted,
-            "percentile_union" => ApproxPercentileOperation::Union,
             _ => panic!("test requested an unknown immutable owner"),
         },
     }

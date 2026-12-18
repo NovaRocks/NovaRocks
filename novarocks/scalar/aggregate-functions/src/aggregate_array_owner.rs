@@ -106,7 +106,6 @@ impl ArrayOwner {
             operation: match name {
                 "array_agg" => Operation::Array,
                 "array_agg_distinct" => Operation::Distinct,
-                "array_unique_agg" => Operation::Unique,
                 _ => unreachable!("validated ARRAY identity"),
             },
             implementations,
@@ -203,26 +202,6 @@ impl PureFunctionMetadataOwner for ArrayOwner {
     fn implementation_declarations(&self) -> &[PureImplementationDeclaration] {
         &self.implementations
     }
-    fn admit_selected_modifiers_observed(
-        &self,
-        selected: &FunctionBindingSelection,
-        lifecycle: PureCallLifecycle,
-        control: &dyn PureCompileControl,
-    ) -> Result<(), FunctionBindingError> {
-        control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
-        if matches!(self.operation, Operation::Unique)
-            && matches!(
-                lifecycle,
-                PureCallLifecycle::AggregateModifiers { ordered: true, .. }
-            )
-        {
-            return Err(FunctionBindingError::UnavailableImplementation(
-                selected.overload.clone(),
-            ));
-        }
-        Ok(())
-    }
-
     fn admit_selected_lifecycle_profile_observed(
         &self,
         selected: &FunctionBindingSelection,
@@ -337,17 +316,12 @@ impl ArrayOwner {
                     work.step()?;
                     continue;
                 }
-                let valid_shape = ordinal != 0
-                    || (match self.operation {
-                        Operation::Unique => matches!(argument.data_type(), DataType::List(_)),
-                        Operation::Array
-                            if distinct && super::aggregate_array::is_scalar_json(argument) =>
-                        {
-                            selected.argument_types.len() == logical_argument_count
-                        }
-                        _ => true,
-                    });
-                if !valid_shape
+                let ordered_distinct_json = ordinal == 0
+                    && matches!(self.operation, Operation::Array)
+                    && distinct
+                    && super::aggregate_array::is_scalar_json(argument)
+                    && selected.argument_types.len() != logical_argument_count;
+                if ordered_distinct_json
                     || !supports_argument(self.operation, distinct, ordinal, argument, &mut || {
                         work.step()
                     })?

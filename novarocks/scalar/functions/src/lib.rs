@@ -1660,7 +1660,6 @@ pub enum NameDiagnostic {
     Unavailable,
     UnavailableSignature(FunctionOverloadId),
     UnavailableLambda(FunctionOverloadId),
-    AnalyzeLambdaArgument,
 }
 
 #[derive(Default)]

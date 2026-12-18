@@ -25,7 +25,7 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBufferBuilder, OffsetBuffer};
 use arrow_schema::{DataType, Field, Fields, TimeUnit};
-use hashbrown::{HashSet as ScalarSet, hash_map::DefaultHashBuilder, raw::RawTable};
+use hashbrown::raw::RawTable;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::aggregate_scalar::{
     checked_list_output_offset, checked_map_output_offset, checked_utf8_output_offset,
@@ -38,9 +38,7 @@ use novarocks_functions::{
         aggregate_vec_with_capacity, tracked_scalar_from_array, tracked_scalar_heap_capacity,
         tracked_scalar_to_output,
     },
-    aggregate_scalar_fingerprint::{
-        compare_scalar_values, key_fingerprint, tracked_optional_key_fingerprint,
-    },
+    aggregate_scalar_fingerprint::{compare_scalar_values, key_fingerprint},
     largeint,
 };
 use std::{
@@ -50,17 +48,10 @@ use std::{
     sync::Arc,
 };
 #[derive(Clone, Copy, Debug)]
-pub enum ArrayAggKind<'a> {
-    Array {
-        distinct: bool,
-        ascending: &'a [bool],
-        nulls_first: &'a [bool],
-    },
-    Unique,
-}
-#[derive(Clone, Copy, Debug)]
 pub struct ArrayAggConfig<'a> {
-    pub kind: ArrayAggKind<'a>,
+    pub distinct: bool,
+    pub ascending: &'a [bool],
+    pub nulls_first: &'a [bool],
     pub output_type: &'a DataType,
     pub intermediate_type: Option<&'a DataType>,
     pub input_arg_type: Option<&'a DataType>,
@@ -108,31 +99,22 @@ impl PreparedAggregateJsonKey {
 pub struct ArrayAggState<A: ScalarStateAllocator> {
     pub allocator: A,
     rows: ScalarVec<ScalarVec<Option<TrackedAggScalarValue<A>>, A>, A>,
-    distinct_seen: ScalarSet<ScalarVec<u8, A>, DefaultHashBuilder, A>,
     row_backing_bytes: usize,
-    key_backing_bytes: usize,
 }
 impl<A: ScalarStateAllocator> ArrayAggState<A> {
     pub fn new(allocator: A) -> Self {
         Self {
             rows: ScalarVec::new_in(allocator.clone()),
-            distinct_seen: ScalarSet::with_hasher_in(
-                DefaultHashBuilder::default(),
-                allocator.clone(),
-            ),
             allocator,
             row_backing_bytes: 0,
-            key_backing_bytes: 0,
         }
     }
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty() && self.distinct_seen.is_empty()
+        self.rows.is_empty()
     }
     pub fn retained_bytes(&self) -> usize {
         self.rows.capacity() * std::mem::size_of::<ScalarVec<Option<TrackedAggScalarValue<A>>, A>>()
             + self.row_backing_bytes
-            + self.distinct_seen.raw_table().allocation_info().1.size()
-            + self.key_backing_bytes
     }
     fn note_row_backing(
         &mut self,
@@ -154,10 +136,7 @@ impl<A: ScalarStateAllocator> ArrayAggState<A> {
     }
     pub fn clear(&mut self) {
         self.row_backing_bytes = 0;
-        self.key_backing_bytes = 0;
         self.rows = ScalarVec::new_in(self.allocator.clone());
-        self.distinct_seen =
-            ScalarSet::with_hasher_in(DefaultHashBuilder::default(), self.allocator.clone());
     }
     fn push_row(
         &mut self,
@@ -189,22 +168,6 @@ pub enum ArrayAggValue {
     List(Vec<Option<ArrayAggValue>>),
 }
 
-fn is_distinct_kind(kind: &ArrayAggKind<'_>) -> bool {
-    match kind {
-        ArrayAggKind::Array { distinct, .. } => *distinct,
-        ArrayAggKind::Unique => true,
-    }
-}
-fn order_by_kind<'a>(kind: &ArrayAggKind<'a>) -> (&'a [bool], &'a [bool]) {
-    match kind {
-        ArrayAggKind::Array {
-            ascending,
-            nulls_first,
-            ..
-        } => (*ascending, *nulls_first),
-        ArrayAggKind::Unique => (&[], &[]),
-    }
-}
 pub fn to_common_scalar(
     value: &ArrayAggValue,
     work: &mut ScalarWork<'_, '_>,
@@ -416,16 +379,14 @@ fn extract_final_values<A: ScalarStateAllocator>(
                 .collect::<Result<Vec<_>, KernelFailure>>()
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let (is_asc_order, nulls_first) = order_by_kind(&spec.kind);
-    sort_rows(&mut rows, is_asc_order, nulls_first, work)?;
+    sort_rows(&mut rows, spec.ascending, spec.nulls_first, work)?;
 
-    let distinct = is_distinct_kind(&spec.kind);
     let mut out = Vec::with_capacity(rows.len());
     let mut seen = HashSet::new();
     for row in rows {
         work.step()?;
         let value = row.into_iter().next().flatten();
-        if distinct {
+        if spec.distinct {
             let key = distinct_key(&value, work)?;
             if seen.insert(key) {
                 out.push(value);
@@ -622,45 +583,11 @@ fn reconcile_fields_for_columns(
 fn append_value<A: ScalarStateAllocator>(
     state: &mut ArrayAggState<A>,
     value: Option<TrackedAggScalarValue<A>>,
-    distinct: bool,
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<(), KernelFailure> {
-    if distinct {
-        let key = tracked_optional_key_fingerprint(&value, &state.allocator, work)?;
-        if state.distinct_seen.contains(&key) {
-            return Ok(());
-        }
-        let mut row = aggregate_vec_with_capacity(
-            &state.allocator,
-            1,
-            "reserve array_agg distinct row",
-            work,
-        )?;
-        row.push(value);
-        state.rows.try_reserve(1).map_err(|source| {
-            state
-                .allocator
-                .scalar_allocation_error("reserve array_agg row", source)
-        })?;
-        state.distinct_seen.try_reserve(1).map_err(|source| {
-            state
-                .allocator
-                .scalar_allocation_error("reserve array_agg distinct key", source)
-        })?;
-        state.note_row_backing(&row, work)?;
-        state.key_backing_bytes = state
-            .key_backing_bytes
-            .checked_add(key.capacity())
-            .ok_or(novarocks_functions::KernelFailure::ResourceExhausted)?;
-        state.distinct_seen.insert(key);
-        state.rows.push(row);
-    } else {
-        let mut row =
-            aggregate_vec_with_capacity(&state.allocator, 1, "reserve array_agg row", work)?;
-        row.push(value);
-        state.push_row(row, work)?;
-    }
-    Ok(())
+    let mut row = aggregate_vec_with_capacity(&state.allocator, 1, "reserve array_agg row", work)?;
+    row.push(value);
+    state.push_row(row, work)
 }
 
 pub fn unwrap_update_value_array<'a>(
@@ -1237,7 +1164,6 @@ pub fn update_row<
     I: ExactSizeIterator<Item = (&'a ArrayRef, usize)>,
 >(
     state: &mut ArrayAggState<A>,
-    kind: ArrayAggKind<'_>,
     mut columns: I,
     wrapped: bool,
     parent_null: bool,
@@ -1248,25 +1174,8 @@ pub fn update_row<
         let (array, row) = columns
             .next()
             .ok_or_else(|| failure::contract("array_agg input missing"))?;
-        if matches!(kind, ArrayAggKind::Unique)
-            && let Some(list) = array.as_any().downcast_ref::<ListArray>()
-        {
-            if list.is_null(row) {
-                return Ok(());
-            }
-            let values = list.values();
-            let offsets = list.value_offsets();
-            let start = offsets[row] as usize;
-            let end = offsets[row + 1] as usize;
-            for idx in start..end {
-                work.step()?;
-                let value = tracked_scalar_from_array(values, idx, &state.allocator, work)?;
-                append_value(state, value, true, work)?;
-            }
-            return Ok(());
-        }
         let value = tracked_scalar_from_array(array, row, &state.allocator, work)?;
-        return append_value(state, value, false, work);
+        return append_value(state, value, work);
     }
     let mut row_values = aggregate_vec_with_capacity(
         &state.allocator,
@@ -1286,7 +1195,6 @@ pub fn update_row<
 }
 pub fn merge_row<A: ScalarStateAllocator>(
     state: &mut ArrayAggState<A>,
-    kind: ArrayAggKind<'_>,
     array: &ArrayRef,
     row: usize,
     work: &mut ScalarWork<'_, '_>,
@@ -1302,11 +1210,6 @@ pub fn merge_row<A: ScalarStateAllocator>(
     let end = first_offsets[row + 1] as usize;
     for idx in start..end {
         work.step()?;
-        if matches!(kind, ArrayAggKind::Unique) {
-            let value = tracked_scalar_from_array(first_values, idx, &state.allocator, work)?;
-            append_value(state, value, true, work)?;
-            continue;
-        }
         if let Some(struct_arr) = struct_arr {
             let mut row_values = aggregate_vec_with_capacity(
                 &state.allocator,
@@ -1344,7 +1247,7 @@ pub fn merge_row<A: ScalarStateAllocator>(
             state.push_row(row_values, work)?;
         } else {
             let value = tracked_scalar_from_array(first_values, idx, &state.allocator, work)?;
-            append_value(state, value, false, work)?;
+            append_value(state, value, work)?;
         }
     }
     Ok(())

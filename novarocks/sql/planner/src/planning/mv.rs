@@ -3234,10 +3234,6 @@ fn classify_aggregate_call(
 
     let (function, input) = match function_name.as_str() {
         "count" => classify_count_input(functions, args)?,
-        "count_distinct" => (
-            AggregateFunctionKind::CountDistinct,
-            classify_count_distinct_input(functions, args)?,
-        ),
         "approx_count_distinct" | "ndv" | "hll_ndv" => (
             AggregateFunctionKind::ApproxCountDistinct,
             classify_approx_count_distinct_input(functions, args)?,
@@ -3855,9 +3851,7 @@ fn is_aggregate_function(functions: &dyn SqlFunctionCatalog, name: &str) -> bool
         || is_legacy_unresolved_aggregate_function_name(name)
         || matches!(
             name,
-            "group_concat"
-                | "string_agg"
-                | "array_agg_distinct"
+            "array_agg_distinct"
                 | "percentile_approx"
                 | "percentile_approx_weighted"
                 | "approx_count_distinct"
@@ -3867,10 +3861,6 @@ fn is_aggregate_function(functions: &dyn SqlFunctionCatalog, name: &str) -> bool
                 | "variance_samp"
                 | "variance_pop"
                 | "std"
-                | "max_by_v2"
-                | "min_by_v2"
-                | "retention"
-                | "window_funnel"
                 | "histogram"
                 | "histogram_hll_ndv"
                 | "boolor_agg"
@@ -4428,16 +4418,16 @@ mod tests {
     }
 
     #[test]
-    fn classify_count_distinct_function_name() {
+    fn classify_count_distinct_via_distinct_modifier() {
         for (sql, group_keys) in [
-            ("select count_distinct(user_id) from ice.ns.events", 0),
+            ("select count(distinct user_id) from ice.ns.events", 0),
             (
-                "select region, count_distinct(user_id) from ice.ns.events group by region",
+                "select region, count(distinct user_id) from ice.ns.events group by region",
                 1,
             ),
         ] {
             let IncrementalMvShape::Aggregate(shape) =
-                classify_sql(sql_catalog![Identity], sql).unwrap()
+                classify_sql(sql_catalog![Aggregate], sql).unwrap()
             else {
                 panic!("expected aggregate shape for {sql}");
             };
@@ -4447,22 +4437,6 @@ mod tests {
                 AggregateFunctionKind::CountDistinct
             );
         }
-    }
-
-    #[test]
-    fn classify_count_distinct_via_distinct_modifier() {
-        let shape = classify_sql(
-            sql_catalog![Aggregate],
-            "select region, count(distinct user_id) from ice.ns.events group by region",
-        )
-        .unwrap();
-        let IncrementalMvShape::Aggregate(shape) = shape else {
-            panic!("expected aggregate shape");
-        };
-        assert_eq!(
-            shape.aggregates[0].function,
-            AggregateFunctionKind::CountDistinct
-        );
     }
 
     #[test]
@@ -4891,7 +4865,6 @@ mod tests {
         );
         for sql in [
             "select percentile_approx(v2, 0.5) from ice.ns.orders",
-            "select max_by_v2(k1, v2) from ice.ns.orders",
             "select sum(distinct v2) from ice.ns.orders",
         ] {
             assert_rejects_with(sql_catalog![Aggregate], sql, "incremental aggregate MV");
@@ -6493,7 +6466,6 @@ fn validate_supported_aggregate_call(
     let supported = matches!(
         normalized.as_str(),
         "count"
-            | "count_distinct"
             | "approx_count_distinct"
             | "ndv"
             | "hll_ndv"
@@ -6535,10 +6507,7 @@ fn validate_aggregate_argument_exprs(args: &[TypedExpr]) -> Result<(), String> {
 }
 
 fn is_legacy_unresolved_aggregate_function_name(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "count_distinct" | "hll_ndv"
-    )
+    name.eq_ignore_ascii_case("hll_ndv")
 }
 
 fn validate_projection_filter_exprs(select: &ResolvedSelect) -> Result<(), String> {

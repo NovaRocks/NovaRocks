@@ -616,7 +616,6 @@ fn canonical_display_function_name(name: &str) -> String {
     match name.to_ascii_lowercase().as_str() {
         "boolor_agg" => "bool_or".to_string(),
         "booland_agg" | "every" => "bool_and".to_string(),
-        "string_agg" => "group_concat".to_string(),
         "array_agg_distinct" => "array_agg".to_string(),
         "struct" => "row".to_string(),
         other => other.to_string(),
@@ -654,34 +653,7 @@ fn format_function_display_name(function: &ast::FunctionCall) -> String {
     }
 
     let distinct = function.distinct || original_name == "array_agg_distinct";
-    let argument_values = function
-        .arguments
-        .iter()
-        .map(|argument| &argument.value)
-        .collect::<Vec<_>>();
-    // STRING_AGG's declared final argument is its separator. Raw ordinary
-    // GROUP_CONCAT syntax has not yet acquired that canonical contract.
-    let (arguments, order_arguments, concat_separator) =
-        if original_name == "string_agg" && argument_values.len() >= 2 {
-            let (separator, values) = argument_values
-                .split_last()
-                .expect("two canonical arguments");
-            (
-                values
-                    .iter()
-                    .map(|value| expr_display_name_preserve_path(value))
-                    .collect::<Vec<_>>()
-                    .join(","),
-                values,
-                Some(*separator),
-            )
-        } else {
-            (
-                format_function_arguments(function, &canonical_name),
-                argument_values.as_slice(),
-                None,
-            )
-        };
+    let arguments = format_function_arguments(function, &canonical_name);
     let mut out = format!("{canonical_name}(");
     if distinct {
         out.push_str("DISTINCT ");
@@ -691,8 +663,8 @@ fn format_function_display_name(function: &ast::FunctionCall) -> String {
         let visible = order_by
             .items
             .iter()
-            .filter(|item| !is_constant_function_order_by(item, order_arguments))
-            .map(|item| format_function_order_by(item, order_arguments))
+            .filter(|item| !is_constant_function_order_by(item, &function.arguments))
+            .map(|item| format_function_order_by(item, &function.arguments))
             .collect::<Vec<_>>();
         if !visible.is_empty() {
             if !arguments.is_empty() {
@@ -701,13 +673,6 @@ fn format_function_display_name(function: &ast::FunctionCall) -> String {
             out.push_str("ORDER BY ");
             out.push_str(&visible.join(", "));
         }
-    }
-    if let Some(separator) = concat_separator {
-        if !arguments.is_empty() {
-            out.push(' ');
-        }
-        out.push_str("SEPARATOR ");
-        out.push_str(&expr_display_name(separator));
     }
     out.push(')');
 
@@ -830,7 +795,10 @@ fn format_map_display_name(function: &ast::FunctionCall) -> String {
     format!("map{{{}}}", pairs.join(","))
 }
 
-fn is_constant_function_order_by(order_by: &ast::SortItem, arguments: &[&ast::Expr]) -> bool {
+fn is_constant_function_order_by(
+    order_by: &ast::SortItem,
+    arguments: &[ast::CallArgument],
+) -> bool {
     ordinal_function_argument(&order_by.sort_key, arguments)
         .map(is_constant_expr)
         .unwrap_or_else(|| is_constant_expr(&order_by.sort_key))
@@ -838,7 +806,7 @@ fn is_constant_function_order_by(order_by: &ast::SortItem, arguments: &[&ast::Ex
 
 fn ordinal_function_argument<'a>(
     expr: &ast::Expr,
-    arguments: &'a [&'a ast::Expr],
+    arguments: &'a [ast::CallArgument],
 ) -> Option<&'a ast::Expr> {
     let ast::Expr::Literal(ast::Literal {
         kind: ast::LiteralKind::Long {
@@ -853,14 +821,14 @@ fn ordinal_function_argument<'a>(
     usize::try_from(*position)
         .ok()
         .and_then(|position| arguments.get(position.saturating_sub(1)))
-        .copied()
+        .map(|argument| &argument.value)
 }
 
 fn is_constant_expr(expr: &ast::Expr) -> bool {
     matches!(expr, ast::Expr::Literal(_))
 }
 
-fn format_function_order_by(order_by: &ast::SortItem, arguments: &[&ast::Expr]) -> String {
+fn format_function_order_by(order_by: &ast::SortItem, arguments: &[ast::CallArgument]) -> String {
     let expression = ordinal_function_argument(&order_by.sort_key, arguments)
         .map(expr_display_name_preserve_path)
         .unwrap_or_else(|| expr_display_name(&order_by.sort_key));
@@ -1303,17 +1271,11 @@ mod tests {
 
     #[test]
     fn expr_display_name_lowercases_nested_function_names() {
-        let expr = parse_select_expr("SELECT array_min(ARRAY_UNIQUE_AGG(col_boolean))");
+        let expr = parse_select_expr("SELECT array_min(ARRAY_AGG(col_boolean))");
         assert_eq!(
             expr_display_name(&expr),
-            "array_min(array_unique_agg(col_boolean))"
+            "array_min(array_agg(col_boolean))"
         );
-    }
-
-    #[test]
-    fn expr_display_name_preserves_array_unique_agg_name() {
-        let expr = parse_select_expr("SELECT ARRAY_UNIQUE_AGG(s_1)");
-        assert_eq!(expr_display_name(&expr), "array_unique_agg(s_1)");
     }
 
     #[test]
@@ -1437,12 +1399,11 @@ mod tests {
     }
 
     #[test]
-    fn expr_display_name_formats_group_concat_like_starrocks() {
-        let expr =
-            parse_select_expr("SELECT string_agg(name, subject \n,\n ','\nORDER BY 1, 2 \n)");
+    fn expr_display_name_preserves_ordered_array_argument_path_and_sort_keys() {
+        let expr = parse_select_expr("SELECT array_agg(t.name ORDER BY name, subject DESC)");
         assert_eq!(
             expr_display_name(&expr),
-            "group_concat(name,subject ORDER BY name ASC, subject ASC SEPARATOR ',')"
+            "array_agg(t.name ORDER BY name ASC, subject DESC)"
         );
     }
 

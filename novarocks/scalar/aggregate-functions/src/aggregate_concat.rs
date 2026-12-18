@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! GROUP_CONCAT over its original tracked row state and exact frozen parameters.
+//! LISTAGG over its original tracked row state and exact frozen parameters.
 use super::aggregate_concat_core::{self as core, ListaggState};
 use arrow_array::{Array, ArrayRef};
 use arrow_schema::DataType;

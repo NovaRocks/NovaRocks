@@ -93,12 +93,6 @@ impl novarocks_functions::FunctionBundleContributor for AggregateFunctions {
         &self,
         builder: &mut novarocks_functions::EngineFunctionCatalogBuilder,
     ) -> Result<(), novarocks_functions::FunctionCatalogError> {
-        for name in ["group_concat", "string_agg"] {
-            builder.register_name_diagnostic(
-                name,
-                novarocks_functions::NameDiagnostic::AnalyzeLambdaArgument,
-            )?;
-        }
         state::register(builder)?;
         for definition in approximate_owner::definitions()? {
             builder.register(definition)?;

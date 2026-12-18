@@ -30,6 +30,9 @@ catalogs = ["ice_rest"]
 [case_conditions.function_binary_type]
 catalogs = ["ice_rest"]
 
+[case_conditions.function_call_visibility]
+default_catalog = "default_catalog"
+
 [case_conditions.function_cast]
 catalogs = ["ice_rest"]
 
@@ -95,9 +98,6 @@ catalogs = ["ice_rest"]
 
 [case_conditions.json_path_scalar]
 catalogs = ["ice_rest"]
-
-[case_conditions.legacy_function_calls_retired]
-default_catalog = "default_catalog"
 
 [case_conditions.map_aggregate_input_schema]
 catalogs = ["ice_rest"]

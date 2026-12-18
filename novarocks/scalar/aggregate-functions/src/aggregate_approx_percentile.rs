@@ -37,25 +37,23 @@ use std::sync::Arc;
 pub(super) enum ApproxPercentileOperation {
     Unweighted,
     Weighted,
-    Union,
 }
 impl ApproxPercentileOperation {
     pub(super) fn accepts_arity(self, count: usize) -> bool {
         match self {
             Self::Unweighted => matches!(count, 2 | 3),
             Self::Weighted => matches!(count, 3 | 4),
-            Self::Union => count == 1,
         }
     }
     fn update(self) -> Diagnostic {
         match self {
-            Self::Unweighted | Self::Union => Diagnostic::UnweightedUpdate,
+            Self::Unweighted => Diagnostic::UnweightedUpdate,
             Self::Weighted => Diagnostic::WeightedUpdate,
         }
     }
     fn merge(self) -> Diagnostic {
         match self {
-            Self::Unweighted | Self::Union => Diagnostic::UnweightedMerge,
+            Self::Unweighted => Diagnostic::UnweightedMerge,
             Self::Weighted => Diagnostic::WeightedMerge,
         }
     }
@@ -87,7 +85,6 @@ pub(super) struct ApproxPercentileUpdate<'a> {
 enum UpdateChannels {
     Unweighted(core::UnweightedInput),
     Weighted(core::WeightedInput),
-    Payload(ArrayRef),
 }
 pub(super) struct ApproxPercentileMerge<'a> {
     input: SelectedAggregateMergeInput<'a, 'a>,
@@ -363,11 +360,6 @@ impl PreparedAggregateKernel for ApproxPercentileKernel {
     fn has_invocation_data(&self) -> bool {
         true
     }
-    fn requires_empty_update_preparation(&self) -> bool {
-        // The original packed Struct validator runs before its row loop,
-        // including an actually invoked zero-row Union update.
-        matches!(self.operation, ApproxPercentileOperation::Union)
-    }
     fn requires_emission_context(&self) -> bool {
         true
     }
@@ -501,19 +493,6 @@ impl PreparedAggregateKernel for ApproxPercentileKernel {
                         args.get(3).map(|arg| arg.array().clone()),
                     ))
                 }
-                ApproxPercentileOperation::Union => {
-                    let array = args[0].array();
-                    if let Some(structure) =
-                        array.as_any().downcast_ref::<arrow_array::StructArray>()
-                    {
-                        let channels =
-                            core::UnweightedInput::try_new(structure, self.operation.update())
-                                .map_err(EvaluationFailure::from)?;
-                        UpdateChannels::Unweighted(channels)
-                    } else {
-                        UpdateChannels::Payload(array.clone())
-                    }
-                }
             };
             work.step()?;
             Ok(ApproxPercentileUpdate {
@@ -591,9 +570,6 @@ impl PreparedAggregateKernel for ApproxPercentileKernel {
             // library sort boundaries remain opaque and receive no grant from
             // this observer; published Data has no success footer.
             work.flush()?;
-            // Packed Union children inherit their sole parent address. The
-            // original Struct reader intentionally ignores the root NULL mask.
-            let packed = matches!(self.operation, ApproxPercentileOperation::Union);
             let allocator = state.core.allocator();
             let scratch = core::AllocatedQuantileScratch(prepared.allocator.clone());
             let mut observed_sink = ObservedFailureSink {
@@ -602,18 +578,11 @@ impl PreparedAggregateKernel for ApproxPercentileKernel {
                 work,
             };
             match &prepared.row_input {
-                UpdateChannels::Payload(array) => core::merge_row_with_sink(
-                    &mut state.core,
-                    array,
-                    addresses[0],
-                    self.operation.update(),
-                    &mut observed_sink,
-                )?,
                 UpdateChannels::Unweighted(channels) => channels.update_addresses_with_sink(
                     &mut state.core,
                     addresses[0],
-                    if packed { addresses[0] } else { addresses[1] },
-                    if packed { addresses[0] } else { addresses[2] },
+                    addresses[1],
+                    addresses[2],
                     self.operation.update(),
                     &scratch,
                     &mut observed_sink,
@@ -763,11 +732,6 @@ impl PreparedAggregateKernel for ApproxPercentileKernel {
         Self::State: 's,
         I: ExactSizeIterator<Item = &'s Self::State> + Clone,
     {
-        if matches!(self.operation, ApproxPercentileOperation::Union) {
-            // Original Union Final and Intermediate share the exact state
-            // encoding and Binary writer, with this real emission receipt.
-            return self.build_intermediate_evaluation_with_context(states, context, control);
-        }
         observed(control, |work| {
             let expected = states.len();
             self.check_emit(context, expected)?;
@@ -842,19 +806,13 @@ pub(super) fn validate_contract(
             "approximate percentile requires original scalar result",
         ));
     };
-    let domain = match operation {
-        ApproxPercentileOperation::Union => novarocks_scalar_types::ValueLogicalType::Percentile,
-        ApproxPercentileOperation::Unweighted | ApproxPercentileOperation::Weighted => {
-            novarocks_scalar_types::ValueLogicalType::Physical
-        }
-    };
+    let domain = novarocks_scalar_types::ValueLogicalType::Physical;
     // The immutable installed operation was authored from this exact name.
     // Both owning signature resolution and this borrowed comparison consume
     // the same aggregate_type_recipes decision, including List quantiles.
     let name = match operation {
         ApproxPercentileOperation::Unweighted => "percentile_approx",
         ApproxPercentileOperation::Weighted => "percentile_approx_weighted",
-        ApproxPercentileOperation::Union => "percentile_union",
     };
     let (expected_output, expected_state) = crate::aggregate_types::aggregate_type_recipes(
         name,
