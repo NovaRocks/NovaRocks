@@ -3234,6 +3234,10 @@ pub trait TestClusterOwner: Send {
     fn be_stdout_contents(&self, index: usize, _max_bytes: usize) -> Result<String> {
         bail!("bounded BE stdout reading is unsupported by this server mode (index={index})")
     }
+    /// Read the current backend stderr with its own cursor, independent of stdout.
+    fn be_stderr_contents(&self, index: usize, _max_bytes: usize) -> Result<String> {
+        bail!("bounded BE stderr reading is unsupported by this server mode (index={index})")
+    }
     fn be_current_log_contents(&self, index: usize) -> Result<String> {
         self.be_log_contents(index)
     }
@@ -5044,6 +5048,14 @@ impl CrossProcessCluster {
     }
 }
 
+fn read_backend_stream(source: ManagedProcessLogSource, max_bytes: usize) -> Result<String> {
+    source.with_bounded_snapshot_reader(max_bytes as u64, |reader, _| {
+        let mut text = String::new();
+        reader.read_to_string(&mut text)?;
+        Ok(text)
+    })
+}
+
 impl TestClusterOwner for CrossProcessCluster {
     fn observe_detached_work(&mut self) -> Result<Option<DetachedWorkSnapshot>> {
         self.work_history.get_or_insert_with(Default::default);
@@ -5623,13 +5635,12 @@ impl TestClusterOwner for CrossProcessCluster {
 
     fn be_stdout_contents(&self, index: usize, max_bytes: usize) -> Result<String> {
         self.ensure_be_index(index)?;
-        self.be_processes[index]
-            .stdout_log_source()
-            .with_bounded_snapshot_reader(max_bytes as u64, |reader, _| {
-                let mut text = String::new();
-                reader.read_to_string(&mut text)?;
-                Ok(text)
-            })
+        read_backend_stream(self.be_processes[index].stdout_log_source(), max_bytes)
+    }
+
+    fn be_stderr_contents(&self, index: usize, max_bytes: usize) -> Result<String> {
+        self.ensure_be_index(index)?;
+        read_backend_stream(self.be_processes[index].stderr_log_source(), max_bytes)
     }
 
     fn be_current_log_contents(&self, index: usize) -> Result<String> {

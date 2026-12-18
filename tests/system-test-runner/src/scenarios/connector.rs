@@ -2886,6 +2886,7 @@ impl Scenario for VendedRestRefreshPem {
         // each BE may reuse or refresh its own process-lived authority.
         context.action("start one long-running vended read on all three Backends");
         let read_baseline_logs = backend_log_snapshots(context)?;
+        let subscription_baseline = subscription_logs(context)?;
         let held_sql = storage_control_plan::held_sql(CATALOG, DATABASE, TABLE);
         let observed_read = storage_control_plan::HeldRead::start(
             context,
@@ -2918,6 +2919,7 @@ impl Scenario for VendedRestRefreshPem {
                 "verify every Backend continues the same vended read",
                 &read_baseline_logs,
                 &reader_opened,
+                &subscription_baseline,
                 AwaitedRead::new(target, "the three-BE vended read"),
             )?;
             if let Ok(result) = target.done.try_recv() {
@@ -5762,6 +5764,7 @@ fn wait_for_subscription_progress_on_every_backend(
     operation: &str,
     before_read: &[String],
     opened: &[String],
+    subscription_baseline: &[String],
     awaited: AwaitedRead<'_>,
 ) -> Result<Vec<String>> {
     use novarocks_observation_markers::{
@@ -5799,43 +5802,55 @@ fn wait_for_subscription_progress_on_every_backend(
     let execution = identities
         .pop_first()
         .context("missing vended read identity")?;
-    let opened = opened.to_vec();
-    let before_read = before_read.to_vec();
-    wait_for_backend_logs_while(context, operation, Some(awaited), move |logs| {
-        let current = appended_since(logs, &before_read, "for the original subscription")?;
-        let after = appended_since(logs, &opened, "for a bookmark after opening the readers")?;
-        Ok(current.iter().zip(after).all(|(log, recent)| {
-            let belongs = |line: &str| {
-                line.contains(NODE_EXECUTION_SUBSCRIPTION)
-                    && field(line, "execution_id=") == Some(execution.as_str())
-            };
-            recent.lines().any(|line| {
-                if !belongs(line) || field(line, "event=") != Some("bookmark") {
-                    return false;
-                }
-                let (Some(generation), Some(connection)) =
-                    (field(line, "generation="), field(line, "connection_id="))
-                else {
-                    return false;
+    // The header and reader observations are on stdout. Subscription frames
+    // are on stderr, so take a separate cursor after all readers have opened.
+    let after_open = subscription_logs(context)?;
+    wait_for_backend_stream_while(
+        context,
+        operation,
+        Some(awaited),
+        subscription_logs,
+        |logs| {
+            let current =
+                appended_since(logs, subscription_baseline, "for the original subscription")?;
+            let after = appended_since(
+                logs,
+                &after_open,
+                "for a bookmark after opening the readers",
+            )?;
+            Ok(current.iter().zip(after).all(|(log, recent)| {
+                let belongs = |line: &str| {
+                    line.contains(NODE_EXECUTION_SUBSCRIPTION)
+                        && field(line, "execution_id=") == Some(execution.as_str())
                 };
-                let mut caught_up = false;
-                let mut progressed = false;
-                for frame in log.lines().filter(|frame| {
-                    belongs(frame)
-                        && field(frame, "generation=") == Some(generation)
-                        && field(frame, "connection_id=") == Some(connection)
-                }) {
-                    match field(frame, "event=") {
-                        Some("caught_up") => caught_up = true,
-                        Some("bookmark") if caught_up => progressed = true,
-                        Some("exited") => return false,
-                        _ => {}
+                recent.lines().any(|line| {
+                    if !belongs(line) || field(line, "event=") != Some("bookmark") {
+                        return false;
                     }
-                }
-                progressed
-            })
-        }))
-    })
+                    let (Some(generation), Some(connection)) =
+                        (field(line, "generation="), field(line, "connection_id="))
+                    else {
+                        return false;
+                    };
+                    let mut caught_up = false;
+                    let mut progressed = false;
+                    for frame in log.lines().filter(|frame| {
+                        belongs(frame)
+                            && field(frame, "generation=") == Some(generation)
+                            && field(frame, "connection_id=") == Some(connection)
+                    }) {
+                        match field(frame, "event=") {
+                            Some("caught_up") => caught_up = true,
+                            Some("bookmark") if caught_up => progressed = true,
+                            Some("exited") => return false,
+                            _ => {}
+                        }
+                    }
+                    progressed
+                })
+            }))
+        },
+    )
 }
 
 fn wait_for_replacement_reader_on_every_backend(
@@ -5956,6 +5971,22 @@ fn wait_for_backend_logs_while(
     awaited: Option<AwaitedRead<'_>>,
     predicate: impl Fn(&[String]) -> Result<bool>,
 ) -> Result<Vec<String>> {
+    wait_for_backend_stream_while(
+        context,
+        operation,
+        awaited,
+        backend_log_snapshots,
+        predicate,
+    )
+}
+
+fn wait_for_backend_stream_while(
+    context: &mut ScenarioContext,
+    operation: &str,
+    awaited: Option<AwaitedRead<'_>>,
+    snapshot: impl Fn(&mut ScenarioContext) -> Result<Vec<String>>,
+    predicate: impl Fn(&[String]) -> Result<bool>,
+) -> Result<Vec<String>> {
     loop {
         // Before the logs: a read that is already over will never add the
         // entry this is waiting for, so its own failure is the answer.
@@ -5964,10 +5995,8 @@ fn wait_for_backend_logs_while(
                 .still_running()
                 .with_context(|| format!("waiting to {operation}"))?;
         }
-        let logs = (0..context.handle().be_count())
-            .map(|index| context.handle().be_stdout_contents(index, usize::MAX))
-            .collect::<Result<Vec<_>>>()
-            .with_context(|| format!("read BE stdout observations while waiting to {operation}"))?;
+        let logs = snapshot(context)
+            .with_context(|| format!("read BE observations while waiting to {operation}"))?;
         if predicate(&logs)? {
             return Ok(logs);
         }
@@ -5985,7 +6014,14 @@ pub(super) fn backend_log_snapshots(context: &mut ScenarioContext) -> Result<Vec
         .context("read Backend stdout observation snapshots")
 }
 
-/// The per-backend stdout observations appended since `before`.
+fn subscription_logs(context: &mut ScenarioContext) -> Result<Vec<String>> {
+    (0..context.handle().be_count())
+        .map(|index| context.handle().be_stderr_contents(index, usize::MAX))
+        .collect::<Result<Vec<_>>>()
+        .context("read Backend stderr subscription snapshots")
+}
+
+/// The per-backend observations appended to the same raw stream since `before`.
 ///
 /// A truncated or replaced stream is an error rather than an empty appendix:
 /// silently resetting a cursor would make absence assertions pass vacuously.
@@ -5996,7 +6032,7 @@ pub(super) fn appended_since<'a>(
 ) -> Result<Vec<&'a str>> {
     ensure!(
         logs.len() == before.len(),
-        "stdout snapshot covers {} Backends but {} are running while checking {moment}",
+        "stream snapshot covers {} Backends but {} are running while checking {moment}",
         before.len(),
         logs.len(),
     );
@@ -6010,7 +6046,7 @@ pub(super) fn appended_since<'a>(
             );
             ensure!(
                 log.starts_with(previous),
-                "BE[{index}] stdout log prefix was replaced while checking {moment}",
+                "BE[{index}] log prefix was replaced while checking {moment}",
             );
             Ok(&log[previous.len()..])
         })
@@ -6758,7 +6794,7 @@ mod tests {
             assert!(after[0].len() >= before[0].len());
             let error = appended_since(&after, &before, "a replaced stream")
                 .expect_err("replacement must not invent a fresh observation window");
-            assert!(format!("{error:#}").contains("stdout log prefix was replaced"));
+            assert!(format!("{error:#}").contains("log prefix was replaced"));
         }
     }
 
