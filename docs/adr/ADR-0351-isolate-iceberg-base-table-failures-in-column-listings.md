@@ -1,5 +1,5 @@
 ---
-id: ADR-0350
+id: ADR-0351
 title: "Isolate Iceberg base table failures in column listings"
 domain: [provider-spi, sql-compiler]
 status: active

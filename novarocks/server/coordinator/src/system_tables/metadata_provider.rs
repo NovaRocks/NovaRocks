@@ -533,7 +533,7 @@ impl CoordinatorSystemTableProvider {
         Ok(())
     }
 
-    // Design: ADR-0350 (docs/adr/ADR-0350-isolate-iceberg-base-table-failures-in-column-listings.md)
+    // Design: ADR-0351 (docs/adr/ADR-0351-isolate-iceberg-base-table-failures-in-column-listings.md)
     async fn emit_observed(
         &self,
         batches: &mut Batches<'_>,
