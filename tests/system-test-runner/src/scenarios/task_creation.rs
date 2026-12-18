@@ -1248,6 +1248,7 @@ impl Scenario for FrozenReplayAndMembership {
 /// One raw, authenticated Session against one backend, holding an
 /// established query context of its own.
 pub(super) struct RawBackendSession {
+    pub(super) next_snapshot_generation: AtomicU64,
     pub(super) index: usize,
     pub(super) connector: RpcEndpointConnector,
     pub(super) control_connector: RpcEndpointConnector,
@@ -1260,6 +1261,15 @@ pub(super) struct RawBackendSession {
 }
 
 impl RawBackendSession {
+    // A fresh snapshot starts from revision zero, but the Worker remembers
+    // the last stream generation even after its connection has closed.
+    pub(super) fn fresh_status_snapshot(&self) -> proto::SubscribeTaskStatusRequest {
+        let generation = self
+            .next_snapshot_generation
+            .fetch_add(1, Ordering::Relaxed);
+        cumulative_subscription(self, generation, 0)
+    }
+
     pub(super) fn establish(context: &mut ScenarioContext, index: usize) -> Result<Self> {
         Self::establish_with_identity(context, index, None, None, None)
     }
@@ -1384,6 +1394,7 @@ impl RawBackendSession {
         let catalog_mode = heartbeat_catalog_mode(&heartbeat)?;
         let (query_id, coordinator) = shared.unwrap_or_else(Self::declare_identity);
         let mut session = Self {
+            next_snapshot_generation: AtomicU64::new(1),
             index,
             original_deadline: context.deadline(),
             connector,
@@ -3640,11 +3651,7 @@ fn observe_terminal_and_stops_matching(
     let connector = session.connector.clone();
     let authorization = session.authorization.clone();
     let expected = identities.to_vec();
-    let request = proto::SubscribeTaskStatusRequest {
-        participation: Some(session.participation_under(session.coordinator, 1)),
-        generation: 1,
-        resume_revision: 0,
-    };
+    let request = session.fresh_status_snapshot();
     let budget = context.remaining("observe real covered terminal and actual-stop facts")?;
     tokio::runtime::Runtime::new()?.block_on(async move {
         tokio::time::timeout(budget, async move {
@@ -3702,11 +3709,11 @@ fn observe_terminal_and_stops_matching(
                                 stopped[index] = true;
                             }
                             proto::task_status_stream_event::Event::CatchUpComplete(receipt) => {
-                                ensure!(receipt.generation == 1, "covered catch-up names another generation");
+                                ensure!(receipt.generation == request.generation, "covered catch-up names another generation");
                                 complete = true;
                             }
                             proto::task_status_stream_event::Event::Bookmark(receipt) => {
-                                ensure!(receipt.generation == 1 && receipt.sequence != 0 && receipt.covered_prefix <= receipt.source_cut, "covered bookmark is invalid: {receipt:?}");
+                                ensure!(receipt.generation == request.generation && receipt.sequence != 0 && receipt.covered_prefix <= receipt.source_cut, "covered bookmark is invalid: {receipt:?}");
                                 if complete && terminal.iter().all(|fact| *fact) && stopped.iter().all(|fact| *fact) && receipt.covered_prefix == receipt.source_cut {
                                     return Ok(());
                                 }

@@ -44,6 +44,7 @@ fn send(root: &Path, key: &str, value: impl Serialize) -> Result<()> {
 
 fn with_query(seed: &RawBackendSession, query_id: common::UniqueId) -> RawBackendSession {
     RawBackendSession {
+        next_snapshot_generation: std::sync::atomic::AtomicU64::new(1),
         index: seed.index,
         connector: seed.connector.clone(),
         control_connector: seed.control_connector.clone(),

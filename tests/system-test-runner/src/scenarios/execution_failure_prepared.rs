@@ -404,11 +404,7 @@ fn observe_prepared_status(
         &expected_wire,
         FieldPath::root("prepared_expected"),
     )?;
-    let request = proto::SubscribeTaskStatusRequest {
-        resume_revision: 0,
-        participation: Some(session.participation_under(session.coordinator, 1)),
-        generation: 1,
-    };
+    let request = session.fresh_status_snapshot();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -510,14 +506,15 @@ fn observe_prepared_status(
                         }
                         CoveredStatusStreamFact::CatchUpComplete(receipt) => {
                             ensure!(
-                                receipt.generation == 1 && initial_cut.is_none(),
+                                receipt.generation == request.generation && initial_cut.is_none(),
                                 "covered initial generation/cut repeated or changed"
                             );
                             initial_cut = Some(receipt.initial_cut);
                         }
                         CoveredStatusStreamFact::Bookmark(receipt) => {
                             ensure!(
-                                receipt.generation == 1 && receipt.sequence > last_sequence,
+                                receipt.generation == request.generation
+                                    && receipt.sequence > last_sequence,
                                 "covered bookmark changed generation or regressed"
                             );
                             last_sequence = receipt.sequence;
