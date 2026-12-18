@@ -121,9 +121,17 @@ pub(super) fn loads() -> Vec<Load> {
                     pause: true,
                     offset_ms: 0,
                 },
-                // Leave room for the small aggregate pages so the larger resize
-                // crosses the pool boundary and can absorb the first reader refunds.
-                Query::holder(448, 1, 0),
+                // Two 512 KiB values share a buffer. Keep six of the 48 rows
+                // narrow so the aggregate reaches a larger resize before it
+                // parks and the first reader refunds do not end that wait.
+                Query {
+                    sql: format!(
+                        "WITH SESSION novarocks_pipeline_dop = 1 SELECT sum(strpos(rpad('x',IF(row_no <= 42,width / 2,1),'x'),IF(sleep(delay_s),'x','y'))) FROM memory_a.ns.input WHERE row_no <= {ROWS}"
+                    ),
+                    expected: vec![ROWS],
+                    pause: false,
+                    offset_ms: 0,
+                },
                 Query::groups(145000, 0, 0),
             ],
         },
