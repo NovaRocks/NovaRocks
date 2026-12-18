@@ -2256,9 +2256,4 @@ impl OperatorLifecycle for CompiledGroupedUnpivot {
 }
 
 #[cfg(test)]
-#[path = "compiled_writer_statistics/tests/prepared_source.rs"]
-mod prepared_source_tests;
-
-#[cfg(test)]
-#[path = "compiled_writer_statistics/prepared_final_tests.rs"]
-mod prepared_final_tests;
+mod tests;

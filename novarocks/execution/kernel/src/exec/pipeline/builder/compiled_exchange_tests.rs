@@ -25,31 +25,25 @@ use crate::runtime::layout_probe::LayoutProbe;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::Duration;
 
-use arrow::array::{Array, ArrayRef, Int64Array};
+use arrow::array::ArrayRef;
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression_types::{ExprKind, RootScope};
-use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
-};
+use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
-    DataStreamPartitionType, KernelAbiVersion, LocalProgram, ProgramNodeKind, StaticSinkProgram,
+    DataStreamPartitionType, LocalProgram, ProgramNodeKind, StaticSinkProgram,
 };
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
-    FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning,
-    HashDefinition, HashPartitionScheme, NodeId, PartitionCountDomain, PartitionCountParameter,
-    PartitionCountParameterId, PartitionSpaceId, PhysicalPlan, PipelineDopDomain, PlanLimits,
-    PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, RowMultiplicity,
-    ValueId, ValueOrigin, extract_fragment_packages,
+    FragmentId, FragmentPackage, FragmentSink, FrozenFragmentPruning, HashDefinition,
+    HashPartitionScheme, NodeId, PartitionCountDomain, PartitionCountParameter,
+    PartitionCountParameterId, PartitionSpaceId, PhysicalPlan, PlanVersionId, ResultField,
+    ResultPort, RowMultiplicity, ValueId, ValueOrigin, extract_fragment_packages,
 };
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
-};
+use novarocks_scalar_types::{EvaluationDemand, FunctionValueType};
 
 use crate::exec::chunk::{Chunk, ChunkSchema};
 use crate::exec::fragment::program::FragmentNodeId;
@@ -66,9 +60,14 @@ use crate::runtime::task::exchange::{
 use crate::runtime::task::instance::{
     ExchangeInputAssignment, ExchangeInputAssignments, TaskSinkAssignment,
 };
-use crate::runtime::task::io::exchange::test_support::{Fixture, UnitLoopback};
-use crate::runtime::task::io::{ExchangeFrameTransmitter, NoopTaskEventSink};
+use crate::runtime::task::io::NoopTaskEventSink;
+use crate::runtime::task::io::exchange::test_support::Fixture;
 use crate::runtime::task::sink::materialize_compiled_sink;
+
+use super::tests::exchange_support::{
+    FixtureControl, admission, assignments, compile, dop, int64, int64_column, options, run,
+    task_key,
+};
 
 const PRODUCER_FINST: UniqueId = UniqueId::new(0x71, 0x01);
 const CONSUMER_FINST: UniqueId = UniqueId::new(0x72, 0x02);
@@ -85,25 +84,6 @@ const HASH_ROWS: [(i64, i64); 8] = [
     (7, 70),
     (8, 80),
 ];
-
-struct FixtureControl;
-impl PureCompileControl for FixtureControl {
-    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-        Ok(())
-    }
-}
-
-fn int64() -> FunctionValueType {
-    FunctionValueType::new(DataType::Int64, false)
-}
-
-fn dop() -> PipelineDopDomain {
-    PipelineDopDomain {
-        min: 1,
-        max: 1,
-        requires_power_of_two: false,
-    }
-}
 
 /// Producer `Values(a, b) -> Stream(Gather)` whose edge projects `(b, a)`;
 /// consumer `ExchangeSource(b', a') -> Result`. Both fragments allocate local
@@ -319,19 +299,6 @@ fn plan_with_local_nullability(
     )
 }
 
-// Explicit small-fixture admission; these are test inputs, not defaults.
-fn admission() -> FragmentPackageAdmission {
-    FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
-
 fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
     let pruning = plan
         .fragments()
@@ -357,49 +324,6 @@ fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
         &FixtureControl,
     )
     .unwrap()
-}
-
-fn options(root_sink_dop: Option<NonZeroUsize>) -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(1).unwrap(),
-        root_sink_dop,
-        kernel_abi: KernelAbiVersion::CURRENT,
-        // Explicit fixture admission; these values are not production defaults.
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
-    }
-}
-
-fn compile(package: FragmentPackage, root_sink_dop: Option<NonZeroUsize>) -> Arc<LocalProgram> {
-    // Literal-only fragments bind no function; the catalog is the real
-    // sealed RAND subset because an empty catalog is refused.
-    let functions = crate::test_catalogue::random();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
-            .unwrap();
-    let validated =
-        validate_fragment_providers(Arc::new(package), &providers, &FixtureControl).unwrap();
-    Arc::new(
-        compile_fragment(
-            validated,
-            &functions,
-            options(root_sink_dop),
-            &FixtureControl,
-        )
-        .unwrap_or_else(|error| panic!("fixture fragment compiles: {error}")),
-    )
 }
 
 struct Programs {
@@ -485,68 +409,6 @@ fn programs_from_plan(plan: PhysicalPlan, receiver: NodeId) -> Programs {
     }
 }
 
-/// Delivers every encoded frame to the receiver port, as the data
-/// plane does after its wire hop.
-struct LoopbackTransmitter {
-    unit: Arc<UnitLoopback>,
-}
-
-impl ExchangeFrameTransmitter for LoopbackTransmitter {
-    fn exchange_delivery_fits(
-        &self,
-        request: crate::runtime::task::io::exchange_unit::ExchangeDeliverySizing<'_>,
-    ) -> bool {
-        self.unit.exchange_delivery_fits(request)
-    }
-    fn exchange_backlog_fits(
-        &self,
-        stream: novarocks_execution_types::ExchangeStreamIdentity,
-        backlog: &crate::runtime::task::io::exchange_unit::ExchangeBacklog,
-    ) -> bool {
-        self.unit.exchange_backlog_fits(stream, backlog)
-    }
-
-    fn deliver_unit(
-        &self,
-        frame: crate::runtime::task::io::exchange_unit::ExchangeUnitFrame,
-        stop: tokio_util::sync::CancellationToken,
-        activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        done: crate::runtime::task::io::exchange_unit::ExchangeDeliveryCallback,
-    ) {
-        self.unit.deliver_unit(frame, stop, activity, done);
-    }
-    fn register_unit_demands(
-        &self,
-        destination: RuntimeEndpoint,
-        entries: Vec<crate::runtime::task::io::exchange_unit::ExchangeDemandEntry>,
-        stop: tokio_util::sync::CancellationToken,
-        activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        done: crate::runtime::task::io::exchange_unit::ExchangeDemandCallback,
-    ) {
-        self.unit
-            .register_unit_demands(destination, entries, stop, activity, done)
-    }
-    fn watch_unit_facts(
-        &self,
-        destination: RuntimeEndpoint,
-        stream: novarocks_execution_types::ExchangeStreamIdentity,
-        wake: crate::runtime::task::io::exchange_unit::ExchangeGrantWake,
-    ) -> Result<(), novarocks_failure_types::FailureFact> {
-        self.unit.watch_unit_facts(destination, stream, wake)
-    }
-    fn forget_unit_facts(&self, stream: novarocks_execution_types::ExchangeStreamIdentity) {
-        self.unit.forget_unit_facts(stream)
-    }
-    fn schedule_unit_retry(
-        &self,
-        delay: Duration,
-        activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        task: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), novarocks_failure_types::FailureFact> {
-        self.unit.schedule_unit_retry(delay, activity, task)
-    }
-}
-
 fn runtime_state() -> Arc<RuntimeState> {
     Arc::new(RuntimeState::for_local_execution(
         None,
@@ -556,17 +418,6 @@ fn runtime_state() -> Arc<RuntimeState> {
         None,
         Some(crate::runtime::execution_runtime::test_execution_runtime()),
     ))
-}
-
-fn task_key(id: UniqueId) -> Option<(i64, i64)> {
-    Some((id.high(), id.low()))
-}
-
-fn assignments(receiver: NodeId) -> ExchangeInputAssignments {
-    ExchangeInputAssignments::new(BTreeMap::from([(
-        FragmentNodeId::new(i32::try_from(receiver.get()).unwrap()),
-        ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
-    )]))
 }
 
 fn stream_assignment() -> TaskSinkAssignment {
@@ -604,28 +455,6 @@ fn receivers_at(
     .expect("compiled receivers")
 }
 
-fn run(
-    fixture: &Fixture,
-    program: &Arc<LocalProgram>,
-    sink: Box<dyn OperatorFactory>,
-    bindings: ExchangeBindings,
-    instance: UniqueId,
-) {
-    prepare_compiled_program_pipeline_execution(
-        Arc::clone(program),
-        sink,
-        bindings,
-        task_key(instance),
-        1,
-        fixture.state(instance),
-        Arc::new(NoopTaskEventSink),
-    )
-    .expect("compiled program prepares drivers")
-    .start()
-    .join()
-    .expect("compiled program runs");
-}
-
 fn prepare_error(
     program: &Arc<LocalProgram>,
     sink: Box<dyn OperatorFactory>,
@@ -644,17 +473,6 @@ fn prepare_error(
         Ok(_) => panic!("compiled program must be refused"),
         Err(error) => error.to_string(),
     }
-}
-
-fn int64_column(chunk: &Chunk, column: usize) -> Vec<i64> {
-    chunk
-        .record_batch()
-        .column(column)
-        .as_any()
-        .downcast_ref::<Int64Array>()
-        .expect("Int64 column")
-        .values()
-        .to_vec()
 }
 
 // Values -> Stream(Gather) | ExchangeSource -> Result, both compiled by
@@ -745,9 +563,7 @@ fn assert_gather_stream_positionally(programs: Programs, local_nullable: [bool; 
             &programs.producer,
             &stream_assignment(),
             PRODUCER_FINST,
-            Arc::new(LoopbackTransmitter {
-                unit: fixture.transport.clone(),
-            }),
+            fixture.transport.clone(),
             None,
             None,
         )
@@ -1052,9 +868,7 @@ fn compiled_hash_stream_places_rows_by_the_exchange_hash_of_its_key_roots() {
                 sender_id: None,
             },
             PRODUCER_FINST,
-            Arc::new(LoopbackTransmitter {
-                unit: fixture.transport.clone(),
-            }),
+            fixture.transport.clone(),
             None,
             None,
         )
@@ -1541,5 +1355,3 @@ fn compiled_stream_materialization_keeps_its_exact_edge_gate() {
         assert_eq!(factory.create(1, 0).name(), expected);
     }
 }
-
-include!("compiled_router_runtime_tests.rs");

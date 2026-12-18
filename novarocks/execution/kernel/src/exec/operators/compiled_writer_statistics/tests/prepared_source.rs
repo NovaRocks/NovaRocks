@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
+use super::super::*;
 use crate::exec::pipeline::builder::compiled_statistics_writer_fixture;
 use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
 #[cfg(test)]
