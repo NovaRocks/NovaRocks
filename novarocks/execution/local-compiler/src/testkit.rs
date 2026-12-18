@@ -16,11 +16,23 @@
 // under the License.
 
 //! Shared inputs for fragment compilation and direct lowering tests.
+
+pub mod assert_rows;
+pub mod catalogue;
+pub mod cells;
 pub mod constants;
+pub mod control;
+pub mod creator;
 pub mod fragment;
+pub mod ordering;
+pub mod project;
+pub mod runtime_filter;
 pub mod scan;
+pub mod table_function;
 pub mod units;
 pub mod values;
+pub mod window;
+pub mod writer;
 
 use crate::LocalCompileOptions;
 use novarocks_local_program::KernelAbiVersion;
@@ -60,12 +72,3 @@ pub const ADMISSION: FragmentPackageAdmission = FragmentPackageAdmission {
         max_projection_work: 16 * 1024 * 1024,
     },
 };
-pub mod assert_rows;
-pub mod cells;
-pub mod control;
-pub mod creator;
-pub mod ordering;
-pub mod project;
-pub mod runtime_filter;
-pub mod table_function;
-pub mod writer;

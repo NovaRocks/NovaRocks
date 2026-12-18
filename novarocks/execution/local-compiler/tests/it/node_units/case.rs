@@ -56,7 +56,7 @@ impl PureCompileControl for Control {
 }
 // Actual owners and independently authored records only; this is not the Server seal.
 fn functions() -> PureEngineFunctionCatalog {
-    crate::catalogue::controls(&["rand", "if", "round"])
+    crate::catalogue::FUNCTIONS.controls(&["rand", "if", "round"])
 }
 
 struct Author {

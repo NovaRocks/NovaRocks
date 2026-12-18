@@ -36,20 +36,12 @@ use novarocks_scalar_types::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-pub(super) fn rng_subset() -> PureEngineFunctionCatalog {
-    let metadata = novarocks_functions::testkit::bundle_metadata(&[
-        &novarocks_numeric_functions::NumericFunctions,
-    ]);
-    novarocks_functions::testkit::scalar_subset(&metadata, &["rand"])
-}
+pub(super) use crate::catalogue::rng_subset;
 
 pub(super) fn numeric_catalogue() -> PureEngineFunctionCatalog {
-    let metadata = novarocks_functions::testkit::bundle_metadata(&[
-        &novarocks_numeric_functions::NumericFunctions,
-        &novarocks_value_functions::ValueFunctions,
-    ]);
-    novarocks_functions::testkit::scalar_subset(&metadata, &["if", "coalesce", "rand", "round"])
+    crate::catalogue::FUNCTIONS.controls(&["if", "coalesce", "rand", "round"])
 }
+
 pub(super) use novarocks_local_compiler::testkit::{ADMISSION, options};
 
 pub(super) fn package(

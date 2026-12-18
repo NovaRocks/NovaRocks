@@ -17,7 +17,7 @@
 
 //! Exercise invalid phase, partition and component mappings that cannot be packaged.
 
-use crate::test_catalogue::rng_subset as functions;
+use crate::fixtures::rng_subset as functions;
 use crate::testkit::fragment::*;
 use crate::testkit::ordering::*;
 use crate::testkit::values::{checked_pool, compile_options, providers};

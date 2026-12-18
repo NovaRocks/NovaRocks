@@ -60,7 +60,7 @@ fn functions() -> PureEngineFunctionCatalog {
 }
 fn functions_with_if(include_if: bool) -> PureEngineFunctionCatalog {
     if include_if {
-        crate::catalogue::controls(&["rand", "if"])
+        crate::catalogue::FUNCTIONS.controls(&["rand", "if"])
     } else {
         crate::fragment_fixture::rng_subset()
     }

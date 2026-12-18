@@ -27,12 +27,12 @@ use novarocks_scalar_types::CompilePhase;
 use std::sync::Arc;
 
 fn unnest_catalog() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::relational(&[("unnest", FunctionKind::Table)])
+    crate::fixtures::FUNCTIONS.relational(&[("unnest", FunctionKind::Table)])
 }
 
 /// A sealed catalog with no table kernel at all: only RAND is installed.
 fn rand_catalog() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::rng_subset()
+    crate::fixtures::rng_subset()
 }
 
 #[test]

@@ -17,8 +17,8 @@
 
 //! Inject missing root IDs directly at the sort component and sample its own callback trace.
 
+use crate::fixtures::rng_subset as functions;
 use crate::sort::lower_sort;
-use crate::test_catalogue::rng_subset as functions;
 use crate::testkit::fragment::*;
 use crate::testkit::ordering::{is_control, sort_package as package};
 use crate::testkit::values::{compile_options, providers};

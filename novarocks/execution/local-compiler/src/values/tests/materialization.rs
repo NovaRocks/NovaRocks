@@ -63,7 +63,7 @@ fn lower(
                     all_ports: None,
                 },
                 policy(),
-                &crate::test_catalogue::rng_subset(),
+                &crate::fixtures::rng_subset(),
                 &mut work,
             )
             .map_err(ExpressionLoweringError::from)?;
@@ -131,7 +131,7 @@ fn replace_constant(
             all_ports: None,
         },
         policy(),
-        &crate::test_catalogue::rng_subset(),
+        &crate::fixtures::rng_subset(),
         &mut work,
     )
     .unwrap();

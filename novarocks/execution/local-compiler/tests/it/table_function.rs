@@ -26,7 +26,7 @@ use novarocks_local_program::{
 use std::sync::Arc;
 
 fn unnest_catalog() -> PureEngineFunctionCatalog {
-    crate::catalogue::relational(&[("unnest", FunctionKind::Table)])
+    crate::catalogue::FUNCTIONS.relational(&[("unnest", FunctionKind::Table)])
 }
 
 fn compile(shape: &Shape) -> (LocalProgram, Fixture) {

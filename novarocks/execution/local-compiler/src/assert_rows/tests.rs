@@ -28,7 +28,7 @@ use novarocks_scalar_types::{
 };
 
 fn functions() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::rng_subset()
+    crate::fixtures::rng_subset()
 }
 #[test]
 fn assert_rows_leaf_ordinary_shape_tail_and_unrepresentable_reservation_keep_original_primary() {

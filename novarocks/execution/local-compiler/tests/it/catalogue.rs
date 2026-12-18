@@ -15,51 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Real registrations limited to the calls authored by each lowering fixture.
+use novarocks_functions::PureEngineFunctionCatalog;
+use novarocks_local_compiler::testkit::catalogue::Catalogues;
 
-use novarocks_aggregate_functions::AggregateFunctions;
-use novarocks_functions::{
-    EngineFunctionCatalog, FunctionKind, PureEngineFunctionCatalog,
-    testkit::{bundle_metadata, installed_functions, scalar_subset},
-};
-use novarocks_numeric_functions::NumericFunctions;
-use novarocks_scalar_types::OperatorFunction;
-use novarocks_value_functions::ValueFunctions;
-use std::sync::LazyLock;
+pub(super) static FUNCTIONS: Catalogues = Catalogues::new(
+    &novarocks_numeric_functions::NumericFunctions,
+    &novarocks_value_functions::ValueFunctions,
+    [
+        &novarocks_aggregate_functions::AggregateFunctions,
+        &novarocks_window_functions::WindowFunctions,
+        &novarocks_collection_functions::CollectionFunctions,
+    ],
+);
 
-pub(super) fn controls(names: &[&str]) -> PureEngineFunctionCatalog {
-    static METADATA: LazyLock<EngineFunctionCatalog> =
-        LazyLock::new(|| bundle_metadata(&[&NumericFunctions, &ValueFunctions]));
-    scalar_subset(&METADATA, names)
-}
-
-pub(super) fn predicate(operator: OperatorFunction) -> PureEngineFunctionCatalog {
-    static VALUES: LazyLock<EngineFunctionCatalog> =
-        LazyLock::new(|| bundle_metadata(&[&ValueFunctions]));
-    scalar_subset(&VALUES, &[operator.catalog_name()])
-}
-
-pub(super) fn relational_metadata() -> &'static EngineFunctionCatalog {
-    static METADATA: LazyLock<EngineFunctionCatalog> = LazyLock::new(|| {
-        bundle_metadata(&[
-            &AggregateFunctions,
-            &novarocks_window_functions::WindowFunctions,
-            &novarocks_collection_functions::CollectionFunctions,
-        ])
-    });
-    &METADATA
-}
-
-pub(super) fn relational(calls: &[(&str, FunctionKind)]) -> PureEngineFunctionCatalog {
-    let metadata = relational_metadata();
-    installed_functions(|builder| {
-        for &(name, kind) in calls {
-            builder.register(metadata.definition(name, kind).unwrap().clone())?;
-        }
-        Ok(())
-    })
+pub(super) fn rng_subset() -> PureEngineFunctionCatalog {
+    FUNCTIONS.rng_subset()
 }
 
 pub(super) fn scan_functions() -> PureEngineFunctionCatalog {
-    predicate(OperatorFunction::GreaterThan)
+    FUNCTIONS.predicate(novarocks_scalar_types::OperatorFunction::GreaterThan)
 }

@@ -18,7 +18,7 @@
 //! Observe the private frozen request materializer and first creator refusal.
 
 use crate::compile_fragment;
-use crate::test_catalogue::rng_subset;
+use crate::fixtures::rng_subset;
 use crate::testkit::creator::*;
 use crate::testkit::project::*;
 

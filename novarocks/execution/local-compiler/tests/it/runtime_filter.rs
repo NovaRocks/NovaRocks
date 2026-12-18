@@ -558,7 +558,7 @@ fn runtime_filter_shapes_outside_m1_are_refused_by_name() {
 
 /// COUNT, as the real builtin catalogue installs it.
 fn count_catalog() -> PureEngineFunctionCatalog {
-    crate::catalogue::relational(&[("count", FunctionKind::Aggregate)])
+    crate::catalogue::FUNCTIONS.relational(&[("count", FunctionKind::Aggregate)])
 }
 
 /// `COUNT(*)` as the real resolver binds it.

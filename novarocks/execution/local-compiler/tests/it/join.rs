@@ -56,7 +56,7 @@ impl PureCompileControl for Control {
 }
 
 fn functions() -> PureEngineFunctionCatalog {
-    crate::catalogue::predicate(novarocks_scalar_types::OperatorFunction::LessThan)
+    crate::catalogue::FUNCTIONS.predicate(novarocks_scalar_types::OperatorFunction::LessThan)
 }
 
 fn int64() -> FunctionValueType {

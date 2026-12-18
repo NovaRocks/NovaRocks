@@ -29,7 +29,7 @@ use novarocks_scalar_types::{
 };
 
 fn catalogue() -> PureEngineFunctionCatalog {
-    crate::catalogue::controls(&["if", "coalesce", "rand"])
+    crate::catalogue::FUNCTIONS.controls(&["if", "coalesce", "rand"])
 }
 
 fn assert_control_call(name: &str, expected: ControlShape, argument_control: ArgumentControl) {

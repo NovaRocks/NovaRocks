@@ -26,7 +26,7 @@ use novarocks_expression_types::UnitError;
 use novarocks_functions::PureEngineFunctionCatalog;
 
 fn catalogue() -> PureEngineFunctionCatalog {
-    crate::test_catalogue::controls(&["if", "coalesce", "rand"])
+    crate::fixtures::FUNCTIONS.controls(&["if", "coalesce", "rand"])
 }
 
 #[test]

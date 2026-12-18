@@ -46,9 +46,6 @@ mod window;
 mod writer;
 mod writer_statistics;
 
-#[cfg(test)]
-mod window_lowering_tests;
-
 pub use lowering::{
     FragmentCompileError, LocalCompileOptions, compile_fragment, compile_fragment_with_creation,
     compile_fragment_with_creation_and_project_metadata_host,
@@ -215,7 +212,7 @@ mod topn;
 mod values;
 
 #[cfg(test)]
-mod test_catalogue;
+mod fixtures;
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;

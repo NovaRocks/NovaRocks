@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub(super) fn functions() -> PureEngineFunctionCatalog {
-    crate::catalogue::predicate(novarocks_scalar_types::OperatorFunction::GreaterThan)
+    crate::catalogue::FUNCTIONS.predicate(novarocks_scalar_types::OperatorFunction::GreaterThan)
 }
 
 fn fixture(spec: Spec) -> Fixture {
