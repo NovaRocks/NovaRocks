@@ -178,6 +178,7 @@ impl MultiSplitDop {
                         summary_sql("uea5d_dop_catalog", "uea5d_dop_db", "uea5d_dop_data"),
                         &[READER, GRPC],
                     )
+                    .with_split_windows()
                 })
                 .collect(),
         )
@@ -252,9 +253,10 @@ impl Scenario for MultiSplitDop {
                 context.action(format!(
                     "read three Iceberg splits with requested DOP {dop}"
                 ));
+                let selected = self.controls.take(index)?;
                 let rows: Vec<(i64, i64)> = connector_control_plan::query(
                     context,
-                    &self.controls.take(index)?,
+                    &selected,
                     &mut control,
                     &format!("SELECT count(*), sum(v) FROM {CATALOG}.{DATABASE}.{TABLE}"),
                 )
@@ -302,6 +304,7 @@ impl Scenario for MultiSplitDop {
                     }),
                     "DOP {dop} read produced no split-owning prepared task with {actual_dop_marker}"
                 );
+                super::iceberg_large_read::verify_dop(context, &selected.statement, &added, dop)?;
                 observations.push(Uea5dDopObservation {
                     requested_dop: dop,
                     rows: rows[0],
@@ -5931,7 +5934,7 @@ fn wait_for_backend_logs_while(
 
 /// Snapshot the same raw stdout stream the observation barriers read.
 /// Its byte cursor remains valid when stderr independently receives diagnostics.
-fn backend_log_snapshots(context: &mut ScenarioContext) -> Result<Vec<String>> {
+pub(super) fn backend_log_snapshots(context: &mut ScenarioContext) -> Result<Vec<String>> {
     (0..context.handle().be_count())
         .map(|index| context.handle().be_stdout_contents(index, usize::MAX))
         .collect::<Result<Vec<_>>>()
@@ -5942,7 +5945,11 @@ fn backend_log_snapshots(context: &mut ScenarioContext) -> Result<Vec<String>> {
 ///
 /// A truncated or replaced stream is an error rather than an empty appendix:
 /// silently resetting a cursor would make absence assertions pass vacuously.
-fn appended_since<'a>(logs: &'a [String], before: &[String], moment: &str) -> Result<Vec<&'a str>> {
+pub(super) fn appended_since<'a>(
+    logs: &'a [String],
+    before: &[String],
+    moment: &str,
+) -> Result<Vec<&'a str>> {
     ensure!(
         logs.len() == before.len(),
         "stdout snapshot covers {} Backends but {} are running while checking {moment}",

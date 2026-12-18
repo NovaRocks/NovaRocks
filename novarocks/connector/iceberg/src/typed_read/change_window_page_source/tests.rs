@@ -49,6 +49,8 @@ use crate::typed_read::test_streams::{DrivenStream, begin_test_turn, connector_t
 
 use super::*;
 
+mod large_closure;
+
 /// The data file's sequence number. Every delete below outranks it, which
 /// is what makes it applicable at all.
 const DATA_SEQUENCE_NUMBER: i64 = 3;
@@ -312,7 +314,7 @@ impl Fixture {
 
     fn data_split_at(
         &self,
-        deletes: Vec<IcebergDeleteFile>,
+        deletes: impl Into<crate::typed_read::split::IcebergSplitDeletes>,
         file_format: IcebergFileFormat,
         snapshot: i64,
     ) -> IcebergSplit {
@@ -499,6 +501,33 @@ fn added_rows_emit_every_row_that_survives_at_the_upper_endpoint_with_a_plus_one
     assert_eq!(drain(&mut source), vec![(10, 1), (11, 1), (12, 1)]);
 }
 
+fn table_handle(
+    fixture: &Fixture,
+    schema: &Schema,
+    window: &IcebergChangeWindowHandle,
+    pinned_data_files: Option<crate::typed_read::IcebergPinnedDataFileSet>,
+) -> crate::typed_read::IcebergTableHandle {
+    use crate::typed_read::{IcebergTableHandle, IcebergTableHandleParams};
+    IcebergTableHandle::try_new(IcebergTableHandleParams {
+        schema_table_name: SchemaTableName::try_new("sales", "orders").unwrap(),
+        snapshot_id: Some(12),
+        read_domain: Some(Arc::clone(window.to_read_domain())),
+        table_schema_json: serde_json::to_string(schema).unwrap(),
+        spec_id: Some(0),
+        partition_spec_jsons: window.partition_spec_jsons().clone(),
+        format_version: 3,
+        unenforced_predicate: TupleDomain::all(),
+        enforced_predicate: TupleDomain::all(),
+        limit: None,
+        projected_columns: Default::default(),
+        name_mapping_json: None,
+        table_location: fixture.directory.path().to_str().unwrap().to_owned(),
+        storage_properties: Default::default(),
+        pinned_data_files,
+    })
+    .unwrap()
+}
+
 #[test]
 fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() {
     use crate::typed_read::runtime::{
@@ -507,7 +536,6 @@ fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() 
     };
     use crate::typed_read::{
         IcebergPageSourceProvider, IcebergPageSourceProviderOptions, IcebergPinnedDataFileSet,
-        IcebergTableHandle, IcebergTableHandleParams,
     };
     use arrow::array::{DictionaryArray, StringViewArray, types::Int32Type};
     use novarocks_connector_api::connector::read_stack::adapter::ProviderReadPageSourceProvider;
@@ -525,26 +553,7 @@ fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() 
     let schema = iceberg_schema();
     let window = change_window_handle(&schema);
     let data = fixture.data_split(Vec::new());
-    let table = |pinned_data_files| {
-        IcebergTableHandle::try_new(IcebergTableHandleParams {
-            schema_table_name: SchemaTableName::try_new("sales", "orders").unwrap(),
-            snapshot_id: Some(12),
-            read_domain: Some(Arc::clone(window.to_read_domain())),
-            table_schema_json: serde_json::to_string(&schema).unwrap(),
-            spec_id: Some(0),
-            partition_spec_jsons: window.partition_spec_jsons().clone(),
-            format_version: 3,
-            unenforced_predicate: TupleDomain::all(),
-            enforced_predicate: TupleDomain::all(),
-            limit: None,
-            projected_columns: Default::default(),
-            name_mapping_json: None,
-            table_location: fixture.directory.path().to_str().unwrap().to_owned(),
-            storage_properties: Default::default(),
-            pinned_data_files,
-        })
-        .unwrap()
-    };
+    let table = |files| table_handle(&fixture, &schema, &window, files);
     let provider = IcebergPageSourceProvider::new(
         fixture.binding.clone(),
         fixture.context.clone(),

@@ -39,7 +39,36 @@ pub(crate) use round::{
 };
 #[cfg(test)]
 pub(crate) use transport::TaskUpdateTransportErrorKind;
+#[cfg(novarocks_dev_controls)]
+pub(crate) use transport::WindowDecision;
 pub(crate) use transport::{
-    AcceptedPlanNode, TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport,
+    AcceptedPlanNode, TargetProgress, TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport,
     TaskUpdateTransportError,
 };
+
+// The synchronous test ports have no remote status stream. Give them an
+// explicit installed zero-occupancy snapshot for each fixture scan.
+#[cfg(test)]
+pub(crate) fn installed_test_progress(node: i32) -> Option<TargetProgress> {
+    use novarocks_execution_types::*;
+    Some(TargetProgress {
+        task: TaskIdentity::new(
+            QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
+            StageId::new(1).unwrap(),
+            TaskId::new(1).unwrap(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+        ),
+        version: TaskStatusVersion::FIRST,
+        terminal: false,
+        operation_limit: 64 << 20,
+        queues: std::sync::Arc::from([SplitProgress {
+            plan_node_id: PlanNodeId::new(node).unwrap(),
+            received_through: None,
+            dequeued_through: None,
+            queued_items: 0,
+            queued_bytes: 0,
+            window_bytes: 64 << 20,
+            closed: false,
+        }]),
+    })
+}

@@ -25,7 +25,8 @@ use crate::{
         connector_domain::TaskUpdateRequest,
         split_assignment::{
             AcceptedPlanNode, AssignmentTarget, SplitAssignmentDriverError, SplitAssignmentStop,
-            TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport, TaskUpdateTransportError,
+            TargetProgress, TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport,
+            TaskUpdateTransportError,
         },
         split_assignment_round::{
             RoundSplitAssignmentPlan,
@@ -190,6 +191,16 @@ impl SplitPump {
         profile: Arc<OnceLock<SplitSourceProfile>>,
     ) -> Option<Arc<Self>> {
         let deliveries = SplitDeliveryRecords::new(execution, tasks, wake);
+        #[cfg(novarocks_dev_controls)]
+        if let Some(grant) = data_runtime.control_rpc.clone() {
+            let limit = crate::rpc::transport::apply_response_limit(
+                data_runtime.task_message_limits(),
+                crate::rpc::task_transport::wire::apply_method(false),
+            );
+            let response_bytes =
+                novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(limit);
+            let _ = deliveries.observation.set((grant, response_bytes));
+        }
         let executor =
             SplitAssignmentExecutor::prepare(execution, plan, deliveries.clone(), data_runtime)?;
         deliveries
@@ -265,6 +276,20 @@ impl SplitPump {
 
     pub(crate) fn apply_notice(&self, body: &EffectBody) -> Result<(), SplitRecordError> {
         match body {
+            EffectBody::PumpSplitProgress {
+                pump,
+                task,
+                version,
+                queues,
+                terminal,
+                operation_limit,
+            } if *pump == self.pump => self.deliveries.adopt(TargetProgress {
+                task: *task,
+                version: *version,
+                queues: queues.clone(),
+                terminal: *terminal,
+                operation_limit: *operation_limit,
+            }),
             EffectBody::PumpUpdateAdmitted {
                 pump,
                 delivery,
@@ -408,6 +433,7 @@ struct Delivery {
     outcome: Option<SplitDeliverySettlement>,
 }
 struct Records {
+    progress: BTreeMap<TaskIdentity, TargetProgress>,
     closing: bool,
     retired: VecDeque<Delivery>,
     next: u64,
@@ -419,6 +445,8 @@ struct Records {
 pub(crate) struct SplitDeliveryRecords {
     execution: QueryExecutionId,
     tasks: BTreeMap<UniqueId, TaskIdentity>,
+    #[cfg(novarocks_dev_controls)]
+    observation: OnceLock<(Arc<crate::test_session::control_rpc::ControlRpc>, usize)>,
     records: Mutex<Records>,
     wake: Arc<dyn StatusIntakeWake>,
     runner_wake: Mutex<Option<Arc<dyn StatusIntakeWake>>>,
@@ -446,7 +474,10 @@ impl SplitDeliveryRecords {
             tasks,
             wake,
             runner_wake: Mutex::new(None),
+            #[cfg(novarocks_dev_controls)]
+            observation: OnceLock::new(),
             records: Mutex::new(Records {
+                progress: BTreeMap::new(),
                 closing: false,
                 retired: VecDeque::new(),
                 next: 0,
@@ -468,6 +499,45 @@ impl SplitDeliveryRecords {
         *original = Some(wake);
         Ok(())
     }
+    fn adopt(&self, progress: TargetProgress) -> Result<(), SplitRecordError> {
+        if progress.task.query_execution_id() != self.execution {
+            return Err(SplitRecordError::WrongPump);
+        }
+        let mut records = self.records.lock().expect("split canonical records");
+        if records.closing
+            || records
+                .progress
+                .get(&progress.task)
+                .is_some_and(|held| held.version >= progress.version)
+        {
+            return Ok(());
+        }
+        #[cfg(novarocks_dev_controls)]
+        let observation = progress.clone();
+        records.progress.insert(progress.task, progress);
+        drop(records);
+        #[cfg(novarocks_dev_controls)]
+        for queue in observation.queues.iter() {
+            self.observe_window(
+                novarocks_observation_markers::TASK_SPLIT_WINDOW_ADOPT,
+                &observation,
+                *queue,
+                None,
+            );
+        }
+        // The runner registers its wake before Start. A pre-start update is
+        // retained above and read on its first turn, including after catch-up.
+        if let Some(wake) = self
+            .runner_wake
+            .lock()
+            .expect("original split runner wake")
+            .clone()
+        {
+            wake.wake();
+        }
+        Ok(())
+    }
+
     fn wake_originals(&self) {
         let runner = self
             .runner_wake
@@ -482,11 +552,15 @@ impl SplitDeliveryRecords {
     /// The original driver returned from its provider close. Seal fresh input
     /// while retaining any canonical request and its original operation.
     fn close_external(&self) {
-        self.records
-            .lock()
-            .expect("split canonical records")
-            .closing = true;
+        let mut records = self.records.lock().expect("split canonical records");
+        records.closing = true;
+        records.progress.clear();
+        drop(records);
         self.wake_originals();
+        self.runner_wake
+            .lock()
+            .expect("original split runner wake")
+            .take();
     }
     /// Only tickets consumed by the original driver reach this queue. Source
     /// removal of the corresponding payload record and rich disposal remain
@@ -670,6 +744,28 @@ impl From<Delivery> for SplitRetiredDelivery {
 }
 
 impl TaskUpdateTransport for SplitDeliveryRecords {
+    fn progress(&self, target: &AssignmentTarget, _: i32) -> Option<TargetProgress> {
+        let task = self.tasks.get(&target.task_key)?;
+        self.records
+            .lock()
+            .expect("split canonical records")
+            .progress
+            .get(task)
+            .cloned()
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn observe_window(
+        &self,
+        marker: &'static str,
+        progress: &TargetProgress,
+        queue: novarocks_execution_types::SplitProgress,
+        decision: Option<&crate::query_execution::split_assignment::WindowDecision>,
+    ) {
+        if let Some((control, response_bytes)) = self.observation.get() {
+            control.split_window(marker, progress, queue, decision, *response_bytes);
+        }
+    }
+
     fn begin(
         &self,
         execution: QueryExecutionId,
@@ -800,11 +896,7 @@ fn freeze_update(request: &TaskUpdateRequest) -> Result<TaskDomainUpdate, String
     };
     let node = PlanNodeId::new(assignment.plan_node_id())
         .map_err(|error| format!("plan node {}: {error}", assignment.plan_node_id()))?;
-    let proto = request
-        .to_proto_assignments()?
-        .into_iter()
-        .next()
-        .ok_or_else(|| "a validated assignment produced no wire assignment".to_owned())?;
+    let proto = assignment.to_proto();
     let offer = split_offer(&proto, FieldPath::root("split_assignment"))
         .map_err(|error| error.to_string())?;
     Ok(TaskDomainUpdate::SplitAssignment(

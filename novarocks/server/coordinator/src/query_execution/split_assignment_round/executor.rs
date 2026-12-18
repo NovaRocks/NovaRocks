@@ -167,7 +167,6 @@ impl SplitAssignmentExecutor {
             closing_reason: None,
             source_waker: std::task::Waker::from(Arc::new(PumpWake(wake))),
             timer: None,
-            retry_at: None,
             timer_at: None,
             failure: failure.clone(),
             outcome: outcome.clone(),

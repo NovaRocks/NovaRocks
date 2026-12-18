@@ -53,7 +53,7 @@ use async_trait::async_trait;
 use novarocks_catalog::ConnectorControlHost;
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::read_stack::negotiation::{
-    ReadFreezeRequest, ReadNegotiation, ReadPushdownDisposition, ReadPushdownOp,
+    ReadFreezeRequest, ReadNegotiated, ReadNegotiation, ReadPushdownDisposition, ReadPushdownOp,
     ReadPushdownOutcome,
 };
 use novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment;
@@ -63,8 +63,9 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorReadRequestControl, ConnectorReadTableHandle, ConnectorSession, SchemaTableName,
 };
 use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorControlReadBinding, ConnectorPlanningContext,
-    ConnectorReadAttemptAccess, ConnectorReadWireEncoder, ConnectorRequestContext,
+    ConnectorControlPlanningPin, ConnectorControlReadBinding, ConnectorOperationControl,
+    ConnectorPlanningContext, ConnectorReadAttemptAccess, ConnectorReadWireEncoder,
+    ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorReadRelationVersion;
 use novarocks_connector_types::{
@@ -72,8 +73,9 @@ use novarocks_connector_types::{
     ConnectorReadDistribution, ConnectorReadMetadataKind, ConnectorReadMetadataRequest,
     ConnectorReadMetadataVersion, ConnectorReadNullOrdering, ConnectorReadProperties,
     ConnectorReadSelector, ConnectorReadSortDirection, ConnectorReadStaticFacts,
-    ConnectorValueType, Constraint, TupleDomain,
+    ConnectorValueType, Constraint, Domain, Range, TupleDomain, ValueSet,
 };
+use novarocks_failure_types::SharedFailureCause;
 use novarocks_physical_plan::{
     ExactInputVersion, NullOrdering, PredicateGuaranteeKind, ProviderColumnReference,
     ProviderReadReference, SortDirection,
@@ -82,6 +84,12 @@ use novarocks_query::preparation::{
     FrozenReadAccess, ProviderReadFactPort, ReadAccessDeposit, ReadAccessSink,
 };
 use novarocks_query::sql::session::registry::SessionPropertyInputs;
+use novarocks_rpc_codec::connector_read::{
+    DomainCodecError, domain_encode_resource_facts_admitted,
+};
+use novarocks_scalar_types::{
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
+};
 use novarocks_sql::compiler::{
     ProviderReadColumnFact, ProviderReadColumnNeed, ProviderReadDistribution, ProviderReadFact,
     ProviderReadLimitFact, ProviderReadNeed, ProviderReadOrderingKey, ProviderReadPredicateFact,
@@ -176,6 +184,7 @@ pub(crate) enum ProviderCreatorMode {
     GovernedReadIo,
 }
 pub(crate) struct CoordinatorProviderReadFacts {
+    apply_operations_bytes: usize,
     creator_mode: ProviderCreatorMode,
     ordinary_query_reads: bool,
     control: Arc<ConnectorControlHost>,
@@ -216,6 +225,7 @@ impl StatusIntakeWake for ProviderCreatorWake {
 
 impl CoordinatorProviderReadFacts {
     pub(crate) fn binding_only(
+        apply_operations_bytes: usize,
         control: Arc<ConnectorControlHost>,
         bindings: Arc<QueryTableBindingStore>,
         session: ConnectorSession,
@@ -225,6 +235,7 @@ impl CoordinatorProviderReadFacts {
         capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     ) -> Self {
         Self {
+            apply_operations_bytes,
             creator_mode: ProviderCreatorMode::BindingOnly,
             ordinary_query_reads: false,
             control,
@@ -477,6 +488,7 @@ impl CoordinatorProviderReadFacts {
                 None,
             );
             let input = ProviderReadCreatorInput::new(
+                self.apply_operations_bytes,
                 source.prepared.take().expect("stable prepared input"),
                 session,
                 self.context.clone(),
@@ -1357,6 +1369,7 @@ fn relation_open_missing(
 /// access are not moved into, or destroyed at the tail of, that worker F.
 /// There is no generic closure or caller-selected finite qualification here.
 pub(crate) struct ProviderReadCreatorInput {
+    apply_operations_bytes: usize,
     prepared: PreparedProviderRead,
     session: ConnectorSession,
     context: ConnectorRequestContext,
@@ -1367,12 +1380,14 @@ pub(crate) struct ProviderReadCreatorInput {
 }
 impl ProviderReadCreatorInput {
     pub(crate) fn new(
+        apply_operations_bytes: usize,
         prepared: PreparedProviderRead,
         session: ConnectorSession,
         context: ConnectorRequestContext,
         deposits: ReadAccessDeposit<FrozenProviderRead>,
     ) -> Self {
         Self {
+            apply_operations_bytes,
             prepared,
             session,
             context,
@@ -1388,6 +1403,7 @@ impl ProviderReadCreatorInput {
         assert!(!self.started, "one original Provider creator invocation");
         self.started = true;
         let result = finish_prepared_read_borrowed(
+            self.apply_operations_bytes,
             &mut self.prepared,
             &self.session,
             &self.context,
@@ -1413,6 +1429,7 @@ impl ProviderReadCreatorInput {
 }
 
 fn finish_prepared_read_borrowed(
+    apply_operations_bytes: usize,
     prepared: &mut PreparedProviderRead,
     session: &ConnectorSession,
     context: &ConnectorRequestContext,
@@ -1470,6 +1487,7 @@ fn finish_prepared_read_borrowed(
         }
     };
     finish_read_from_opened(
+        apply_operations_bytes,
         need,
         session,
         context,
@@ -1481,6 +1499,7 @@ fn finish_prepared_read_borrowed(
 }
 
 fn finish_read_from_opened(
+    apply_operations_bytes: usize,
     need: &ProviderReadNeed,
     session: &ConnectorSession,
     context: &ConnectorRequestContext,
@@ -1523,19 +1542,15 @@ fn finish_read_from_opened(
     //    about the read it will actually perform rather than about three
     //    unrelated fragments of it.
     let offer = offered_ops(need, &assignments, &column_ordinals(&assignments))?;
-    let negotiation = ReadNegotiation {
-        handle,
-        ops: offer.ops.clone(),
-    };
-    let offered = negotiation.ops.len();
-    let negotiated = metadata.negotiate(session, &negotiation).map_err(|error| {
-        ProviderReadError::from(error)
-            .context(format!("provider read of {name} could not be negotiated"))
-    })?;
-    negotiated.verify_shape(offered).map_err(|error| {
-        ProviderReadError::from(error)
-            .context(format!("provider read of {name} answered the wrong shape"))
-    })?;
+    let (offer, negotiated) = select_read_offer(
+        need,
+        offer,
+        &handle,
+        apply_operations_bytes,
+        &ReadDomainControl(context),
+        |operation| metadata.negotiate(session, operation),
+    )
+    .map_err(|error| error.context(format!("provider read of {name} could not be negotiated")))?;
 
     // 4. Commit it. Everything after this point describes a read that is no
     //    longer negotiable.
@@ -2109,6 +2124,8 @@ fn ordinal_of(ordinal: usize) -> u32 {
 
 /// What was offered, and where each answer will be found.
 struct OfferedOps {
+    // Even an exact answer to a wider offer cannot discharge the original SQL.
+    relaxed: bool,
     ops: Vec<ReadPushdownOp>,
     filter: Option<usize>,
     limit: Option<usize>,
@@ -2135,7 +2152,186 @@ fn offered_ops(
         ops.push(ReadPushdownOp::Limit { rows });
         ops.len() - 1
     });
-    Ok(OfferedOps { ops, filter, limit })
+    Ok(OfferedOps {
+        ops,
+        filter,
+        limit,
+        relaxed: false,
+    })
+}
+
+/// Observe the same request while walking the actual encoder's scalar endpoints.
+struct ReadDomainControl<'a>(&'a ConnectorRequestContext);
+impl PureCompileControl for ReadDomainControl<'_> {
+    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
+        self.0
+            .check_active()
+            .map_err(|error| CompileControlError::Source(SharedFailureCause::new(error)))
+    }
+}
+
+fn domain_error(error: DomainCodecError) -> ProviderReadError {
+    match error {
+        DomainCodecError::Control(CompileControlError::Source(source)) => {
+            ProviderReadError::Original(source)
+        }
+        DomainCodecError::Control(error) => {
+            ProviderReadError::Original(SharedFailureCause::new(error))
+        }
+        DomainCodecError::Protocol(error) => {
+            ProviderReadError::Original(SharedFailureCause::new(error))
+        }
+        DomainCodecError::SourceModel(reason) => ProviderReadError::Contract(reason.into()),
+    }
+}
+
+fn domain_scalar_bytes(
+    domain: &Domain,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<usize, DomainCodecError> {
+    // Prefix callbacks report cumulative values. Count the final value once.
+    Ok(domain_encode_resource_facts_admitted(domain, &mut |_| Ok(()), work)?.scalar_bytes)
+}
+
+/// A range from the first low through the last high covers the normalized
+/// union, including all its original boundary values and exactly its NULLs.
+fn covering_domain(domain: &Domain) -> Result<Option<Domain>, ConnectorError> {
+    let ranges = domain.values().ranges();
+    if ranges.len() < 2 || !domain.value_type().is_orderable() {
+        return Ok(None);
+    }
+    let ty = domain.value_type();
+    let cover = Range::try_new(
+        ty,
+        ranges[0].low().clone(),
+        ranges[ranges.len() - 1].high().clone(),
+    )?;
+    let result = Domain::new(ValueSet::of_ranges(ty, vec![cover])?, domain.null_allowed());
+    // An unconstrained cover would discard the column. Defer that to omission.
+    Ok((!result.is_all()).then_some(result))
+}
+
+/// Price only domains actually handed to the scan, using the same column
+/// identity as package_reads. Repeated assignments share one predicate.
+fn smaller_filter(
+    need: &ProviderReadNeed,
+    offer: &OfferedOps,
+    outcomes: &[ReadPushdownOutcome],
+    limit: usize,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<ConnectorReadConstraint>, ProviderReadError> {
+    let Some(index) = offer.filter else {
+        return Ok(None);
+    };
+    let ReadPushdownOp::Filter { constraint } = &offer.ops[index] else {
+        return Err("provider filter position does not identify a filter".into());
+    };
+    let Some(offered) = constraint.summary().domains() else {
+        // Never widen a contradiction into an unconstrained read.
+        return Ok(None);
+    };
+    let (enforced, unenforced, _) =
+        filter_responsibility(offer, outcomes, entire_filter_exact(need, offer, outcomes));
+    let mut priced = Vec::new();
+    let mut total = 0usize;
+    for (column, domain) in [enforced.domains(), unenforced.domains()]
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let bytes = domain_scalar_bytes(domain, work).map_err(domain_error)?;
+        total = total
+            .checked_add(bytes)
+            .ok_or_else(|| domain_error(CompileControlError::ResourceExhausted.into()))?;
+        if bytes != 0
+            && let Some(original) = offered.get(column)
+        {
+            priced.push((column, original, bytes));
+        }
+    }
+    if total <= limit {
+        return Ok(None);
+    }
+    priced.sort_by_key(|(_, _, bytes)| std::cmp::Reverse(*bytes));
+    let mut next = offered.clone();
+    let mut changed = false;
+    for &(column, original, bytes) in &priced {
+        if let Some(cover) = covering_domain(original)? {
+            let smaller = domain_scalar_bytes(&cover, work).map_err(domain_error)?;
+            if smaller < bytes {
+                total -= bytes - smaller;
+                next.insert(column.clone(), cover);
+                changed = true;
+                if total <= limit {
+                    break;
+                }
+            }
+        }
+    }
+    // Always re-negotiate a changed cover before considering omission. The
+    // provider can answer differently about its residual or decline the offer.
+    if !changed {
+        for (column, _, bytes) in priced {
+            next.remove(column);
+            total -= bytes;
+            changed = true;
+            if total <= limit {
+                break;
+            }
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    Ok(Some(ConnectorReadConstraint::try_new(
+        TupleDomain::with_column_domains(next)?,
+        constraint.expression().clone(),
+        constraint.assignments().clone(),
+    )?))
+}
+
+fn select_read_offer(
+    need: &ProviderReadNeed,
+    mut offer: OfferedOps,
+    original: &ConnectorReadTableHandle,
+    apply_operations_bytes: usize,
+    control: &dyn PureCompileControl,
+    mut negotiate: impl FnMut(&ReadNegotiation) -> Result<ReadNegotiated, ConnectorError>,
+) -> Result<(OfferedOps, ReadNegotiated), ProviderReadError> {
+    loop {
+        // Every changed candidate starts at the same input, never at the
+        // previous negotiated handle. Only the returned answer may be frozen.
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Encode)
+            .map_err(|error| domain_error(error.into()))?;
+        let operation = ReadNegotiation {
+            handle: original.clone(),
+            ops: offer.ops.clone(),
+        };
+        let answer = negotiate(&operation)?;
+        answer.verify_shape(operation.ops.len())?;
+        let smaller = smaller_filter(
+            need,
+            &offer,
+            &answer.outcomes,
+            apply_operations_bytes,
+            &mut work,
+        )?;
+        work.finish().map_err(|error| domain_error(error.into()))?;
+        let Some(constraint) = smaller else {
+            return Ok((offer, answer));
+        };
+        // Projection is unchanged. SQL retains its original occurrences and
+        // LIMIT above that residual. Each pass collapses or removes a column.
+        let index = offer.filter.expect("only an offered filter can be relaxed");
+        offer.ops.truncate(index);
+        offer.relaxed = true;
+        offer.limit = None;
+        if constraint.summary().is_all() && constraint.expression().is_constant_true() {
+            offer.filter = None;
+        } else {
+            offer.ops.push(ReadPushdownOp::Filter { constraint });
+        }
+    }
 }
 
 /// Restate the request's constraint in the provider's own column vocabulary.
@@ -2184,7 +2380,8 @@ fn entire_filter_exact(
     offer: &OfferedOps,
     outcomes: &[ReadPushdownOutcome],
 ) -> bool {
-    !need.predicates().is_empty()
+    !offer.relaxed
+        && !need.predicates().is_empty()
         && need
             .predicates()
             .iter()

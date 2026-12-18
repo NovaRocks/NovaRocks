@@ -5,6 +5,10 @@ domain: [distributed-query-lifecycle, sql-compiler]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0347
+    scope: "Include per-node split progress at installation and thereafter. Preserve immutable revisions, resumption and reply capacity checks."
+    link: "ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
 partially-supersedes:
   - id: ADR-0161
     scope: "Rule 8 on covered observation and the cumulative membership-list representation in rule 10"

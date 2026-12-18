@@ -324,6 +324,7 @@ impl CoordinatorLanePolicy {
                     }),
                     EffectBody::StartPump { pump, .. }
                     | EffectBody::StopPump { pump }
+                    | EffectBody::PumpSplitProgress { pump, .. }
                     | EffectBody::PumpUpdateAdmitted { pump, .. }
                     | EffectBody::PumpOperationReleased { pump, .. }
                     | EffectBody::PumpOperationSettled { pump, .. } => {

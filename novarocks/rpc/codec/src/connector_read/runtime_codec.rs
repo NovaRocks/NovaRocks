@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::operation::wire_size::{SplitPrefix, WireSizeError};
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 use novarocks_connector_api::connector::read_stack::{
     Assignment, ConnectorReadColumnHandle, ConnectorReadRelation, ConnectorReadSplit,
@@ -38,7 +39,9 @@ use novarocks_connector_types::{
     ConnectorCodecError, ConnectorCodecErrorKind, ConnectorReadRelationPayload,
     ConnectorReadSplitCategory, ConnectorReadSplitPayload,
 };
+use novarocks_execution_types::{PlanNodeId, TaskIdentity};
 use novarocks_proto::connector_read as dto;
+use prost::Message;
 
 use super::{
     CatalogTableHandle, ConnectorTableScanSource, ScheduledSplit, ValidatedColumnHandle,
@@ -76,6 +79,104 @@ impl ConnectorReadCodecError {
             ProtocolError::new(path, ProtocolErrorKind::InvalidValue, detail),
         )
     }
+}
+
+/// Longest ordered prefix for one ordinary Apply item. The target limit
+/// already excludes the single response-limit field shared by batch items.
+/// The returned DTO holds the public retention facts for each selected split.
+#[derive(Debug)]
+pub struct QuotedSplitAssignment {
+    pub assignment: dto::SplitAssignment,
+    pub operation_bytes: usize,
+}
+
+fn split_capacity(detail: impl Into<String>) -> ConnectorReadCodecError {
+    ConnectorReadCodecError::new(
+        "split assignment",
+        ProtocolError::new(
+            FieldPath::root("split_assignment"),
+            ProtocolErrorKind::Capacity,
+            detail,
+        ),
+    )
+}
+
+fn size_failure(_: WireSizeError) -> ConnectorReadCodecError {
+    split_capacity("split assignment wire size overflow")
+}
+
+/// Preview with the original provider and prospective sequence numbers. No
+/// operation identity, sequence or transport admission is acquired. A caller
+/// offering only part of a source batch must pass terminal=false.
+pub fn quote_target(
+    identity: TaskIdentity,
+    node: PlanNodeId,
+    operation_limit: usize,
+    candidates: impl ExactSizeIterator<Item = Result<dto::ScheduledSplit, ConnectorReadCodecError>>,
+    terminal: bool,
+) -> Result<QuotedSplitAssignment, ConnectorReadCodecError> {
+    let mut prefix = SplitPrefix::new(identity, node);
+    let mut assignment = dto::SplitAssignment {
+        plan_node_id: node.get(),
+        ..Default::default()
+    };
+    let offered = candidates.len();
+    for candidate in candidates.take(super::MAX_SPLITS_PER_ASSIGNMENT) {
+        let scheduled = candidate?;
+        if scheduled.plan_node_id != node.get() || scheduled.split.is_none() {
+            return Err(ConnectorReadCodecError::invalid(
+                "split assignment",
+                FieldPath::root("splits"),
+                "scheduled split must name this plan node and contain a split",
+            ));
+        }
+        let next = prefix
+            .append(scheduled.encoded_len())
+            .map_err(size_failure)?;
+        let required = next.price(false).map_err(size_failure)?;
+        if required > operation_limit {
+            if assignment.splits.is_empty() {
+                return Err(split_capacity(format!(
+                    "single split needs {required} Apply operation bytes, limit is {operation_limit}"
+                )));
+            }
+            break;
+        }
+        prefix = next;
+        assignment.splits.push(scheduled);
+    }
+    if terminal && assignment.splits.len() == offered {
+        let required = prefix.price(true).map_err(size_failure)?;
+        if required <= operation_limit {
+            assignment.no_more_splits = true;
+        } else if assignment.splits.is_empty() {
+            return Err(split_capacity(format!(
+                "empty terminal needs {required} Apply operation bytes, limit is {operation_limit}"
+            )));
+        }
+    }
+    if assignment.splits.is_empty() && !assignment.no_more_splits {
+        return Err(ConnectorReadCodecError::invalid(
+            "split assignment",
+            FieldPath::root("splits"),
+            "cannot quote an empty non-terminal split assignment",
+        ));
+    }
+    let sealed = assignment.no_more_splits;
+    if assignment.encoded_len() != prefix.assignment_len(sealed).map_err(size_failure)? {
+        return Err(ConnectorReadCodecError::new(
+            "split assignment",
+            ProtocolError::new(
+                FieldPath::root("split_assignment"),
+                ProtocolErrorKind::InconsistentFields,
+                "split wire length disagrees with its quote",
+            ),
+        ));
+    }
+    Ok(QuotedSplitAssignment {
+        assignment,
+        operation_bytes: prefix.price(sealed).map_err(size_failure)?,
+    })
 }
 
 impl fmt::Display for ConnectorReadCodecError {
@@ -320,27 +421,32 @@ pub trait ConnectorReadDecoder: Send + Sync {
     fn decode_relation(
         &self,
         relation: &CatalogTableHandle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadRelation, ConnectorReadCodecError>;
 
     fn decode_column(
         &self,
         column: &ValidatedColumnHandle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadColumnHandle, ConnectorReadCodecError>;
 
     fn decode_transaction(
         &self,
         transaction: &ValidatedTransactionHandle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadTransactionHandle, ConnectorReadCodecError>;
 
     fn decode_split(
         &self,
         split: &ValidatedConnectorSplit,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadSplit, ConnectorReadCodecError>;
 
     fn decode_tuple_domain(
         &self,
         domain: &dto::TupleDomain,
         path: FieldPath,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<TupleDomain<ConnectorReadColumnHandle>, ConnectorReadCodecError> {
         let validated = decode_tuple_domain(domain, path)
             .map_err(|error| ConnectorReadCodecError::new(self.owner(), error))?;
@@ -349,7 +455,7 @@ pub trait ConnectorReadDecoder: Send + Sync {
         };
         let mut decoded = BTreeMap::new();
         for (column, value) in domains {
-            decoded.insert(self.decode_column(column)?, value.clone());
+            decoded.insert(self.decode_column(column, control)?, value.clone());
         }
         TupleDomain::with_column_domains(decoded).map_err(|error| {
             ConnectorReadCodecError::invalid(
@@ -363,13 +469,14 @@ pub trait ConnectorReadDecoder: Send + Sync {
     fn decode_validated_tuple_domain(
         &self,
         domain: &TupleDomain<ValidatedColumnHandle>,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<TupleDomain<ConnectorReadColumnHandle>, ConnectorReadCodecError> {
         let Some(domains) = domain.domains() else {
             return Ok(TupleDomain::none());
         };
         let mut decoded = BTreeMap::new();
         for (column, value) in domains {
-            decoded.insert(self.decode_column(column)?, value.clone());
+            decoded.insert(self.decode_column(column, control)?, value.clone());
         }
         TupleDomain::with_column_domains(decoded).map_err(|error| {
             ConnectorReadCodecError::invalid(
@@ -384,12 +491,13 @@ pub trait ConnectorReadDecoder: Send + Sync {
         &self,
         assignment: &dto::ScanAssignment,
         path: FieldPath,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Assignment<ConnectorReadColumnHandle>, ConnectorReadCodecError> {
         let validated = super::ScanAssignment::parse(assignment.clone(), path.clone())
             .map_err(|error| ConnectorReadCodecError::new(self.owner(), error))?;
         Assignment::try_new(
             validated.variable(),
-            self.decode_column(validated.column())?,
+            self.decode_column(validated.column(), control)?,
             validated.value_type(),
         )
         .map_err(|error| ConnectorReadCodecError::invalid(self.owner(), path, error.to_string()))
@@ -398,10 +506,11 @@ pub trait ConnectorReadDecoder: Send + Sync {
     fn decode_scheduled_split(
         &self,
         scheduled: &ScheduledSplit,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<DecodedScheduledReadSplit, ConnectorReadCodecError> {
         Ok(DecodedScheduledReadSplit::new(
             ReceivedScheduledSplit::from_scheduled(scheduled),
-            self.decode_split(scheduled.split())?,
+            self.decode_split(scheduled.split(), control)?,
         ))
     }
 }
@@ -417,6 +526,7 @@ where
     fn decode_relation(
         &self,
         relation: &CatalogTableHandle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadRelation, ConnectorReadCodecError> {
         let kind = match relation.relation_kind() {
             super::ConnectorRelationKind::Table => {
@@ -441,29 +551,32 @@ where
             relation.transaction().provider_payload().clone(),
         );
         validate_decoded_relation(self.owner(), relation, &payload)?;
-        self.decode_relation_payload(&payload)
+        self.decode_relation_payload(&payload, control)
             .map_err(|error| wire_error(self.owner(), error))
     }
 
     fn decode_column(
         &self,
         column: &ValidatedColumnHandle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadColumnHandle, ConnectorReadCodecError> {
-        self.decode_column_payload(column.provider_payload())
+        self.decode_column_payload(column.provider_payload(), control)
             .map_err(|error| wire_error(self.owner(), error))
     }
 
     fn decode_transaction(
         &self,
         transaction: &ValidatedTransactionHandle,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadTransactionHandle, ConnectorReadCodecError> {
-        self.decode_transaction_payload(transaction.provider_payload())
+        self.decode_transaction_payload(transaction.provider_payload(), control)
             .map_err(|error| wire_error(self.owner(), error))
     }
 
     fn decode_split(
         &self,
         split: &ValidatedConnectorSplit,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadSplit, ConnectorReadCodecError> {
         let category = match split.category() {
             super::SplitCategory::Data => ConnectorReadSplitCategory::Data,
@@ -475,6 +588,7 @@ where
         self.decode_split_payload(
             &ConnectorReadSplitPayload::new(category, split.provider_payload().clone()),
             split.facts(),
+            control,
         )
         .map_err(|error| wire_error(self.owner(), error))
     }
@@ -614,8 +728,9 @@ impl DecodedConnectorReadScan {
     pub fn decode(
         codec: &dyn ConnectorReadWireDecoder,
         source: &ConnectorTableScanSource,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<Self, ConnectorReadCodecError> {
-        let relation = codec.decode_relation(source.table())?;
+        let relation = codec.decode_relation(source.table(), control)?;
         let assignments = source
             .assignments()
             .iter()
@@ -626,15 +741,17 @@ impl DecodedConnectorReadScan {
                     FieldPath::root("connector_table_scan_source")
                         .field("assignments")
                         .index(index),
+                    control,
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             relation,
             assignments,
-            enforced_predicate: codec.decode_validated_tuple_domain(source.enforced_predicate())?,
+            enforced_predicate: codec
+                .decode_validated_tuple_domain(source.enforced_predicate(), control)?,
             unenforced_predicate: codec
-                .decode_validated_tuple_domain(source.unenforced_predicate())?,
+                .decode_validated_tuple_domain(source.unenforced_predicate(), control)?,
             remaining_expression: source.remaining_expression().cloned(),
         })
     }

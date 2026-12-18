@@ -55,6 +55,13 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 `catalog/real-rest-listing` 在首轮扫描等待时验证注册、前台分页请求和 SQL 计数，核对 CASCADE 在首个变更前取得两份无续页的完整清单。保持等待直到原 FE 正常退出，再确认观察器静默和独立余量。冻结 producer 配方使用 Linux arm64 的 REST 容器镜像，NovaRocks 角色可原生运行在 macOS arm64。CFG-3c 的静态 listing 对照使用独立 READY 数据，保留在原验证材料中。
 
+Iceberg 大读载荷使用独立的 1FE+3BE 和私有 REST、Spark。变更读取、投递、队列或生产夹具时，以及每周的领域验证中，显式选择下列三组和 `scan/multi-split-dop`。先按下面的 `--check-run-inputs` 核对本轮程序和权限，执行时使用 `--cluster-size 3 --timeout-secs 900`。每次使用独占材料目录。
+
+- `connector/iceberg-large-read-default` 依次核对静态大包的消息边界拒绝、单个约 49 MiB split 的读回，以及超过 1,024 个删除文件时暂停、出队与续发。按每步的 `large-read-steps.json` 和清理结果判读。
+- `connector/iceberg-static-read-expanded` 使用相同的字段说明、列序和内容，按本次真实表版本核对 `static-read.json` 中的摘要、完整请求、角色配置和行袋。
+- `connector/iceberg-split-replay` 在 40 MiB 上限下核对同一目标的两项首段和非空末段。比对丢 ACK 前后的操作、指纹和序号，并核对只入队一次、只封口一次。
+- `scan/multi-split-dop` 分别核对 DOP 1 和 4 的结果、BE 真实出队和 FE 最后采纳的水位。读取请求次数与等值索引的实际打开次数分开统计。
+
 UEA-5F 的六个 `exchange/` 场景在真实 1FE+3BE 上覆盖 gather/broadcast/shuffle 的有序背压、多查询 probe/build 进展、接纳后丢 Unit 应答与准确重放、grant 订阅新 generation、超传输期限的真实 Source 停泊、以及压力下短查询和 KILL QUERY。它们使用本次运行独占的 REST Iceberg warehouse 和普通 SQL 写入种子数据，不调用共享 fixture 维护或 benchmark producer。
 
 这六场景显式使用 floor1/max2/floating1/window2、单次传输 1000ms、256 KiB 共享发送预算和 8 KiB 的分区构建预算。分区构建预算通过 BE 的 `driver.max-page-partitioning-buffer-size` 设置，按有效目的组均分得到字节软目标。种子保留六个各 4,608 行的独立 Parquet 文件，并检查原文件大小的最小 split weight 前提；实际等权放置和单文件 page 边界共同保证 shuffle 流有第二个 Data Unit。`connector/distributed-writer-row-level-small-slots` 单独保留原 row-level 数据、oracle、DOP 和期限，仅使用 floor1/max2/floating0/window1 与原 authenticated writer append hold；原 `connector/distributed-writer-row-level` 继续使用默认配置。发现与影响声明是原 Scenario 集合的事实，注册存在不代表运行通过。

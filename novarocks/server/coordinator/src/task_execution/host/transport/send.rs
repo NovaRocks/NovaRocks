@@ -387,6 +387,15 @@ async fn encode_and_send(mut captures: Captures, mut ready: ReadyAction) -> Body
             response_max,
         )
         .expect("response plan uses the checked method and item count");
+    #[cfg(novarocks_dev_controls)]
+    if let Some(observer) = captures.client.control_rpc()
+        && let wire::EncodedMethodRequest::Ordinary(batch) = &request.request
+    {
+        let bytes = prost::Message::encoded_len(batch);
+        for intent in &captures.operations {
+            observer.split_request(intent, bytes);
+        }
+    }
     let result = super::execute::send_operations_in(
         &captures.client,
         request.request,

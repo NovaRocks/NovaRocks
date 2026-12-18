@@ -116,6 +116,32 @@ impl SessionDeclaration {
         if self.domain_grants.is_empty() {
             return Err(invalid("test-session requires a nonempty grant set"));
         }
+        // The independent consumption gate and ACK replay own different
+        // release conditions. One selected statement cannot combine them.
+        let mut split_holds = BTreeSet::new();
+        let mut ack_drops = BTreeSet::new();
+        for grant in self.domain_grants.iter().filter(|g| g.domain == "native") {
+            let action = grant.parameters["action"].as_str().unwrap_or_default();
+            let action = action.strip_prefix("bind-").unwrap_or(action);
+            if matches!(
+                action,
+                "split-consumption-hold" | "task-update-terminal-ack-drop"
+            ) && let Some(token) = grant.parameters["statement_run_token"].as_str()
+            {
+                if action == "split-consumption-hold" {
+                    if !split_holds.insert(token) {
+                        return Err(invalid("only one scan queue may be held per statement"));
+                    }
+                } else {
+                    ack_drops.insert(token);
+                }
+            }
+        }
+        if !split_holds.is_disjoint(&ack_drops) {
+            return Err(invalid(
+                "scan hold and terminal ACK drop require separate statements",
+            ));
+        }
         let mut ids = BTreeSet::new();
         for grant in &self.domain_grants {
             if !identifier(&grant.domain)

@@ -183,7 +183,7 @@ enum Behavior {
     Provider(ConnectorErrorKind),
     Control(CompileControlError),
     ReadRelationMutation,
-    ReadRetainedOverflow,
+    LargePrivateRead,
     WriteInputMutation,
 }
 struct Port {
@@ -268,10 +268,10 @@ impl ConnectorReadProgramCompiler for Port {
                 Bytes::copy_from_slice(self.provider.as_str().as_bytes()),
             )
         };
-        let table = if matches!(self.behavior, Behavior::ReadRetainedOverflow) {
+        let table = if matches!(self.behavior, Behavior::LargePrivateRead) {
             ConnectorEncodedPayload::new(
                 draft.relation().table().header().clone(),
-                Bytes::from(vec![0; MAX_STATIC_SCAN_RETAINED_BYTES]),
+                Bytes::from(vec![0; 17 * 1024 * 1024]),
             )
         } else {
             canonical(draft.relation().table())
@@ -732,10 +732,20 @@ fn provider_contract_resource_and_primary_control_failures_keep_distinct_owners(
         matches!(catalog.compile_write(&write("alpha"), &Control::default()),
         Err(PureProviderProgramError::Provider(error)) if error.kind() == ConnectorErrorKind::ResourceExhausted)
     );
-    let overflow = Port::new("alpha", Behavior::ReadRetainedOverflow);
-    assert!(
-        matches!(catalogue(&overflow, true, false).compile_read(&frozen_read("alpha", 1), &Control::default()),
-        Err(PureProviderProgramError::Contract(error)) if error.kind() == ConnectorErrorKind::ResourceExhausted)
+    let large = Port::new("alpha", Behavior::LargePrivateRead);
+    let compiled = catalogue(&large, true, false)
+        .compile_read(&frozen_read("alpha", 1), &Control::default())
+        .unwrap();
+    assert_eq!(
+        compiled
+            .frozen()
+            .scan()
+            .recipe()
+            .relation()
+            .table()
+            .payload()
+            .len(),
+        17 * 1024 * 1024
     );
     for cause in errors() {
         let port = Port::new("alpha", Behavior::Control(cause.clone()));

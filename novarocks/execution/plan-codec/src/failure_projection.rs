@@ -455,25 +455,22 @@ mod tests {
     use std::error::Error;
 
     #[test]
-    fn complete_package_delegates_scan_bound_and_original_nested_source() {
+    fn complete_package_delegates_scan_overflow_and_original_nested_source() {
         use crate::{
             physical_package_v2::PackageDecodeError, physical_read_scan_v2::ReadScanCodecError,
             physical_schema_v2::SchemaCodecError,
         };
-        use novarocks_connector_types::{MAX_STATIC_SCAN_RETAINED_BYTES, StaticConnectorScanError};
+        use novarocks_connector_types::StaticConnectorScanError;
         let package = PackageDecodeError::Scan(ReadScanCodecError::Scan(
-            StaticConnectorScanError::TooManyRetainedBytes,
+            StaticConnectorScanError::RetainedSizeOverflow,
         ));
         let projected = package.failure_fact();
         assert_eq!(
             projected,
-            StaticConnectorScanError::TooManyRetainedBytes.failure_fact()
+            StaticConnectorScanError::RetainedSizeOverflow.failure_fact()
         );
         assert_eq!(projected.class(), FailureClass::Resource);
-        assert_eq!(
-            projected.resource().unwrap().limit,
-            Some(MAX_STATIC_SCAN_RETAINED_BYTES as u64)
-        );
+        assert_eq!(projected.resource().unwrap().limit, None);
         assert!(
             package
                 .source()

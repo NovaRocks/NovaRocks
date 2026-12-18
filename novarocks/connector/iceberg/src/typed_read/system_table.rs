@@ -36,9 +36,7 @@ use novarocks_connector_api::connector::read_stack::{
     SchemaTableName, SplitWeight, SystemTableUnitHint,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_rpc_codec::connector_read::{
-    MAX_JSON_BYTES, MAX_PATH_BYTES, MAX_SPLITS_PER_ASSIGNMENT,
-};
+use novarocks_rpc_codec::connector_read::{MAX_PATH_BYTES, MAX_SPLITS_PER_ASSIGNMENT};
 
 use crate::iceberg::spec::{
     FormatVersion, ManifestContentType, ManifestFile, PartitionSpec, Schema, TableMetadata,
@@ -47,7 +45,6 @@ use crate::iceberg::spec::{
 use crate::partition_row::UnifiedPartitionRow;
 
 use super::column_handle::{IcebergColumnHandle, corrupt, invalid, unsupported};
-use super::table_handle::MAX_PARTITION_SPECS;
 
 /// Maximum number of manifests one `$files` or `$entries` relation may enumerate.
 ///
@@ -649,12 +646,6 @@ impl SystemTableScan {
                     "iceberg system scan has a duplicate partition spec",
                 ));
             }
-            if by_id.len() > MAX_PARTITION_SPECS {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::ResourceExhausted,
-                    "iceberg partition spec count exceeds the hard limit",
-                ));
-            }
         }
         let partitions =
             if reference.system_table_type().unit_hint() == SystemTableUnitHint::ManyUnits {
@@ -1045,20 +1036,16 @@ impl ConnectorSplitSource for SystemManifestSplitSource {
 }
 
 pub(crate) fn parse_table_schema(schema_json: &str) -> Result<Schema, ConnectorError> {
-    if schema_json.is_empty() || schema_json.len() > MAX_JSON_BYTES {
-        return Err(invalid(
-            "iceberg table schema json must be non-empty and bounded",
-        ));
+    if schema_json.is_empty() {
+        return Err(invalid("iceberg table schema json must be non-empty"));
     }
     crate::metadata_json::from_str(schema_json)
         .map_err(|error| invalid(format!("iceberg table schema json is invalid: {error}")))
 }
 
 pub(crate) fn parse_partition_spec(spec_json: &str) -> Result<PartitionSpec, ConnectorError> {
-    if spec_json.is_empty() || spec_json.len() > MAX_JSON_BYTES {
-        return Err(invalid(
-            "iceberg partition spec json must be non-empty and bounded",
-        ));
+    if spec_json.is_empty() {
+        return Err(invalid("iceberg partition spec json must be non-empty"));
     }
     crate::metadata_json::from_str(spec_json)
         .map_err(|error| invalid(format!("iceberg partition spec json is invalid: {error}")))

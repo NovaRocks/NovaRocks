@@ -88,21 +88,11 @@ fn lower_provider_conjunction(
         if extracted.summary.is_all() || (delete_probe && !extracted.exact) {
             continue;
         }
-        let fits = |domain: &TupleDomain<u32>| {
-            super::completion::provider_domain_fits_scan(domain)
-                .map_err(|cause| SqlCompileError::Compilation(cause.to_string()))
-        };
-        if !fits(&extracted.summary)? {
-            continue;
-        }
         let TranslationOutcome::Translated(combined) =
             checked_intersect(&accepted, &extracted.summary, work)?
         else {
             continue;
         };
-        if !fits(&combined)? {
-            continue;
-        }
         let occurrence = u32::try_from(ordinal)
             .map_err(|_| SqlCompileError::Compilation("scan predicate ordinal overflow".into()))?;
         // The DELETE probe has a separate proof for complete source coverage.

@@ -18,8 +18,7 @@
 //! A complete frozen read and its sealed pure provider compilation result.
 use crate::{
     ConnectorError, ConnectorErrorKind, ConnectorReadPublicFacts, ConnectorReadRelationKind,
-    ConnectorReadRelationRecipeDraft, FrozenConnectorScan, MAX_STATIC_SCAN_RETAINED_BYTES,
-    StaticConnectorScanError,
+    ConnectorReadRelationRecipeDraft, FrozenConnectorScan, StaticConnectorScanError,
 };
 use novarocks_scalar_types::ValueLogicalType;
 
@@ -63,9 +62,6 @@ impl FrozenConnectorRead {
             .checked_add(public.charged_bytes())
             .and_then(|bytes| bytes.checked_add(std::mem::size_of::<Self>()))
             .ok_or_else(exhausted)?;
-        if retained_bytes > MAX_STATIC_SCAN_RETAINED_BYTES {
-            return Err(exhausted());
-        }
         Ok(Self {
             scan,
             public,
@@ -82,7 +78,7 @@ impl FrozenConnectorRead {
             self.scan
                 .try_replace_private_recipe(canonical)
                 .map_err(|error| match error {
-                    StaticConnectorScanError::TooManyRetainedBytes => exhausted(),
+                    StaticConnectorScanError::RetainedSizeOverflow => exhausted(),
                     _ => invalid(error.to_string()),
                 })?;
         let retained_bytes = scan
@@ -90,9 +86,6 @@ impl FrozenConnectorRead {
             .checked_add(self.public.charged_bytes())
             .and_then(|bytes| bytes.checked_add(std::mem::size_of::<Self>()))
             .ok_or_else(exhausted)?;
-        if retained_bytes > MAX_STATIC_SCAN_RETAINED_BYTES {
-            return Err(exhausted());
-        }
         Ok(Self {
             scan,
             public: self.public.clone(),
@@ -117,6 +110,6 @@ fn invalid(message: impl Into<String>) -> ConnectorError {
 fn exhausted() -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::ResourceExhausted,
-        "complete frozen read exceeds the retained structural byte limit",
+        "complete frozen read retained size overflow",
     )
 }

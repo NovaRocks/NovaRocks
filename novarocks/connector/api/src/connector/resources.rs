@@ -17,6 +17,9 @@
 
 //! Connector execution resource accounting.
 
+mod allocator;
+pub use allocator::ConnectorAllocator;
+
 use std::alloc::Layout;
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, Mutex};
@@ -59,6 +62,26 @@ pub trait ConnectorResourceLedger: Send + Sync {
         class: ConnectorResourceClass,
         bytes: u64,
     ) -> Result<Box<dyn ConnectorReservationBackend>, ConnectorError>;
+
+    /// Register the whole new block before allocating it. A successful
+    /// allocation must be returned through this same ledger.
+    fn allocate_required(
+        &self,
+        _layout: Layout,
+        _allocate: &mut dyn FnMut() -> bool,
+    ) -> Result<(), ConnectorError> {
+        Err(ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "required connector allocations need an admitted Task owner",
+        ))
+    }
+
+    /// # Safety
+    /// The live block belongs to this ledger and has exactly this layout.
+    /// Call the release function once, under its original owner.
+    unsafe fn release_required(&self, _layout: Layout, _release: &mut dyn FnMut()) {
+        unreachable!("ledger does not support required allocations")
+    }
 
     /// Authorize a physical allocation inside the already-active Task Work.
     fn allocate_layout(

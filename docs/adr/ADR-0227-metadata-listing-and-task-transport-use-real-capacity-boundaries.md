@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0347
+    scope: "Retire fixed assignment byte refusal. Keep operation batching targets, response layout and effective method limits."
+    link: "ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
   - id: ADR-0335
     scope: "Retire snapshot budgets and joint reply pricing. Preserve complete listing and true method limits."
     link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"

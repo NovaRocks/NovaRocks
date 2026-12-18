@@ -146,17 +146,7 @@ fn borrowed_read_preserves_original_logical_and_structural_error_categories() {
         novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.to_owned(),
         "unknown-logical-domain".to_owned(),
     )]));
-    let schemas = [
-        Schema::empty(),
-        Schema::new(vec![bad_label]),
-        Schema::new_with_metadata(
-            vec![Field::new("v", DataType::Int64, false)],
-            HashMap::from([(
-                "large".to_owned(),
-                "x".repeat(MAX_STATIC_SCAN_RETAINED_BYTES + 1),
-            )]),
-        ),
-    ];
+    let schemas = [Schema::empty(), Schema::new(vec![bad_label])];
     for schema in schemas {
         let logical = vec![ValueLogicalType::Physical; schema.fields().len()];
         let expected = ConnectorReadPublicFacts::try_new(
@@ -166,7 +156,7 @@ fn borrowed_read_preserves_original_logical_and_structural_error_categories() {
             logical.clone(),
         )
         .unwrap_err();
-        let source_bytes = SOURCE + MAX_STATIC_SCAN_RETAINED_BYTES;
+        let source_bytes = SOURCE;
         let actual = invoke(
             &schema,
             logical,

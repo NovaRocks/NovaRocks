@@ -244,6 +244,17 @@ fn frozen_read_kind(
         },
     )
     .unwrap();
+    freeze_scan_fields(scan, source, None)
+}
+
+/// Author the two required BIGINT output ports, keeping private IDs separate
+/// from arbitrary source metadata.
+pub(crate) fn freeze_scan_fields(
+    scan: FrozenConnectorScan,
+    source: ConnectorReadStaticFacts<ScanColumnId>,
+    ids: Option<[i32; 2]>,
+) -> FrozenConnectorRead {
+    let kind = scan.recipe().relation().kind();
     // Complete execution semantics and original provider attributes have
     // independent authors, even where their physical shapes agree.
     let original = public_schema();
@@ -285,7 +296,7 @@ fn frozen_read_kind(
                 CompileCheckpoints::try_new(&Unbounded, CompilePhase::ProviderValidation).unwrap();
             let facts = novarocks_connector_types::ConnectorSourceFieldFacts::try_new_observed(
                 Box::from([ordinal as u32]),
-                None,
+                ids.map(|values| values[ordinal]),
                 None,
                 attributes,
                 &[],
@@ -408,6 +419,7 @@ fn bind_filtered(
         consumers,
         layout,
         &CompiledScanTaskFacts {
+            control: &Unbounded,
             identity: &crate::typed_connector_test_support::test_support::operation_identity(),
             measurements: None,
             #[cfg(novarocks_dev_controls)]
@@ -862,6 +874,15 @@ pub(crate) fn system_scan_producer_package() -> (Vec<u8>, u32) {
 }
 
 fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32) {
+    scan_package_for(frozen_read_kind(
+        "fixture",
+        TupleDomain::all(),
+        vec![],
+        kind,
+    ))
+}
+
+pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32) {
     use novarocks_expression_types::{ExprKind, RootScope};
     use novarocks_physical_plan::*;
     use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
@@ -876,14 +897,16 @@ fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32)
     const RECEIVER: NodeId = NodeId::new(20);
     let int64 = || ValueType::new(DataType::Int64, false);
 
-    let binding = binding("fixture");
-    let relation_payload = ConnectorReadRelationPayload::new(
-        kind,
-        payload(&binding, ConnectorCodecCategory::ReadTable, b"table"),
-        payload(&binding, ConnectorCodecCategory::ReadView, b"transaction"),
-    );
-    let columns = column_payloads(&binding)
-        .into_iter()
+    let draft = read.scan().recipe();
+    let binding = draft.binding();
+    let relation_payload = draft.relation().clone();
+    let kind = relation_payload.kind();
+    let version = read.public_facts().source().input_version().as_bytes();
+    let selection = read.public_facts().source().selection_digest();
+    let columns = draft
+        .columns()
+        .iter()
+        .cloned()
         .map(|column_payload| ProviderColumnReference { column_payload })
         .collect::<Vec<_>>();
     let mut builder = FragmentBuilder::new(PRODUCER);
@@ -970,11 +993,11 @@ fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32)
                     Relation::Metadata(MetadataRelation {
                         read: ProviderReadReference {
                             binding: binding.clone(),
-                            input_version: ExactInputVersion::try_new([9]).unwrap(),
+                            input_version: ExactInputVersion::try_new(version).unwrap(),
                             relation: relation_payload,
                         },
 
-                        selection_digest: [7; 32],
+                        selection_digest: selection,
                         schema: columns
                             .iter()
                             .map(|column| RelationField {
@@ -998,11 +1021,11 @@ fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32)
                     Relation::Data(DataRelation {
                         read: ProviderReadReference {
                             binding: binding.clone(),
-                            input_version: ExactInputVersion::try_new([9]).unwrap(),
+                            input_version: ExactInputVersion::try_new(version).unwrap(),
                             relation: relation_payload,
                         },
 
-                        selection_digest: [7; 32],
+                        selection_digest: selection,
                         schema: columns
                             .iter()
                             .map(|column| RelationField {
@@ -1156,24 +1179,25 @@ fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32)
             id,
             FrozenFragmentPruning::try_new(id, vec![], &Unbounded).unwrap(),
         );
-        // Explicit small-fixture admission; not a production default.
+        // Include the original scan carrier and the additional physical
+        // references to its relation and columns in this fixture invoice.
+        let source_bytes = (64usize << 20)
+            .checked_add(read.retained_bytes().checked_mul(4).unwrap())
+            .unwrap();
         admissions.insert(
             id,
             FragmentPackageAdmission {
                 plan_limits: PlanLimits::FROZEN,
-                source_retained_bytes: 64 << 20,
+                source_retained_bytes: source_bytes,
                 property_projection_limits: PropertyProofProjectionLimits {
-                    max_request_bytes: 16 << 20,
-                    max_coexisting_bytes: 256 << 20,
-                    max_projection_work: 16 << 20,
+                    max_request_bytes: source_bytes,
+                    max_coexisting_bytes: source_bytes.checked_mul(4).unwrap(),
+                    max_projection_work: source_bytes,
                 },
             },
         );
     }
-    let scans = BTreeMap::from([(
-        ProviderReadOccurrenceId::new(0),
-        frozen_read_kind("fixture", TupleDomain::all(), vec![], kind),
-    )]);
+    let scans = BTreeMap::from([(ProviderReadOccurrenceId::new(0), read)]);
     let mut packages = extract_fragment_packages(
         &plan,
         &scans,

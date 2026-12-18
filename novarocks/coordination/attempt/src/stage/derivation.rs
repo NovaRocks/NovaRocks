@@ -250,6 +250,7 @@ mod tests {
             tasks.insert(
                 task,
                 FrozenTask {
+                    initial_splits: Box::new([]),
                     identity,
                     participation: ParticipationRef::new(
                         execution,

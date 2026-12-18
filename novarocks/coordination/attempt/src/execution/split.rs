@@ -55,6 +55,8 @@ struct Active {
     task: TaskIdentity,
     delivery: SplitDeliveryRef,
     released: bool,
+    node: novarocks_execution_types::PlanNodeId,
+    offer: novarocks_execution_types::SplitOffer,
     reported_unknown: bool,
 }
 
@@ -67,6 +69,7 @@ pub(super) struct SplitDeliveries {
     tasks: BTreeMap<TaskIdentity, SplitDeliveryRef>,
     active: BTreeMap<TaskOperationId, Active>,
     notices: VecDeque<EffectBody>,
+    progress: BTreeMap<TaskIdentity, EffectBody>,
     unsettled: usize,
     local_close: bool,
 }
@@ -104,6 +107,58 @@ impl SplitDeliveries {
 impl QueryTaskExecution {
     pub(crate) fn bind_split_pump(&mut self, source: Option<PayloadRef>) {
         self.split.source = source;
+        if source.is_some() {
+            // Catch up if installation preceded source attachment.
+            let installed: Vec<_> = self
+                .graph
+                .tasks()
+                .filter(|seed| {
+                    !seed.split_plan_nodes().is_empty()
+                        && self
+                            .task_by_identity_ref(seed.identity())
+                            .and_then(RemoteTask::status)
+                            .is_some()
+                })
+                .map(|seed| seed.identity())
+                .collect();
+            for identity in installed {
+                self.note_split_snapshot(identity);
+            }
+        }
+    }
+
+    pub(super) fn note_split_snapshot(&mut self, task: TaskIdentity) {
+        let Some(pump) = self.split.source else {
+            return;
+        };
+        if self.split.local_close
+            || matches!(self.split.state, PumpState::Closing | PumpState::Finished)
+        {
+            return;
+        }
+        let Some(status) = self.task_by_identity_ref(task).and_then(RemoteTask::status) else {
+            return;
+        };
+        if !status.installed() && !status.is_terminal() {
+            return;
+        }
+        if status.split_progress().is_empty()
+            && self
+                .graph
+                .task(task.task_id())
+                .is_none_or(|seed| seed.split_plan_nodes().is_empty())
+        {
+            return;
+        }
+        let notice = EffectBody::PumpSplitProgress {
+            pump,
+            task,
+            version: status.version(),
+            queues: status.split_progress().clone(),
+            terminal: status.is_terminal(),
+            operation_limit: self.split_operation_limit,
+        };
+        self.split.progress.insert(task, notice);
     }
 
     pub(crate) fn require_split_completion(&mut self) {
@@ -134,6 +189,7 @@ impl QueryTaskExecution {
             }
             (PumpState::Running, false) => {
                 self.split.state = PumpState::Closing;
+                self.split.progress.clear();
                 Some(EffectBody::StopPump { pump })
             }
             _ => None,
@@ -145,6 +201,7 @@ impl QueryTaskExecution {
             && matches!(self.split.state, PumpState::Running | PumpState::Closing)
         {
             self.split.state = PumpState::Finished;
+            self.split.progress.clear();
             return true;
         }
         false
@@ -237,7 +294,13 @@ impl QueryTaskExecution {
             self.split.discard(task, delivery, settlement);
             return Ok(None);
         }
-        let TaskDomainIntent::SplitAssignment { payload, .. } = domain else {
+        let TaskDomainIntent::SplitAssignment {
+            payload,
+            node,
+            offer,
+            ..
+        } = domain
+        else {
             unreachable!()
         };
         let validation =
@@ -273,6 +336,8 @@ impl QueryTaskExecution {
             Active {
                 task,
                 delivery,
+                node,
+                offer,
                 released: false,
                 reported_unknown: false,
             },
@@ -325,7 +390,11 @@ impl QueryTaskExecution {
         };
         if !row.released {
             row.released = true;
+            let (task, node, offer) = (row.task, row.node, row.offer);
             let delivery = row.delivery;
+            self.task_by_identity(task)
+                .expect("released split target")
+                .note_split_release(node, offer);
             self.split.notice(EffectBody::PumpOperationReleased {
                 pump: self.split.source.expect("registered split pump"),
                 delivery,
@@ -401,6 +470,7 @@ impl QueryTaskExecution {
 
     pub(crate) fn has_split_notices(&self) -> bool {
         !self.split.notices.is_empty()
+            || (self.split.state == PumpState::Running && !self.split.progress.is_empty())
     }
 
     pub(crate) fn split_local_close_ready(&self) -> bool {
@@ -415,9 +485,14 @@ impl QueryTaskExecution {
         // An observed Unknown may still reconcile on the Backend path. Its
         // original split delivery now belongs to the draining local host.
         self.split.local_close = true;
+        self.split.progress.clear();
     }
 
     pub(crate) fn take_split_notice(&mut self) -> Option<EffectBody> {
-        self.split.notices.pop_front()
+        self.split.notices.pop_front().or_else(|| {
+            (self.split.state == PumpState::Running)
+                .then(|| self.split.progress.pop_first().map(|(_, notice)| notice))
+                .flatten()
+        })
     }
 }

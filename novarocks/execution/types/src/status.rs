@@ -558,7 +558,6 @@ impl TaskOutputFacts {
 /// means zero.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct TaskResourceFacts {
-    queued_splits: Option<u64>,
     running_drivers: Option<u32>,
     memory_reservation_bytes: Option<u64>,
     cpu_time: Option<Duration>,
@@ -586,18 +585,12 @@ impl std::error::Error for InvalidCumulativeUserMemory {}
 impl TaskResourceFacts {
     pub const fn empty() -> Self {
         Self {
-            queued_splits: None,
             running_drivers: None,
             memory_reservation_bytes: None,
             cpu_time: None,
             peak_memory_reservation_bytes: None,
             cumulative_user_memory_byte_millis: None,
         }
-    }
-
-    pub const fn with_queued_splits(mut self, value: u64) -> Self {
-        self.queued_splits = Some(value);
-        self
     }
 
     pub const fn with_running_drivers(mut self, value: u32) -> Self {
@@ -639,14 +632,9 @@ impl TaskResourceFacts {
     }
 
     pub const fn with_non_memory_report(mut self, sample: Self) -> Self {
-        self.queued_splits = sample.queued_splits;
         self.running_drivers = sample.running_drivers;
         self.cpu_time = sample.cpu_time;
         self
-    }
-
-    pub const fn queued_splits(self) -> Option<u64> {
-        self.queued_splits
     }
 
     pub const fn running_drivers(self) -> Option<u32> {
@@ -790,6 +778,23 @@ impl TaskExecutionCounters {
     }
 }
 
+/// One entry per validated scan node. The native binding checks this
+/// protocol bound against the frozen fragment structure at compile time.
+pub const MAX_SPLIT_PROGRESS_NODES: usize = 4_096;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SplitProgress {
+    pub plan_node_id: crate::PlanNodeId,
+    pub received_through: Option<u64>,
+    pub dequeued_through: Option<u64>,
+    pub queued_items: u64,
+    pub queued_bytes: u64,
+    pub window_bytes: u64,
+    pub closed: bool,
+}
+
+pub type SplitProgressSnapshot = std::sync::Arc<[SplitProgress]>;
+
 /// One immutable, complete status snapshot.
 ///
 /// A published version is bound to exactly this value. A backend may drop a
@@ -805,6 +810,7 @@ pub struct TaskStatus {
     dynamic_filters: Option<DynamicFilterAdvertisement>,
     output: TaskOutputFacts,
     resources: TaskResourceFacts,
+    split_progress: SplitProgressSnapshot,
     writer: Option<TaskWriterFacts>,
     execution_counters: Option<TaskExecutionCounters>,
 }
@@ -821,6 +827,7 @@ impl TaskStatus {
             dynamic_filters: None,
             output: TaskOutputFacts::default(),
             resources: TaskResourceFacts::empty(),
+            split_progress: Default::default(),
             writer: None,
             execution_counters: None,
         }
@@ -908,6 +915,7 @@ impl TaskStatus {
             dynamic_filters: None,
             output,
             resources: TaskResourceFacts::empty(),
+            split_progress: Default::default(),
             writer: None,
             execution_counters: None,
         })
@@ -921,6 +929,15 @@ impl TaskStatus {
     pub const fn with_installed(mut self) -> Self {
         self.installed = true;
         self
+    }
+
+    pub fn with_split_progress(mut self, progress: SplitProgressSnapshot) -> Self {
+        self.split_progress = progress;
+        self
+    }
+
+    pub fn split_progress(&self) -> &SplitProgressSnapshot {
+        &self.split_progress
     }
 
     pub const fn with_resources(mut self, value: TaskResourceFacts) -> Self {

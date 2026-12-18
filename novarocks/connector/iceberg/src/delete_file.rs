@@ -78,50 +78,10 @@ impl IcebergDeleteFileSpec {
     }
 }
 
-/// Validate the bounded physical delete work attached to one Iceberg data
-/// file before any reader opens external files.
-pub fn validate_delete_apply_cost(file: &IcebergDataFileInfo) -> Result<(), ConnectorError> {
-    const MAX_DELETE_FILES: usize = 1024;
-    const MAX_DELETE_BYTES: i64 = 512 * 1024 * 1024;
-    if file.delete_files.len() > MAX_DELETE_FILES {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            format!(
-                "too many Iceberg delete files attached to {}: count={} max={MAX_DELETE_FILES}",
-                file.path,
-                file.delete_files.len()
-            ),
-        ));
-    }
-    let total_bytes = file
-        .delete_files
-        .iter()
-        .try_fold(0_i64, |total, delete| {
-            total.checked_add(delete.length.unwrap_or_default().max(0))
-        })
-        .ok_or_else(|| {
-            ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                format!("Iceberg delete byte total overflows for {}", file.path),
-            )
-        })?;
-    if total_bytes > MAX_DELETE_BYTES {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            format!(
-                "Iceberg delete files attached to {} exceed byte limit: bytes={total_bytes} max={MAX_DELETE_BYTES}",
-                file.path
-            ),
-        ));
-    }
-    Ok(())
-}
-
 /// Turn sealed Iceberg delete facts into the provider's physical I/O specs.
 pub fn delete_specs_for_data_file(
     file: &IcebergDataFileInfo,
 ) -> Result<Vec<IcebergDeleteFileSpec>, ConnectorError> {
-    validate_delete_apply_cost(file)?;
     file.delete_files
         .iter()
         .map(|delete| {

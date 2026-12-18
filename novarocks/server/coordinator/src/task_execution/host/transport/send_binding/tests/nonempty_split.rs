@@ -188,6 +188,7 @@ fn original_graph(node: PlanNodeId) -> TaskGraph {
         tasks.insert(
             id,
             FrozenTask {
+                initial_splits: Box::new([]),
                 identity,
                 participation: ParticipationRef::new(
                     execution,

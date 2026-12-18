@@ -34,11 +34,6 @@ use crate::{
 };
 
 const MAX_SCAN_NAME_BYTES: usize = 256;
-/// Total retained static scan material, including the provider recipe and all
-/// public predicate/value backing. Individual algebra limits are insufficient:
-/// thousands of individually valid ranges can otherwise retain gigabytes.
-pub const MAX_STATIC_SCAN_RETAINED_BYTES: usize = 16 * 1024 * 1024;
-
 /// Ordinal into both `assignments` and the recipe's canonical column payloads.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ScanColumnId(usize);
@@ -132,7 +127,7 @@ pub enum StaticConnectorScanError {
     ExpressionTypeMismatch,
     DuplicateDynamicFilter,
     UnknownDynamicFilterVariable,
-    TooManyRetainedBytes,
+    RetainedSizeOverflow,
 }
 
 impl fmt::Display for StaticConnectorScanError {
@@ -284,10 +279,7 @@ impl FrozenConnectorScan {
             .retained_bytes
             .checked_sub(self.recipe.charged_bytes())
             .and_then(|bytes| bytes.checked_add(recipe.charged_bytes()))
-            .ok_or(StaticConnectorScanError::TooManyRetainedBytes)?;
-        if retained_bytes > MAX_STATIC_SCAN_RETAINED_BYTES {
-            return Err(StaticConnectorScanError::TooManyRetainedBytes);
-        }
+            .ok_or(StaticConnectorScanError::RetainedSizeOverflow)?;
         Ok(Self {
             recipe,
             facts: self.facts.clone(),
@@ -615,32 +607,29 @@ fn validate_scan<R: AsRef<ConnectorReadRelationRecipeDraft>, S: ScanOperations>(
         .as_ref()
         .charged_bytes()
         .checked_add(size_of::<ConnectorScanFacts>() + 2 * size_of::<usize>())
-        .ok_or(E::TooManyRetainedBytes)?;
+        .ok_or(E::RetainedSizeOverflow)?;
     for assignment in assignments {
         retained = retained
             .checked_add(size_of::<StaticScanAssignment>() + assignment.variable.len())
-            .ok_or(E::TooManyRetainedBytes)?;
+            .ok_or(E::RetainedSizeOverflow)?;
         ops.step().map_err(ScanValidationError::Observer)?;
     }
     for filter in &input.dynamic_filters {
         retained = retained
             .checked_add(size_of::<StaticScanDynamicFilter>() + filter.variable.len())
-            .ok_or(E::TooManyRetainedBytes)?;
+            .ok_or(E::RetainedSizeOverflow)?;
         ops.step().map_err(ScanValidationError::Observer)?;
     }
     retained = retained
         .checked_add(tuple_domain_bytes(&input.enforced_predicate, ops)?)
-        .ok_or(E::TooManyRetainedBytes)?;
+        .ok_or(E::RetainedSizeOverflow)?;
     retained = retained
         .checked_add(tuple_domain_bytes(&input.unenforced_predicate, ops)?)
-        .ok_or(E::TooManyRetainedBytes)?;
+        .ok_or(E::RetainedSizeOverflow)?;
     if let Some(expression) = &input.remaining_expression {
         retained = retained
             .checked_add(expression_bytes(expression, node_count, ops)?)
-            .ok_or(E::TooManyRetainedBytes)?;
-    }
-    if retained > MAX_STATIC_SCAN_RETAINED_BYTES {
-        return Err(E::TooManyRetainedBytes.into());
+            .ok_or(E::RetainedSizeOverflow)?;
     }
     Ok(retained)
 }
@@ -653,16 +642,16 @@ fn tuple_domain_bytes<S: ScanOperations>(
         for values in domains.values() {
             total = total
                 .checked_add(size_of::<ScanColumnId>() + size_of_val(values))
-                .ok_or(StaticConnectorScanError::TooManyRetainedBytes)?;
+                .ok_or(StaticConnectorScanError::RetainedSizeOverflow)?;
             ops.boundary().map_err(ScanValidationError::Observer)?;
             for range in values.values().ranges() {
                 total = total
                     .checked_add(size_of_val(range))
-                    .ok_or(StaticConnectorScanError::TooManyRetainedBytes)?;
+                    .ok_or(StaticConnectorScanError::RetainedSizeOverflow)?;
                 for bound in [range.low(), range.high()] {
                     total = total
                         .checked_add(bound.value().map_or(0, |v| v.payload_bytes()))
-                        .ok_or(StaticConnectorScanError::TooManyRetainedBytes)?;
+                        .ok_or(StaticConnectorScanError::RetainedSizeOverflow)?;
                     ops.step().map_err(ScanValidationError::Observer)?;
                 }
             }
@@ -683,7 +672,7 @@ fn expression_bytes<S: ScanOperations>(
     while let Some(node) = pending.pop() {
         total = total
             .checked_add(size_of::<ConnectorExpression>())
-            .ok_or(StaticConnectorScanError::TooManyRetainedBytes)?;
+            .ok_or(StaticConnectorScanError::RetainedSizeOverflow)?;
         let payload = match node {
             ConnectorExpression::Constant { value, .. } => {
                 value.as_ref().map_or(0, |v| v.payload_bytes())
@@ -704,7 +693,7 @@ fn expression_bytes<S: ScanOperations>(
         };
         total = total
             .checked_add(payload)
-            .ok_or(StaticConnectorScanError::TooManyRetainedBytes)?;
+            .ok_or(StaticConnectorScanError::RetainedSizeOverflow)?;
         ops.step().map_err(ScanValidationError::Observer)?;
     }
     Ok(total)

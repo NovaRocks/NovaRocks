@@ -79,6 +79,10 @@ async fn source_in_registry(
     registry: Arc<novarocks_query::system_tables::SystemTableRegistry>,
 ) -> Arc<CoordinatorSystemTableFacts> {
     let owners = CompletionFactOwners::new(
+        crate::query_execution::completion_facts::read_apply_operations_bytes(
+            novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
+        )
+        .unwrap(),
         Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service()),
         None,
         Arc::new(ConnectorControlHost::new()),

@@ -107,6 +107,13 @@ pub struct IcebergPageSourceProvider {
 }
 
 struct IcebergPreparedPageSource {
+    verification: Option<
+        futures::future::BoxFuture<
+            'static,
+            Result<super::delete_manager::VerifiedDeletes, ConnectorError>,
+        >,
+    >,
+    verified: Option<super::delete_manager::VerifiedDeletes>,
     table: super::table_handle::IcebergTableHandle,
     split: super::split::IcebergSplit,
     columns: Vec<IcebergColumnHandle>,
@@ -196,6 +203,11 @@ impl IcebergPreparedPageSource {
             .as_ref()
             .ok_or_else(|| invalid("iceberg preparation planned data without its parsed footer"))?;
         let planned = plan_iceberg_prepared_input(PreparedInputRequest {
+            hidden: &self
+                .verified
+                .as_ref()
+                .expect("prepared split verified")
+                .hidden,
             relation: &relation,
             split: &self.split,
             columns: &self.columns,
@@ -227,6 +239,31 @@ impl IcebergPreparedPageSource {
     fn advance_stages(&mut self, remaining: u64) -> ConnectorPreparationProgress {
         if self.failure.is_some() {
             return ConnectorPreparationProgress::Ready;
+        }
+        if self.verified.is_none() {
+            use futures::FutureExt;
+            let verification = self.verification.get_or_insert_with(|| {
+                let split = self.split.clone();
+                let table = self.table.clone();
+                let mut context = self.context.clone();
+                // Preparation is advanced by a synchronous host step. Yield
+                // back to it between chunks even for fully cached metadata.
+                context.turn = Some(Arc::new(|| Some(tokio::task::yield_now().boxed())));
+                async move {
+                    let relation =
+                        IcebergReadRelation::of_table(&table, split.partition_spec_id())?;
+                    relation.prepare_deletes(&split, &context).await
+                }
+                .boxed()
+            });
+            match verification.as_mut().now_or_never() {
+                None => return ConnectorPreparationProgress::Deferred,
+                Some(Err(error)) => return self.fail(error),
+                Some(Ok(verified)) => {
+                    self.verification = None;
+                    self.verified = Some(verified);
+                }
+            }
         }
         let epoch = self.control.reclaim_epoch();
         if epoch != self.observed_reclaim_epoch {
@@ -431,9 +468,11 @@ where
             input,
             control,
         } = self.promotion()?;
-        create_iceberg_page_stream(
+        let verified = self.verified.take();
+        super::page_source::create_verified_stream(
             self.promoted_request(&relation, dynamic_filter, input, control),
             turn,
+            verified,
         )
     }
 }
@@ -519,7 +558,11 @@ impl IcebergPageSourceProvider {
         options: IcebergPageSourceProviderOptions,
         resources: Option<novarocks_connector_api::connector::ConnectorExecutionResources>,
     ) -> Self {
-        let delete_manager = Arc::new(DeleteManager::new(access_binding.clone(), context.clone()));
+        let delete_manager = Arc::new(DeleteManager::with_resources(
+            access_binding.clone(),
+            context.clone(),
+            resources.clone(),
+        ));
         let system_tables = Arc::new(
             super::system_page_source::IcebergSystemTableProvider::new(
                 access_binding.clone(),
@@ -614,6 +657,8 @@ where
                 sizing: settings.sizing,
                 footers,
                 delete_manager: Arc::clone(&self.delete_manager),
+                verified: None,
+                verification: None,
                 phase: FuturePreparationPhase::Unstarted,
                 footer: None,
                 failure: None,

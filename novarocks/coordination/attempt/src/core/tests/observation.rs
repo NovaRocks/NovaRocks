@@ -2584,3 +2584,76 @@ fn root_read_projection_waits_for_exact_installation_not_create_reply() {
         }
     }
 }
+
+#[test]
+fn split_installation_and_catch_up_use_original_nodes_and_released_ranges() {
+    use novarocks_coordination_types::StatusObservation;
+    use novarocks_execution_types::{
+        PlanNodeId, SplitOffer, SplitProgress, SplitSequence, TaskState, TaskStatusVersion,
+    };
+    let node = PlanNodeId::new(1).unwrap();
+    let offer = |n| {
+        let seq = SplitSequence::new(n).unwrap();
+        SplitOffer::batch(seq, seq, false).unwrap()
+    };
+    let mut remote =
+        crate::test_support::remote_with_scans(1, Box::new([node]), Box::new([(node, offer(1))]));
+    let identity = remote.identity();
+    let running = |version| {
+        TaskStatus::try_new(
+            identity,
+            TaskStatusVersion::new(version).unwrap(),
+            TaskState::Running,
+            None,
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let snapshot = |version, received, dequeued| {
+        running(version).with_split_progress(std::sync::Arc::from([SplitProgress {
+            plan_node_id: node,
+            received_through: received,
+            dequeued_through: dequeued,
+            queued_items: u64::from(received != dequeued),
+            queued_bytes: if received == dequeued { 0 } else { 8 },
+            window_bytes: 64 << 20,
+            closed: false,
+        }]))
+    };
+    assert!(remote.observe_status(&running(2)).is_err());
+    assert!(remote.observe_status(&snapshot(2, None, None)).is_err());
+    let first = snapshot(2, Some(1), None);
+    assert_eq!(
+        remote.observe_status(&first).unwrap(),
+        StatusObservation::Accept
+    );
+    assert_eq!(
+        remote.observe_status(&first).unwrap(),
+        StatusObservation::Idempotent
+    );
+    assert!(
+        remote
+            .observe_status(&snapshot(2, Some(1), Some(1)))
+            .is_err()
+    );
+    let catchup = snapshot(8, Some(2), Some(1));
+    assert!(remote.observe_status(&catchup).is_err());
+    remote.note_split_release(node, offer(2));
+    assert_eq!(
+        remote.observe_status(&catchup).unwrap(),
+        StatusObservation::Accept
+    );
+    assert_eq!(
+        remote.observe_status(&first).unwrap(),
+        StatusObservation::Ignore
+    );
+    assert!(remote.observe_status(&snapshot(9, Some(1), None)).is_err());
+    assert!(remote.observe_status(&running(9)).is_err());
+    let mut successor = crate::test_support::remote_with_scans(2, Box::new([node]), Box::new([]));
+    assert!(successor.observe_status(&catchup).is_err());
+    let mut empty = crate::test_support::remote_with_scans(1, Box::new([node]), Box::new([]));
+    assert_eq!(
+        empty.observe_status(&snapshot(6, None, None)).unwrap(),
+        StatusObservation::Accept
+    );
+}

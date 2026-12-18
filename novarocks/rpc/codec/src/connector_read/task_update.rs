@@ -8,14 +8,13 @@
 use std::collections::BTreeSet;
 
 use novarocks_proto::connector_read as dto;
-use prost::Message;
 
 use crate::{FieldPath, ProtocolError};
 
 use super::split::ValidatedConnectorSplit;
 use super::{
-    MAX_ASSIGNMENT_ENCODED_BYTES, MAX_ASSIGNMENTS_PER_TASK_UPDATE, MAX_SPLITS_PER_ASSIGNMENT,
-    inconsistent, missing, nest, out_of_range,
+    MAX_ASSIGNMENTS_PER_TASK_UPDATE, MAX_SPLITS_PER_ASSIGNMENT, inconsistent, missing, nest,
+    out_of_range,
 };
 
 /// One structurally validated split placed in one task's plan-node queue.
@@ -86,14 +85,6 @@ impl SplitAssignment {
                 "split count exceeds the per-assignment hard limit",
             ));
         }
-        let encoded_len = raw.encoded_len();
-        if encoded_len > MAX_ASSIGNMENT_ENCODED_BYTES {
-            return Err(out_of_range(
-                path.clone(),
-                "assignment exceeds the encoded size limit",
-            ));
-        }
-
         let mut splits = Vec::with_capacity(raw.splits.len());
         let mut sequences = BTreeSet::new();
         let mut previous: Option<u64> = None;

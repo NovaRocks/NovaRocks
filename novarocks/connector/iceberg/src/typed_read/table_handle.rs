@@ -46,9 +46,9 @@ use super::column_handle::{
 };
 
 pub(crate) fn validate_name_mapping_carrier(mapping: &str) -> Result<(), ConnectorError> {
-    if mapping.is_empty() || mapping.len() > MAX_JSON_BYTES {
+    if mapping.is_empty() {
         return Err(invalid(
-            "iceberg name mapping json must be non-empty and bounded when present",
+            "iceberg name mapping json must be non-empty when present",
         ));
     }
     Ok(())
@@ -75,9 +75,6 @@ fn nested_variant_path(data_type: &crate::iceberg::spec::Type, path: &str) -> Op
         visit(data_type, path.to_owned())
     }
 }
-
-/// Maximum number of partition specs one pinned snapshot may reference.
-pub const MAX_PARTITION_SPECS: usize = 4096;
 
 /// Maximum number of storage properties carried on a table handle.
 pub const MAX_STORAGE_PROPERTIES: usize = 4096;
@@ -290,6 +287,14 @@ pub struct IcebergTableHandle {
 
 impl IcebergTableHandle {
     pub fn try_new(params: IcebergTableHandleParams) -> Result<Self, ConnectorError> {
+        Self::try_new_checked(params, &mut || Ok(()))
+    }
+
+    pub(crate) fn try_new_checked(
+        params: IcebergTableHandleParams,
+        check: &mut dyn FnMut() -> Result<(), ConnectorError>,
+    ) -> Result<Self, ConnectorError> {
+        check()?;
         let IcebergTableHandleParams {
             schema_table_name,
             snapshot_id,
@@ -322,14 +327,13 @@ impl IcebergTableHandle {
                 "iceberg format version must be 1, 2, or 3".to_string(),
             ));
         }
-        if table_schema_json.is_empty() || table_schema_json.len() > MAX_JSON_BYTES {
-            return Err(invalid(
-                "iceberg table schema json must be non-empty and bounded",
-            ));
+        if table_schema_json.is_empty() {
+            return Err(invalid("iceberg table schema json must be non-empty"));
         }
         // Parsing here is the fail-fast point: a handle that cannot be turned
         // back into a schema would only fail later, on a worker, after the
         // split has already been scheduled.
+        check()?;
         let schema = crate::metadata_json::from_str::<Schema>(&table_schema_json)
             .map_err(|error| invalid(format!("iceberg table schema json is invalid: {error}")))?;
 
@@ -341,12 +345,6 @@ impl IcebergTableHandle {
         if let Some(name_mapping_json) = name_mapping_json.as_deref() {
             validate_name_mapping_carrier(name_mapping_json)?;
         }
-        if partition_spec_jsons.len() > MAX_PARTITION_SPECS {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "iceberg partition spec count exceeds the hard limit",
-            ));
-        }
         if storage_properties.len() > MAX_STORAGE_PROPERTIES {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::ResourceExhausted,
@@ -354,6 +352,7 @@ impl IcebergTableHandle {
             ));
         }
         for (declared_spec_id, spec_json) in &partition_spec_jsons {
+            check()?;
             let spec = parse_partition_spec(spec_json)?;
             if spec.spec_id() != *declared_spec_id {
                 return Err(invalid(format!(
@@ -373,6 +372,7 @@ impl IcebergTableHandle {
         match (snapshot_id, read_domain.as_ref()) {
             (None, None) => {}
             (Some(snapshot), Some(domain)) => {
+                check()?;
                 let endpoint = domain.endpoint();
                 if endpoint.snapshot_id() != snapshot
                     || endpoint
@@ -389,10 +389,13 @@ impl IcebergTableHandle {
                     let Some(expected) = endpoint.partition_spec_jsons().get(spec_id) else {
                         return Err(invalid("iceberg read domain omits a pinned partition spec"));
                     };
+                    check()?;
                     let expected: serde_json::Value = crate::metadata_json::from_str(expected)
                         .map_err(|error| invalid(error.to_string()))?;
+                    check()?;
                     let received: serde_json::Value = crate::metadata_json::from_str(json)
                         .map_err(|error| invalid(error.to_string()))?;
+                    check()?;
                     if expected != received {
                         return Err(invalid(
                             "iceberg read domain partition spec differs from the table",
@@ -1238,10 +1241,8 @@ pub fn identity_partition_source_field_ids(spec: &PartitionSpec) -> BTreeSet<i32
 }
 
 fn parse_partition_spec(spec_json: &str) -> Result<PartitionSpec, ConnectorError> {
-    if spec_json.is_empty() || spec_json.len() > MAX_JSON_BYTES {
-        return Err(invalid(
-            "iceberg partition spec json must be non-empty and bounded",
-        ));
+    if spec_json.is_empty() {
+        return Err(invalid("iceberg partition spec json must be non-empty"));
     }
     crate::metadata_json::from_str::<PartitionSpec>(spec_json)
         .map_err(|error| invalid(format!("iceberg partition spec json is invalid: {error}")))

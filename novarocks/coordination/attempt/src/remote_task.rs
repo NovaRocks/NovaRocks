@@ -317,9 +317,16 @@ impl RemoteTask {
             .verify_participation(seed.participation())
             .map(|()| seed.participation())
             .map_err(TaskExecutionError::Identity)?;
-        let domains =
+        let mut domains =
             TaskDomainIntentTracker::new(seed.split_plan_nodes().iter().copied(), outbound_edges)
                 .with_exchange_destinations(outbound_destinations);
+        for &(node, offer) in &seed.initial_splits {
+            if !domains.record_initial_split(node, offer) {
+                return Err(TaskExecutionError::DomainReceipt(format!(
+                    "invalid initial split assignment for {identity} node {node}"
+                )));
+            }
+        }
         Ok(Self {
             pending_input: None,
             released_payloads: Vec::new(),
@@ -1481,6 +1488,14 @@ impl RemoteTask {
         Ok(())
     }
 
+    pub(crate) fn note_split_release(
+        &mut self,
+        node: novarocks_execution_types::PlanNodeId,
+        offer: novarocks_execution_types::SplitOffer,
+    ) {
+        self.domains.note_release(node, offer);
+    }
+
     /// Applies one published status snapshot.
     pub fn observe_status(
         &mut self,
@@ -1495,6 +1510,12 @@ impl RemoteTask {
         let observation = classify_observation(self.identity, self.status.as_ref(), observed);
         match observation {
             StatusObservation::Accept => {
+                if !self.domains.accepts_snapshot(observed) {
+                    return Err(TaskExecutionError::DomainReceipt(format!(
+                        "split progress differs from the bound nodes or released sequences of {}",
+                        self.identity
+                    )));
+                }
                 self.adopt_status(observed)?;
                 Ok(StatusObservation::Accept)
             }

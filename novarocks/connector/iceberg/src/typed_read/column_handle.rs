@@ -37,7 +37,6 @@ use novarocks_connector_types::{
     Bound, ConnectorValue, ConnectorValueType, Domain, Range, TupleDomain, ValueSet,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_rpc_codec::connector_read::MAX_JSON_BYTES;
 
 use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
 
@@ -376,15 +375,6 @@ impl IcebergColumnHandle {
                 "iceberg column dereference path field ids must be positive",
             ));
         }
-        if let Some(comment) = comment.as_deref()
-            && comment.len() > MAX_JSON_BYTES
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "iceberg column comment exceeds the hard limit",
-            ));
-        }
-
         // The declared projected type must be exactly what the path resolves
         // to. Without this the handle could claim a type the file can never
         // produce, and the mismatch would only surface as a reader failure.
@@ -640,12 +630,6 @@ fn top_level_field(schema: &Schema, field_id: i32) -> Result<&NestedField, Conne
 pub(crate) fn parse_type(json: &str, what: &'static str) -> Result<Type, ConnectorError> {
     if json.is_empty() {
         return Err(invalid(format!("iceberg column {what} must not be empty")));
-    }
-    if json.len() > MAX_JSON_BYTES {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            format!("iceberg column {what} exceeds the hard limit"),
-        ));
     }
     crate::metadata_json::from_str::<Type>(json).map_err(|error| {
         invalid(format!(

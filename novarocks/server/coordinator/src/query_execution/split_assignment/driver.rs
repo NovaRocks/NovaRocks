@@ -35,6 +35,10 @@ use std::time::{Duration, Instant};
 use crate::query_execution::artifact::FragmentId;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::{PlanNodeId, SplitProgress};
+use novarocks_rpc_codec::connector_read::{
+    ConnectorReadCodecError, ConnectorReadEncoder, quote_target,
+};
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 use novarocks_connector_api::connector::{
@@ -180,6 +184,7 @@ pub(crate) enum SplitAssignmentDriverError {
         scan: ScanNodeKey,
     },
     Assignment(SplitAssignmentError),
+    Codec(ConnectorReadCodecError),
     Transport {
         target: AssignmentTarget,
         detail: String,
@@ -229,6 +234,7 @@ impl fmt::Display for SplitAssignmentDriverError {
                 formatter,
                 "scan at {scan} has no admitted task to receive splits"
             ),
+            Self::Codec(error) => write!(formatter, "{error}"),
             Self::Assignment(error) => write!(formatter, "{error}"),
             Self::Transport { target, detail } => write!(
                 formatter,
@@ -260,6 +266,7 @@ impl std::error::Error for SplitAssignmentDriverError {
         match self {
             Self::DeferredOpen { cause, .. } => Some(cause),
             Self::Executor(cause) => Some(cause),
+            Self::Codec(cause) => Some(cause),
             _ => None,
         }
     }
@@ -272,6 +279,14 @@ impl SplitAssignmentDriverError {
         use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
         match self {
             Self::DeferredOpen { cause, .. } => Some(cause.clone().into_execution_failure_input()),
+            Self::Codec(error) => {
+                use novarocks_failure_types::FailureProjection;
+                Some(ExecutionFailureInput::new(
+                    error.failure_fact(),
+                    novarocks_execution_types::SafeDetail::truncating(&error.to_string()),
+                    ExecutionFailureSite::Coordinator,
+                ))
+            }
             Self::Executor(cause) => {
                 use novarocks_failure_types::FailureProjection;
                 Some(ExecutionFailureInput::new(
@@ -466,8 +481,7 @@ impl SplitEnumerationReceipts {
 struct TaskState {
     /// Assigned weight so far, used to spread work rather than to bound it.
     assigned_weight: u64,
-    /// Splits the backend still had queued at the last acknowledgement.
-    queued_splits: u64,
+    windows: BTreeMap<i32, NodeWindow>,
     /// One update at a time: a driver waits for the acknowledgement before it
     /// sends the next, so a slow task cannot accumulate unbounded work.
     in_flight: bool,
@@ -475,6 +489,69 @@ struct TaskState {
     /// nothing more. Kept per task rather than per round: the other
     /// destinations of the same round are still consuming.
     finished: bool,
+}
+
+/// The snapshot and these unique, not-yet-covered sends are disjoint.
+/// A receipt settles an operation but cannot tell which queue state it saw.
+// Design: ADR-0347 (docs/adr/ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md)
+#[derive(Debug, Default)]
+struct NodeWindow {
+    uncovered: VecDeque<(u64, u64)>,
+    paused: bool,
+}
+
+impl NodeWindow {
+    fn reconcile(
+        &mut self,
+        queue: SplitProgress,
+    ) -> Result<SplitProgress, SplitAssignmentDriverError> {
+        while self
+            .uncovered
+            .front()
+            .is_some_and(|(seq, _)| Some(*seq) <= queue.received_through)
+        {
+            self.uncovered.pop_front();
+        }
+        let mut used = queue;
+        let overflow = || SplitAssignmentDriverError::SplitSource {
+            scan: None,
+            detail: "split queue accounting overflow".into(),
+        };
+        used.queued_items = queue
+            .queued_items
+            .checked_add(self.uncovered.len() as u64)
+            .ok_or_else(overflow)?;
+        used.queued_bytes = self
+            .uncovered
+            .iter()
+            .try_fold(queue.queued_bytes, |sum, (_, bytes)| {
+                sum.checked_add(*bytes)
+            })
+            .ok_or_else(overflow)?;
+        Ok(used)
+    }
+
+    fn prefix(used: SplitProgress, item_limit: u64, splits: &[Split]) -> usize {
+        if used.queued_items >= item_limit || used.queued_bytes >= used.window_bytes {
+            return 0;
+        }
+        let mut remaining = used.window_bytes - used.queued_bytes;
+        let mut count = 0;
+        for split in splits
+            .iter()
+            .take(MAX_SPLITS_PER_UPDATE)
+            .take((item_limit - used.queued_items) as usize)
+        {
+            let bytes = split.split().facts().retained_size_in_bytes();
+            if bytes > remaining {
+                // Permit one oversize head only when no preceding item fits.
+                return count.max(1);
+            }
+            remaining -= bytes;
+            count += 1;
+        }
+        count
+    }
 }
 
 struct PendingTaskUpdate {
@@ -519,7 +596,7 @@ pub(crate) struct SplitAssignmentDriver {
     encoders: BTreeMap<ScanNodeKey, std::sync::Arc<dyn ConnectorReadWireEncoder>>,
     retry_policy: TaskUpdateRetryPolicy,
     stop: SplitAssignmentStop,
-    delivery: Option<PendingBatchDelivery>,
+    deliveries: VecDeque<PendingBatchDelivery>,
     receipts: Option<Arc<SplitEnumerationReceipts>>,
     required_scopes: BTreeMap<ScanNodeKey, ScopeCoverKey>,
 }
@@ -563,7 +640,7 @@ impl SplitAssignmentDriver {
             encoders,
             retry_policy,
             stop,
-            delivery: None,
+            deliveries: VecDeque::new(),
             receipts: None,
             required_scopes: BTreeMap::new(),
         }
@@ -578,13 +655,16 @@ impl SplitAssignmentDriver {
         self.receipts = Some(receipts);
     }
 
-    pub(crate) const fn delivery_in_progress(&self) -> bool {
-        self.delivery.is_some()
+    pub(crate) fn delivery_in_progress(&self) -> bool {
+        !self.deliveries.is_empty()
     }
 
     pub(crate) fn next_delivery_wake_at(&self) -> Option<Instant> {
-        let current = self.delivery.as_ref()?.current.as_ref()?;
-        Some(current.next_attempt_at.unwrap_or(current.poll_deadline))
+        self.deliveries
+            .iter()
+            .filter_map(|d| d.current.as_ref())
+            .map(|current| current.next_attempt_at.unwrap_or(current.poll_deadline))
+            .min()
     }
 
     /// Whether this plan node has already sent its terminal marker to every
@@ -596,17 +676,10 @@ impl SplitAssignmentDriver {
             .is_some_and(SplitSourceState::is_finished)
     }
 
-    /// Whether every task is currently at or above its queue ceiling, so the
-    /// driver should not pull another batch from a split source yet.
+    /// A source cannot enumerate a second batch while its first is parked.
+    /// Other sources, even on the same Task, keep their own turn.
     pub(crate) fn is_backpressured(&self, scan: ScanNodeKey) -> bool {
-        let Some(targets) = self.tasks.get(&scan) else {
-            return false;
-        };
-        targets.iter().all(|target| {
-            self.task_state.get(target).is_some_and(|state| {
-                state.in_flight || state.queued_splits >= self.max_queued_splits_per_task
-            })
-        })
+        self.deliveries.iter().any(|delivery| delivery.scan == scan)
     }
 
     /// Distribute one batch over the admitted tasks of one scan.
@@ -627,31 +700,33 @@ impl SplitAssignmentDriver {
             .filter(|targets| !targets.is_empty())
             .ok_or(SplitAssignmentDriverError::NoAdmittedTask { scan })?
             .clone();
-        // Prefer tasks that are not already at their queue ceiling. Weight
-        // balancing alone would keep feeding a saturated task simply because it
-        // has carried less weight so far, which is exactly the case where its
-        // queue depth, not its history, is what matters. If every task is
-        // saturated, fall back to all of them: the caller only reaches here
-        // when it has splits in hand, and holding them back here would strand
-        // work that `is_backpressured` already declined to pull.
-        let ceiling = self.max_queued_splits_per_task;
-        let targets = {
-            let available = all_targets
+        let node = scan.plan_node_id();
+        let mut targets = Vec::new();
+        for target in &all_targets {
+            let Some(progress) = self.transport.progress(target, node) else {
+                continue;
+            };
+            let Some(queue) = progress
+                .queues
                 .iter()
-                .filter(|target| {
-                    self.task_state
-                        .get(*target)
-                        .is_none_or(|state| state.queued_splits < ceiling)
-                })
-                .cloned()
-                .collect::<Vec<_>>();
-            if available.is_empty() {
-                all_targets
-            } else {
-                available
+                .find(|q| q.plan_node_id.get() == node)
+            else {
+                continue;
+            };
+            if progress.terminal || queue.closed {
+                continue;
             }
-        };
-
+            let state = self.task_state.get_mut(target).expect("frozen target");
+            let used = state.windows.entry(node).or_default().reconcile(*queue)?;
+            if used.queued_items < self.max_queued_splits_per_task
+                && used.queued_bytes < used.window_bytes
+            {
+                targets.push(target.clone());
+            }
+        }
+        if targets.is_empty() {
+            targets = all_targets;
+        }
         let mut placement: BTreeMap<AssignmentTarget, Vec<Split>> = BTreeMap::new();
         for split in splits {
             // Heaviest-first would need the whole batch sorted; assigning each
@@ -749,7 +824,7 @@ impl SplitAssignmentDriver {
         if self.closed {
             return Err(SplitAssignmentDriverError::Closed);
         }
-        if self.delivery.is_some() {
+        if self.is_backpressured(scan) {
             return Err(SplitAssignmentDriverError::DeliveryInProgress);
         }
         // A task that received nothing still has to hear the terminal marker,
@@ -762,7 +837,7 @@ impl SplitAssignmentDriver {
             }
         }
 
-        self.delivery = Some(PendingBatchDelivery {
+        self.deliveries.push_back(PendingBatchDelivery {
             scan,
             no_more_splits,
             coverage,
@@ -775,18 +850,29 @@ impl SplitAssignmentDriver {
 
     /// Advances an outstanding batch by one nonblocking submit or observation.
     pub(crate) fn drive_delivery(&mut self) -> Result<bool, SplitAssignmentDriverError> {
-        let Some(mut delivery) = self.delivery.take() else {
-            return Ok(false);
-        };
+        for _ in 0..self.deliveries.len() {
+            let delivery = self.deliveries.pop_front().expect("pending original batch");
+            if self.drive_batch(delivery)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn drive_batch(
+        &mut self,
+        mut delivery: PendingBatchDelivery,
+    ) -> Result<bool, SplitAssignmentDriverError> {
         if self.closed || self.stop.is_stopped() {
             return Err(SplitAssignmentDriverError::Closed);
         }
 
+        let had_in_flight = delivery.current.is_some();
         if let Some(mut current) = delivery.current.take() {
             if let Some(next_attempt_at) = current.next_attempt_at {
                 if Instant::now() < next_attempt_at {
                     delivery.current = Some(current);
-                    self.delivery = Some(delivery);
+                    self.deliveries.push_back(delivery);
                     return Ok(false);
                 }
                 let remaining = current.first_retryable_error.map_or(
@@ -828,7 +914,7 @@ impl SplitAssignmentDriver {
                 current.poll_deadline = Instant::now() + remaining;
                 current.next_attempt_at = None;
                 delivery.current = Some(current);
-                self.delivery = Some(delivery);
+                self.deliveries.push_back(delivery);
                 return Ok(true);
             }
             let outcome = self.transport.poll(current.ticket, &self.stop);
@@ -843,22 +929,20 @@ impl SplitAssignmentDriver {
                 }
                 None => {
                     delivery.current = Some(current);
-                    self.delivery = Some(delivery);
+                    self.deliveries.push_back(delivery);
                     return Ok(false);
                 }
             };
             match outcome.expect("a settled observation has an outcome") {
                 Ok(TaskUpdateOutcome::Accepted(nodes)) => {
-                    let node =
-                        validate_accepted_ack(&current.request, &nodes).map_err(|detail| {
-                            SplitAssignmentDriverError::Transport {
-                                target: current.target.clone(),
-                                detail,
-                            }
-                        })?;
+                    validate_accepted_ack(&current.request, &nodes).map_err(|detail| {
+                        SplitAssignmentDriverError::Transport {
+                            target: current.target.clone(),
+                            detail,
+                        }
+                    })?;
                     let state = self.task_state.entry(current.target).or_default();
                     state.in_flight = false;
-                    state.queued_splits = node.queued_splits;
                 }
                 Ok(TaskUpdateOutcome::Rejected { reason, detail }) => {
                     return Err(SplitAssignmentDriverError::Rejected {
@@ -876,6 +960,7 @@ impl SplitAssignmentDriver {
                     let state = self.task_state.entry(current.target).or_default();
                     state.in_flight = false;
                     state.finished = true;
+                    state.windows.clear();
                     delivery.all_recipients_accepted = false;
                 }
                 Err(error) if error.kind() == TaskUpdateTransportErrorKind::RetryableNetwork => {
@@ -914,7 +999,7 @@ impl SplitAssignmentDriver {
                         .saturating_mul(2)
                         .min(self.retry_policy.max_backoff());
                     delivery.current = Some(current);
-                    self.delivery = Some(delivery);
+                    self.deliveries.push_back(delivery);
                     return Ok(true);
                 }
                 Err(error) => {
@@ -926,40 +1011,148 @@ impl SplitAssignmentDriver {
             }
         }
 
-        while let Some((target, splits)) = delivery.recipients.pop_front() {
-            if splits.len() > MAX_SPLITS_PER_UPDATE {
-                return Err(SplitAssignmentDriverError::Assignment(
-                    SplitAssignmentError::BatchTooLarge {
-                        plan_node_id: delivery.scan.plan_node_id(),
-                        splits: splits.len(),
-                    },
-                ));
-            }
-            // A destination that already finished needs nothing more, and
-            // enumerating splits for it would allocate sequences no one will
-            // ever accept.
-            if self
-                .task_state
-                .get(&target)
-                .is_some_and(|state| state.finished)
-            {
+        let node = delivery.scan.plan_node_id();
+        for _ in 0..delivery.recipients.len() {
+            let (target, mut splits) = delivery.recipients.pop_front().expect("pending recipient");
+            let state = self.task_state.get_mut(&target).expect("original target");
+            if state.finished {
                 delivery.all_recipients_accepted = false;
                 continue;
             }
-            // Sequences are allocated once and the resulting immutable request
-            // stays alive until a strict acknowledgement confirms it. A retry
-            // never enumerates splits or allocates a replacement sequence.
-            let assignment = self.sequences.entry(target.clone()).or_default().assign(
-                delivery.scan.plan_node_id(),
-                splits,
-                delivery.no_more_splits,
-                self.encoders.get(&delivery.scan).cloned().ok_or_else(|| {
-                    SplitAssignmentDriverError::SplitSource {
-                        scan: Some(delivery.scan),
-                        detail: "missing exact connector read encoder".to_owned(),
+            let Some(progress) = self.transport.progress(&target, node) else {
+                delivery.recipients.push_back((target, splits));
+                continue;
+            };
+            if progress.terminal {
+                state.finished = true;
+                state.windows.clear();
+                delivery.all_recipients_accepted = false;
+                continue;
+            }
+            let plan_node_id =
+                PlanNodeId::new(node).map_err(|error| SplitAssignmentDriverError::SplitSource {
+                    scan: Some(delivery.scan),
+                    detail: error.to_string(),
+                })?;
+            let queue = progress
+                .queues
+                .binary_search_by_key(&plan_node_id, |q| q.plan_node_id)
+                .ok()
+                .map(|i| progress.queues[i])
+                .ok_or_else(|| SplitAssignmentDriverError::SplitSource {
+                    scan: Some(delivery.scan),
+                    detail: "installed split target omitted a bound scan node".into(),
+                })?;
+            if queue.closed {
+                state.windows.remove(&node);
+                delivery.all_recipients_accepted = false;
+                continue;
+            }
+            if state.in_flight {
+                delivery.recipients.push_back((target, splits));
+                continue;
+            }
+            let window = state.windows.entry(node).or_default();
+            let used = window.reconcile(queue)?;
+            let count = NodeWindow::prefix(used, self.max_queued_splits_per_task, &splits);
+            let paused = count == 0 && !splits.is_empty();
+            if paused && window.paused {
+                delivery.recipients.push_back((target, splits));
+                continue;
+            }
+            let sequences = self.sequences.get_mut(&target).expect("original sequences");
+            let encoder = self.encoders.get(&delivery.scan).ok_or_else(|| {
+                SplitAssignmentDriverError::SplitSource {
+                    scan: Some(delivery.scan),
+                    detail: "missing exact connector read encoder".into(),
+                }
+            })?;
+            // Check even a parked head against the method ceiling. It must
+            // never wait for capacity that cannot make a single item legal.
+            let preview = count.max(usize::from(paused));
+            let start = if preview == 0 {
+                0
+            } else {
+                sequences.preview(node, queue.received_through)?
+            };
+            start
+                .checked_add(preview.saturating_sub(1) as u64)
+                .ok_or(SplitAssignmentError::SequenceOverflow { plan_node_id: node })?;
+            let candidates = splits
+                .iter()
+                .take(preview)
+                .enumerate()
+                .map(|(offset, split)| {
+                    encoder.encode_scheduled_split(start + offset as u64, node, split.split())
+                });
+            let quote = quote_target(
+                progress.task,
+                plan_node_id,
+                progress.operation_limit,
+                candidates,
+                delivery.no_more_splits && count == splits.len(),
+            )
+            .map_err(SplitAssignmentDriverError::Codec)?;
+            #[cfg(novarocks_dev_controls)]
+            {
+                use novarocks_observation_markers as markers;
+                let items = &quote.assignment.splits;
+                let decision = super::WindowDecision {
+                    used,
+                    operation_bytes: quote.operation_bytes,
+                    remaining: splits.len(),
+                    selected: if paused { 0 } else { items.len() },
+                    retained_bytes: if paused {
+                        0
+                    } else {
+                        items
+                            .iter()
+                            .map(|item| {
+                                item.split
+                                    .as_ref()
+                                    .expect("quoted split")
+                                    .retained_size_in_bytes
+                            })
+                            .sum()
+                    },
+                    first: start,
+                    last: items.last().map_or(0, |item| item.sequence_id),
+                    sealed: quote.assignment.no_more_splits,
+                };
+                let report = |marker| {
+                    self.transport
+                        .observe_window(marker, &progress, queue, Some(&decision))
+                };
+                if paused {
+                    report(markers::TASK_SPLIT_WINDOW_PAUSE);
+                } else {
+                    if window.paused {
+                        report(markers::TASK_SPLIT_WINDOW_RESUME);
                     }
-                })?,
-            )?;
+                    report(markers::TASK_SPLIT_WINDOW_SEND);
+                }
+            }
+            window.paused = paused;
+            if paused {
+                delivery.recipients.push_back((target, splits));
+                continue;
+            }
+            let assignment = sequences.freeze(quote.assignment)?;
+            for scheduled in assignment.splits() {
+                window.uncovered.push_back((
+                    scheduled.sequence_id,
+                    scheduled
+                        .split
+                        .as_ref()
+                        .expect("quoted split")
+                        .retained_size_in_bytes,
+                ));
+            }
+            splits.drain(..assignment.splits().len());
+            if !splits.is_empty() || (delivery.no_more_splits && !assignment.no_more_splits()) {
+                delivery.recipients.push_back((target.clone(), splits));
+            }
+
             let request = super::super::connector_domain::TaskUpdateRequest::new(
                 target.task_key,
                 vec![assignment],
@@ -985,10 +1178,16 @@ impl SplitAssignmentDriver {
                 backoff: self.retry_policy.initial_backoff(),
                 next_attempt_at: None,
             });
-            self.delivery = Some(delivery);
+            self.deliveries.push_back(delivery);
             return Ok(true);
         }
 
+        if !delivery.recipients.is_empty() {
+            self.deliveries.push_back(delivery);
+            // Settling this ticket also releases the Task channel for any
+            // earlier parked scan, even when our own suffix remains blocked.
+            return Ok(had_in_flight);
+        }
         if delivery.no_more_splits
             && let Some(source) = self
                 .sources
@@ -1034,6 +1233,8 @@ impl SplitAssignmentDriver {
     /// Idempotent. No assignment may be produced or sent after close.
     pub(crate) fn close(&mut self) {
         self.closed = true;
+        self.deliveries.clear();
+        self.task_state.clear();
         self.stop.stop();
     }
 
@@ -1164,7 +1365,7 @@ fn validate_accepted_ack<'a>(
         .ok_or_else(|| {
             "task update accepted acknowledgement misses request plan node".to_owned()
         })?;
-    let max_sequence = assignment.splits().last().map(|split| split.sequence_id());
+    let max_sequence = assignment.splits().last().map(|split| split.sequence_id);
     if max_sequence.is_some_and(|sequence| node.accepted_through_sequence < sequence) {
         return Err(
             "task update accepted acknowledgement watermark does not cover request".to_owned(),
@@ -1179,239 +1380,4 @@ fn validate_accepted_ack<'a>(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::VecDeque;
-    use std::sync::{Arc, Mutex};
-
-    use novarocks_execution_types::{AttemptId, QueryId};
-
-    use crate::query_execution::connector_domain::TaskUpdateRequest;
-
-    use super::*;
-
-    struct ScriptedTransport {
-        outcomes: Mutex<VecDeque<Result<TaskUpdateOutcome, TaskUpdateTransportError>>>,
-        requests: Mutex<Vec<usize>>,
-        stop_after_first_send: bool,
-    }
-
-    impl TaskUpdateTransport for ScriptedTransport {
-        fn begin(
-            &self,
-            _execution_id: QueryExecutionId,
-            _target: &AssignmentTarget,
-            request: &TaskUpdateRequest,
-        ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
-            self.requests
-                .lock()
-                .expect("scripted transport requests")
-                .push(std::ptr::from_ref(request).addr());
-            Ok(TaskUpdateTicket(1))
-        }
-
-        fn poll(
-            &self,
-            _ticket: TaskUpdateTicket,
-            stop: &SplitAssignmentStop,
-        ) -> Option<Result<TaskUpdateOutcome, TaskUpdateTransportError>> {
-            if self.stop_after_first_send {
-                stop.stop();
-            }
-            Some(
-                self.outcomes
-                    .lock()
-                    .expect("scripted transport outcomes")
-                    .pop_front()
-                    .expect("scripted transport has an outcome"),
-            )
-        }
-    }
-
-    fn target() -> AssignmentTarget {
-        AssignmentTarget {
-            backend_idx: 7,
-            task_key: UniqueId::new(8, 9),
-        }
-    }
-
-    fn retry_policy(error_duration: Duration, initial_backoff: Duration) -> TaskUpdateRetryPolicy {
-        TaskUpdateRetryPolicy::try_new(
-            error_duration,
-            error_duration,
-            initial_backoff,
-            initial_backoff,
-        )
-        .expect("valid retry policy")
-    }
-
-    fn driver(
-        transport: Arc<dyn TaskUpdateTransport>,
-        retry_policy: TaskUpdateRetryPolicy,
-        stop: SplitAssignmentStop,
-    ) -> SplitAssignmentDriver {
-        let execution_id =
-            QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).expect("attempt id"))
-                .expect("execution id");
-        SplitAssignmentDriver::new(
-            execution_id,
-            transport,
-            BTreeMap::new(),
-            1,
-            BTreeMap::new(),
-            retry_policy,
-            stop,
-        )
-    }
-
-    #[test]
-    fn retryable_unknown_outcome_reuses_the_same_immutable_request() {
-        let transport = Arc::new(ScriptedTransport {
-            outcomes: Mutex::new(VecDeque::from([
-                Err(TaskUpdateTransportError::retryable_network("ack dropped")),
-                Ok(TaskUpdateOutcome::Accepted(Vec::new())),
-            ])),
-            requests: Mutex::new(Vec::new()),
-            stop_after_first_send: false,
-        });
-        let stop = SplitAssignmentStop::default();
-        let driver = driver(
-            Arc::clone(&transport) as Arc<dyn TaskUpdateTransport>,
-            retry_policy(Duration::from_millis(50), Duration::from_millis(1)),
-            stop,
-        );
-        let target = target();
-        let request = TaskUpdateRequest::new(target.task_key, Vec::new());
-
-        assert!(matches!(
-            driver.send_until_confirmed(&target, &request),
-            Ok(TaskUpdateOutcome::Accepted(_))
-        ));
-        assert_eq!(
-            *transport
-                .requests
-                .lock()
-                .expect("scripted transport requests"),
-            vec![std::ptr::from_ref(&request).addr(); 2]
-        );
-    }
-
-    #[test]
-    fn fatal_transport_error_is_not_retried() {
-        let transport = Arc::new(ScriptedTransport {
-            outcomes: Mutex::new(VecDeque::from([Err(TaskUpdateTransportError::fatal(
-                "request encoding failed",
-            ))])),
-            requests: Mutex::new(Vec::new()),
-            stop_after_first_send: false,
-        });
-        let stop = SplitAssignmentStop::default();
-        let driver = driver(
-            Arc::clone(&transport) as Arc<dyn TaskUpdateTransport>,
-            retry_policy(Duration::from_millis(50), Duration::from_millis(1)),
-            stop,
-        );
-        let target = target();
-        let request = TaskUpdateRequest::new(target.task_key, Vec::new());
-
-        let error = driver
-            .send_until_confirmed(&target, &request)
-            .expect_err("fatal transport failure must stop the send");
-        assert_eq!(error.kind(), TaskUpdateTransportErrorKind::Fatal);
-        assert_eq!(
-            transport
-                .requests
-                .lock()
-                .expect("scripted transport requests")
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn exhausted_retry_budget_keeps_the_last_network_error_and_context() {
-        let transport = Arc::new(ScriptedTransport {
-            outcomes: Mutex::new(VecDeque::from([Err(
-                TaskUpdateTransportError::retryable_network("last response lost"),
-            )])),
-            requests: Mutex::new(Vec::new()),
-            stop_after_first_send: false,
-        });
-        let stop = SplitAssignmentStop::default();
-        let driver = driver(
-            Arc::clone(&transport) as Arc<dyn TaskUpdateTransport>,
-            retry_policy(Duration::from_millis(2), Duration::from_millis(2)),
-            stop,
-        );
-        let target = target();
-        let request = TaskUpdateRequest::new(target.task_key, Vec::new());
-
-        let error = driver
-            .send_until_confirmed(&target, &request)
-            .expect_err("retry budget must eventually expire");
-        assert_eq!(error.kind(), TaskUpdateTransportErrorKind::RetryableNetwork);
-        assert!(error.detail().contains("backend=7"));
-        assert!(error.detail().contains("attempts=1"));
-        assert!(error.detail().contains("elapsed_ms="));
-        assert!(error.detail().contains("last response lost"));
-    }
-
-    #[test]
-    fn stop_interrupts_retry_backoff_without_waiting_for_the_budget() {
-        let transport = Arc::new(ScriptedTransport {
-            outcomes: Mutex::new(VecDeque::from([Err(
-                TaskUpdateTransportError::retryable_network("connection reset"),
-            )])),
-            requests: Mutex::new(Vec::new()),
-            stop_after_first_send: true,
-        });
-        let stop = SplitAssignmentStop::default();
-        let driver = driver(
-            Arc::clone(&transport) as Arc<dyn TaskUpdateTransport>,
-            retry_policy(Duration::from_secs(2), Duration::from_secs(1)),
-            stop,
-        );
-        let target = target();
-        let request = TaskUpdateRequest::new(target.task_key, Vec::new());
-        let started = Instant::now();
-
-        let error = driver
-            .send_until_confirmed(&target, &request)
-            .expect_err("stop must interrupt retry backoff");
-        assert_eq!(error.kind(), TaskUpdateTransportErrorKind::Closed);
-        assert!(started.elapsed() < Duration::from_millis(100));
-    }
-
-    #[test]
-    fn malformed_ack_shape_is_a_fatal_contract_error() {
-        let request = TaskUpdateRequest::new(UniqueId::new(8, 9), Vec::new());
-        let error = validate_accepted_ack(&request, &[])
-            .expect_err("an empty request may not accept a malformed empty acknowledgement");
-        assert!(error.contains("node count"));
-    }
-
-    #[test]
-    fn split_source_error_names_the_scan_it_belongs_to() {
-        assert!(
-            SplitAssignmentDriverError::SplitSource {
-                scan: Some(ScanNodeKey::new(FragmentId::from(3u32), 7)),
-                detail: "closed".to_owned()
-            }
-            .to_string()
-            .contains("fragment 3 node 7")
-        );
-    }
-
-    #[test]
-    fn two_fragments_scanning_at_the_same_node_keep_their_own_tasks() {
-        // What this catches: a plan that numbers its nodes per fragment gives
-        // every fragment a node 0, so keying admitted tasks by the node alone
-        // merges two scans and leaves one of them reading nothing.
-        let left = ScanNodeKey::new(FragmentId::from(1u32), 0);
-        let right = ScanNodeKey::new(FragmentId::from(2u32), 0);
-        assert_ne!(left, right);
-        let tasks = BTreeMap::from([(left, vec![target()]), (right, Vec::new())]);
-        assert_eq!(tasks.len(), 2);
-        assert_eq!(tasks[&left], vec![target()]);
-        assert!(tasks[&right].is_empty());
-    }
-}
+mod tests;

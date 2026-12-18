@@ -114,6 +114,7 @@ pub struct CoordinatorServingConfig {
 /// assembly consumes these products; it does not start maintenance or MV
 /// workers as a side effect of creating a client-facing factory.
 struct CoordinatorRoleProducts {
+    apply_operations_bytes: usize,
     /// The complete catalog lifecycle moves here only after all fallible
     /// product construction has succeeded, so Host retains it for startup
     /// rollback and role products retain it for serving shutdown.
@@ -232,6 +233,11 @@ async fn build_coordinator_role_products(
     system_catalog: Arc<novarocks_query::system_tables::SystemTableRegistry>,
     client_query_history: Option<novarocks_query::query_control::ClientQueryHistoryConfig>,
 ) -> Result<CoordinatorRoleProducts, CoordinatorApplicationError> {
+    let apply_operations_bytes =
+        crate::query_execution::completion_facts::read_apply_operations_bytes(
+            host.write_data_runtime().task_message_limits(),
+        )
+        .map_err(CoordinatorApplicationError::server)?;
     let catalog_service =
         Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
     let unified_statistics = Arc::new(crate::connector::UnifiedStatisticsResolver::default());
@@ -347,6 +353,7 @@ async fn build_coordinator_role_products(
     .with_rewrite_runtime(crate::query_execution::kernels::MaintenanceRewriteRuntime {
         launcher: logical_execution_launcher.clone(),
         completion: crate::query_execution::completion_facts::CompletionFactOwners::new(
+            apply_operations_bytes,
             catalog_service.clone(),
             Some(catalog_application.clone()),
             typed_connector_control.clone(),
@@ -371,6 +378,7 @@ async fn build_coordinator_role_products(
         core_capabilities::StatisticsAttemptExecutorPorts::new(
             logical_execution_launcher.clone(),
             crate::query_execution::completion_facts::CompletionFactOwners::new(
+                apply_operations_bytes,
                 catalog_service.clone(),
                 Some(catalog_application.clone()),
                 typed_connector_control.clone(),
@@ -423,6 +431,7 @@ async fn build_coordinator_role_products(
         query_memory_budget_bytes: host.optimizer_query_mem_limit_bytes(),
         launcher: logical_execution_launcher.clone(),
         completion: crate::query_execution::completion_facts::CompletionFactOwners::new(
+            apply_operations_bytes,
             catalog_service.clone(),
             Some(catalog_application.clone()),
             typed_connector_control.clone(),
@@ -442,6 +451,7 @@ async fn build_coordinator_role_products(
         controls: mv_rewrite.controls.clone(),
     };
     Ok(CoordinatorRoleProducts {
+        apply_operations_bytes,
         #[cfg(test)]
         catalog_shutdown_calls: 0,
         #[cfg(test)]
@@ -496,6 +506,7 @@ fn build_coordinator_query_session_factory_from_role_products(
 
     let query_compiler =
         core_capabilities::query_compiler(core_capabilities::QueryCompilerPorts::new(
+            products.apply_operations_bytes,
             Arc::clone(&function_catalog),
             Arc::clone(&catalog_service),
             Some(Arc::clone(&catalog_application)),

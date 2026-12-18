@@ -233,6 +233,10 @@ fn observe_actual_completion_port(class: ResultWindowClass) {
                 .expect("sealed declaration fixture"),
         );
         CompletionFactOwners::new(
+            crate::query_execution::completion_facts::read_apply_operations_bytes(
+                novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
+            )
+            .unwrap(),
             trc_catalog.clone(),
             application,
             trc_controls.clone(),

@@ -27,7 +27,7 @@ use novarocks_proto::connector_read as dto;
 use crate::catalog::decode_catalog_handle;
 use crate::{FieldPath, ProtocolError};
 
-use super::{MAX_NAME_BYTES, MAX_SPLIT_ENCODED_BYTES, bounded_text, missing};
+use super::{MAX_NAME_BYTES, bounded_text, missing};
 
 fn decode_payload(
     raw: Option<&novarocks_proto::connector_common::ConnectorEncodedPayload>,
@@ -37,7 +37,7 @@ fn decode_payload(
     crate::connector_common::decode_embedded_connector_payload(
         raw,
         category,
-        MAX_SPLIT_ENCODED_BYTES,
+        raw.map_or(0, prost::Message::encoded_len),
         path,
     )
 }

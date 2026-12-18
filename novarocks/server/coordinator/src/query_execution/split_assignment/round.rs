@@ -46,7 +46,7 @@ use novarocks_attempt::config::TaskUpdateRetryPolicy;
 pub(crate) const DEFAULT_PUMP_BATCH_SIZE: usize = 256;
 
 /// How long the pump waits when no source could make progress.
-const IDLE_PUMP_BACKOFF: std::time::Duration = std::time::Duration::from_millis(2);
+const FEEDBACK_RECHECK: std::time::Duration = std::time::Duration::from_millis(2);
 #[cfg(test)]
 pub(crate) const DEFAULT_INITIAL_DYNAMIC_FILTER_WAIT_CAP: Duration = Duration::from_secs(1);
 
@@ -252,8 +252,6 @@ impl RoundSplitAssignment {
             return Err(SplitAssignmentDriverError::Closed);
         }
         let mut pending = false;
-        let mut wait_for_source = false;
-        let mut wait_for_capacity = false;
         let mut feedback_wait_deadline = None;
         let source_count = self.sources.len();
         let mut selected = None;
@@ -268,7 +266,6 @@ impl RoundSplitAssignment {
             }
             pending = true;
             if self.driver.is_backpressured(scan) {
-                wait_for_capacity = true;
                 continue;
             }
             if self
@@ -276,7 +273,6 @@ impl RoundSplitAssignment {
                 .get(&index)
                 .is_some_and(|ready| !ready.changed.load(Ordering::Acquire))
             {
-                wait_for_source = true;
                 continue;
             }
             let source = self.sources[index]
@@ -328,14 +324,14 @@ impl RoundSplitAssignment {
             if !pending {
                 return Ok(RoundSplitEnumeration::Finished);
             }
-            if wait_for_source && !wait_for_capacity && feedback_wait_deadline.is_none() {
+            // Source readiness and queue capacity both notify the pump. Only
+            // the initial feedback provider still needs a timed recheck.
+            let Some(deadline) = feedback_wait_deadline else {
                 return Ok(RoundSplitEnumeration::WaitingForSource);
-            }
-            let wait = feedback_wait_deadline.map_or(IDLE_PUMP_BACKOFF, |deadline| {
-                deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(IDLE_PUMP_BACKOFF)
-            });
+            };
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .min(FEEDBACK_RECHECK);
             return Ok(RoundSplitEnumeration::Idle(wait));
         };
         self.next_source = (index + 1) % source_count.max(1);
@@ -688,6 +684,13 @@ mod tests {
     struct NeverSend;
 
     impl TaskUpdateTransport for NeverSend {
+        fn progress(
+            &self,
+            _: &crate::query_execution::split_assignment::AssignmentTarget,
+            node: i32,
+        ) -> Option<crate::query_execution::split_assignment::TargetProgress> {
+            crate::query_execution::split_assignment::installed_test_progress(node)
+        }
         fn begin(
             &self,
             _execution_id: QueryExecutionId,

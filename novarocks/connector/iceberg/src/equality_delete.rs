@@ -30,7 +30,6 @@ use arrow::array::{
 use arrow::datatypes::{DataType, Field, SchemaRef, TimeUnit};
 use novarocks_fs::{FileProjection, FileReadContext, FsAccessHandle};
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
-use std::collections::HashSet;
 
 /// The equality-delete files among `specs`, each checked to be one whole
 /// Parquet file before any of them is read.
@@ -76,7 +75,79 @@ fn array_as<T: 'static>(array: &dyn Array) -> Result<&T, String> {
         )
     })
 }
+
+/// A stored record and a borrowed row differ only in where their bytes live.
+/// Float bits have already been normalized by the time a part is hashed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) enum EqualityPart<B> {
+    Null,
+    Boolean(bool),
+    Int(i32),
+    Long(i64),
+    Float(u32),
+    Double(u64),
+    Decimal(i128),
+    Uuid(u128),
+    String(B),
+    Binary(B),
+}
+
+pub(crate) type BorrowedPart<'a> = EqualityPart<&'a [u8]>;
+
+enum EqualityColumn<'a> {
+    Bytes(novarocks_value_arrays::access::ByteSource<'a>, bool),
+    Scalar(&'a dyn Array, &'a crate::iceberg::spec::PrimitiveType),
+}
+
+/// One scratch row per binding and batch, shared by all scopes and endpoints.
+pub(crate) struct EqualityRows<'a> {
+    columns: Vec<EqualityColumn<'a>>,
+    parts: Vec<BorrowedPart<'a>>,
+}
+
+impl EqualityRows<'_> {
+    pub(crate) fn key(&mut self, row: usize) -> Result<&[BorrowedPart<'_>], String> {
+        self.parts.clear();
+        for column in &self.columns {
+            let part = match column {
+                EqualityColumn::Bytes(source, utf8) => {
+                    match source.value(row).map_err(|error| error.to_string())? {
+                        None => EqualityPart::Null,
+                        Some(bytes) if *utf8 => {
+                            std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+                            EqualityPart::String(bytes)
+                        }
+                        Some(bytes) => EqualityPart::Binary(bytes),
+                    }
+                }
+                EqualityColumn::Scalar(array, ty) => canonical_equality_value(*array, row, ty)?,
+            };
+            self.parts.push(part);
+        }
+        Ok(&self.parts)
+    }
+}
+
+#[cfg(test)]
+fn owned_part(part: &BorrowedPart<'_>) -> Option<crate::delete_semantics::CanonicalScalar> {
+    use crate::delete_semantics::CanonicalScalar as C;
+    use EqualityPart as P;
+    Some(match *part {
+        P::Null => return None,
+        P::Boolean(v) => C::Boolean(v),
+        P::Int(v) => C::Int(v),
+        P::Long(v) => C::Long(v),
+        P::Float(v) => C::Float(v),
+        P::Double(v) => C::Double(v),
+        P::Decimal(v) => C::Decimal(v),
+        P::Uuid(v) => C::Uuid(v),
+        P::String(bytes) => C::String(std::str::from_utf8(bytes).expect("validated text").into()),
+        P::Binary(bytes) => C::Binary(bytes.into()),
+    })
+}
+
 /// Field/type-bound keys shared by all applications of one physical artifact.
+#[cfg(test)]
 pub(crate) type EqualityKey = Vec<Option<crate::delete_semantics::CanonicalScalar>>;
 
 /// Owned by a split or one physical reader, never by a shared union.
@@ -143,25 +214,44 @@ impl EqualityColumnBinding {
             Err("Equality projected batch schema changed after column binding".to_string())
         }
     }
+    #[cfg(test)]
     pub(crate) fn keys(&self, batch: &RecordBatch) -> Result<Vec<EqualityKey>, String> {
         self.validate_schema(&batch.schema())?;
         self.keys_after_schema_validation(batch)
     }
     /// The split validates its common schema once before invoking each group.
+    #[cfg(test)]
     pub(crate) fn keys_after_schema_validation(
         &self,
         batch: &RecordBatch,
     ) -> Result<Vec<EqualityKey>, String> {
+        let mut rows = self.rows_after_schema_validation(batch)?;
         (0..batch.num_rows())
-            .map(|row| {
-                self.group
-                    .fields()
-                    .iter()
-                    .zip(self.indices.iter())
-                    .map(|((_, ty), index)| canonical_equality_value(batch.column(*index), row, ty))
-                    .collect()
-            })
+            .map(|row| Ok(rows.key(row)?.iter().map(owned_part).collect()))
             .collect()
+    }
+
+    pub(crate) fn rows_after_schema_validation<'a>(
+        &'a self,
+        batch: &'a RecordBatch,
+    ) -> Result<EqualityRows<'a>, String> {
+        use crate::iceberg::spec::PrimitiveType as P;
+        let mut columns = Vec::with_capacity(self.indices.len());
+        for ((_, ty), &index) in self.group.fields().iter().zip(&self.indices) {
+            let array = batch.column(index);
+            columns.push(if matches!(ty, P::String | P::Binary) {
+                let utf8 = matches!(ty, P::String);
+                let source = crate::typed_read::output::byte_source(array, utf8)
+                    .map_err(|error| error.to_string())?;
+                EqualityColumn::Bytes(source, utf8)
+            } else {
+                EqualityColumn::Scalar(array.as_ref(), ty)
+            });
+        }
+        Ok(EqualityRows {
+            columns,
+            parts: Vec::with_capacity(self.indices.len()),
+        })
     }
 }
 
@@ -233,32 +323,16 @@ fn validate_materialized_equality_type(
     }
 }
 
-fn canonical_equality_value(
-    array: &arrow::array::ArrayRef,
+fn canonical_equality_value<'a>(
+    array: &'a dyn Array,
     row: usize,
     ty: &crate::iceberg::spec::PrimitiveType,
-) -> Result<Option<crate::delete_semantics::CanonicalScalar>, String> {
-    use crate::delete_semantics::CanonicalScalar as C;
+) -> Result<BorrowedPart<'a>, String> {
     use crate::iceberg::spec::PrimitiveType as P;
+    use EqualityPart as C;
     use arrow::array::{FixedSizeBinaryArray, Time64MicrosecondArray};
-    use std::sync::Arc;
-    if matches!(ty, P::String | P::Binary) {
-        let utf8 = matches!(ty, P::String);
-        let source = crate::typed_read::output::byte_source(array, utf8)
-            .map_err(|error| error.to_string())?;
-        let value = source.value(row).map_err(|error| error.to_string())?;
-        return match value {
-            None => Ok(None),
-            Some(bytes) if utf8 => {
-                let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
-                Ok(Some(C::String(Arc::from(text))))
-            }
-            Some(bytes) => Ok(Some(C::Binary(Arc::from(bytes)))),
-        };
-    }
-    let array = array.as_ref();
     if array.is_null(row) {
-        return Ok(None);
+        return Ok(C::Null);
     }
     let invalid = || {
         format!(
@@ -301,9 +375,7 @@ fn canonical_equality_value(
         (P::Fixed(length), DataType::FixedSizeBinary(actual))
             if i64::try_from(*length).ok() == Some(i64::from(*actual)) =>
         {
-            C::Binary(Arc::from(
-                array_as::<FixedSizeBinaryArray>(array)?.value(row),
-            ))
+            C::Binary(array_as::<FixedSizeBinaryArray>(array)?.value(row))
         }
         (P::Uuid, DataType::FixedSizeBinary(16)) => C::Uuid(u128::from_be_bytes(
             array_as::<FixedSizeBinaryArray>(array)?
@@ -348,395 +420,36 @@ fn canonical_equality_value(
         }
         _ => return Err(invalid()),
     };
-    Ok(Some(value))
+    Ok(value)
 }
 
-pub(crate) async fn load_bound_equality_keys(
+pub(crate) async fn visit_bound_equality_batches<F>(
     spec: &IcebergDeleteFileSpec,
     group: &crate::delete_semantics::EqualityFieldGroup,
     access: &FsAccessHandle,
     context: &FileReadContext,
     sizing: novarocks_fs::ReaderSizing,
-    mut on_decoded: impl FnMut(usize) + Send,
-) -> Result<(Vec<EqualityKey>, usize), novarocks_connector_types::ConnectorError> {
+    mut visit: impl FnMut(RecordBatch) -> F,
+) -> Result<(), novarocks_connector_types::ConnectorError>
+where
+    F: std::future::Future<Output = Result<(), novarocks_connector_types::ConnectorError>>,
+{
     equality_specs(std::slice::from_ref(spec))
         .map_err(crate::file_reader::corrupt_delete_content)?;
-    let mut keys = HashSet::new();
-    let mut decoded_rows = 0usize;
-    let mut columns = None;
-    crate::file_reader::visit_parquet_batches_async(
+    crate::file_reader::visit_parquet_batches_cooperatively(
         access,
         &spec.path,
         spec.length,
         FileProjection::FieldIds(group.fields().iter().map(|(id, _)| *id).collect()),
         Vec::new(),
         context.clone(),
-        sizing,
-        |batch| {
-            decoded_rows += batch.batch.num_rows();
-            on_decoded(batch.batch.num_rows());
-            if columns.is_none() {
-                columns = Some(
-                    EqualityColumnBinding::bind(batch.batch.schema(), group)
-                        .map_err(crate::file_reader::corrupt_delete_content)?,
-                );
-            }
-            keys.extend(
-                columns
-                    .as_ref()
-                    .expect("bound physical reader columns")
-                    .keys(&batch.batch)
-                    .map_err(crate::file_reader::corrupt_delete_content)?,
-            );
-            Ok(())
-        },
+        (sizing, Default::default()),
+        |batch| visit(batch.batch),
     )
-    .await?;
-    // No application is merged before the entire artifact validated.
-    Ok((keys.into_iter().collect(), decoded_rows))
+    .await
+    .map(|_| ())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::delete_semantics::{CanonicalScalar, EqualityFieldGroup};
-    use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
-    use arrow::array::{ArrayRef, FixedSizeBinaryArray, StringArray};
-    use std::collections::HashMap;
-    use std::sync::Arc;
-
-    #[test]
-    fn equality_delete_reader_ignores_bad_arrow_hint_and_binds_real_ids() {
-        use novarocks_fs::{
-            FileCancellation, FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
-        };
-        use parquet::arrow::ArrowWriter;
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("equality.parquet");
-        let data = batch(vec![(
-            17,
-            Arc::new(Int64Array::from(vec![Some(7), None, Some(7)])),
-        )]);
-        let mut writer =
-            ArrowWriter::try_new(std::fs::File::create(&path).unwrap(), data.schema(), None)
-                .unwrap();
-        writer.write(&data).unwrap();
-        writer.append_key_value_metadata(parquet::file::metadata::KeyValue::new(
-            parquet::arrow::ARROW_SCHEMA_META_KEY.to_owned(),
-            "not-an-arrow-schema".to_owned(),
-        ));
-        writer.close().unwrap();
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let location = path.to_string_lossy();
-        let access = FsAccessResolver::new()
-            .resolve_location(
-                novarocks_connector_types::StorageAccessDomainId::from_bytes([18; 32]),
-                location.as_ref(),
-                None,
-            )
-            .unwrap();
-        let context = FileReadContext {
-            turn: None,
-            cancellation: FileCancellation::new(),
-            deadline: None,
-            runtime: Arc::new(TokioFileIoRuntime::new(runtime.handle().clone())),
-            io_spawner: Arc::new(TokioFileIoSpawner::new(runtime.handle().clone())),
-            range: None,
-        };
-        let spec = IcebergDeleteFileSpec {
-            path: location.to_string(),
-            file_format: IcebergFileFormat::Parquet,
-            file_content: IcebergFileContent::EqualityDeletes,
-            length: Some(std::fs::metadata(&path).unwrap().len()),
-            content_offset: None,
-            content_size_in_bytes: None,
-            referenced_data_file: None,
-        };
-        let (keys, rows) = runtime
-            .block_on(load_bound_equality_keys(
-                &spec,
-                &group(&[17], &[PrimitiveType::Long]),
-                &access,
-                &context,
-                crate::file_reader::default_parquet_reader_sizing(),
-                |_| {},
-            ))
-            .unwrap();
-        assert_eq!(rows, 3);
-        assert_eq!(
-            keys.into_iter().collect::<HashSet<_>>(),
-            HashSet::from([vec![Some(CanonicalScalar::Long(7))], vec![None]])
-        );
-    }
-
-    #[test]
-    fn physical_reader_binding_reuses_indices_and_rejects_changed_batch_schema() {
-        let group = group(&[1], &[PrimitiveType::Long]);
-        let first = batch(vec![
-            (2, Arc::new(StringArray::from(vec!["x"]))),
-            (1, Arc::new(Int64Array::from(vec![7]))),
-        ]);
-        let bound = EqualityColumnBinding::bind(first.schema(), &group).unwrap();
-        assert_eq!(
-            bound.keys(&first).unwrap(),
-            vec![vec![Some(CanonicalScalar::Long(7))]]
-        );
-        let next = RecordBatch::try_new(
-            Arc::new(first.schema().as_ref().clone()),
-            vec![
-                Arc::new(StringArray::from(vec!["y"])),
-                Arc::new(Int64Array::from(vec![8])),
-            ],
-        )
-        .unwrap();
-        assert_eq!(
-            bound.keys(&next).unwrap(),
-            vec![vec![Some(CanonicalScalar::Long(8))]]
-        );
-        let reordered = batch(vec![
-            (1, Arc::new(Int64Array::from(vec![7]))),
-            (2, Arc::new(StringArray::from(vec!["x"]))),
-        ]);
-        assert!(
-            bound
-                .keys(&reordered)
-                .unwrap_err()
-                .contains("schema changed")
-        );
-        let widened = batch(vec![
-            (2, Arc::new(StringArray::from(vec!["x"]))),
-            (1, Arc::new(Int32Array::from(vec![7]))),
-        ]);
-        assert!(bound.keys(&widened).unwrap_err().contains("schema changed"));
-    }
-
-    fn group(ids: &[i32], types: &[PrimitiveType]) -> EqualityFieldGroup {
-        let schema = Schema::builder()
-            .with_fields(
-                ids.iter()
-                    .zip(types)
-                    .map(|(id, ty)| {
-                        Arc::new(NestedField::optional(
-                            *id,
-                            format!("column_{id}"),
-                            Type::Primitive(ty.clone()),
-                        ))
-                    })
-                    .collect::<Vec<_>>(),
-            )
-            .build()
-            .unwrap();
-        EqualityFieldGroup::bind(ids, &schema).unwrap()
-    }
-    fn batch(fields: Vec<(i32, ArrayRef)>) -> RecordBatch {
-        let schema = arrow::datatypes::Schema::new(
-            fields
-                .iter()
-                .map(|(id, array)| {
-                    Field::new(format!("renamed_{id}"), array.data_type().clone(), true)
-                        .with_metadata(HashMap::from([(
-                            PARQUET_FIELD_ID_META_KEY.to_string(),
-                            id.to_string(),
-                        )]))
-                })
-                .collect::<Vec<_>>(),
-        );
-        RecordBatch::try_new(
-            Arc::new(schema),
-            fields.into_iter().map(|(_, a)| a).collect(),
-        )
-        .unwrap()
-    }
-    #[test]
-    fn canonical_keys_preserve_null_signed_zero_and_canonicalize_nan_payloads() {
-        let g = group(&[4], &[PrimitiveType::Double]);
-        let values = Float64Array::from(vec![
-            None,
-            Some(0.0),
-            Some(-0.0),
-            Some(f64::from_bits(0x7ff8_0000_0000_0001)),
-            Some(f64::from_bits(0xfff8_0000_0000_0123)),
-        ]);
-        let keys = bound_equality_keys(&batch(vec![(4, Arc::new(values))]), &g).unwrap();
-        assert_eq!(keys[0], vec![None]);
-        assert_ne!(keys[1], keys[2]);
-        assert_eq!(keys[3], keys[4]);
-        assert_ne!(keys[0], keys[3]);
-    }
-    #[test]
-    fn promoted_historical_and_current_physical_keys_are_identical() {
-        let g = group(&[1, 4], &[PrimitiveType::Long, PrimitiveType::Double]);
-        let old = batch(vec![
-            (
-                4,
-                Arc::new(Float32Array::from(vec![Some(1.5), None, Some(f32::NAN)])),
-            ),
-            (1, Arc::new(Int32Array::from(vec![7, 8, 9]))),
-        ]);
-        let current = batch(vec![
-            (1, Arc::new(Int64Array::from(vec![7, 8, 9]))),
-            (
-                4,
-                Arc::new(Float64Array::from(vec![Some(1.5), None, Some(f64::NAN)])),
-            ),
-        ]);
-        assert_eq!(
-            bound_equality_keys(&old, &g).unwrap(),
-            bound_equality_keys(&current, &g).unwrap()
-        );
-    }
-    #[test]
-    fn field_binding_never_falls_back_to_name_or_ambiguous_id() {
-        let g = group(&[1], &[PrimitiveType::Long]);
-        let missing = RecordBatch::try_new(
-            Arc::new(arrow::datatypes::Schema::new(vec![Field::new(
-                "column_1",
-                DataType::Int64,
-                false,
-            )])),
-            vec![Arc::new(Int64Array::from(vec![7]))],
-        )
-        .unwrap();
-        assert!(
-            bound_equality_keys(&missing, &g)
-                .unwrap_err()
-                .contains("exactly once")
-        );
-        let duplicate = batch(vec![
-            (1, Arc::new(Int64Array::from(vec![7]))),
-            (1, Arc::new(Int64Array::from(vec![7]))),
-        ]);
-        assert!(
-            bound_equality_keys(&duplicate, &g)
-                .unwrap_err()
-                .contains("exactly once")
-        );
-        let wrong = batch(vec![(1, Arc::new(StringArray::from(vec!["7"])))]);
-        assert!(bound_equality_keys(&wrong, &g).is_err());
-        let all_null_wrong_type = batch(vec![(1, Arc::new(StringArray::from(vec![None::<&str>])))]);
-        assert!(bound_equality_keys(&all_null_wrong_type, &g).is_err());
-        let empty_wrong_type = batch(vec![(1, Arc::new(StringArray::from(Vec::<&str>::new())))]);
-        assert!(bound_equality_keys(&empty_wrong_type, &g).is_err());
-    }
-    #[test]
-    fn uuid_decimal_and_time_keys_respect_bound_physical_semantics() {
-        let uuid = FixedSizeBinaryArray::try_from_iter([&[1u8; 16][..]].into_iter()).unwrap();
-        let decimal = Decimal128Array::from(vec![123i128])
-            .with_precision_and_scale(10, 2)
-            .unwrap();
-        let b = batch(vec![
-            (1, Arc::new(uuid)),
-            (2, Arc::new(decimal)),
-            (3, Arc::new(TimestampMillisecondArray::from(vec![123]))),
-        ]);
-        let g = group(
-            &[1, 2, 3],
-            &[
-                PrimitiveType::Uuid,
-                PrimitiveType::Decimal {
-                    precision: 10,
-                    scale: 2,
-                },
-                PrimitiveType::Timestamp,
-            ],
-        );
-        assert_eq!(
-            bound_equality_keys(&b, &g).unwrap(),
-            vec![vec![
-                Some(CanonicalScalar::Uuid(u128::from_be_bytes([1; 16]))),
-                Some(CanonicalScalar::Decimal(123)),
-                Some(CanonicalScalar::Long(123_000))
-            ]]
-        );
-        let wrong_scale = batch(vec![(
-            2,
-            Arc::new(
-                Decimal128Array::from(vec![123])
-                    .with_precision_and_scale(10, 3)
-                    .unwrap(),
-            ),
-        )]);
-        assert!(
-            bound_equality_keys(
-                &wrong_scale,
-                &group(
-                    &[2],
-                    &[PrimitiveType::Decimal {
-                        precision: 10,
-                        scale: 2
-                    }]
-                )
-            )
-            .is_err()
-        );
-        let precision_loss = batch(vec![(
-            3,
-            Arc::new(TimestampNanosecondArray::from(vec![1001])),
-        )]);
-        assert!(
-            bound_equality_keys(&precision_loss, &group(&[3], &[PrimitiveType::Timestamp]))
-                .is_err()
-        );
-        let overflow = batch(vec![(
-            3,
-            Arc::new(TimestampSecondArray::from(vec![i64::MAX])),
-        )]);
-        assert!(bound_equality_keys(&overflow, &group(&[3], &[PrimitiveType::Timestamp])).is_err());
-    }
-    #[test]
-    fn scalar_integer_semantic_pages_match_storage_int_canonical_keys() {
-        for resolved in [PrimitiveType::Int, PrimitiveType::Long] {
-            let g = group(&[17], &[resolved]);
-            let storage = batch(vec![(
-                17,
-                Arc::new(Int32Array::from(vec![Some(-128), None])),
-            )]);
-            let deleted = bound_equality_keys(&storage, &g).unwrap();
-            let delete_set = deleted.iter().cloned().collect::<HashSet<_>>();
-            for array in [
-                Arc::new(Int8Array::from(vec![Some(-128), Some(127), None])) as ArrayRef,
-                Arc::new(Int16Array::from(vec![Some(-128), Some(127), None])) as ArrayRef,
-            ] {
-                let page = batch(vec![(17, array)]);
-                assert!(EqualityColumnBinding::bind(page.schema(), &g).is_err());
-                let keys = EqualityColumnBinding::bind_materialized_page(page.schema(), &g)
-                    .unwrap()
-                    .keys(&page)
-                    .unwrap();
-                assert_eq!(keys[0], deleted[0]);
-                assert_eq!(keys[2], deleted[1]);
-                assert_eq!(
-                    keys.iter()
-                        .map(|key| !delete_set.contains(key))
-                        .collect::<Vec<_>>(),
-                    vec![false, true, false]
-                );
-            }
-        }
-    }
-    #[test]
-    fn physical_binding_rejects_empty_and_all_null_narrow_carriers() {
-        for resolved in [PrimitiveType::Int, PrimitiveType::Long] {
-            let g = group(&[17], &[resolved]);
-            for array in [
-                Arc::new(Int8Array::from(vec![None::<i8>])) as ArrayRef,
-                Arc::new(Int16Array::from(vec![None::<i16>])) as ArrayRef,
-                Arc::new(Int8Array::from(Vec::<Option<i8>>::new())) as ArrayRef,
-                Arc::new(Int16Array::from(Vec::<Option<i16>>::new())) as ArrayRef,
-            ] {
-                let page = batch(vec![(17, array)]);
-                assert!(EqualityColumnBinding::bind(page.schema(), &g).is_err());
-                let keys = EqualityColumnBinding::bind_materialized_page(page.schema(), &g)
-                    .unwrap()
-                    .keys(&page)
-                    .unwrap();
-                assert_eq!(keys, vec![vec![None]; page.num_rows()]);
-            }
-        }
-        let wrong_group = group(&[17], &[PrimitiveType::Double]);
-        let page = batch(vec![(17, Arc::new(Int8Array::from(vec![None::<i8>])))]);
-        assert!(
-            EqualityColumnBinding::bind_materialized_page(page.schema(), &wrong_group).is_err()
-        );
-    }
-}
+#[path = "equality_delete/tests.rs"]
+mod tests;

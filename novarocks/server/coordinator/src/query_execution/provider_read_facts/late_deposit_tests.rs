@@ -875,6 +875,10 @@ fn original_provider_completion_fixture(
             .unwrap();
     let port = Arc::new(
         CoordinatorProviderReadFacts::binding_only(
+            crate::query_execution::completion_facts::read_apply_operations_bytes(
+                novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
+            )
+            .unwrap(),
             host.clone(),
             bindings.clone(),
             ConnectorSession::try_new("actual-port", "u", "UTC", "en_US", SystemTime::UNIX_EPOCH)

@@ -92,7 +92,7 @@ use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
 use novarocks_proto::connector_read as connector_dto;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::connector_read::{
-    ConnectorReadDecoder, MAX_ASSIGNMENT_RETAINED_BYTES, SplitAssignment,
+    ConnectorReadDecoder, SPLIT_QUEUE_WINDOW_BYTES, SplitAssignment,
 };
 use novarocks_rpc_codec::creation::{decode_static_package, take_task_assignment};
 use novarocks_rpc_codec::domain::stored_message;
@@ -338,11 +338,18 @@ fn drop_content_apply_insert(
     Ok(true)
 }
 
+#[cfg(novarocks_dev_controls)]
+mod split_consumption_hold;
+
 /// One task's execution-side state, from `install_receiver` to
 /// `remove_receiver`.
 struct TaskRuntime {
     attempt: SplitQueueKey,
     stop: ConnectorStopOwner,
+    memory: novarocks_execution::runtime::query_memory::QueryMemoryBinding,
+    deadline: Option<novarocks_execution::runtime::query_options::InstalledQueryDeadline>,
+    #[cfg(test)]
+    split_observer: std::sync::OnceLock<Arc<dyn Fn(u32) + Send + Sync>>,
     sink_kind: FragmentSinkKind,
     /// Only retained output survives task execution. A Session here would
     /// keep its metadata live while participation release waits for that same exit.
@@ -368,12 +375,72 @@ struct TaskRuntime {
     splits: Arc<SplitQueues<ReceivedReadSplit>>,
     #[cfg(novarocks_dev_controls)]
     replay_gate: Mutex<Option<Arc<super::task_update_replay_gate::TaskUpdateReplayGate>>>,
+    #[cfg(novarocks_dev_controls)]
+    split_hold: std::sync::OnceLock<split_consumption_hold::Pause>,
     read_context: Arc<TaskReadBindingRegistry>,
     /// This actual sampling producer is bound during original preparation.
     /// Terminal sealing withdraws its owner; concurrent samples keep only
     /// their original producer loan until that actual call exits.
     execution_counter_sink: Arc<TaskExecutionCounterSink>,
     dynamic_filters: novarocks_worker::TaskDynamicFilterProducer,
+}
+
+/// Borrow the installed Task only for the duration of an Apply. Nothing in
+/// the decoded split or queue owns a stop callback or extends the deadline.
+struct SplitDecodeControl<'a>(&'a TaskRuntime);
+
+impl SplitDecodeControl<'_> {
+    fn check(&self) -> Result<(), ExecutionFailure> {
+        if self.0.stop.is_stopped() {
+            return Err(novarocks_functions::KernelFailure::Cancelled.into());
+        }
+        if self
+            .0
+            .deadline
+            .as_ref()
+            .is_some_and(|clock| std::time::Instant::now() >= clock.current())
+        {
+            return Err(novarocks_functions::KernelFailure::DeadlineExceeded.into());
+        }
+        self.0.memory.check_publication()
+    }
+}
+
+impl novarocks_scalar_types::PureCompileControl for SplitDecodeControl<'_> {
+    fn checkpoint(
+        &self,
+        _: novarocks_scalar_types::CompilePhase,
+        _units: u32,
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
+        #[cfg(test)]
+        if let Some(observe) = self.0.split_observer.get() {
+            observe(_units);
+        }
+        self.check().map_err(|failure| {
+            novarocks_scalar_types::CompileControlError::Source(
+                novarocks_execution::runtime::task::SharedDomainFailure::new(failure),
+            )
+        })
+    }
+}
+
+fn split_decode_rejection(
+    error: novarocks_rpc_codec::connector_read::ConnectorReadCodecError,
+) -> HostRejection {
+    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
+    // Keep the original Task failure (including the public memory detail)
+    // when the private decoder observed our checkpoint.
+    if let novarocks_rpc_codec::ProtocolErrorKind::CompileControl(
+        novarocks_scalar_types::CompileControlError::Source(source),
+    ) = error.protocol().kind()
+        && let Some(original) = source.downcast_ref::<ExecutionFailure>()
+    {
+        return execution_rejection(original.clone());
+    }
+    match error.failure_fact().class() {
+        FailureClass::Resource | FailureClass::Control => host_failure(error),
+        _ => protocol_failure(error),
+    }
 }
 
 struct PreparedRpcReceiver<'a> {
@@ -872,7 +939,7 @@ impl RpcTaskExecutionHost {
         let splits = self.split_queues.open_attempt(
             attempt,
             SplitQueueConfig {
-                max_queued_bytes: MAX_ASSIGNMENT_RETAINED_BYTES,
+                window_bytes: SPLIT_QUEUE_WINDOW_BYTES,
             },
         );
         // The queue set is opened before the scans bind so a scan can start
@@ -1013,6 +1080,7 @@ impl RpcTaskExecutionHost {
         let scans = bind_compiled_scans(
             program,
             &CompiledScanTaskFacts {
+                control: &control,
                 measurements: task_control.execution_measurements(),
                 physical_input_bytes: task_control.physical_input_bytes(),
                 runtime: &typed_runtime,
@@ -1124,6 +1192,56 @@ impl RpcTaskExecutionHost {
             .then(|| fragment_root_profiler(root_display_id));
         let edges = ExchangeEdgeGates::from_frozen_edges(descriptor.topology().outbound())
             .map_err(protocol_failure)?;
+        // Hold only the validated queue handles. Registry close drains the
+        // map, but the final sample must still see the real FIFO watermarks.
+        if !descriptor.split_plan_nodes().is_empty() {
+            let mut queues: Vec<_> = descriptor
+                .split_plan_nodes()
+                .iter()
+                .map(|&node| (node, splits.queue(node.get())))
+                .collect();
+            queues.sort_unstable_by_key(|(node, _)| *node);
+            #[cfg(novarocks_dev_controls)]
+            if let Some(observations) = self.queries.observation_controls()
+                && let Some(observer) = observations
+                    .observation_for(
+                        novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
+                        execution,
+                    )
+                    .map_err(|detail| {
+                        internal_failure(BackendPreparationContractFailure::new(
+                            BackendPreparationReason::TestControl,
+                            detail,
+                        ))
+                    })?
+            {
+                for &(node, ref queue) in &queues {
+                    let observer = observer.clone();
+                    let attribution = memory.binding().memory_context().observe();
+                    queue.bind_observer(move |event, stats| {
+                        use novarocks_execution::connector::scan_queue::QueueEvent;
+                        use novarocks_observation_markers as markers;
+                        let node = node.get();
+                        let marker = match event {
+                            QueueEvent::Offer => markers::TASK_SPLIT_QUEUE_OFFER,
+                            QueueEvent::Dequeue => markers::TASK_SPLIT_QUEUE_DEQUEUE,
+                            QueueEvent::Close => markers::TASK_SPLIT_QUEUE_CLOSE,
+                        };
+                        observer.observe(&format!("{marker} execution_id={}:{}:{} backend={} stage={} task={} attempt={} task_key={:x}:{:x} instance={}:{} plan_node={node} queued_bytes={} queued_items={} received={:?} dequeued={:?} sealed={} closed={} task_bytes={} peak_bytes={}",
+                            execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
+                            identity.worker_process_id(), identity.stage_id().get(), identity.task_id().get(), execution.attempt_id().get(),
+                            descriptor_task_key.high(), descriptor_task_key.low(), descriptor_task_key.high(), descriptor_task_key.low(),
+                            stats.queued_bytes, stats.queued_splits, stats.max_accepted_sequence, stats.dequeued_through, stats.no_more_splits, stats.closed, attribution.accounted_bytes(), attribution.peak_bytes()));
+                    });
+                }
+            }
+            statistics.bind_split_sampler(move || {
+                queues
+                    .iter()
+                    .map(|(node, queue)| queue.progress(*node))
+                    .collect()
+            });
+        }
         let execution_counter_sink = Arc::new(TaskExecutionCounterSink::new(
             descriptor_task_key,
             statistics,
@@ -1403,6 +1521,10 @@ impl RpcTaskExecutionHost {
             runtime: Arc::new(TaskRuntime {
                 attempt,
                 stop: task_stop,
+                memory: project_binding,
+                deadline: established_query_options.runtime().query_deadline.clone(),
+                #[cfg(test)]
+                split_observer: Default::default(),
                 sink_kind,
                 preparation: preparation_child,
                 start: Mutex::new(Some(start)),
@@ -1416,6 +1538,8 @@ impl RpcTaskExecutionHost {
                 splits,
                 #[cfg(novarocks_dev_controls)]
                 replay_gate: Mutex::new(None),
+                #[cfg(novarocks_dev_controls)]
+                split_hold: Default::default(),
                 read_context,
                 execution_counter_sink,
                 dynamic_filters,
@@ -1608,11 +1732,15 @@ impl RpcTaskExecutionHost {
     ) -> Result<u64, HostRejection> {
         let node = assignment.plan_node_id();
         let queue = runtime.splits.queue(node);
-        let sequences: Vec<SplitSequenceEvidence> = assignment
-            .splits()
-            .iter()
-            .map(|split| SplitSequenceEvidence::new(split.sequence_id(), split.plan_node_id()))
-            .collect();
+        let control = SplitDecodeControl(runtime);
+        let mut sequences = Vec::with_capacity(assignment.splits().len());
+        for split in assignment.splits() {
+            control.check().map_err(execution_rejection)?;
+            sequences.push(SplitSequenceEvidence::new(
+                split.sequence_id(),
+                split.plan_node_id(),
+            ));
+        }
         // Queue state classifies duplicates before any provider payload is
         // decoded, so a retransmission at or below the watermark never
         // recovers provider data.
@@ -1640,42 +1768,69 @@ impl RpcTaskExecutionHost {
             }
             Err(error) => return Err(split_queue_rejection(error)),
         };
-        let new_splits: Vec<_> = assignment
-            .splits()
-            .iter()
-            .filter(|split| !preflight.is_duplicate(split.sequence_id()))
-            .collect();
-        let received = if new_splits.is_empty() {
-            Vec::new()
-        } else {
+        control.check().map_err(execution_rejection)?;
+        #[cfg(novarocks_dev_controls)]
+        if !preflight.new_sequences().is_empty()
+            && let Some(controls) = self.test_controls.as_ref()
+            && let Some(hold) = split_consumption_hold::reserve(
+                controls,
+                identity,
+                node,
+                &queue,
+                runtime.stop.view(),
+                self.scan_stream_host.runtime_for_test(),
+            )
+            .map_err(|detail| {
+                internal_failure(BackendPreparationContractFailure::new(
+                    BackendPreparationReason::TestControl,
+                    detail,
+                ))
+            })?
+        {
+            runtime.split_hold.set(hold).map_err(|_| {
+                internal_failure(BackendPreparationContractFailure::new(
+                    BackendPreparationReason::TestControl,
+                    "scan consumption pause was already reserved",
+                ))
+            })?;
+        }
+        let mut received = Vec::with_capacity(preflight.new_sequences().len());
+        if !preflight.new_sequences().is_empty() {
             let binding = runtime.read_context.resolve(node).ok_or_else(|| {
                 protocol_failure(BackendPreparationContractFailure::new(BackendPreparationReason::UnknownSplitRead, format_args!(
                     "split assignment names plan node {node}, which has no typed connector read execution"
                 )))
             })?;
             let decoder = binding.decoder();
-            new_splits
-                .into_iter()
-                .map(|split| {
-                    decoder.decode_scheduled_split(split).map(|decoded| {
-                        let (evidence, split) = decoded.into_parts();
-                        ReceivedReadSplit::new(
-                            evidence.sequence_id(),
-                            evidence.plan_node_id(),
-                            split,
-                        )
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(protocol_failure)?
-        };
-        let outcome = match queue.offer_splits(node, received, assignment.no_more_splits()) {
-            Ok(outcome) => outcome,
-            Err(error) if error.kind() == SplitQueueErrorKind::Closed => {
-                return Ok(queue.stats().queued_splits as u64);
+            // A watermark partitions the strictly ordered sequence into a
+            // duplicate prefix and a fresh suffix. Never touch private bytes
+            // in that prefix, even on a partial retransmission.
+            for split in &assignment.splits()[preflight.duplicate_sequences().len()..] {
+                control.check().map_err(execution_rejection)?;
+                let decoded = decoder
+                    .decode_scheduled_split(split, &control)
+                    .map_err(split_decode_rejection)?;
+                let (evidence, split) = decoded.into_parts();
+                received.push(ReceivedReadSplit::new(
+                    evidence.sequence_id(),
+                    evidence.plan_node_id(),
+                    split,
+                ));
             }
-            Err(error) => return Err(split_queue_rejection(error)),
-        };
+        }
+        control.check().map_err(execution_rejection)?;
+        #[cfg(novarocks_dev_controls)]
+        let was_sealed = queue.stats().no_more_splits;
+        let outcome =
+            match queue.offer_splits_checked(node, received, assignment.no_more_splits(), || {
+                control.check()
+            }) {
+                Ok(outcome) => outcome.map_err(execution_rejection)?,
+                Err(error) if error.kind() == SplitQueueErrorKind::Closed => {
+                    return Ok(queue.stats().queued_splits as u64);
+                }
+                Err(error) => return Err(split_queue_rejection(error)),
+            };
         // Acceptance evidence for distributed runs: it proves a real remote
         // assignment reached this task, which a single-process smoke cannot
         // show. The retired fragment service emitted this from its own
@@ -1706,7 +1861,7 @@ impl RpcTaskExecutionHost {
             let observed_task_key = task_key;
             let duplicate_count = preflight.duplicate_sequences().len();
             sink.observe(&format!(
-                "{} execution_id={}:{}:{} task_key={:x}:{:x} plan_node={} enqueued={} duplicate={} accepted_through={}", novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED,
+                "{} execution_id={}:{}:{} task_key={:x}:{:x} plan_node={} enqueued={} duplicate={} accepted_through={} operation={} logical_seal={} split_bytes={}", novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED,
                 execution_id.query_id().high(),
                 execution_id.query_id().low(),
                 execution_id.attempt_id().get(),
@@ -1716,6 +1871,9 @@ impl RpcTaskExecutionHost {
                 outcome.enqueued.len(),
                 duplicate_count,
                 outcome.max_accepted_sequence.unwrap_or_default(),
+                _operation,
+                !was_sealed && outcome.no_more_splits,
+                assignment.as_proto().splits.iter().map(|split|prost::Message::encoded_len(split).to_string()).collect::<Vec<_>>().join(","),
             ));
             if duplicate_count > 0 {
                 sink.observe(&format!(
@@ -1776,18 +1934,30 @@ impl RpcTaskExecutionHost {
     /// arrives as an opaque handle whose stored representation is the exact
     /// assignment the central codec decoded. Re-parsing it here re-applies the
     /// codec's own bounds rather than trusting the handle's shape.
-    fn split_assignment(payload: &dyn CodecOwnedContent) -> Result<SplitAssignment, HostRejection> {
+    fn split_assignment(
+        payload: &dyn CodecOwnedContent,
+        control: &SplitDecodeControl<'_>,
+    ) -> Result<SplitAssignment, HostRejection> {
         let raw = stored_message::<connector_dto::SplitAssignment>(payload).ok_or_else(|| {
             internal_failure(BackendPreparationContractFailure::new(
                 BackendPreparationReason::WrongSplitCarrier,
                 "split domain payload is not a split assignment",
             ))
         })?;
-        SplitAssignment::parse(
-            raw.clone(),
+        let raw = raw.clone();
+        control.check().map_err(execution_rejection)?;
+        let assignment = SplitAssignment::parse(
+            raw,
             novarocks_rpc_codec::FieldPath::root("split_assignment"),
-        )
-        .map_err(protocol_failure)
+        );
+        control.check().map_err(execution_rejection)?;
+        assignment.map_err(|error| {
+            use novarocks_execution_types::failure::{FailureClass, FailureProjection};
+            match error.failure_fact().class() {
+                FailureClass::Resource | FailureClass::Control => host_failure(error),
+                _ => protocol_failure(error),
+            }
+        })
     }
 }
 
@@ -1909,6 +2079,10 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
             .lock()
             .expect("exchange retirement lock") =
             prepared.runtime.preparation.take_exchange_retirement();
+        // Worker applies Create's initial split assignments to the dormant
+        // receiver before submit_runnable. Publish the complete binding set
+        // after the final preparation checks and before exposing the Task.
+        prepared.runtime.read_context.publish();
         self.tasks
             .lock()
             .expect(TASK_LOCK)
@@ -2026,13 +2200,7 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                 format_args!("task {identity} was submitted twice"),
             )));
         }
-        // A split may arrive the moment this create is acknowledged, so the
-        // decoded read bindings become resolvable exactly here — after
-        // preparation proved every plan node decodes, and before any worker
-        // can block on an empty queue.
-        runtime.read_context.publish();
-
-        // Same reason for the filter feedback carrier: the domain a channel
+        // The filter feedback carrier exposes a domain that a channel
         // reduces is advertised through a task's status, and a task has a
         // status owner only once it is being submitted. Before the worker
         // starts, because a producer can close its channel almost immediately
@@ -2154,7 +2322,8 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                         Err(error) => Some(error),
                     };
                     let normal_close_validated = close_failure.is_none();
-                    let (final_statistics, final_memory) = final_statistics
+                    split_queues.close_attempt(attempt);
+                    let (final_statistics, final_memory, final_split_progress) = final_statistics
                         .take()
                         .expect("one original terminal observation")
                         .seal_with_profile_diagnostics(fact.profile());
@@ -2169,6 +2338,7 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                     );
                     observed.normal_close_validated = normal_close_validated;
                     observed.final_memory = final_memory;
+                    observed.final_split_progress = final_split_progress;
                     if let Some(error) = close_failure
                         && matches!(observed.intent, novarocks_worker::TaskTerminalIntent::SuccessfulProduction { .. })
                     {
@@ -2180,7 +2350,6 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                         std::panic::panic_any(BackendPreparationUnresolved)
                     });
                     completion_worker.finish();
-                    split_queues.close_attempt(attempt);
                 }),
             )
             .with_memory_observation(runtime.preparation.memory_observation())
@@ -2279,27 +2448,32 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
             ))
         })?;
         match domain {
-            TaskDomainUpdate::SplitAssignment(intent) => {
-                let assignment = Self::split_assignment(intent.payload().as_ref())?;
-                if assignment.plan_node_id() != intent.node().get() {
-                    return Err(protocol_failure(BackendPreparationContractFailure::new(
-                        BackendPreparationReason::SplitIntentNodeMismatch,
-                        format_args!(
-                            "split intent names plan node {} but its payload names {}",
-                            intent.node(),
-                            assignment.plan_node_id()
-                        ),
-                    )));
-                }
-                self.deliver_splits(
-                    &runtime,
-                    identity,
-                    descriptor.task_key(),
-                    &assignment,
-                    operation,
-                )
-                .map(Some)
-            }
+            TaskDomainUpdate::SplitAssignment(intent) => runtime
+                .memory
+                .run_attributed(|| {
+                    let control = SplitDecodeControl(&runtime);
+                    control.check().map_err(execution_rejection)?;
+                    let assignment = Self::split_assignment(intent.payload().as_ref(), &control)?;
+                    if assignment.plan_node_id() != intent.node().get() {
+                        return Err(protocol_failure(BackendPreparationContractFailure::new(
+                            BackendPreparationReason::SplitIntentNodeMismatch,
+                            format_args!(
+                                "split intent names plan node {} but its payload names {}",
+                                intent.node(),
+                                assignment.plan_node_id()
+                            ),
+                        )));
+                    }
+                    self.deliver_splits(
+                        &runtime,
+                        identity,
+                        descriptor.task_key(),
+                        &assignment,
+                        operation,
+                    )
+                    .map(Some)
+                })
+                .map_err(execution_rejection)?,
             TaskDomainUpdate::TaskDynamicFilter { version, payload } => {
                 self.participation_facts
                     .deliver_task_dynamic_filter(
@@ -3038,6 +3212,7 @@ fn observe_compiled_terminal(
         output_released: true,
         normal_close_validated: false,
         final_memory: None,
+        final_split_progress: Default::default(),
         final_statistics,
     }
 }
@@ -3161,6 +3336,10 @@ fn compiled_scan_assignments(
     program: &LocalProgram,
     instance: &RpcTaskInstanceInput,
 ) -> Result<ScanAssignments, HostRejection> {
+    const _: () = assert!(
+        novarocks_physical_plan::PlanLimits::FROZEN.fragment_nodes
+            == novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES
+    );
     let scan_nodes = compiled_scan_nodes(program)
         .map_err(protocol_failure)?
         .into_values()
@@ -9348,6 +9527,12 @@ pub(crate) mod tests {
     /// carrier is a physical package, received, provider-validated and
     /// compiled during preparation.
     pub(crate) mod compiled_package_host {
+        mod iceberg_read {
+            include!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/src/worker_task_execution/execution_host/tests/iceberg_read.rs"
+            ));
+        }
         mod expression_owner_tests {
             include!(concat!(
                 env!("CARGO_MANIFEST_DIR"),

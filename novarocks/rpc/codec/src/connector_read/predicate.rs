@@ -41,7 +41,9 @@ impl ValidatedColumnHandle {
         let provider_payload = crate::connector_common::decode_embedded_connector_payload(
             raw.provider_payload.as_ref(),
             ConnectorCodecCategory::ReadColumn,
-            super::MAX_SPLIT_ENCODED_BYTES,
+            raw.provider_payload
+                .as_ref()
+                .map_or(0, prost::Message::encoded_len),
             path.field("provider_payload"),
         )?;
         let canonical = Arc::from(raw.encode_to_vec());

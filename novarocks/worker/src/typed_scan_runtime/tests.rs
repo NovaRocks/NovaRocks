@@ -141,3 +141,109 @@ fn execution_resources_keep_original_query_limit_out_of_cache_eviction() {
     receipt.shrink_to(0).unwrap();
     assert_eq!(original.accounted_bytes(), 0);
 }
+
+#[test]
+fn required_layout_rechecks_existing_failure_and_never_allocates_denied_growth() {
+    use novarocks_execution_types::failure::{FailureProjection, memory_reason};
+    for size in [64, 768] {
+        let context = task(10);
+        let ledger = WorkerConnectorResourceLedger::new();
+        ledger.install(&context).unwrap();
+        let layout = Layout::from_size_align(size, 8).unwrap();
+        assert!(
+            ledger
+                .try_reserve(ConnectorResourceClass::ReaderState, 11)
+                .is_ok()
+        );
+        let denied = ledger
+            .allocate_required(layout, &mut || panic!("denied allocation"))
+            .unwrap_err();
+        assert_eq!(denied.kind(), ConnectorErrorKind::ResourceExhausted);
+        assert_eq!(
+            denied.failure_fact().reason(),
+            memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+        );
+        assert_eq!(context.query().outstanding_growth_bytes(), 0);
+        let allocator = AttributingAllocator::new(System);
+        let large = Layout::new::<[u8; 768]>();
+        let block = context.run(|| unsafe { allocator.alloc(large) }).unwrap();
+        let original = ledger.checkpoint().unwrap_err();
+        let failure = ledger
+            .allocate_required(layout, &mut || panic!("stopped allocation"))
+            .unwrap_err();
+        assert_eq!(failure.kind(), ConnectorErrorKind::Interrupted);
+        assert_eq!(failure.failure_fact(), original.failure_fact());
+        unsafe { allocator.dealloc(block, large) };
+        assert_eq!(context.accounted_bytes(), 0);
+    }
+}
+
+#[test]
+fn required_blocks_credit_new_layout_before_migration_and_refund_on_failure_or_release() {
+    let context = task(4096);
+    let ledger = WorkerConnectorResourceLedger::new();
+    ledger.install(&context).unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let allocate = |size| {
+        let layout = Layout::from_size_align(size, 8).unwrap();
+        let mut ptr = std::ptr::null_mut();
+        ledger
+            .allocate_required(layout, &mut || {
+                assert_eq!(context.query().outstanding_growth_bytes(), size as u64);
+                ptr = unsafe { allocator.alloc(layout) };
+                !ptr.is_null()
+            })
+            .unwrap();
+        assert_eq!(context.query().outstanding_growth_bytes(), 0);
+        (ptr, layout)
+    };
+    let release = |(ptr, layout)| unsafe {
+        ledger.release_required(layout, &mut || allocator.dealloc(ptr, layout));
+    };
+    let old = allocate(80);
+    assert_eq!(context.accounted_bytes(), 80);
+    let new = allocate(768);
+    assert_eq!(context.accounted_bytes(), 80 + 776);
+    let refusal = ledger.allocate_required(new.1, &mut || false).unwrap_err();
+    assert_eq!(refusal.kind(), ConnectorErrorKind::ResourceExhausted);
+    assert_eq!(context.query().outstanding_growth_bytes(), 0);
+    assert_eq!(context.accounted_bytes(), 80 + 776);
+    release(old);
+    assert_eq!(context.accounted_bytes(), 776);
+    release(new);
+    assert_eq!(context.accounted_bytes(), 0);
+}
+
+#[test]
+fn concurrent_physical_limit_wins_before_the_new_block_can_be_published() {
+    use novarocks_execution_types::failure::FailureProjection;
+    let context = task(1024);
+    let ledger = WorkerConnectorResourceLedger::new();
+    ledger.install(&context).unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::new::<[u8; 768]>();
+    let mut block = std::ptr::null_mut();
+    let failure = ledger
+        .allocate_required(layout, &mut || {
+            block = unsafe { allocator.alloc(layout) };
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let other = context.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+                    assert!(context.check_limit().is_err());
+                    unsafe { allocator.dealloc(other, layout) };
+                });
+            });
+            !block.is_null()
+        })
+        .unwrap_err();
+    assert_eq!(failure.kind(), ConnectorErrorKind::Interrupted);
+    assert_eq!(
+        failure.failure_fact(),
+        ledger.checkpoint().unwrap_err().failure_fact()
+    );
+    unsafe {
+        ledger.release_required(layout, &mut || allocator.dealloc(block, layout));
+    }
+    assert_eq!(context.query().outstanding_growth_bytes(), 0);
+    assert_eq!(context.accounted_bytes(), 0);
+}

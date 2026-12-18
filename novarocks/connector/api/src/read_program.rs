@@ -325,7 +325,7 @@ mod tests {
         );
     }
     #[test]
-    fn canonical_private_expansion_keeps_resource_error_class() {
+    fn canonical_private_expansion_preserves_large_column() {
         struct Expanding;
         impl ConnectorReadProgramCompiler for Expanding {
             type Error = ConnectorError;
@@ -341,7 +341,7 @@ mod tests {
                     original.relation().clone(),
                     vec![ConnectorEncodedPayload::new(
                         original.columns()[0].header().clone(),
-                        Bytes::from(vec![0; MAX_STATIC_SCAN_RETAINED_BYTES]),
+                        Bytes::from(vec![0; 17 * 1024 * 1024]),
                     )],
                 )
                 .map_err(|e| PureProviderCompileError::Provider(invalid(e.to_string())))
@@ -350,9 +350,17 @@ mod tests {
         let frozen =
             FrozenConnectorRead::try_new(scan(), novarocks_connector_types::testkit::public())
                 .unwrap();
-        assert!(
-            matches!(ConnectorReadProgramRecipe::try_compile_with_provider(&frozen, &Expanding, &Control(false)),
-            Err(ConnectorReadProgramCompileError::Contract(error)) if error.kind() == ConnectorErrorKind::ResourceExhausted)
+        let compiled = ConnectorReadProgramRecipe::try_compile_with_provider(
+            &frozen,
+            &Expanding,
+            &Control(false),
+        )
+        .unwrap();
+        assert_eq!(
+            compiled.frozen().scan().recipe().columns()[0]
+                .payload()
+                .len(),
+            17 * 1024 * 1024
         );
     }
     #[test]

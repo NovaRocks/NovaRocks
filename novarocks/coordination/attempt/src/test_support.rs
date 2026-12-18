@@ -8,6 +8,20 @@ pub(crate) fn backend(value: u64) -> novarocks_cluster_types::WorkerProcessId {
 
 #[cfg(test)]
 pub(crate) fn remote(value: u32) -> crate::remote_task::RemoteTask {
+    remote_with_scans(value, Box::new([]), Box::new([]))
+}
+
+#[cfg(test)]
+pub(crate) fn remote_with_scans(
+    value: u32,
+    split_plan_nodes: Box<[novarocks_execution_types::PlanNodeId]>,
+    initial_splits: Box<
+        [(
+            novarocks_execution_types::PlanNodeId,
+            novarocks_execution_types::SplitOffer,
+        )],
+    >,
+) -> crate::remote_task::RemoteTask {
     use crate::start::{FrozenCreation, FrozenTask, FrozenTaskGraph, PayloadRef};
     use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -32,11 +46,12 @@ pub(crate) fn remote(value: u32) -> crate::remote_task::RemoteTask {
         tasks: BTreeMap::from([(
             id,
             FrozenTask {
+                initial_splits,
                 identity,
                 participation,
                 task_key: UniqueId::new(i64::from(value), 1),
                 fragment_id: 1,
-                split_plan_nodes: Box::new([]),
+                split_plan_nodes,
                 creation,
             },
         )]),
@@ -90,6 +105,7 @@ pub(crate) fn frozen_graph_with_strict_input(
         tasks.insert(
             id,
             FrozenTask {
+                initial_splits: Box::new([]),
                 identity,
                 participation: ParticipationRef::new(execution, coordinator, backend),
                 task_key: UniqueId::new(i64::from(index), 1),
@@ -221,4 +237,19 @@ pub(crate) fn establish_budget_failure() -> novarocks_coordination_types::Execut
         SafeDetail::truncating("Establish issue authorization budget is exhausted"),
         ExecutionFailureSite::Coordinator,
     ))
+}
+
+pub(crate) fn installed_queue(
+    node: novarocks_execution_types::PlanNodeId,
+    closed: bool,
+) -> novarocks_execution_types::SplitProgressSnapshot {
+    std::sync::Arc::from([novarocks_execution_types::SplitProgress {
+        plan_node_id: node,
+        received_through: None,
+        dequeued_through: None,
+        queued_items: 0,
+        queued_bytes: 0,
+        window_bytes: 64 << 20,
+        closed,
+    }])
 }

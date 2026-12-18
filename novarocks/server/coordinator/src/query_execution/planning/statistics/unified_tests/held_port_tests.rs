@@ -141,6 +141,10 @@ fn empty_completion_owners(
                 .expect("sealed declaration fixture"),
         );
         CompletionFactOwners::new(
+            crate::query_execution::completion_facts::read_apply_operations_bytes(
+                novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
+            )
+            .unwrap(),
             trc_catalog.clone(),
             None,
             trc_controls.clone(),

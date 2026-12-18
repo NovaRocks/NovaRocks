@@ -74,7 +74,6 @@ fn task_resource_memory_round_trip_preserves_presence_and_other_metrics() {
     )
     .unwrap();
     let original = TaskResourceFacts::empty()
-        .with_queued_splits(2)
         .with_running_drivers(3)
         .with_cpu_time(std::time::Duration::from_millis(4));
     for (current, peak, cumulative) in [
@@ -95,7 +94,18 @@ fn task_resource_memory_round_trip_preserves_presence_and_other_metrics() {
                 .try_with_cumulative_user_memory_byte_millis(value)
                 .unwrap();
         }
-        let expected = status.clone().with_resources(facts);
+        let expected = status.clone().with_resources(facts).with_split_progress(
+            vec![novarocks_execution_types::SplitProgress {
+                plan_node_id: novarocks_execution_types::PlanNodeId::new(4).unwrap(),
+                received_through: Some(0),
+                dequeued_through: None,
+                queued_items: 1,
+                queued_bytes: 70 << 20,
+                window_bytes: 64 << 20,
+                closed: false,
+            }]
+            .into(),
+        );
         let wire = encode_task_status(&expected);
         let encoded = wire.encode_to_vec();
         let decoded = novarocks_proto::novarocks::TaskStatus::decode(encoded.as_slice()).unwrap();

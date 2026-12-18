@@ -244,6 +244,39 @@ impl StatementExecutionBinding {
     }
 }
 
+/// The receiver narrows a selected statement to exactly one live scan queue.
+/// This is evidence of a consumed grant, never a grant of its own.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatementSplitBinding {
+    pub statement: StatementExecutionBinding,
+    pub stage_id: u32,
+    pub task_id: u32,
+    pub plan_node_id: i32,
+}
+
+impl StatementSplitBinding {
+    pub fn validate(&self) -> io::Result<()> {
+        self.statement.validate()?;
+        novarocks_execution_types::StageId::new(self.stage_id)
+            .map_err(|_| invalid("invalid scan stage"))?;
+        novarocks_execution_types::TaskId::new(self.task_id)
+            .map_err(|_| invalid("invalid scan task"))?;
+        novarocks_execution_types::PlanNodeId::new(self.plan_node_id)
+            .map_err(|_| invalid("invalid scan node"))?;
+        Ok(())
+    }
+
+    pub fn write_private(&self, path: &Path) -> io::Result<()> {
+        self.validate()?;
+        let bytes = serde_json::to_vec(self).map_err(|_| invalid("encode exact scan binding"))?;
+        if bytes.len() > MAX_BINDING_BYTES {
+            return Err(invalid("scan binding exceeds byte bound"));
+        }
+        publish_private_record(path, &bytes)
+    }
+}
+
 /// Narrowing evidence from the FE's original frozen writer manifest.
 /// This record grants no action; the role must still claim its exact grant.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]

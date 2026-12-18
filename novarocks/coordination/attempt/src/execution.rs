@@ -273,6 +273,7 @@ pub struct QueryTaskExecution {
     /// the edge tracker emits each close member and each open only once.
     edge_control_effects: BTreeMap<TaskIdentity, VecDeque<EdgeControlEffect>>,
     split: split::SplitDeliveries,
+    split_operation_limit: usize,
     dynamic_feedback: dynamic_feedback::DynamicFeedback,
     task_input_cleanup: BTreeSet<TaskIdentity>,
     pending_update_grants:
@@ -524,6 +525,7 @@ impl QueryTaskExecution {
             deployment_window: BTreeMap::new(),
             edge_control_effects: BTreeMap::new(),
             split: Default::default(),
+            split_operation_limit: transport.ordinary_request_max_bytes,
             dynamic_feedback: Default::default(),
             task_input_cleanup: BTreeSet::new(),
             pending_update_grants: BTreeMap::new(),
@@ -712,6 +714,7 @@ impl QueryTaskExecution {
             .and_then(TaskStatus::dynamic_filters)
             .map(|advertisement| advertisement.version());
         self.note_dynamic_advertisement(identity, advertised);
+        self.note_split_snapshot(identity);
         if !self
             .accepted_protocol_writer_evidence
             .contains_key(&task_id)
@@ -2947,6 +2950,7 @@ mod bounded_drain_tests {
             tasks.insert(
                 id,
                 FrozenTask {
+                    initial_splits: Box::new([]),
                     identity,
                     participation: seed.participation(),
                     task_key: UniqueId::new(i64::from(n), 1),
@@ -3244,7 +3248,8 @@ mod bounded_drain_tests {
             None,
             TaskOutputFacts::default(),
         )
-        .unwrap();
+        .unwrap()
+        .with_split_progress(crate::test_support::installed_queue(node, false));
         execution
             .apply_published(&status, &mut StatusReport::default())
             .unwrap();
@@ -3254,7 +3259,10 @@ mod bounded_drain_tests {
                 .unwrap(),
             (true, None)
         ));
-        assert!(execution.take_split_notice().is_none());
+        assert!(
+            matches!(execution.take_split_notice(),Some(EffectBody::PumpSplitProgress{task: original,version,queues,..})
+            if original==task && version==status.version() && queues==*status.split_progress())
+        );
         let batch = execution.dispatcher.take_batch().unwrap();
         assert_eq!(batch.queued_inputs.as_ref(), [first]);
         execution
@@ -4298,7 +4306,8 @@ mod bounded_drain_tests {
             None,
             TaskOutputFacts::default(),
         )
-        .unwrap();
+        .unwrap()
+        .with_split_progress(crate::test_support::installed_queue(node, false));
         execution
             .apply_published(&status, &mut StatusReport::default())
             .unwrap();
@@ -6753,6 +6762,33 @@ mod bounded_drain_tests {
             execution.take_status_reconciliations(),
             BTreeSet::from([part])
         );
+    }
+    #[test]
+    fn split_sender_attaching_after_installation_gets_the_latest_snapshot_once() {
+        use crate::effect::EffectBody;
+        let node = PlanNodeId::new(7).unwrap();
+        let mut execution = many_tasks_with_split_node(1, Some(node));
+        let task = identity(&execution, 1);
+        let snapshot = TaskStatus::try_new(
+            task,
+            TaskStatusVersion::new(8).unwrap(),
+            TaskState::Running,
+            None,
+            Default::default(),
+        )
+        .unwrap()
+        .with_split_progress(crate::test_support::installed_queue(node, false));
+        execution
+            .apply_published(&snapshot, &mut StatusReport::default())
+            .unwrap();
+        execution.bind_split_pump(Some(PayloadRef(NonZeroU64::MIN)));
+        assert!(execution.take_split_notice().is_none());
+        assert!(execution.split_pump_lifecycle(true).is_some());
+        assert!(
+            matches!(execution.take_split_notice(),Some(EffectBody::PumpSplitProgress{task: original,version,queues,..})
+            if original==task && version==snapshot.version() && queues==*snapshot.split_progress())
+        );
+        assert!(execution.take_split_notice().is_none());
     }
 }
 

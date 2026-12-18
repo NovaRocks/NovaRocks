@@ -16,6 +16,7 @@
 // under the License.
 
 mod memory_info;
+mod split_capacity;
 mod task_status_stream;
 
 use novarocks_proto::result as wire;

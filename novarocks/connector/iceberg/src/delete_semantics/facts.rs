@@ -913,18 +913,46 @@ impl PinnedEndpointFacts {
         partition_specs: &[PartitionSpec],
         partition_types: &BTreeMap<i32, StructType>,
     ) -> Result<Self> {
+        match Self::try_new_with_partition_types_checked(
+            table_uuid,
+            metadata_identity,
+            snapshot_id,
+            schema,
+            partition_specs,
+            partition_types,
+            || Ok::<_, std::convert::Infallible>(()),
+        ) {
+            Ok(endpoint) => Ok(endpoint),
+            Err(super::ConstructionFailure::Semantic(error)) => Err(error),
+            Err(super::ConstructionFailure::Original(never)) => match never {},
+        }
+    }
+
+    pub(crate) fn try_new_with_partition_types_checked<E>(
+        table_uuid: uuid::Uuid,
+        metadata_identity: impl Into<Arc<str>>,
+        snapshot_id: i64,
+        schema: &Schema,
+        partition_specs: &[PartitionSpec],
+        partition_types: &BTreeMap<i32, StructType>,
+        mut active: impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<Self, super::ConstructionFailure<E>> {
+        active().map_err(super::ConstructionFailure::Original)?;
         let metadata_identity = metadata_identity.into();
         if table_uuid.is_nil() || metadata_identity.is_empty() {
             return Err(Error::new(
                 Kind::DomainMismatch,
                 "pinned endpoint table or metadata identity is absent",
-            ));
+            )
+            .into());
         }
         let schema_json = super::canonical_schema_json(schema)
             .map_err(|e| Error::new(Kind::InvalidFieldBinding, e.to_string()))?;
+        active().map_err(super::ConstructionFailure::Original)?;
         let mut partition_spec_jsons = BTreeMap::new();
         let mut partition_type_jsons = BTreeMap::new();
         for spec in partition_specs {
+            active().map_err(super::ConstructionFailure::Original)?;
             let partition_type = partition_types.get(&spec.spec_id()).ok_or_else(|| {
                 Error::new(
                     Kind::InvalidPartition,
@@ -933,6 +961,7 @@ impl PinnedEndpointFacts {
             })?;
             validate_partition_type(spec, partition_type)?;
             for (source, field) in spec.fields().iter().zip(partition_type.fields()) {
+                active().map_err(super::ConstructionFailure::Original)?;
                 if let Some(query_field) = schema.field_by_id(source.source_id) {
                     // An older query can predate this spec's transform input
                     // type. Such a storage binding is authoritative only as
@@ -943,18 +972,23 @@ impl PinnedEndpointFacts {
                         return Err(Error::new(
                             Kind::InvalidPartition,
                             "partition storage type disagrees with its resolved query source",
-                        ));
+                        )
+                        .into());
                     }
                 }
             }
+            active().map_err(super::ConstructionFailure::Original)?;
             let mut type_value = serde_json::to_value(partition_type)
                 .map_err(|e| Error::new(Kind::InvalidPartition, e.to_string()))?;
             type_value.sort_all_objects();
+            active().map_err(super::ConstructionFailure::Original)?;
             partition_type_jsons.insert(spec.spec_id(), Arc::from(type_value.to_string()));
+            active().map_err(super::ConstructionFailure::Original)?;
             let json: Arc<str> = Arc::from(
                 serde_json::to_string(spec)
                     .map_err(|e| Error::new(Kind::InvalidPartition, e.to_string()))?,
             );
+            active().map_err(super::ConstructionFailure::Original)?;
             if partition_spec_jsons
                 .insert(spec.spec_id(), json.clone())
                 .is_some_and(|old| old != json)
@@ -962,14 +996,16 @@ impl PinnedEndpointFacts {
                 return Err(Error::new(
                     Kind::InvalidPartition,
                     "pinned endpoint has conflicting partition specs",
-                ));
+                )
+                .into());
             }
         }
         if partition_types.len() != partition_type_jsons.len() {
             return Err(Error::new(
                 Kind::InvalidPartition,
                 "partition storage types and specs have different inventories",
-            ));
+            )
+            .into());
         }
         Ok(Self {
             table_uuid,

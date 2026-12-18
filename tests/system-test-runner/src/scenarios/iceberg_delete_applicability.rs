@@ -214,6 +214,13 @@ async fn immutable_artifacts(
     rest: &IsolatedIcebergRestFixture,
     input: &PreparedInput,
 ) -> Result<novarocks_iceberg::iceberg::io::FileIO> {
+    immutable_input_artifacts(rest, &[&input.corpus, &input.anomaly]).await
+}
+
+pub(super) async fn immutable_input_artifacts(
+    rest: &IsolatedIcebergRestFixture,
+    receipts: &[&GeneratedDeleteReceipt],
+) -> Result<novarocks_iceberg::iceberg::io::FileIO> {
     use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
     use novarocks_fs::{
         FileCancellation, FileIdentity, FileReadRange, FsAccessResolver, ObjectStoreAccessContext,
@@ -240,16 +247,15 @@ async fn immutable_artifacts(
     // Fixture access identity is independent of execution fault-domain admission.
     let domain = StorageAccessDomainId::from_bytes(Sha256::digest(endpoint.as_bytes()).into());
     let mut verified = std::collections::BTreeMap::new();
-    for artifact in input.corpus.value["artifacts"]
-        .as_array()
-        .context("corpus inventory absent")?
+    let inventories = receipts
         .iter()
-        .chain(
-            input.anomaly.value["artifacts"]
+        .map(|receipt| {
+            receipt.value["artifacts"]
                 .as_array()
-                .context("anomaly inventory absent")?,
-        )
-    {
+                .context("missing artifact inventory")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for artifact in inventories.into_iter().flatten() {
         let path = artifact["path"].as_str().context("artifact path absent")?;
         let size = artifact["size"].as_u64().context("artifact size absent")?;
         let hash = artifact["sha256"]

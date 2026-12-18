@@ -48,16 +48,14 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorSplit, ConnectorTableFunctionHandle, HostAddress, SchemaTableName, SplitWeight,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_rpc_codec::connector_read::{
-    MAX_DELETES_PER_SPLIT, MAX_JSON_BYTES, MAX_SCAN_ASSIGNMENTS,
-};
+use novarocks_rpc_codec::connector_read::MAX_SCAN_ASSIGNMENTS;
 
 use crate::iceberg::spec::{NestedField, PartitionSpec, PrimitiveType, Schema, Type};
 
 use super::column_handle::{IcebergColumnHandle, corrupt, invalid, unsupported};
 use super::split::{
-    IcebergDeleteFile, IcebergFileFormat, IcebergSplit, ParquetFileDecryptionData,
-    validate_data_file_path,
+    IcebergDeleteFile, IcebergFileFormat, IcebergSplit, IcebergSplitDeletes,
+    ParquetFileDecryptionData, validate_data_file_path,
 };
 use super::table_handle::validate_name_mapping_carrier;
 
@@ -510,14 +508,6 @@ impl TableChangesSplit {
                 "iceberg table_changes split belongs to the excluded start snapshot",
             ));
         }
-        if manifest_schema_json.len() > MAX_JSON_BYTES
-            || manifest_partition_spec_json.len() > MAX_JSON_BYTES
-        {
-            return Err(invalid(
-                "iceberg table_changes manifest schema or spec exceeds the byte limit",
-            ));
-        }
-
         let mut split = Self {
             read_identity,
             change_type,
@@ -749,6 +739,14 @@ pub struct IcebergChangeWindowHandle {
 
 impl IcebergChangeWindowHandle {
     pub fn try_new(params: IcebergChangeWindowHandleParams) -> Result<Self, ConnectorError> {
+        Self::try_new_checked(params, &mut || Ok(()))
+    }
+
+    pub(crate) fn try_new_checked(
+        params: IcebergChangeWindowHandleParams,
+        check: &mut dyn FnMut() -> Result<(), ConnectorError>,
+    ) -> Result<Self, ConnectorError> {
+        check()?;
         let IcebergChangeWindowHandleParams {
             schema_table_name,
             table_schema_json,
@@ -762,12 +760,14 @@ impl IcebergChangeWindowHandle {
         } = params;
 
         validate_change_columns(&table_schema_json, &columns, name_mapping_json.as_deref())?;
+        check()?;
         let schema: Schema = crate::metadata_json::from_str(&table_schema_json)
             .map_err(|error| invalid(error.to_string()))?;
         for (snapshot, domain) in [
             (from_snapshot_id_exclusive, &from_read_domain),
             (to_snapshot_id_inclusive, &to_read_domain),
         ] {
+            check()?;
             let endpoint = domain.endpoint();
             if endpoint.snapshot_id() != snapshot
                 || endpoint
@@ -787,10 +787,13 @@ impl IcebergChangeWindowHandle {
                     .ok_or_else(|| {
                         invalid("iceberg change-window domain omits a partition spec")
                     })?;
+                check()?;
                 let expected: serde_json::Value = crate::metadata_json::from_str(expected)
                     .map_err(|error| invalid(error.to_string()))?;
+                check()?;
                 let received: serde_json::Value = crate::metadata_json::from_str(json)
                     .map_err(|error| invalid(error.to_string()))?;
+                check()?;
                 if expected != received {
                     return Err(invalid(
                         "iceberg change-window domain partition spec differs",
@@ -891,10 +894,8 @@ impl IcebergChangeWindowHandle {
                 "iceberg partition spec id {spec_id} is not carried by this change window"
             ))
         })?;
-        if spec_json.is_empty() || spec_json.len() > MAX_JSON_BYTES {
-            return Err(invalid(
-                "iceberg partition spec json must be non-empty and bounded",
-            ));
+        if spec_json.is_empty() {
+            return Err(invalid("iceberg partition spec json must be non-empty"));
         }
         let spec: PartitionSpec = crate::metadata_json::from_str(spec_json)
             .map_err(|error| invalid(format!("iceberg partition spec json is invalid: {error}")))?;
@@ -1069,8 +1070,7 @@ impl IcebergAddedRows {
 #[derive(Clone, Debug)]
 pub struct IcebergVisibilityDifferenceRows {
     data: IcebergSplit,
-    from_deletes: Arc<[IcebergDeleteFile]>,
-    to_deletes: Arc<[IcebergDeleteFile]>,
+    from_deletes: IcebergSplitDeletes,
 }
 
 impl IcebergVisibilityDifferenceRows {
@@ -1079,39 +1079,34 @@ impl IcebergVisibilityDifferenceRows {
         from_deletes: Vec<IcebergDeleteFile>,
         to_deletes: Vec<IcebergDeleteFile>,
     ) -> Result<Self, ConnectorError> {
-        Self::try_new_shared(data, from_deletes.into(), to_deletes.into())
-    }
-
-    pub(crate) fn try_new_shared(
-        data: IcebergSplit,
-        from_deletes: Arc<[IcebergDeleteFile]>,
-        to_deletes: Arc<[IcebergDeleteFile]>,
-    ) -> Result<Self, ConnectorError> {
-        bounded_deletes(&from_deletes)?;
-        bounded_deletes(&to_deletes)?;
-        let mut same = data.deletes().len() == to_deletes.len();
-        for (actual, expected) in data.deletes().iter().zip(to_deletes.iter()) {
-            same &= actual?.as_ref() == expected;
-        }
-        if !same {
+        // Both To lists are required on the wire. Share the data-side
+        // copy only after comparing every ordered descriptor.
+        if data.deletes().len() != to_deletes.len() {
             return Err(invalid(
                 "iceberg visibility difference must carry the complete To closure in its data split",
             ));
         }
-        Ok(Self {
-            data,
-            from_deletes,
-            to_deletes,
-        })
+        for (actual, expected) in data.deletes().iter().zip(&to_deletes) {
+            if actual?.as_ref() != expected {
+                return Err(invalid(
+                    "iceberg visibility difference must carry the complete To closure in its data split",
+                ));
+            }
+        }
+        Ok(Self::from_endpoints(data, from_deletes.into()))
+    }
+
+    pub(super) fn from_endpoints(data: IcebergSplit, from_deletes: IcebergSplitDeletes) -> Self {
+        Self { data, from_deletes }
     }
     pub const fn data(&self) -> &IcebergSplit {
         &self.data
     }
-    pub fn from_deletes(&self) -> &[IcebergDeleteFile] {
+    pub fn from_deletes(&self) -> &IcebergSplitDeletes {
         &self.from_deletes
     }
-    pub fn to_deletes(&self) -> &[IcebergDeleteFile] {
-        &self.to_deletes
+    pub fn to_deletes(&self) -> &IcebergSplitDeletes {
+        self.data.deletes()
     }
 }
 
@@ -1177,8 +1172,8 @@ impl IcebergChangeSplit {
             Self::VisibilityDifference(rows) => {
                 Rows::VisibilityDifference(dto::IcebergVisibilityDifference {
                     data: Some(rows.data().to_proto()?),
-                    from_deletes: encode_deletes(rows.from_deletes()),
-                    to_deletes: encode_deletes(rows.to_deletes()),
+                    from_deletes: encode_deletes(rows.from_deletes())?,
+                    to_deletes: encode_deletes(rows.to_deletes())?,
                 })
             }
             Self::DeletedDataFileRows(rows) => {
@@ -1244,7 +1239,8 @@ impl ConnectorSplit for IcebergChangeSplit {
         let deletes = match self {
             Self::AddedRows(rows) => size_of_val(rows.restricted_row_ids()) as u64,
             Self::VisibilityDifference(rows) => {
-                retained_deletes(rows.from_deletes()) + retained_deletes(rows.to_deletes())
+                rows.from_deletes().expanded_descriptor_bytes() as u64
+                    + rows.to_deletes().expanded_descriptor_bytes() as u64
             }
             Self::DeletedDataFileRows(_) => 0,
         };
@@ -1435,10 +1431,8 @@ fn validate_change_schema(
     table_schema_json: &str,
     name_mapping_json: Option<&str>,
 ) -> Result<(), ConnectorError> {
-    if table_schema_json.is_empty() || table_schema_json.len() > MAX_JSON_BYTES {
-        return Err(invalid(
-            "iceberg table schema json must be non-empty and bounded",
-        ));
+    if table_schema_json.is_empty() {
+        return Err(invalid("iceberg table schema json must be non-empty"));
     }
     crate::metadata_json::from_str::<Schema>(table_schema_json)
         .map_err(|error| invalid(format!("iceberg table schema json is invalid: {error}")))?;
@@ -1476,36 +1470,12 @@ fn validate_data_file_range(
             "iceberg change split byte range exceeds its file size",
         ));
     }
-    if partition_data_json.is_empty() || partition_data_json.len() > MAX_JSON_BYTES {
+    if partition_data_json.is_empty() {
         return Err(invalid(
-            "iceberg change split partition data json must be non-empty and bounded",
+            "iceberg change split partition data json must be non-empty",
         ));
     }
     Ok(())
-}
-
-fn bounded_deletes(deletes: &[IcebergDeleteFile]) -> Result<(), ConnectorError> {
-    if deletes.len() > MAX_DELETES_PER_SPLIT {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            "iceberg change split delete count exceeds the hard limit",
-        ));
-    }
-    Ok(())
-}
-
-fn retained_deletes(deletes: &[IcebergDeleteFile]) -> u64 {
-    deletes
-        .iter()
-        .map(|delete| {
-            (size_of::<IcebergDeleteFile>()
-                + delete.path().len()
-                + size_of_val(delete.equality_field_ids())
-                + delete
-                    .decryption_data()
-                    .map_or(0, retained_decryption_bytes)) as u64
-        })
-        .sum()
 }
 
 /// Encryption material is only ever measured, never rendered: `Debug` on
@@ -1557,8 +1527,13 @@ fn file_format_from_proto(raw: i32) -> Result<IcebergFileFormat, ConnectorError>
     }
 }
 
-fn encode_deletes(deletes: &[IcebergDeleteFile]) -> Vec<dto::IcebergDeleteFile> {
-    deletes.iter().map(IcebergDeleteFile::to_proto).collect()
+fn encode_deletes(
+    deletes: &IcebergSplitDeletes,
+) -> Result<Vec<dto::IcebergDeleteFile>, ConnectorError> {
+    deletes
+        .iter()
+        .map(|member| member.map(|value| value.to_proto()))
+        .collect()
 }
 
 fn decode_deletes(

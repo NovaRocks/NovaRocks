@@ -197,6 +197,54 @@ def check_mutation_seed(receipt: dict, seed_path: pathlib.Path) -> None:
     }
 
 
+LARGE_READ_GROUPS = {
+    "large-default": {"static", "single", "pressure"},
+    "large-expanded": {"static"},
+    "large-replay": {"replay"},
+}
+
+
+def validate_large_reads(records: list, mode: str, artifacts: list) -> dict:
+    entries = [item for item in records if item["record"] == "large-read"]
+    cases = {item["case"]: item for item in entries}
+    if len(entries) != len(cases) or set(cases) != LARGE_READ_GROUPS[mode]:
+        raise ValueError("Incomplete large read fixture")
+    by_path = {item["path"]: item for item in artifacts}
+    for name, case in cases.items():
+        metadata = by_path[case["metadata_location"]]
+        if metadata["kind"] != "metadata" or case["format_version"] != 2:
+            raise ValueError("Large read requires a frozen format v2 table")
+        read = case["java_row_read"]
+        if read["status"] != "success" or row_bag(read["rows"]) != row_bag(case["independent_expected_rows"]):
+            raise ValueError(f"{name}: independent Java read mismatch")
+        fields = json.loads(case["schema_json"])["fields"]
+        if name == "static":
+            if ([(f["id"], f["name"], f["type"], f["required"]) for f in fields]
+                    != [(1, "v0", "long", True), (2, "v1", "long", True)]
+                    or json.loads(case["spec_json"])["fields"]
+                    or row_bag(read["rows"]) != row_bag([[17, 29], [31, 41]])
+                    or case["data_size"] != by_path[case["data_path"]]["size"]
+                    or case["record_count"] != 2 or case["data_sequence_number"] < 1):
+                raise ValueError("Static Iceberg read contract differs from the required input")
+            continue
+        data_count, count = {"single": (1, 127), "pressure": (12, 1025), "replay": (9, 63)}[name]
+        tasks = case["java_tasks"]
+        deletes = case["deletes"]
+        if (len(tasks) != data_count or len({t["path"] for t in tasks}) != data_count
+                or len({d["path"] for d in deletes}) != count
+                or [d["key"] for d in deletes] != [*range(1, count), 0]
+                or case["equality_id"] != 2 or fields[1]["id"] != 2
+                or any(by_path[d["path"]]["kind"] != "equality-delete" for d in deletes)):
+            raise ValueError(f"{name}: missing distinct data or equality files")
+        for task in tasks:
+            if (by_path[task["path"]]["kind"] != "data" or task["record_count"] != 3
+                    or sorted(task["delete_ordinals"]) != list(range(count))):
+                raise ValueError(f"{name}: Java planned a different delete closure")
+        if row_bag(read["rows"]) != row_bag([[i * 10 + j, 10000, 7] for i in range(data_count) for j in (1, 2)]):
+            raise ValueError(f"{name}: last-file delete or duplicate-value evidence missing")
+    return cases
+
+
 def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
              lineage_phase: Optional[str] = None, lineage_seed: Optional[pathlib.Path] = None,
              mutation_seed: Optional[pathlib.Path] = None) -> dict:
@@ -213,7 +261,7 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
     if len(names) != len(set(names)):
         raise ValueError("Duplicate case names")
     expected = {f"same_commit_{kind}" for kind in ("position", "equality", "dv")}
-    if mode in ("lineage", "manifest-pruning"):
+    if mode in LARGE_READ_GROUPS or mode in ("lineage", "manifest-pruning"):
         expected = set()
     elif mode == "mutation-seed":
         expected = {"materialization_seed"}
@@ -321,6 +369,8 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
             raise ValueError(f"{endpoint['case']}: endpoint added row-bag mismatch")
     receipt = {"runtime": runtime[0], "mode": mode, "cases": cases,
                "artifacts": artifacts, "registrations": registrations, "endpoint_oracles": endpoints}
+    if mode in LARGE_READ_GROUPS:
+        receipt["large_reads"] = validate_large_reads(records, mode, artifacts)
     if mode == "manifest-pruning":
         visits = [r for r in records if r["record"] == "manifest-pruning"]
         if {case["case"] for case in visits} != {"historical", "current", "missing-summary"} or len(visits) != 3:
@@ -374,7 +424,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=pathlib.Path)
     parser.add_argument("--output", type=pathlib.Path, required=True)
-    parser.add_argument("--mode", choices=("positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
+    parser.add_argument("--mode", choices=(*LARGE_READ_GROUPS, "positive", "anomalies", "corpus", "promotion", "projection", "manifest-pruning", "lineage",
                                            "mutation-seed", "mutation-check"), required=True)
     parser.add_argument("--lineage-phase", choices=LINEAGE_PHASES)
     parser.add_argument("--lineage-seed-receipt", type=pathlib.Path)

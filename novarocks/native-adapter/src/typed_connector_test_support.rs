@@ -30,6 +30,18 @@ pub mod test_support {
     use novarocks_rpc_codec::connector_read::{ConnectorReadDecoder, encode_value_type};
     use novarocks_worker::read_attempt::TaskReadBindingRegistry;
 
+    pub(super) struct FixtureControl;
+
+    impl novarocks_scalar_types::PureCompileControl for FixtureControl {
+        fn checkpoint(
+            &self,
+            _: novarocks_scalar_types::CompilePhase,
+            _: u32,
+        ) -> Result<(), novarocks_scalar_types::CompileControlError> {
+            Ok(())
+        }
+    }
+
     pub(crate) fn operation_identity() -> novarocks_connector_types::OperationIdentity {
         novarocks_connector_types::OperationIdentity::Statement(
             novarocks_connector_types::ConnectorIdentity::new(
@@ -216,6 +228,7 @@ pub mod test_support {
         fn decode_relation_payload(
             &self,
             relation: &novarocks_connector_types::ConnectorReadRelationPayload,
+            _: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_connector_api::connector::read_stack::ConnectorReadRelation,
             novarocks_connector_types::ConnectorCodecError,
@@ -232,6 +245,7 @@ pub mod test_support {
         fn decode_column_payload(
             &self,
             _: &novarocks_connector_types::ConnectorEncodedPayload,
+            _: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle,
             novarocks_connector_types::ConnectorCodecError,
@@ -241,6 +255,7 @@ pub mod test_support {
         fn decode_transaction_payload(
             &self,
             _: &novarocks_connector_types::ConnectorEncodedPayload,
+            _: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_connector_api::connector::read_stack::ConnectorReadTransactionHandle,
             novarocks_connector_types::ConnectorCodecError,
@@ -251,6 +266,7 @@ pub mod test_support {
             &self,
             _: &novarocks_connector_types::ConnectorReadSplitPayload,
             _: &novarocks_connector_api::connector::read_stack::ConnectorReadSplitFacts,
+            _: &dyn novarocks_scalar_types::PureCompileControl,
         ) -> Result<
             novarocks_connector_api::connector::read_stack::ConnectorReadSplit,
             novarocks_connector_types::ConnectorCodecError,
@@ -415,6 +431,7 @@ pub mod test_support {
         novarocks_rpc_codec::connector_read::DecodedConnectorReadScan::decode(
             &fixture_codec(),
             &raw,
+            &FixtureControl,
         )
         .expect("decoded scan")
     }
@@ -429,7 +446,7 @@ pub mod test_support {
         )
         .expect("split");
         fixture_codec()
-            .decode_scheduled_split(&raw)
+            .decode_scheduled_split(&raw, &FixtureControl)
             .expect("decoded split")
     }
 
@@ -1247,7 +1264,7 @@ mod tests {
             .unwrap();
             let (evidence, split) = execution
                 .decoder()
-                .decode_scheduled_split(&raw)
+                .decode_scheduled_split(&raw, &test_support::FixtureControl)
                 .unwrap()
                 .into_parts();
             ReceivedReadSplit::new(evidence.sequence_id(), evidence.plan_node_id(), split)

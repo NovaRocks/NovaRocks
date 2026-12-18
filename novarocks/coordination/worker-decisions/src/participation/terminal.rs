@@ -47,6 +47,7 @@ pub struct TerminalObservation {
     /// Positive output-responsibility exit, independent of physical runtime exit.
     pub output_released: bool,
     pub final_statistics: Option<TerminalStatistics>,
+    pub final_split_progress: novarocks_execution_types::SplitProgressSnapshot,
     pub final_memory: Option<TaskResourceFacts>,
 }
 impl LiveParticipationCore {
@@ -111,6 +112,9 @@ impl LiveParticipationCore {
             && !record.state.is_terminal()
         {
             record.resources = record.resources.with_memory_report(memory);
+        }
+        if !record.state.is_terminal() && !observation.final_split_progress.is_empty() {
+            record.pending_split_progress = Some(observation.final_split_progress);
         }
         record.statistics_sealed = true;
         record.terminal_observation_received = true;

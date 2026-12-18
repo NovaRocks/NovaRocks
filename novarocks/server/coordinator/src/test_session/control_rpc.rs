@@ -211,6 +211,117 @@ impl ControlRpc {
             }
         }
     }
+    fn split_label(
+        &self,
+        task: TaskIdentity,
+        node: novarocks_execution_types::PlanNodeId,
+    ) -> Option<String> {
+        let execution = task.query_execution_id();
+        let grant = self
+            .grant(execution)
+            .filter(|grant| grant.target.action == Action::Observe)?;
+        Some(format!(
+            "token={} execution_id={} backend={} stage={} task={} attempt={} plan_node={}",
+            grant.target.token.escape_default(),
+            execution_id(execution),
+            task.worker_process_id(),
+            task.stage_id().get(),
+            task.task_id().get(),
+            execution.attempt_id().get(),
+            node.get()
+        ))
+    }
+
+    pub(crate) fn split_window(
+        &self,
+        marker: &'static str,
+        progress: &crate::query_execution::split_assignment::TargetProgress,
+        queue: novarocks_execution_types::SplitProgress,
+        decision: Option<&crate::query_execution::split_assignment::WindowDecision>,
+        response_bytes: usize,
+    ) {
+        let Some(label) = self.split_label(progress.task, queue.plan_node_id) else {
+            return;
+        };
+        let detail = decision.map(|d| format!(
+            " uncovered_items={} uncovered_bytes={} used_items={} used_bytes={} in_flight=false quote_bytes={} remaining={} selected={} retained_bytes={} first={} last={} sealed={}",
+            d.used.queued_items-queue.queued_items,d.used.queued_bytes-queue.queued_bytes,
+            d.used.queued_items,d.used.queued_bytes,d.operation_bytes+response_bytes,d.remaining,d.selected,d.retained_bytes,d.first,d.last,d.sealed
+        )).unwrap_or_default();
+        Self::emit_split_progress(marker, &label, progress.version, queue, &detail);
+    }
+
+    pub(crate) fn terminal_split_progress(&self, status: &novarocks_execution_types::TaskStatus) {
+        for queue in status.split_progress().iter() {
+            if let Some(label) = self.split_label(status.identity(), queue.plan_node_id) {
+                Self::emit_split_progress(
+                    markers::TASK_SPLIT_WINDOW_ADOPT,
+                    &label,
+                    status.version(),
+                    *queue,
+                    " source=terminal_publication",
+                );
+            }
+        }
+    }
+
+    fn emit_split_progress(
+        marker: &'static str,
+        label: &str,
+        version: novarocks_execution_types::TaskStatusVersion,
+        queue: novarocks_execution_types::SplitProgress,
+        detail: &str,
+    ) {
+        eprintln!(
+            "{marker} {label} version={} queued_bytes={} queued_items={} received_through={:?} dequeued_through={:?} window_bytes={} closed={}{detail}",
+            version.get(),
+            queue.queued_bytes,
+            queue.queued_items,
+            queue.received_through,
+            queue.dequeued_through,
+            queue.window_bytes,
+            queue.closed
+        );
+    }
+
+    /// Capture the original Apply payload after admission for each physical
+    /// attempt. A replay is established by comparing observations for the
+    /// same operation, never inferred from a timeout or local retry decision.
+    pub(crate) fn split_request(
+        &self,
+        intent: &crate::task_execution::intent::OperationIntent,
+        request_bytes: usize,
+    ) {
+        use crate::task_execution::intent::OperationIntent;
+        use novarocks_execution_types::TaskDomainUpdate;
+        let OperationIntent::UpdateTask(update) = intent else {
+            return;
+        };
+        for domain in update.domains() {
+            let TaskDomainUpdate::SplitAssignment(split) = domain else {
+                continue;
+            };
+            let Some(label) = self.split_label(update.identity(), split.node()) else {
+                continue;
+            };
+            let Some((first, last)) = split.offer().range() else {
+                continue;
+            };
+            let Ok(operation_bytes) = intent.encoded_protobuf_bytes() else {
+                continue;
+            };
+            eprintln!(
+                "{} {label} operation={} fingerprint={} request_bytes={request_bytes} operation_bytes={operation_bytes} first={} last={} sealed={}",
+                markers::TASK_SPLIT_WINDOW_WIRE,
+                intent.operation_id(),
+                split.payload().fingerprint(),
+                first.get(),
+                last.get(),
+                split.offer().no_more_splits()
+            );
+        }
+    }
+
     pub(crate) fn read(&self, identity: TaskIdentity, method: &str, records: usize) {
         let execution = identity.query_execution_id();
         if let Some(grant) = self.grant(execution) {

@@ -106,6 +106,37 @@ impl RpcFaultClaim {
             .unwrap_or_else(|error| error.into_inner())
             .cancellation()
     }
+    pub(crate) fn record_split_hold(
+        &self,
+        identity: TaskIdentity,
+        node: i32,
+    ) -> Result<(), String> {
+        if self.inner.kind != QueryLifecycleFaultKind::SplitConsumptionHold
+            || self.inner.selected_task
+                != Some((identity.stage_id().get(), identity.task_id().get()))
+            || self.execution_id != identity.query_execution_id()
+            || self.process_id != identity.worker_process_id()
+        {
+            return Err("scan queue differs from selected statement or Task".into());
+        }
+        let target = novarocks_dev_controls::target_binding::StatementSplitBinding {
+            statement: self.inner.binding.clone(),
+            stage_id: identity.stage_id().get(),
+            task_id: identity.task_id().get(),
+            plan_node_id: node,
+        };
+        let path = fault_binding_path(
+            &self.inner.root,
+            self.inner.kind,
+            self.backend_index,
+            &self.token,
+        );
+        target
+            .write_private(&path.with_extension("scan.json"))
+            .map_err(|e| e.to_string())?;
+        self.record_hit()
+    }
+
     /// The selected action and its role scope are distinct release authors.
     /// Keep the original claim in this caller-owned future; no background
     /// task, new permission or file interpretation escapes the RPC owner.
@@ -1325,6 +1356,7 @@ impl RpcTestControls {
             } else if matches!(
                 kind,
                 QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence
+                    | QueryLifecycleFaultKind::SplitConsumptionHold
                     | QueryLifecycleFaultKind::ConnectorReadReaderCloseHold
                     | QueryLifecycleFaultKind::RootStagePending
             ) {

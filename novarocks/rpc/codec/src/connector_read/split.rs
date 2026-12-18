@@ -26,13 +26,12 @@ use novarocks_connector_api::connector::read_stack::{
 };
 use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload};
 use novarocks_proto::connector_read as dto;
-use prost::Message;
 
 use crate::{FieldPath, ProtocolError};
 
 use super::{
-    MAX_AFFINITY_KEY_BYTES, MAX_SPLIT_ADDRESSES, MAX_SPLIT_ENCODED_BYTES,
-    MAX_SPLIT_SCALAR_TOTAL_BYTES, bounded_text, missing, out_of_range,
+    MAX_AFFINITY_KEY_BYTES, MAX_SPLIT_ADDRESSES, MAX_SPLIT_SCALAR_TOTAL_BYTES, bounded_text,
+    missing, out_of_range,
 };
 
 const MAX_HOST_BYTES: usize = 255;
@@ -62,13 +61,6 @@ pub struct ValidatedConnectorSplit {
 
 impl ValidatedConnectorSplit {
     pub fn parse(raw: dto::ConnectorSplit, path: FieldPath) -> Result<Self, ProtocolError> {
-        if raw.encoded_len() > MAX_SPLIT_ENCODED_BYTES {
-            return Err(out_of_range(
-                path,
-                format!("split exceeds {MAX_SPLIT_ENCODED_BYTES} encoded bytes"),
-            ));
-        }
-
         let weight = SplitWeight::try_from_raw(raw.split_weight_raw).map_err(|error| {
             out_of_range(path.field("split_weight_raw"), error.message().to_owned())
         })?;
@@ -224,7 +216,7 @@ fn decode_category(
     let payload = crate::connector_common::decode_embedded_connector_payload(
         payload,
         ConnectorCodecCategory::ReadSplit,
-        MAX_SPLIT_ENCODED_BYTES,
+        payload.map_or(0, prost::Message::encoded_len),
         payload_path,
     )?;
     Ok((category, payload))

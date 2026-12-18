@@ -518,6 +518,9 @@ impl ObservationMetadataObligation for Backing {
         Ok(())
     }
 }
+
+use crate::task_execution::host::chain_queues;
+
 struct Rig {
     ledger: RuntimeLedger,
     scope: ScopeHandle,
@@ -533,6 +536,7 @@ struct Rig {
     activation: AttemptActivationIdentity,
     root: TaskIdentity,
     tasks: Vec<TaskIdentity>,
+    scans: BTreeMap<TaskIdentity, Vec<novarocks_execution_types::PlanNodeId>>,
     participation: ParticipationRef,
     author: Arc<Mutex<Option<InputAuthor>>>,
     trace: Arc<Mutex<Trace>>,
@@ -565,6 +569,10 @@ impl Rig {
             .tasks()
             .map(|task| task.identity())
             .collect::<Vec<_>>();
+        let scans = graph
+            .tasks()
+            .map(|task| (task.identity(), task.split_plan_nodes().to_vec()))
+            .collect();
         assert_eq!(tasks.len(), 3);
         assert!(
             graph
@@ -736,6 +744,8 @@ impl Rig {
                 ready: None,
                 #[cfg(novarocks_dev_controls)]
                 root_observer: None,
+                #[cfg(novarocks_dev_controls)]
+                split_observer: None,
             },
             None,
         );
@@ -870,6 +880,7 @@ impl Rig {
             activation,
             root,
             tasks,
+            scans,
             participation,
             author: root_author,
             trace,
@@ -1328,6 +1339,13 @@ fn preinstalled_protocol(
     let sources = start.sources;
     let activation = start.activation.identity;
     let required = start.plan.graph.tasks.len();
+    let scans: BTreeMap<_, _> = start
+        .plan
+        .graph
+        .tasks
+        .values()
+        .map(|task| (task.identity, task.split_plan_nodes.clone()))
+        .collect();
     let root = start.plan.graph.root;
     let middle = start
         .plan
@@ -1454,7 +1472,8 @@ fn preinstalled_protocol(
                     None,
                     TaskOutputFacts::new(true),
                 )
-                .unwrap();
+                .unwrap()
+                .with_split_progress(chain_queues(&scans[&middle], true));
                 let items = [
                     ObservationEvent::Fact {
                         source_revision: None,
@@ -1758,7 +1777,9 @@ fn preinstalled_protocol(
                             AckPayload::Create(Box::new(CreateTaskReceipt::new(
                                 *identity,
                                 Vec::new(),
-                                TaskStatus::created(*identity).with_installed(),
+                                TaskStatus::created(*identity)
+                                    .with_installed()
+                                    .with_split_progress(chain_queues(&scans[identity], false)),
                             )))
                         }
                         OperationIntent::UpdateTask {
@@ -2294,7 +2315,8 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
                     None,
                     TaskOutputFacts::default(),
                 )
-                .unwrap(),
+                .unwrap()
+                .with_split_progress(chain_queues(&rig.scans[&leaf], false)),
             ),
             None,
         ),
@@ -2541,7 +2563,8 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
                     )),
                     TaskOutputFacts::new(false),
                 )
-                .unwrap(),
+                .unwrap()
+                .with_split_progress(chain_queues(&rig.scans[&leaf], state.is_terminal())),
             ),
             None,
         ))
@@ -2606,7 +2629,8 @@ async fn covered_loopback_backpressure_recovery_quiesce_settles_actual_root_seal
                 None,
                 TaskOutputFacts::new(true),
             )
-            .unwrap(),
+            .unwrap()
+            .with_split_progress(chain_queues(&rig.scans[&rig.root], true)),
         ),
         Some(6),
     ))

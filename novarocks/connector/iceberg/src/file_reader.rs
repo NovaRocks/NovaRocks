@@ -362,6 +362,32 @@ pub(crate) async fn visit_parquet_batches_async_with_options(
     (sizing, options): (ReaderSizing, novarocks_fs::FileReaderOptions),
     mut visit: impl FnMut(FileBatch) -> Result<(), ConnectorError>,
 ) -> Result<novarocks_fs::FileMetricsSnapshot, ConnectorError> {
+    visit_parquet_batches_cooperatively(
+        access,
+        path,
+        file_size,
+        projection,
+        predicates,
+        context,
+        (sizing, options),
+        |batch| std::future::ready(visit(batch)),
+    )
+    .await
+}
+
+pub(crate) async fn visit_parquet_batches_cooperatively<F>(
+    access: &FsAccessHandle,
+    path: &str,
+    file_size: Option<u64>,
+    projection: FileProjection,
+    predicates: Vec<ScanPredicate>,
+    context: FileReadContext,
+    (sizing, options): (ReaderSizing, novarocks_fs::FileReaderOptions),
+    mut visit: impl FnMut(FileBatch) -> F,
+) -> Result<novarocks_fs::FileMetricsSnapshot, ConnectorError>
+where
+    F: std::future::Future<Output = Result<(), ConnectorError>>,
+{
     context.check_active().map_err(map_file_error)?;
     let size = match known_size(file_size) {
         Some(size) => size,
@@ -390,7 +416,7 @@ pub(crate) async fn visit_parquet_batches_async_with_options(
     let outcome = async {
         while let Some(batch) = reader.next_batch().await.map_err(map_file_error)? {
             context.check_active().map_err(map_file_error)?;
-            visit(batch)?;
+            visit(batch).await?;
             // Cached input may make next_batch immediately ready. Release the
             // driver after each bounded batch, preserving full artifact validation.
             tokio::task::yield_now().await;

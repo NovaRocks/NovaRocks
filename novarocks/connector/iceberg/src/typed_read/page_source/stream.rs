@@ -58,7 +58,35 @@ pub fn create_iceberg_page_stream(
     request: IcebergPageSourceRequest<'_>,
     turn: &ConnectorTurn,
 ) -> Result<OwnedConnectorPageStream, ConnectorError> {
-    let admitted = admit_split(&request)?;
+    create_verified_stream(request, turn, None)
+}
+
+pub(in crate::typed_read) fn create_verified_stream(
+    request: IcebergPageSourceRequest<'_>,
+    turn: &ConnectorTurn,
+    verified: Option<super::VerifiedDeletes>,
+) -> Result<OwnedConnectorPageStream, ConnectorError> {
+    let mut admitted = admit_split(&request)?;
+    admitted.verified = verified;
+    // The partition fast path is possible only for an empty ordinary closure.
+    // Check even that closure against the independently pinned relation.
+    if admitted.verified.is_none()
+        && request.split.deletes().is_empty()
+        && request.delete_mode == super::DeleteEvaluationMode::ExcludeDeleted
+    {
+        use futures::FutureExt;
+        admitted.verified = Some(
+            super::VerifiedDeletes::prepare(
+                request.split,
+                &admitted.table_schema,
+                &request.relation.delete_domains,
+                &request.delete_mode,
+                None,
+            )
+            .now_or_never()
+            .expect("empty closure does not yield")?,
+        );
+    }
     if let Some(fast_path) = partition_only_source(&request, &admitted)? {
         return Ok(partition_only_page_stream(
             fast_path,
@@ -120,7 +148,7 @@ struct ParquetStreamInit {
 }
 
 impl ParquetStreamInit {
-    async fn open(self) -> Result<Box<IcebergParquetPageSource>, ConnectorError> {
+    async fn open(mut self) -> Result<Box<IcebergParquetPageSource>, ConnectorError> {
         let delete_filter = if let Some(snapshot) = &self.request.snapshot {
             Some(
                 snapshot
@@ -131,6 +159,8 @@ impl ParquetStreamInit {
                         &snapshot.domains,
                         snapshot.mode.clone(),
                         self.request.budget,
+                        &self.request.context,
+                        self.admitted.verified.take(),
                     )
                     .await?,
             )

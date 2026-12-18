@@ -42,9 +42,6 @@ pub fn validate_planned_files(
     table: Option<&IcebergTableInfo>,
     files: &[IcebergDataFileInfo],
 ) -> Result<(), ConnectorError> {
-    for file in files {
-        crate::delete_file::validate_delete_apply_cost(file)?;
-    }
     let Some(table) = table else {
         return Ok(());
     };

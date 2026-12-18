@@ -814,6 +814,8 @@ pub(crate) struct PublicationRecord {
     ready: Option<ComputationReadyToken>,
     #[cfg(novarocks_dev_controls)]
     root_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    #[cfg(novarocks_dev_controls)]
+    pub(super) split_observer: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
 }
 impl PublicationRecord {
     pub(in crate::task_execution) fn new(
@@ -830,6 +832,8 @@ impl PublicationRecord {
             ready: None,
             #[cfg(novarocks_dev_controls)]
             root_observer: None,
+            #[cfg(novarocks_dev_controls)]
+            split_observer: None,
         }
     }
     /// The bridge transfers the original token before submitting convergence.
@@ -866,6 +870,16 @@ impl PublicationRecord {
                     .protocol
                     .publish_core_batch(self.activation, batch)
                     .map_err(|error| PublicationError::Protocol(Box::new(error)))?;
+                // The delivery pump may finish before the last dequeue. Only
+                // the original protocol publisher sees the accepted final cut.
+                #[cfg(novarocks_dev_controls)]
+                if published && let Some(observer) = &self.split_observer {
+                    for status in batch.changes.iter().filter_map(|row| row.status.as_ref()) {
+                        if status.is_terminal() {
+                            observer.terminal_split_progress(status);
+                        }
+                    }
+                }
                 Ok(PublicationApplied::ProtocolBatch { published })
             }
             Publication::FinalTaskInfo(reference) => {

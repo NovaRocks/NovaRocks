@@ -34,8 +34,7 @@ pub(crate) struct AcceptedPlanNode {
     pub(crate) plan_node_id: i32,
     pub(crate) accepted_through_sequence: u64,
     pub(crate) no_more_splits: bool,
-    /// Splits still queued on the task. A driver uses this for backpressure;
-    /// it is an observation, never an instruction.
+    /// Retained receipt evidence only. Flow control uses installed snapshots.
     pub(crate) queued_splits: u64,
 }
 
@@ -139,7 +138,44 @@ impl fmt::Display for TaskUpdateTransportError {
 
 impl std::error::Error for TaskUpdateTransportError {}
 
+/// One coalesced accepted snapshot for an exact target. The operation
+/// limit was frozen for this original attempt, net of the response field.
+#[derive(Clone, Debug)]
+pub(crate) struct TargetProgress {
+    pub task: novarocks_execution_types::TaskIdentity,
+    pub version: novarocks_execution_types::TaskStatusVersion,
+    pub queues: novarocks_execution_types::SplitProgressSnapshot,
+    pub terminal: bool,
+    pub operation_limit: usize,
+}
+
+/// The pre-send turn owns both its snapshot and the exact quote. These
+/// facts never participate in the scheduling decision or survive the turn.
+#[cfg(novarocks_dev_controls)]
+pub(crate) struct WindowDecision {
+    pub used: novarocks_execution_types::SplitProgress,
+    pub operation_bytes: usize,
+    pub remaining: usize,
+    pub selected: usize,
+    pub retained_bytes: u64,
+    pub first: u64,
+    pub last: u64,
+    pub sealed: bool,
+}
+
 pub(crate) trait TaskUpdateTransport: Send + Sync {
+    fn progress(&self, target: &AssignmentTarget, node: i32) -> Option<TargetProgress>;
+
+    #[cfg(novarocks_dev_controls)]
+    fn observe_window(
+        &self,
+        _marker: &'static str,
+        _progress: &TargetProgress,
+        _queue: novarocks_execution_types::SplitProgress,
+        _decision: Option<&WindowDecision>,
+    ) {
+    }
+
     /// Opens or reattaches to one exact immutable request without waiting for
     /// its acknowledgement.
     fn begin(
@@ -168,6 +204,13 @@ mod tests {
     }
 
     impl TaskUpdateTransport for RecordingTransport {
+        fn progress(
+            &self,
+            _: &crate::query_execution::split_assignment::AssignmentTarget,
+            node: i32,
+        ) -> Option<crate::query_execution::split_assignment::TargetProgress> {
+            crate::query_execution::split_assignment::installed_test_progress(node)
+        }
         fn begin(
             &self,
             _execution_id: QueryExecutionId,

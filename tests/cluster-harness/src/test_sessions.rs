@@ -808,6 +808,32 @@ impl ClusterTestSessionPlan {
         );
         Ok(true)
     }
+    pub(crate) fn selected_split_hold(
+        &self,
+        index: usize,
+        token: &str,
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementSplitBinding>> {
+        let action = novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
+        if !self.rpc_fault_hit(index, action, token)? {
+            return Ok(None);
+        }
+        self.validate_rpc_fault_target(index, action, token)?;
+        let selected = self.original_rpc_selection(index, action, token)?;
+        let path = selected.root.join(format!(
+            "be-{index}.rpc-fault-{action}.{token}.execution.json"
+        ));
+        let value = read_private_action_json(&path.with_extension("scan.json"))?
+            .context("held input has no selected queue")?;
+        let target: novarocks_dev_controls::target_binding::StatementSplitBinding =
+            serde_json::from_value(value)?;
+        target.validate()?;
+        ensure!(
+            Some(serde_json::to_value(&target.statement)?) == read_private_action_json(&path)?,
+            "held queue names another original statement"
+        );
+        Ok(Some(target))
+    }
+
     pub(crate) fn rpc_fault_task_binding(
         &self,
         index: usize,

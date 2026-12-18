@@ -60,6 +60,7 @@ fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_era
         .handle(
             at(0),
             ParticipationInput::ExecutionCounters {
+                split_progress: Default::default(),
                 task: task(1),
                 counters,
                 operators: None,
@@ -289,4 +290,148 @@ fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
         final_snapshot,
         core.task(task(1)).unwrap().convergence.snapshot()
     );
+}
+
+#[test]
+fn dequeue_and_close_alone_publish_complete_versions() {
+    use novarocks_execution_types::{PlanNodeId, SplitProgress};
+    let mut core = core();
+    let mut port = Port::default();
+    activate(&mut core, &mut port);
+    create(&mut core, &mut port, 1);
+    loaded(&mut core, &mut port, 1);
+    core.handle(
+        at(0),
+        ParticipationInput::Installed { task: task(1) },
+        &mut port,
+    )
+    .unwrap();
+    let mut progress = SplitProgress {
+        plan_node_id: PlanNodeId::new(3).unwrap(),
+        received_through: Some(0),
+        dequeued_through: None,
+        queued_items: 1,
+        queued_bytes: 100,
+        window_bytes: 64,
+        closed: false,
+    };
+    for tick in 0..3 {
+        let before = core.task(task(1)).unwrap().published.clone();
+        core.handle(
+            MonotonicInstant::from_origin(Duration::from_millis(tick * 100)),
+            ParticipationInput::ExecutionCounters {
+                task: task(1),
+                counters: TaskExecutionCounters::default(),
+                memory: None,
+                operators: None,
+                split_progress: vec![progress].into(),
+            },
+            &mut port,
+        )
+        .unwrap();
+        let after = &core.task(task(1)).unwrap().published;
+        assert!(after.version() > before.version());
+        assert_eq!(&**after.split_progress(), &[progress]);
+        progress.dequeued_through = Some(0);
+        progress.queued_items = 0;
+        progress.queued_bytes = 0;
+        progress.closed = tick == 1;
+    }
+}
+
+#[test]
+fn first_installed_version_carries_the_real_initial_queue_set() {
+    use novarocks_execution_types::{PlanNodeId, SplitOffer, SplitProgress, SplitSequence};
+    use novarocks_worker_decisions::{domain::TaskDomainInput, participation::TaskShape};
+    for (received_through, dequeued_through, queued_items) in
+        [(None, None, 0), (Some(1), None, 1), (Some(1), Some(1), 0)]
+    {
+        let mut core = core();
+        let mut port = Port::default();
+        activate(&mut core, &mut port);
+        create(&mut core, &mut port, 1);
+        let node = PlanNodeId::new(4).unwrap();
+        let initial_domains = received_through
+            .iter()
+            .map(|_| TaskDomainInput::Split {
+                node,
+                offer: SplitOffer::batch(SplitSequence::FIRST, SplitSequence::FIRST, false)
+                    .unwrap(),
+            })
+            .collect();
+        let mut step = core
+            .handle(
+                at(0),
+                ParticipationInput::LoadedTask {
+                    task: task(1),
+                    result: Ok(cost()),
+                    shape: TaskShape {
+                        split_nodes: [node].into(),
+                        ..Default::default()
+                    },
+                    initial_domains,
+                },
+                &mut port,
+            )
+            .unwrap();
+        while !step.effects.iter().any(|effect| {
+            matches!(
+                effect,
+                ParticipationEffect::InitialPreparationReady { refusal: None, .. }
+            )
+        }) {
+            assert!(
+                step.effects
+                    .iter()
+                    .any(|effect| matches!(effect, ParticipationEffect::ContinueTaskDomain { .. }))
+            );
+            step = core
+                .handle(
+                    at(0),
+                    ParticipationInput::ContinueTaskDomain { task: task(1) },
+                    &mut port,
+                )
+                .unwrap();
+        }
+        let initial = SplitProgress {
+            plan_node_id: node,
+            received_through,
+            dequeued_through,
+            queued_items,
+            queued_bytes: queued_items * 15,
+            window_bytes: 64,
+            closed: false,
+        };
+        assert!(!core.task(task(1)).unwrap().published.installed());
+        step = core
+            .handle(
+                at(0),
+                ParticipationInput::InstalledTask {
+                    task: task(1),
+                    initial_queued: received_through.iter().map(|_| Some(1)).collect(),
+                    split_progress: vec![initial].into(),
+                },
+                &mut port,
+            )
+            .unwrap();
+        while !core.task(task(1)).unwrap().published.installed() {
+            assert!(
+                step.effects
+                    .iter()
+                    .any(|effect| matches!(effect, ParticipationEffect::ContinueTaskDomain { .. }))
+            );
+            step = core
+                .handle(
+                    at(0),
+                    ParticipationInput::ContinueTaskDomain { task: task(1) },
+                    &mut port,
+                )
+                .unwrap();
+        }
+        let published = &core.task(task(1)).unwrap().published;
+        assert_eq!(&**published.split_progress(), &[initial]);
+        assert!(step.effects.iter().any(|effect| matches!(effect,
+            ParticipationEffect::PublishTask { installed: true, snapshot, .. } if snapshot == published
+        )));
+    }
 }

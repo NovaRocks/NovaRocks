@@ -220,9 +220,9 @@ pub use read_session::{
 };
 pub use read_stack::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 pub use resources::{
-    ConnectorExecutionResources, ConnectorOutputMemoryToken, ConnectorReservationBackend,
-    ConnectorResourceCheckpoint, ConnectorResourceClass, ConnectorResourceLedger,
-    ConnectorResourceReservation, SharedSourceHold,
+    ConnectorAllocator, ConnectorExecutionResources, ConnectorOutputMemoryToken,
+    ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceClass,
+    ConnectorResourceLedger, ConnectorResourceReservation, SharedSourceHold,
 };
 pub use row_mutation::{
     CONNECTOR_ROW_MUTATION_CONTRACT_VERSION, ConnectorMutationEffectField,

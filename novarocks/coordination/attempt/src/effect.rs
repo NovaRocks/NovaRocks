@@ -268,6 +268,16 @@ pub enum EffectBody {
     },
     Port(AttemptToLogical<AttemptFailure>),
     Publish(Publication),
+    /// Latest complete queue facts accepted by the original attempt. This
+    /// notification neither acknowledges an operation nor advances a cursor.
+    PumpSplitProgress {
+        pump: PayloadRef,
+        task: TaskIdentity,
+        version: novarocks_execution_types::TaskStatusVersion,
+        queues: novarocks_execution_types::SplitProgressSnapshot,
+        terminal: bool,
+        operation_limit: usize,
+    },
     /// Local admission is reported even when no remote operation was released.
     PumpUpdateAdmitted {
         pump: PayloadRef,

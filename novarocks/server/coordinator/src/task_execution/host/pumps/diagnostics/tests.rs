@@ -917,6 +917,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                 (
                     task.task_id(),
                     FrozenTask {
+                        initial_splits: Box::new([]),
                         identity: task.identity(),
                         participation: task.participation(),
                         task_key: task.task_key(),
