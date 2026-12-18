@@ -1049,6 +1049,7 @@ fn histogram_combines_json_canonicalization_and_variant_identity_in_one_row() {
     let array = json_shape(ValueKind::List(key.value_type().clone()), &input);
     let args = [EvaluatedArgument::Column(&input)];
     for kernel in kernels(&prepare("array_histogram", &[array])) {
+        let map_type = kernel.contract().result_type().clone();
         assert!(!kernel.permits_selected_row_reuse());
         assert!(!kernel.supports_scalar_broadcast(0));
         let output = instance(kernel)
@@ -1070,6 +1071,43 @@ fn histogram_combines_json_canonicalization_and_variant_identity_in_one_row() {
             )
             .to_data()
         );
+        // Reuse the actual histogram declaration. A later representation of
+        // the first key must find the count stored at its original position.
+        let probe = keys.slice(3, 1);
+        for lookup in kernels(&prepare("element_at", &[map_type.clone(), key.clone()])) {
+            assert!(!lookup.permits_selected_row_reuse());
+            let values = [output.values(), &probe].map(EvaluatedArgument::Column);
+            let count = instance(lookup)
+                .evaluate(
+                    Selection::all(1),
+                    &values,
+                    &EvaluationRecorder::new(false, None),
+                )
+                .unwrap();
+            assert!(count.errors().is_empty());
+            assert_eq!(count.values().to_data(), integers(vec![Some(2)]).to_data());
+        }
+        for (name, expected) in [
+            ("map_keys", keys.slice(0, 3)),
+            ("map_values", integers(vec![Some(2), Some(1), Some(1)])),
+        ] {
+            for projection in kernels(&prepare(name, std::slice::from_ref(&map_type))) {
+                assert!(projection.permits_selected_row_reuse());
+                let values = [EvaluatedArgument::Column(output.values())];
+                let rows = instance(projection)
+                    .evaluate(
+                        Selection::all(1),
+                        &values,
+                        &EvaluationRecorder::new(false, None),
+                    )
+                    .unwrap();
+                assert!(rows.errors().is_empty());
+                assert_eq!(
+                    rows.values().to_data(),
+                    list(expected.clone(), &[0, 3], None).to_data()
+                );
+            }
+        }
     }
 }
 

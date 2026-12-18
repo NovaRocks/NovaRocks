@@ -435,7 +435,12 @@ impl RowFunction for Expand {
                 let count = len - width + 1;
                 let total = (count as u128) * (width as u128);
                 if total > NGRAM_ELEMENTS as u128 {
-                    return Err(work.diagnostic(reason,format_args!("ngrams result would have {total} elements, which exceeds the maximum of {NGRAM_ELEMENTS}")));
+                    return Err(work.diagnostic(
+                        reason,
+                        format_args!(
+                            "ngrams result would have {total} elements, which exceeds the maximum of {NGRAM_ELEMENTS}"
+                        ),
+                    ));
                 }
                 out.check_append(count)?;
                 for start in 0..count {

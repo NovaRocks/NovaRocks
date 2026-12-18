@@ -193,6 +193,8 @@ impl PreparedKeyOperations {
         })
     }
 
+    /// Collection indexes also hash the keys of nested MAPs. Their callers
+    /// supply both nominal leaf operations and the actual scratch allocator.
     pub fn prepare_collection_key_observed<E>(
         declaration: &FunctionValueType,
         relation: KeyRelation,
@@ -349,7 +351,7 @@ impl PreparedKeyOperations {
             .compare_in_with_json_and_variant(rows, allocator, json, work, compare_variant)
     }
 
-    /// Results stay in the supplied pair order, including repeated coordinates.
+    /// Compare one pair, using the same leaf hash for recursive MAP lookups.
     #[allow(clippy::too_many_arguments)]
     pub fn compare_collection_keys<A: Allocator + Clone, E>(
         &self,
@@ -375,6 +377,7 @@ impl PreparedKeyOperations {
         .compare(left.position(rows.0)?, right.position(rows.1)?)
     }
 
+    /// Results stay in the supplied pair order, including repeated coordinates.
     pub fn compare_pairs_observed<E>(
         &self,
         left: &BoundKeyArray<'_>,
