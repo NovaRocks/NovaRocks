@@ -59,7 +59,7 @@ Spec 新增能力：
 | Timestamp_ns / Timestamptz_ns | ❌ | [data-types](data-types.md) |
 | Unknown 类型 | ❌ | [data-types](data-types.md) |
 | Partition transform `void` | ❌ | [partitioning](partitioning.md) |
-| Partition stats puffin（`partition-stats-blob`） | ❌ | [deletion-vectors](deletion-vectors.md#puffin-blob-类型) |
+| Partition stats puffin（`partition-stats-blob`） | ❌ | [Puffin Blob 类型](deletion-vectors.md#-puffin-blob-类型) |
 | `content-checksum` on manifest entries | ❌ | [storage-and-fileio](storage-and-fileio.md) |
 
 ``` sql

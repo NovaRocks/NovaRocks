@@ -33,9 +33,7 @@ under the License.
 | DDL 失败原子回滚（commit 冲突 3 次指数退避 10/100/500ms 重试，每次重试前 invalidate cache + 重 load） | ✅ | PR #88 |
 | `ALTER TABLE ... SET / UNSET TBLPROPERTIES`（denylist：`novarocks.*` 全前缀 + `format-version` + Iceberg 内部 schema/spec/last-* 键） | ✅ | PR #89 |
 
-实现入口：`src/connector/iceberg/catalog/schema_update.rs`
-
-参考 spec：[2026-05-06-iceberg-schema-evolution-phase2-design.md](../../design/specs/2026-05-06-iceberg-schema-evolution-phase2-design.md)
+参见 [Iceberg 列变更实现](../../../novarocks/connector/iceberg/src/catalog_control/catalog_mutation.rs)和[通过 REST 修改表结构的 SQL 用例](../../../tests/sql/correctness/iceberg-ddl/sql/iceberg_rest_schema_evolution.sql)。
 
 ---
 

@@ -143,5 +143,5 @@ ALTER TABLE orders EXECUTE drop_tag(name => 'release_v1', if_exists => false);
 ## 接下来读什么
 
 - 学习 NovaRocks 的语义边界：[Format Version](format-versions.md) / [数据类型](data-types.md)
-- 用更高级的能力：[Branch / Tag](branches-and-tags.md) / [MERGE INTO](dml.md#merge-into) / [物化视图](materialized-views.md)
+- 继续了解 [Branch / Tag](branches-and-tags.md)、[MERGE INTO](dml.md#-merge-into) 和[物化视图](materialized-views.md)。
 - 看哪些 spec 能力还没实现：[支持矩阵](reference/support-matrix.md)

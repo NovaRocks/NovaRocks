@@ -108,7 +108,7 @@ Spec：表的 `history.expire.max-snapshot-age-ms` 定义快照保留窗口；�
 
 时间旅行 read 路径和 branch / tag DDL 是配套的：
 
-- 用 [`ALTER TABLE ... CREATE TAG release_v1`](branches-and-tags.md#alter-table--create-tag) 给当前 main 打个永久 ref
+- 用 [`ALTER TABLE t EXECUTE create_tag(name => 'release_v1')`](branches-and-tags.md#创建-branch-或-tag) 为当前快照创建标签。
 - 之后用 `FOR VERSION AS OF 'release_v1'` 反复回到那个版本
 - 也可以 `CREATE BRANCH dev`，在 `dev` 上做隔离写，再用 `FOR VERSION AS OF 'dev'` 校验
 
