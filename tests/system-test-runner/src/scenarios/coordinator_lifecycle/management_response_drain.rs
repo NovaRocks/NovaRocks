@@ -46,7 +46,10 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const FE_DRAIN: Duration = Duration::from_secs(4);
+// The admitted two-second query must finish before the write cut. The
+// cut must also precede the process deadline (actual drain + FE_CLEANUP)
+// so a forced exit cannot win the race with the parked write.
+const FE_DRAIN: Duration = Duration::from_secs(3);
 const FE_CLEANUP: Duration = Duration::from_secs(2);
 const BE_DRAIN: Duration = Duration::from_secs(1);
 const EXIT_SLACK: Duration = Duration::from_secs(3);
