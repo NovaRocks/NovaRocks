@@ -153,7 +153,7 @@ Catalog attachment, role-local installation, versions, and restart
 
 **System primary**
 
-- `system-scenario:catalog-state/catalog-attachment-restart` · [definition](../system-test-runner/src/scenarios/catalog_state.rs)
+- `system-scenario:catalog-state/dev-memory-restart` · [definition](../system-test-runner/src/scenarios/catalog_state.rs)
 - `system-scenario:connector/catalog-fe-restart-cache` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/catalog-read-write-runtime` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/catalog-ready-lifecycle` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -820,6 +820,7 @@ Iceberg REST catalog integration and request behavior
 **System secondary**
 
 - `system-scenario:connector/vended-credential-write-outcome` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:mv/rewrite-index-external-changes` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/external.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity-automatic` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity-pem` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
@@ -1069,9 +1070,9 @@ Materialized view reconstruction and recovery after interrupted or lost state
 **System primary**
 
 - `system-scenario:mv/content-deployment-budget` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/lake-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/name-grace-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/staged-published-recovery` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
-- `system-scenario:mv/state-store-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 
 ### `mv.refresh`
 
@@ -1202,6 +1203,9 @@ Query substitution using materialized views and rewrite eligibility
 **System primary**
 
 - `system-scenario:mv/rewrite-final-target-binding` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/rewrite-index-external-changes` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/external.rs)
+- `system-scenario:mv/rewrite-index-partial-discovery` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/partial.rs)
+- `system-scenario:mv/rewrite-index-restart-and-shutdown` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/restart.rs)
 - `system-scenario:mv/rewrite-pinned-projection` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 
 ### `mv.storage`
@@ -2093,7 +2097,6 @@ Compatibility with Trino clients and independent Trino oracles
 - `system-scenario:trino-interop/encoding-conformance` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 - `system-scenario:trino-interop/iceberg-view-roundtrip` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 - `system-scenario:trino-interop/jdbc-probe` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
-- `system-scenario:trino-interop/mysql-client-refusal` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 - `system-scenario:trino-interop/official-cli` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 - `system-scenario:trino-interop/python-dbapi` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 

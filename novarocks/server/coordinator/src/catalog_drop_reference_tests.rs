@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex};
 use novarocks_catalog::{
     CatalogAdmission, CatalogApplicationError, CatalogApplicationPort, CatalogApplicationService,
     CatalogCreateCommand, CatalogDesiredStateSource, CatalogDesiredStateSourceInput,
-    CatalogDropCommand, CatalogMutationReceipt, CatalogRuntimeObservation,
-    CatalogRuntimePublisherSink, ConnectorControlHost,
+    CatalogDropCommand, CatalogRuntimeObservation, CatalogRuntimePublisherSink,
+    ConnectorControlHost,
 };
 use novarocks_connector_api::connector::{
     ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorControlResolver,
@@ -332,21 +332,20 @@ async fn catalog_drop_commits_once_and_if_exists_does_not_repeat_retirement() {
         .create_catalog(create_command(name))
         .expect("CREATE CATALOG");
 
-    let receipt = CatalogMutationReceipt::default();
+    let (receipt, commits) = novarocks_catalog::test_support::memory_receipt(true);
     fixture
         .application
         .drop_catalog_in_memory(drop_command(name), &receipt)
         .await
         .expect("DROP CATALOG");
     assert!(receipt.has_committed_effect());
-    assert!(receipt.durable_commit_receipt().is_none());
-    assert!(receipt.commit_observation().is_none());
+    assert_eq!(commits.load(Ordering::SeqCst), 1);
     assert!(matches!(
         fixture.application.admit_catalog(&instance_id),
         CatalogAdmission::Absent
     ));
 
-    let missing_receipt = CatalogMutationReceipt::default();
+    let (missing_receipt, missing_commits) = novarocks_catalog::test_support::memory_receipt(true);
     fixture
         .application
         .drop_catalog_in_memory(
@@ -359,6 +358,7 @@ async fn catalog_drop_commits_once_and_if_exists_does_not_repeat_retirement() {
         .await
         .expect("DROP CATALOG IF EXISTS on the removed catalog");
     assert!(!missing_receipt.has_committed_effect());
+    assert_eq!(missing_commits.load(Ordering::SeqCst), 0);
     assert_eq!(
         *fixture.publisher.retired.lock().unwrap(),
         [(instance_id, original.generation)]
@@ -379,13 +379,14 @@ async fn an_unreferenced_catalog_drops_and_retires_its_projection() {
         .create_catalog(create_command(other_instance.as_str()))
         .expect("CREATE CATALOG");
 
-    let receipt = CatalogMutationReceipt::default();
+    let (receipt, commits) = novarocks_catalog::test_support::memory_receipt(true);
     fixture
         .application
         .drop_catalog_in_memory(drop_command(instance_id.as_str()), &receipt)
         .await
         .expect("DROP CATALOG");
     assert!(receipt.has_committed_effect());
+    assert_eq!(commits.load(Ordering::SeqCst), 1);
     assert!(matches!(
         fixture.application.admit_catalog(&instance_id),
         CatalogAdmission::Absent

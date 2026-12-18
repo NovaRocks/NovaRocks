@@ -336,7 +336,7 @@ mod tests {
 
         fn admit_catalog(&self, instance_id: &ConnectorInstanceId) -> CatalogAdmission {
             CatalogAdmission::Ready(CatalogRuntimeObservation {
-                attachment_id: uuid::Uuid::nil(),
+                source_entry_id: uuid::Uuid::nil(),
                 instance_id: instance_id.clone(),
                 provider_id: self.provider_id.clone(),
                 generation: 7,
@@ -420,7 +420,7 @@ mod tests {
             None,
             "default_db",
         )
-        .expect_err("absent attachment must block an external table target");
+        .expect_err("absent catalog must block an external table target");
         assert_eq!(error.to_string(), "unknown catalog `warehouse`");
     }
 

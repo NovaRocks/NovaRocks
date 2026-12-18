@@ -431,7 +431,7 @@ fn public_binary_word_and_encoding_overloads_match_trino() {
 
 #[test]
 fn classification_and_distributions_publish_trino_signatures() {
-    assert_numeric_signatures(BTreeSet::from([
+    assert_scalar_signatures(BTreeSet::from([
         ("beta_cdf", "double, double, double", "double"),
         ("infinity", "", "double"),
         ("inverse_beta_cdf", "double, double, double", "double"),
@@ -455,7 +455,7 @@ fn classification_and_distributions_publish_trino_signatures() {
 
 #[test]
 fn radix_bits_and_numeric_text_publish_exact_signatures() {
-    assert_numeric_signatures(BTreeSet::from([
+    assert_scalar_signatures(BTreeSet::from([
         ("bit_count", "bigint, bigint", "bigint"),
         ("to_base", "bigint, bigint", "varchar(64)"),
         ("from_base", "varchar(x), bigint", "bigint"),
@@ -466,7 +466,37 @@ fn radix_bits_and_numeric_text_publish_exact_signatures() {
     ]));
 }
 
-fn assert_numeric_signatures(expected: BTreeSet<(&str, &str, &str)>) {
+#[test]
+fn vector_functions_publish_only_the_supported_signatures() {
+    assert_scalar_signatures(BTreeSet::from([
+        ("dot_product", "array(double), array(double)", "double"),
+        ("cosine_distance", "array(double), array(double)", "double"),
+        (
+            "cosine_distance",
+            "map(varchar,double), map(varchar,double)",
+            "double",
+        ),
+    ]));
+}
+
+#[test]
+fn text_measures_and_multimap_publish_the_trino_signatures() {
+    assert_scalar_signatures(BTreeSet::from([
+        ("starts_with", "varchar(x), varchar(y)", "boolean"),
+        ("ends_with", "varchar(x), varchar(y)", "boolean"),
+        ("hamming_distance", "varchar(x), varchar(y)", "bigint"),
+        ("levenshtein_distance", "varchar(x), varchar(y)", "bigint"),
+        ("luhn_check", "varchar", "boolean"),
+        ("soundex", "varchar", "varchar(4)"),
+        (
+            "split_to_multimap",
+            "varchar, varchar, varchar",
+            "map(varchar,array(varchar))",
+        ),
+    ]));
+}
+
+fn assert_scalar_signatures(expected: BTreeSet<(&str, &str, &str)>) {
     let catalog = shared_installed_builtin_owner_catalogue();
     let mut actual = BTreeSet::new();
     for row in catalog

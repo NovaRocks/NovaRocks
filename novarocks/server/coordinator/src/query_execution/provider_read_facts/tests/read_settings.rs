@@ -108,7 +108,7 @@ fn bound_catalog_read_settings_reach_relation() {
         let binding = pin.binding();
         let declaration = binding.descriptor();
         CatalogPropertyIdentity {
-            attachment_id: uuid::Uuid::from_u128(1),
+            source_entry_id: uuid::Uuid::from_u128(1),
             control_runtime_id: pin.control_runtime_id(),
             instance_id: declaration.instance_id.clone(),
             provider_id: declaration.provider_id.clone(),

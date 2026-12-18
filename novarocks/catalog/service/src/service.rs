@@ -104,7 +104,7 @@ impl Default for CatalogMaterializationConfig {
 /// completes and its token is still current.
 struct ProjectionAttempt {
     instance_id: ConnectorInstanceId,
-    attachment_id: Uuid,
+    source_entry_id: Uuid,
     token: u64,
     context: MaterializationContext,
     completion_waiters: Vec<
@@ -172,12 +172,12 @@ impl ProjectionScheduler {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum LocalProjection {
     Unavailable {
-        attachment_id: Uuid,
+        source_entry_id: Uuid,
         provider_id: ConnectorProviderId,
         reason: String,
     },
     Ready {
-        attachment_id: Uuid,
+        source_entry_id: Uuid,
         provider_id: ConnectorProviderId,
         generation: u64,
         configuration: Arc<CatalogLogicalConfig>,
@@ -193,11 +193,14 @@ pub struct CatalogProjectionCounts {
 }
 
 impl LocalProjection {
-    fn attachment_id(&self) -> Uuid {
+    fn source_entry_id(&self) -> Uuid {
         match self {
-            Self::Unavailable { attachment_id, .. } | Self::Ready { attachment_id, .. } => {
-                *attachment_id
+            Self::Unavailable {
+                source_entry_id, ..
             }
+            | Self::Ready {
+                source_entry_id, ..
+            } => *source_entry_id,
         }
     }
 
@@ -228,7 +231,42 @@ pub struct CatalogApplicationService {
     catalog_materializers: Mutex<CatalogMaterializers>,
     complete_reachable_catalogs: Mutex<Option<BTreeSet<CatalogHandle>>>,
     next_generation: AtomicU64,
+    #[cfg(novarocks_dev_controls)]
+    observer: Option<Arc<dyn MaterializationObserver>>,
     scheduler: ProjectionScheduler,
+}
+
+/// A development session can delay the original attempt before opening the Provider.
+#[cfg(novarocks_dev_controls)]
+pub trait MaterializationObserver: Send + Sync {
+    fn before<'a>(
+        &'a self,
+        key: &'a CatalogHandle,
+        attempt: u64,
+        context: &'a MaterializationContext,
+    ) -> std::pin::Pin<
+        Box<
+            dyn Future<
+                    Output = Result<
+                        (),
+                        novarocks_connector_api::connector::ConnectorMaterializationError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    >;
+    fn admitted(&self, key: &CatalogHandle, attempt: u64);
+}
+
+#[cfg(novarocks_dev_controls)]
+impl CatalogApplicationService {
+    pub fn with_materialization_observer(
+        mut self,
+        observer: Arc<dyn MaterializationObserver>,
+    ) -> Self {
+        self.observer = Some(observer);
+        self
+    }
 }
 
 impl CatalogApplicationService {
@@ -246,6 +284,8 @@ impl CatalogApplicationService {
             catalog_materializers: Mutex::new(CatalogMaterializers::default()),
             complete_reachable_catalogs: Mutex::new(None),
             next_generation: AtomicU64::new(1),
+            #[cfg(novarocks_dev_controls)]
+            observer: None,
             scheduler: ProjectionScheduler::new(CatalogMaterializationConfig::default()),
         }
     }
@@ -281,6 +321,8 @@ impl CatalogApplicationService {
             catalog_materializers: Mutex::new(CatalogMaterializers::default()),
             complete_reachable_catalogs: Mutex::new(None),
             next_generation: AtomicU64::new(1),
+            #[cfg(novarocks_dev_controls)]
+            observer: None,
             scheduler: ProjectionScheduler::new(materialization_config),
         }
     }
@@ -292,6 +334,25 @@ impl CatalogApplicationService {
                 "this coordinator has no configured catalog desired-state source",
             )
         })
+    }
+
+    /// Return the current authority's complete identity set, independent of
+    /// installed or draining generations. An enumeration error proves no absence.
+    pub fn desired_catalogs(
+        &self,
+    ) -> Result<BTreeMap<CatalogHandle, ConnectorProviderId>, CatalogApplicationError> {
+        let snapshot = self.source()?.enumerate()?;
+        let mode = snapshot.mode();
+        snapshot
+            .into_entries()
+            .map(|entry| {
+                let properties = entry.catalog_properties(mode)?;
+                Ok((
+                    properties.handle().clone(),
+                    properties.provider_id().clone(),
+                ))
+            })
+            .collect()
     }
 
     /// A complete desired-state projection plus every still-draining local
@@ -338,13 +399,13 @@ impl CatalogApplicationService {
         match projection {
             LocalProjection::Unavailable { reason, .. } => CatalogAdmission::Unavailable { reason },
             LocalProjection::Ready {
-                attachment_id,
+                source_entry_id,
                 provider_id,
                 generation,
                 ..
             } => match self.control.observe_current_binding(instance_id) {
                 Ok(_) => CatalogAdmission::Ready(CatalogRuntimeObservation {
-                    attachment_id,
+                    source_entry_id,
                     instance_id: instance_id.clone(),
                     provider_id,
                     generation,
@@ -376,7 +437,7 @@ impl CatalogApplicationService {
                 CatalogConfigurationAdmission::Unavailable { reason }
             }
             Some(LocalProjection::Ready {
-                attachment_id,
+                source_entry_id,
                 provider_id,
                 generation,
                 configuration,
@@ -391,7 +452,7 @@ impl CatalogApplicationService {
                     {
                         CatalogConfigurationAdmission::Ready(CatalogConfigurationObservation {
                             runtime: CatalogRuntimeObservation {
-                                attachment_id,
+                                source_entry_id,
                                 instance_id: instance_id.clone(),
                                 provider_id,
                                 generation,
@@ -417,7 +478,7 @@ impl CatalogApplicationService {
     fn mark_unavailable(
         &self,
         instance_id: &ConnectorInstanceId,
-        attachment_id: Uuid,
+        source_entry_id: Uuid,
         provider_id: &ConnectorProviderId,
         reason: impl Into<String>,
     ) {
@@ -425,7 +486,7 @@ impl CatalogApplicationService {
             projections.insert(
                 instance_id.clone(),
                 LocalProjection::Unavailable {
-                    attachment_id,
+                    source_entry_id,
                     provider_id: provider_id.clone(),
                     reason: reason.into(),
                 },
@@ -452,7 +513,7 @@ impl CatalogApplicationService {
         entry: &CatalogDesiredStateEntry,
         binding: novarocks_connector_api::connector::ConnectorControlRoleBinding,
     ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-        let attachment_id = entry.identity().as_uuid();
+        let source_entry_id = entry.identity().as_uuid();
         let instance_id = entry.config().instance_id();
         let provider_id = entry.config().provider_id();
         let binding_key = novarocks_connector_types::ConnectorProviderBindingKey {
@@ -464,7 +525,7 @@ impl CatalogApplicationService {
             .map_err(connector_error)?;
         let generation = self.next_projection_generation();
         let observation = CatalogRuntimeObservation {
-            attachment_id,
+            source_entry_id,
             instance_id: instance_id.clone(),
             provider_id: provider_id.clone(),
             generation,
@@ -477,7 +538,7 @@ impl CatalogApplicationService {
             return Err(error);
         }
         let projection = LocalProjection::Ready {
-            attachment_id,
+            source_entry_id,
             provider_id: provider_id.clone(),
             generation,
             configuration: Arc::new(entry.config().clone()),
@@ -494,10 +555,10 @@ impl CatalogApplicationService {
             })
             .and_then(|mut projections| match projections.get(instance_id) {
                 Some(LocalProjection::Unavailable {
-                    attachment_id: installed_id,
+                    source_entry_id: installed_id,
                     provider_id: installed_provider,
                     ..
-                }) if *installed_id == attachment_id && installed_provider == provider_id => {
+                }) if *installed_id == source_entry_id && installed_provider == provider_id => {
                     projections.insert(instance_id.clone(), projection);
                     Ok(())
                 }
@@ -517,12 +578,12 @@ impl CatalogApplicationService {
             if let Ok(mut projections) = self.projections.lock()
                 && projections
                     .get(instance_id)
-                    .is_some_and(|projection| projection.attachment_id() == attachment_id)
+                    .is_some_and(|projection| projection.source_entry_id() == source_entry_id)
             {
                 projections.insert(
                     instance_id.clone(),
                     LocalProjection::Unavailable {
-                        attachment_id,
+                        source_entry_id,
                         provider_id: provider_id.clone(),
                         reason: error.to_string(),
                     },
@@ -667,11 +728,11 @@ impl CatalogApplicationService {
             })?
             .iter()
             .filter(|(instance_id, _)| !snapshot.wants(instance_id))
-            .map(|(instance_id, projection)| (instance_id.clone(), projection.attachment_id()))
+            .map(|(instance_id, projection)| (instance_id.clone(), projection.source_entry_id()))
             .collect::<Vec<_>>();
-        for (instance_id, attachment_id) in candidates {
+        for (instance_id, source_entry_id) in candidates {
             match source.locate(&instance_id) {
-                Ok(Some(entry)) if entry.identity().as_uuid() == attachment_id => {}
+                Ok(Some(entry)) if entry.identity().as_uuid() == source_entry_id => {}
                 Ok(_) => self.retire_projection(&instance_id),
                 // Keep serving and retry next cycle: the read failed, so
                 // nothing was proven about desired state either way.
@@ -714,7 +775,7 @@ impl CatalogApplicationService {
             >,
         >,
     ) -> Result<(bool, Option<MaterializationSubmission>), CatalogApplicationError> {
-        let attachment_id = entry.identity().as_uuid();
+        let source_entry_id = entry.identity().as_uuid();
         let instance_id = entry.config().instance_id().clone();
         let provider_id = entry.config().provider_id().clone();
         let raw_properties = entry.catalog_properties(mode)?;
@@ -738,7 +799,7 @@ impl CatalogApplicationService {
         let identity = novarocks_connector_api::connector::CatalogScopeIdentity::new(
             provider_id.clone(),
             instance_id.clone(),
-            attachment_id,
+            source_entry_id,
         );
         let key = properties.handle().clone();
         let context =
@@ -770,8 +831,8 @@ impl CatalogApplicationService {
                     .is_some_and(|projection| {
                         matches!(
                             projection,
-                            LocalProjection::Ready { attachment_id: installed_id, .. }
-                                if *installed_id == attachment_id
+                            LocalProjection::Ready { source_entry_id: installed_id, .. }
+                                if *installed_id == source_entry_id
                         )
                     })
                 && self.control.has_current_definition(&key).unwrap_or(false)
@@ -779,7 +840,7 @@ impl CatalogApplicationService {
                 return Ok((true, None));
             }
             if attempts.get(&key).is_some_and(|attempt| {
-                attempt.attachment_id == attachment_id && attempt.instance_id == instance_id
+                attempt.source_entry_id == source_entry_id && attempt.instance_id == instance_id
             }) {
                 if let Some(completion) = completion
                     && let Some(attempt) = attempts.get_mut(&key)
@@ -799,7 +860,7 @@ impl CatalogApplicationService {
                 key.clone(),
                 ProjectionAttempt {
                     instance_id: instance_id.clone(),
-                    attachment_id,
+                    source_entry_id,
                     token,
                     context: context.clone(),
                     completion_waiters: completion.into_iter().collect(),
@@ -835,7 +896,7 @@ impl CatalogApplicationService {
         };
         self.mark_unavailable(
             &instance_id,
-            attachment_id,
+            source_entry_id,
             &provider_id,
             "catalog desired-state runtime is being materialized",
         );
@@ -928,7 +989,14 @@ impl CatalogApplicationService {
             };
             let result = tokio::time::timeout_at(
                 tokio::time::Instant::from_std(context.deadline()),
-                factory.materialize(properties.clone(), context.clone()),
+                async {
+                    #[cfg(novarocks_dev_controls)]
+                    if let Some(observer)=&self.observer {
+                        observer.before(&key,attempts,&context).await?;
+                        context.check_active()?;
+                    }
+                    factory.materialize(properties.clone(), context.clone()).await
+                },
             )
             .await
             .unwrap_or_else(|_| {
@@ -959,6 +1027,12 @@ impl CatalogApplicationService {
                             self.admit_catalog(entry.config().instance_id())
                                 .require_ready(entry.config().instance_id())
                         };
+                        #[cfg(novarocks_dev_controls)]
+                        if completion.is_ok()
+                            && let Some(observer) = &self.observer
+                        {
+                            observer.admitted(&key, attempts);
+                        }
                         for waiter in self.take_completion_waiters(&key, token) {
                             let _ = waiter.send(completion.clone());
                         }
@@ -1032,7 +1106,7 @@ impl CatalogApplicationService {
         entry: CatalogDesiredStateEntry,
         mode: CatalogDesiredStateSourceMode,
     ) {
-        let attachment_id = entry.identity().as_uuid();
+        let source_entry_id = entry.identity().as_uuid();
         let instance_id = entry.config().instance_id().clone();
         let provider_id = entry.config().provider_id().clone();
         let installed = self
@@ -1042,8 +1116,8 @@ impl CatalogApplicationService {
                 projections.get(&instance_id).is_some_and(|projection| {
                     matches!(
                         projection,
-                        LocalProjection::Ready { attachment_id: installed_id, .. }
-                            if *installed_id == attachment_id
+                        LocalProjection::Ready { source_entry_id: installed_id, .. }
+                            if *installed_id == source_entry_id
                     )
                 })
             })
@@ -1063,7 +1137,12 @@ impl CatalogApplicationService {
         let (submitted, work) = match self.submit_materialization(entry.clone(), mode, None) {
             Ok(result) => result,
             Err(error) => {
-                self.mark_unavailable(&instance_id, attachment_id, &provider_id, error.to_string());
+                self.mark_unavailable(
+                    &instance_id,
+                    source_entry_id,
+                    &provider_id,
+                    error.to_string(),
+                );
                 tracing::warn!(%error, catalog = instance_id.as_str(), "catalog remains unavailable after projection submission");
                 return;
             }
@@ -1071,7 +1150,7 @@ impl CatalogApplicationService {
         if !submitted {
             self.mark_unavailable(
                 &instance_id,
-                attachment_id,
+                source_entry_id,
                 &provider_id,
                 "connector control role factory is not installed",
             );
@@ -1085,11 +1164,11 @@ impl CatalogApplicationService {
         }
     }
 
-    /// Stops all local admission before retiring existing leases. Durable
-    /// attachments remain unchanged, so a later authoritative reconcile can
+    /// Stops all local admission before retiring existing leases. Source
+    /// definitions remain unchanged, so a later authoritative reconcile can
     /// construct fresh generations after a freshness outage.
     pub fn unpublish_all(&self) {
-        let attachments = self
+        let entries = self
             .projections
             .lock()
             .map(|projections| {
@@ -1097,25 +1176,25 @@ impl CatalogApplicationService {
                     .iter()
                     .map(|(instance_id, projection)| match projection {
                         LocalProjection::Unavailable {
-                            attachment_id,
+                            source_entry_id,
                             provider_id,
                             ..
                         }
                         | LocalProjection::Ready {
-                            attachment_id,
+                            source_entry_id,
                             provider_id,
                             ..
-                        } => (instance_id.clone(), *attachment_id, provider_id.clone()),
+                        } => (instance_id.clone(), *source_entry_id, provider_id.clone()),
                     })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        for (instance_id, attachment_id, provider_id) in attachments {
+        for (instance_id, source_entry_id, provider_id) in entries {
             self.mark_unavailable(
                 &instance_id,
-                attachment_id,
+                source_entry_id,
                 &provider_id,
-                "catalog attachment projection freshness expired",
+                "catalog projection freshness expired",
             );
         }
     }
@@ -1578,60 +1657,25 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     #[cfg(novarocks_dev_controls)]
-    #[tokio::test]
-    async fn memory_catalog_requires_original_publication_at_mutation() {
-        use novarocks_connector_api::connector::{
-            ConnectorPublicationAuthority, ConnectorPublicationOperation, ConnectorRequestContext,
-            ConnectorStopOwner,
-        };
-        use novarocks_connector_types::LakePublicationDisposition as Effect;
-        struct Gate(bool);
-        impl ConnectorPublicationAuthority for Gate {
-            fn operation(&self) -> Option<Arc<dyn ConnectorPublicationOperation>> {
-                Some(Arc::new(Gate(self.0)))
-            }
-        }
-        impl ConnectorPublicationOperation for Gate {
-            fn authorize(&self) -> bool {
-                self.0
-            }
-            fn observe(&self, effect: Option<Effect>, deleted: bool, finished: bool) {
-                assert!(self.0 && finished && !deleted);
-                assert_eq!(effect, Some(Effect::KnownCommitted));
-            }
-        }
-        let receipt = |allowed| {
-            let context = ConnectorRequestContext::try_new(
-                std::time::Instant::now() + Duration::from_secs(10),
-                ConnectorStopOwner::new().view(),
-                1024,
-                4096,
-                novarocks_connector_types::testkit::statement_operation_identity(),
-            )
-            .unwrap()
-            .with_statement_publication(Some(Arc::new(Gate(allowed))));
-            crate::CatalogMutationReceipt::for_memory_publication(
-                context.open_publication().unwrap(),
-            )
-        };
-        let calls = Arc::new(AtomicUsize::new(0));
-        let service = CatalogApplicationService::new(
+    fn memory_service(
+        factory: Arc<dyn novarocks_connector_api::connector::ConnectorControlRoleBindingFactory>,
+    ) -> CatalogApplicationService {
+        CatalogApplicationService::new(
             CatalogDesiredStateSource::from_input(
                 crate::CatalogDesiredStateSourceInput::DevMemory,
                 novarocks_cluster_types::testkit::coordinator_process_id(),
             )
             .unwrap(),
-            Arc::new(
-                ConnectorControlHost::with_role_factories(vec![Arc::new(CountingRoleFactory {
-                    calls: calls.clone(),
-                })])
-                .unwrap(),
-            ),
+            Arc::new(ConnectorControlHost::with_role_factories(vec![factory]).unwrap()),
             Arc::new(TestRuntimePublisher),
             tokio::runtime::Handle::current(),
-        );
+        )
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn memory_create() -> CatalogCreateCommand {
         let instance_id = ConnectorInstanceId::parse("iceberg-local").unwrap();
-        let create = CatalogCreateCommand {
+        CatalogCreateCommand {
             instance_id: instance_id.clone(),
             display_name: instance_id.as_str().into(),
             connector_name: Some("iceberg".into()),
@@ -1644,13 +1688,25 @@ mod tests {
                 ),
             ],
             if_not_exists: false,
-        };
+        }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    #[tokio::test]
+    async fn memory_catalog_requires_original_publication_at_mutation() {
+        use crate::test_support::memory_receipt;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let service = memory_service(Arc::new(CountingRoleFactory {
+            calls: calls.clone(),
+        }));
+        let create = memory_create();
+        let instance_id = create.instance_id.clone();
         let source = service
             .source()
             .unwrap()
             .require_development_authority()
             .unwrap();
-        let denied = receipt(false);
+        let (denied, _) = memory_receipt(false);
         assert!(
             service
                 .create_catalog_in_memory(create.clone(), &denied)
@@ -1660,30 +1716,79 @@ mod tests {
         assert!(!denied.has_committed_effect());
         assert!(source.locate(&instance_id).unwrap().is_none());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
-        let created = receipt(true);
+        let (created, commits) = memory_receipt(true);
         service
             .create_catalog_in_memory(create, &created)
             .await
             .unwrap();
         assert!(created.has_committed_effect());
+        assert_eq!(commits.load(Ordering::SeqCst), 1);
         let drop = CatalogDropCommand {
             instance_id: instance_id.clone(),
             if_exists: false,
         };
         assert!(
             service
-                .drop_catalog_in_memory(drop.clone(), &receipt(false))
+                .drop_catalog_in_memory(drop.clone(), &memory_receipt(false).0)
                 .await
                 .is_err()
         );
         assert!(source.locate(&instance_id).unwrap().is_some());
-        let removed = receipt(true);
+        let (removed, commits) = memory_receipt(true);
         service
             .drop_catalog_in_memory(drop, &removed)
             .await
             .unwrap();
         assert!(removed.has_committed_effect());
+        assert_eq!(commits.load(Ordering::SeqCst), 1);
         assert!(source.locate(&instance_id).unwrap().is_none());
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    #[tokio::test]
+    async fn memory_create_preserves_commit_when_materialization_fails() {
+        use novarocks_connector_api::connector::{
+            ConnectorMaterializationError, ConnectorMaterializationErrorClass,
+        };
+
+        let disposition = ConnectorMaterializationRetryDisposition::UntilDefinitionChanges;
+        let service = memory_service(Arc::new(FailingRoleFactory {
+            disposition,
+            calls: Arc::new(AtomicUsize::new(0)),
+        }));
+        let create = memory_create();
+        let instance_id = create.instance_id.clone();
+        let (receipt, commits) = crate::test_support::memory_receipt(true);
+        let error = service
+            .create_catalog_in_memory(create, &receipt)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.kind(), CatalogApplicationErrorKind::Unavailable);
+        let cause = error
+            .source_failure()
+            .unwrap()
+            .downcast_ref::<ConnectorMaterializationError>()
+            .unwrap();
+        assert_eq!(
+            cause.class(),
+            ConnectorMaterializationErrorClass::Unavailable
+        );
+        assert_eq!(cause.disposition(), disposition);
+        assert_eq!(cause.detail(), "injected projection failure");
+        assert!(receipt.has_committed_effect());
+        assert_eq!(commits.load(Ordering::SeqCst), 1);
+        let source = service
+            .source()
+            .unwrap()
+            .require_development_authority()
+            .unwrap();
+        assert!(source.locate(&instance_id).unwrap().is_some());
+        assert!(matches!(
+            service.admit_catalog(&instance_id),
+            CatalogAdmission::Unavailable { .. }
+        ));
+        service.unpublish_all();
     }
 
     #[test]
@@ -1703,6 +1808,8 @@ mod tests {
     }
 
     use futures::FutureExt;
+
+    mod discovery;
 
     struct TestRuntimePublisher;
 
@@ -2478,12 +2585,12 @@ mod tests {
         port.run_materialization(third_work).await;
         assert_eq!(first.binding().control_runtime_id(), first_runtime);
 
-        // A genuinely new attachment separates domains even with the same
-        // name and a still-live exact lease from the old attachment.
+        // A genuinely new source entry separates domains even with the same
+        // name and a still-live exact lease from the old source entry.
         let (_, replacement) = port
             .submit_materialization(entry(Uuid::now_v7(), "v3"), mode, None)
             .unwrap();
-        let replacement = replacement.expect("new attachment");
+        let replacement = replacement.expect("new source entry");
         assert!(!Arc::ptr_eq(&scoped_owner, &replacement.factory));
         port.run_materialization(replacement).await;
         let sources = port.catalog_activity_sources().unwrap();
@@ -3107,8 +3214,8 @@ mod tests {
                 second_snapshot.runtime.provider_id
             );
             assert_ne!(
-                first_snapshot.runtime.attachment_id,
-                second_snapshot.runtime.attachment_id
+                first_snapshot.runtime.source_entry_id,
+                second_snapshot.runtime.source_entry_id
             );
             assert_eq!(first_snapshot.configuration.as_ref(), first.config());
             assert_eq!(second_snapshot.configuration.as_ref(), second.config());
@@ -3163,7 +3270,7 @@ mod tests {
             let current = ready(&service, next.config().instance_id());
             assert_eq!(current.runtime.instance_id, old.runtime.instance_id);
             assert_eq!(current.runtime.provider_id, old.runtime.provider_id);
-            assert_ne!(current.runtime.attachment_id, old.runtime.attachment_id);
+            assert_ne!(current.runtime.source_entry_id, old.runtime.source_entry_id);
             assert_ne!(current.runtime.generation, old.runtime.generation);
             assert_ne!(current.binding_key, old.binding_key);
             assert_eq!(old.configuration.as_ref(), first.config());

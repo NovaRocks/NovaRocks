@@ -328,10 +328,29 @@ impl RuntimeFilterParticipant {
     }
 
     pub(crate) fn admits_coordinator_feedback_carrier(&self, task_key: UniqueId) -> bool {
-        self.outbound
-            .install
-            .required_scope_feedback_task()
-            .is_none_or(|required| required == task_key)
+        let install = &self.outbound.install;
+        if let Some(required) = install.required_scope_feedback_task() {
+            return required == task_key;
+        }
+
+        // An unrelated scan can finish before the join reduces its domain.
+        // A terminal task cannot advertise a new version, so reserve the
+        // shared carrier for a producer of a publishing channel.
+        let mut has_publication = false;
+        for channel in install.channels().values() {
+            if channel.coordinator_feedback_publication().is_none() {
+                continue;
+            }
+            has_publication = true;
+            if channel
+                .producers()
+                .values()
+                .any(|producer| producer.expected_tasks().contains(&task_key))
+            {
+                return true;
+            }
+        }
+        !has_publication
     }
 
     /// The session of a fragment whose program binds exactly `bindings`.
@@ -1686,12 +1705,23 @@ mod tests {
 
     #[test]
     fn direct_source_materialization_reaches_remote_blocking_consumer() {
+        use novarocks_worker::runtime_filter::domain::WorkerCoordinatorFeedbackPublication;
+
         let fixture = WorkerRuntimeFilterFixture::membership();
         let identity = fixture.identity();
         let source_instance = UniqueId::new(101, 102);
         let consumer_instance = UniqueId::new(201, 202);
         let producer = fixture.producer_contract();
         let execution_contract = producer.contract().clone();
+        let RuntimeFilterExecutionContract::Membership(schema) = &execution_contract else {
+            panic!("expected membership contract");
+        };
+        let publication = WorkerCoordinatorFeedbackPublication::new(
+            BackendMaterializationOwner::DirectSource,
+            schema.digest(),
+            4096,
+        )
+        .expect("direct feedback publication");
         let consumer_contract = RuntimeFilterConsumerContract::membership_blocking(
             novarocks_execution::runtime_filter::RuntimeFilterBindingId::new(70),
             producer.channel_id(),
@@ -1770,7 +1800,9 @@ mod tests {
             )
             .expect("direct materialization group")],
         )
-        .expect("source channel");
+        .expect("source channel")
+        .with_coordinator_feedback_publication(publication)
+        .expect("publishing source channel");
         let target_channel = BackendChannelInstall::new(
             producer.channel_id(),
             execution_contract,
@@ -1869,6 +1901,11 @@ mod tests {
             }),
         )
         .expect("source participant");
+
+        // A build scan can arrive before the join and exit before it reduces.
+        let scan_instance = UniqueId::new(301, 302);
+        assert!(!source.admits_coordinator_feedback_carrier(scan_instance));
+        assert!(source.admits_coordinator_feedback_carrier(source_instance));
 
         let target_context = target
             .session_for_task(execution_id(), consumer_instance, true)

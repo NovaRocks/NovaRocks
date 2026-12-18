@@ -53,7 +53,7 @@ impl Scenario for CatalogAttachmentRestart {
     }
 
     fn name(&self) -> &'static str {
-        "catalog-state/catalog-attachment-restart"
+        "catalog-state/dev-memory-restart"
     }
 
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {

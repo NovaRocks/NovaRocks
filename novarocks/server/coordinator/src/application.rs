@@ -1430,14 +1430,24 @@ impl CoordinatorApplicationHost {
                     .await);
             }
         };
-        let catalog_application =
-            Arc::new(CatalogApplicationService::new_with_materialization_config(
-                catalog_source,
-                Arc::clone(&connector_control),
-                host.catalog_runtime_projection.publisher(),
-                tokio::runtime::Handle::current(),
-                catalog_materialization,
-            ));
+        let catalog_application = CatalogApplicationService::new_with_materialization_config(
+            catalog_source,
+            Arc::clone(&connector_control),
+            host.catalog_runtime_projection.publisher(),
+            tokio::runtime::Handle::current(),
+            catalog_materialization,
+        );
+        #[cfg(novarocks_dev_controls)]
+        let catalog_application = match host
+            .test_session
+            .as_ref()
+            .and_then(|session| session.mv.as_ref())
+            .and_then(|mv| mv.index.clone())
+        {
+            Some(observer) => catalog_application.with_materialization_observer(observer),
+            None => catalog_application,
+        };
+        let catalog_application = Arc::new(catalog_application);
         host.catalog_role_runtime = Some(CoordinatorCatalogRoleRuntime::new(
             connector_control,
             catalog_application,
@@ -1567,6 +1577,10 @@ impl CoordinatorApplicationHost {
         self.catalog_role_runtime
             .as_mut()
             .expect("catalog role runtime is installed before host open returns")
+    }
+
+    pub(crate) fn catalog_service_for_discovery(&self) -> Arc<CatalogApplicationService> {
+        Arc::clone(&self.catalog_role_runtime().application)
     }
 
     /// Transfers the complete catalog lifecycle owner only after Server has

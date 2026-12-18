@@ -122,7 +122,7 @@ SQL client
    `discovery.uri` HTTP requests. The coordinator pulls exact process and
    catalog facts before granting placement. The registry is keyed by Control
    address and expires 30 seconds after the last accepted announcement.
-   RPC listeners belong to workers. StateStore never supplies membership.
+   RPC listeners belong to workers.
    Core reads the topology through `BackendTopologyPort`. Announcement
    expiry and heartbeat loss affect future admission. Existing attempts
    retain original lifecycle, control, transport and confirmed replacement
@@ -182,8 +182,7 @@ SQL client
   不持 Session 或资源 owner。见 [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md)。
   Long-lived Catalog
   generation ownership remains in `novarocks/catalog/service/src/**`.
-  `state_family/**` 记录 FE 四个运行时状态族。FE 不持有持久状态前缀，也不开本地数据库。
-  structurally cannot own durable state (ADR-0114).
+  FE 不开本地数据库。开发目录发布、进程状态和湖上恢复见 [ADR-0343](docs/adr/ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md)。
 
 - `novarocks-server/library/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`
   分别推进角色排空并独立监督最终截止点。FE 的 HTTP、产品服务与 Host 共用清理余额。
@@ -307,6 +306,9 @@ SQL client
   `novarocks/maintenance/mv/src/activity.rs` 按原在途语句保护私有表清理。
   `novarocks/maintenance/mv/src/rewrite_index.rs` 按基表反查公开名字。SQL 完成分析后请求一次，
   FE 在 `mv/domain/rewrite_prep.rs` 从当前准入分区取前 16 个名字，在原语句逐项回湖核验。
+  `novarocks/server/coordinator/src/mv/reconciliation/` 在 FE 就绪后按目录串行发现公开名，
+  常规轮、准入与失败补扫共用一个任务。`RewriteRound::publish` 核对实例后按名合并。
+  后台按页读取，删除前请求完整清单。FE 先等对账退出再关闭 catalog。见 [ADR-0344](docs/adr/ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md)。
   点名读取、刷新、管理与清理均独立于索引。见 [ADR-0338](docs/adr/ADR-0338-verify-mv-rewrites-against-the-lake-without-frontend-storage.md)。
   同 FE 上的操作也按湖上条件竞争，原请求效果与写后重读分别结算。
   已验证范围、既有失败、能力限制与正式准入资格分别核对。
@@ -1155,7 +1157,7 @@ IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/gu
   保留各自额外 API 限制。已核实的 FE 专用 crate 和测试基础设施以自身配置明确豁免；
   任何新增 BE production 消费或共享职责都须重新审查，FE 接入共同监督后逐项收回。
   `allow-invalid` 不证明某第三方方法已被匹配；第三方内部启动的范围和已知限制见 ADR-0218。
-- 改动 crate 依赖时参考 [Connector 与公共编解码](docs/guides/development/spi-boundary.md)、[StateStore](docs/guides/development/state-store-boundary.md) 与 [Memory](docs/guides/development/memory-boundary.md) 边界指南；依赖方向由 crate 结构与 review 维持，CI 不做依赖边界检查。
+- 改动 crate 依赖时参考 [Connector 与公共编解码](docs/guides/development/spi-boundary.md) 与 [Memory](docs/guides/development/memory-boundary.md) 边界指南；依赖方向由 crate 结构与 review 维持，CI 不做依赖边界检查。
 - 按影响面执行 nextest；独立 Cargo doctest，局部调试可用 `cargo test -p <owner>`
 
 共享受管启动从 `ManagedCommand::new(payload)` 构造，monitor 持真实 Child 并负责失联回收；
@@ -1316,7 +1318,6 @@ unless you edited them.
 | `novarocks/server/coordinator/**`, `novarocks/query/statements/**`, `novarocks/catalog/service/**` | that crate, plus `-p novarocks-worker -p novarocks-native-adapter` when the change crosses the FE/BE boundary |
 | `novarocks/worker/**`, `novarocks/native-adapter/**` | `-p novarocks-worker -p novarocks-native-adapter` |
 | `novarocks/connector/<name>/**` | that connector crate, plus `-p novarocks-fs` when authorized object-store access changes |
-| `novarocks/state-store/**` | the touched backend crate plus `-p novarocks-state-store` |
 | `novarocks/cluster/types/**`, `novarocks/catalog/types/**`, `novarocks/scalar/types/**`, `novarocks/scalar/constant-types/**`, `novarocks/connector/api/**`, `novarocks/execution/types/**`, `novarocks/coordination/types/**`, `novarocks/scalar/expression-types/**`, `novarocks/*-codec/**`, `novarocks/rpc/proto/**` | the whole workspace: a shared vocabulary or wire format has no bounded blast radius |
 
 **SQL/System 成员与容器。** 原生 `--list-declarations` 列出成员、功能和自有输入。专有测试文件变化触发所属存活成员，
@@ -1548,11 +1549,7 @@ the guide differ.
 - **FE/BE interface behavior**: inspect `novarocks/server/coordinator/src/**`,
   `novarocks/query/statements/src/**`, `novarocks/worker/src/**`,
   `novarocks/native-adapter/src/**`, and the neutral contracts under `novarocks/connector/api/**`
-  (Connector) and `novarocks/state-store/api/**` (StateStore). Those two
-  provider domains are separate compilation units: the StateStore contract does
-  not depend on Arrow or on the Connector contract, and its shared test
-  mechanics live in `novarocks/state-store/testkit/**`, which no production
-  crate may depend on. See `docs/guides/development/state-store-boundary.md`.
+  (Connector). Catalog generations belong to `novarocks/catalog/service/**`.
 - **Optimizer observability / plan-shape regression**: see
   `novarocks/sql/planner/src/explain/**` for the EXPLAIN formatter (Normal/Verbose/Costs/
   Analyze). `EXPLAIN ANALYZE` returns a query-level Planning/Execution/
@@ -1731,7 +1728,7 @@ Server CLI 保留 `novarocks-server`，SQL CLI 保留原 manifest/package；Syst
 默认功能 CI 使用原生 `--list-default` 场景集。开发与完整验证都从同一个显式 Server 启动
 各角色及其后继。显式和暂停场景由原生声明列举，选择和保留规则见
 [测试治理](docs/guides/development/test-governance.md#构建选择与控制授权)。
-HMS/MySQL 私有完整矩阵缺输入仍记 `NOT_RUN`，局部单测不替代原输入与真实退出。
+HMS 私有完整矩阵缺输入仍记 `NOT_RUN`，局部单测不替代原输入与真实退出。
 
 RWM-10c 承接 LNP-3A/LNP-3D、MV storage-contract 与 System 中非聚合冷恢复、配置/paused、Unknown、
 迟到效果和管理接续的性质。RWM-10d 拥有剩余的运维声明与明确重建入口，以及旧 CALL/directive 的退役。

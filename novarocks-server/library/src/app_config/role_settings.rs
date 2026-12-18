@@ -297,6 +297,7 @@ pub(crate) fn apply_runtime_and_state(
         "data-runtime-max-blocking-threads" => data_runtime_max_blocking_threads: "Count",
     });
     settings!("novarocks.runtime.", runtime, Coordinator, {
+        "mv-rewrite-index-reconciliation-interval-ms" => mv_rewrite_index_reconciliation_interval_ms: "Milliseconds",
         "catalog-prune-interval-ms" => catalog_prune_interval_ms: "Milliseconds",
         "catalog-prune-rpc-timeout-ms" => catalog_prune_rpc_timeout_ms: "Milliseconds",
         "catalog-prune-max-inflight" => catalog_prune_max_inflight: "Count",

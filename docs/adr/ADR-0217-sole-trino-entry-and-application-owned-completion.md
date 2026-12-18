@@ -5,8 +5,9 @@ domain: [distributed-query-lifecycle, runtime-role, sql-language, error-contract
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0308, ADR-0325, ADR-0334, ADR-0335, ADR-0340]
+partially-superseded-by: [ADR-0308, ADR-0325, ADR-0334, ADR-0335, ADR-0340, ADR-0343]
 partially-superseded-scope:
+  ADR-0343: "Rule 1 only for the MySQL storage provider, driver and dedicated fixtures."
   ADR-0340: "Separate settlement and statement retirement from detached execution in rule 6. Preserve typed errors, completion authors and page replay."
   ADR-0335: "Settle after publishing the final complete row and obtaining the original business result. Preserve command counts and effects."
   ADR-0325: "Only the references to retaining Scalar as an internal output in the background and option 5. Trino presentation, counts and typed artifacts remain active."

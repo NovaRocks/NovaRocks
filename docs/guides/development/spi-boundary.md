@@ -15,4 +15,4 @@ Worker 将原 Task 的范围、取消视图、期限与内存入口交给扫描�
 
 审查四个包的生产 normal 闭包及实际启用的特性、平台组合。允许所需的 Arrow array、schema、data 和 buffer 子包。Tokio、控制运行时、Arrow 总包与计算内核留在宿主。Connector API 的测试专用 Tokio 和 IPC 依赖按 dev 边审查。Connector Types 与 Resource API 通过中立数据表达事实，执行类型只依赖前者。Protobuf 投影留在 RPC codec。Provider 安装和执行、角色运行时和资源账本留在各自的 owner 内。
 
-依赖方向通过 crate 结构与代码评审维持。相关依据见 [ADR-0058](../../adr/ADR-0058-crate-boundaries-enforce-isolation-not-source-shape-guards.md) 和 [ADR-0190](../../adr/ADR-0190-dependency-direction-by-structure-and-review.md)。StateStore 有独立的[依赖边界](state-store-boundary.md)。
+依赖方向通过 crate 结构与代码评审维持。相关依据见 [ADR-0058](../../adr/ADR-0058-crate-boundaries-enforce-isolation-not-source-shape-guards.md) 和 [ADR-0190](../../adr/ADR-0190-dependency-direction-by-structure-and-review.md)。目录的角色分工与旧库升级见 [StateStore 退役说明](state-store-boundary.md)。

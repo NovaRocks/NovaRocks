@@ -174,7 +174,7 @@ impl Fixture {
                     .unwrap()
                     .with_catalog_properties(catalog_properties.clone())
                     .unwrap();
-            let (binding, _durable) = factory.create_control(request).unwrap().into_parts();
+            let binding = factory.create_control(request).unwrap().into_binding();
             host.register(binding.with_catalog_properties(catalog_properties).unwrap())
                 .unwrap();
         }

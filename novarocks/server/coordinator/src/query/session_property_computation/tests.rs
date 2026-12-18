@@ -476,7 +476,7 @@ fn catalog_read_settings_follow_set_with_and_reset() {
         };
         let instance_id = ConnectorInstanceId::parse(name).unwrap();
         CatalogPropertyIdentity {
-            attachment_id: uuid::Uuid::from_u128(u128::from(generation)),
+            source_entry_id: uuid::Uuid::from_u128(u128::from(generation)),
             control_runtime_id: ConnectorControlRuntimeId::from_bytes([generation; 16]),
             instance_id: instance_id.clone(),
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),

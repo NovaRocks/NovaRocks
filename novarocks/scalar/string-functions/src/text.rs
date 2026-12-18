@@ -32,10 +32,13 @@ use novarocks_functions::{
     character_value::fixed_char_width,
 };
 
+mod measures;
+
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     use TypeSpec::{Binary, Int32, Int64, Utf8};
+    measures::register(builder)?;
     let x = varchar("x");
     let y = varchar("y");
     let one = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Fixed(1));

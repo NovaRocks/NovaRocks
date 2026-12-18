@@ -3298,6 +3298,8 @@ const PARTICIPATION_ABORT_APPLIED: &str =
     novarocks_observation_markers::PARTICIPATION_ABORT_APPLIED;
 
 impl WriteFault {
+    const DEADLINE_ABORT_TIMEOUT: Duration = Duration::from_secs(10);
+
     /// Incomplete delivery cuts own exclusive targets; the recovery matrix
     /// and its healthy write share the base target.
     const fn target_table(&self) -> &'static str {
@@ -3794,9 +3796,12 @@ impl Scenario for DistributedWriterFaults {
                         && error.error_type == "INSUFFICIENT_RESOURCES"
                         && exact_uncommitted_write_publication_message(
                             &error.message,
-                            "[query.execution.deadline_exceeded] logical execution deadline expired before success EOF",
+                            &format!(
+                                "[query.execution.deadline_exceeded] query timed out after {} ms",
+                                WriteFault::DEADLINE_ABORT_TIMEOUT.as_millis()
+                            ),
                         ),
-                    "{case} lost its original deadline descriptor, errno, SQLSTATE or safe detail: {error:?}"
+                    "{case} lost its Trino deadline code, name, type or publication detail: {error:?}"
                 );
             }
 
@@ -4517,9 +4522,13 @@ fn run_faulted_write(
             settle_observed_writer(write, context, primary, before_reentry)
         }
         WriteFault::DeadlineAbort => {
-            const QUERY_TIMEOUT_SECS: u64 = 10;
             let writer_baseline = all_write_counters(context)?;
-            let write = WriterActor::start(context, insert, selected, Some(QUERY_TIMEOUT_SECS))?;
+            let write = WriterActor::start(
+                context,
+                insert,
+                selected,
+                Some(WriteFault::DEADLINE_ABORT_TIMEOUT.as_secs()),
+            )?;
             let primary = (|| {
                 await_append_holds(context, &writer_baseline)?;
                 match write.done.try_recv() {
@@ -5202,7 +5211,7 @@ mod controlled_writer_tests {
         for public in [
             "[query.execution.unexpected] Unexpected failure (reason 4:10)",
             "[query.execution.invalid_data] Invalid data (reason 4:9)",
-            "[query.execution.deadline_exceeded] logical execution deadline expired before success EOF",
+            "[query.execution.deadline_exceeded] query timed out after 10000 ms",
         ] {
             let complete = format!(
                 "{public} (lake publication id={id} family=write disposition=KnownUncommitted) (external effect disposition=KnownUncommitted)"

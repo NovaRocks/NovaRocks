@@ -22,7 +22,9 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use novarocks_connector_api::connector::{ConnectorListingCollector, ConnectorListingPageSize};
+use novarocks_connector_api::connector::{
+    ConnectorListingCollector, ConnectorListingMode, ConnectorListingPageSize,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use super::admission::{CatalogAdmissionTarget, CatalogOperation};
@@ -66,6 +68,32 @@ impl NovaRocksRestCatalog {
             listing: Default::default(),
             endpoints,
             access_delegation,
+        }
+    }
+}
+
+/// Check the original response before filtering any internal names. The
+/// caller holding a multi-page cursor also checks for longer token cycles.
+pub(crate) fn check_inventory_response(
+    mode: &ConnectorListingMode,
+    page_size: ConnectorListingPageSize,
+    entries: usize,
+    next: Option<&str>,
+) -> Result<(), ConnectorError> {
+    let Some(next) = next else { return Ok(()) };
+    match mode {
+        ConnectorListingMode::Complete => Err(ConnectorError::new(
+            ConnectorErrorKind::CorruptData,
+            "Iceberg REST catalog returned a continuation for a complete inventory",
+        )),
+        ConnectorListingMode::Page(token) if token.as_deref() == Some(next) => {
+            Err(ConnectorError::new(
+                ConnectorErrorKind::CorruptData,
+                "Iceberg REST catalog repeated a continuation token",
+            ))
+        }
+        ConnectorListingMode::Page(_) => {
+            ConnectorListingCollector::<String>::new(page_size)?.check_page(entries, Some(next))
         }
     }
 }
@@ -732,7 +760,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
 
     /// Request bounded REST pages, checking every response before retention
     /// and continuation. An oversized final response from a server ignoring
-    /// pageSize is admitted only within the remaining whole-listing bound.
+    /// pageSize is valid when the response is terminal.
     async fn list_tables(
         &self,
         namespace: CatalogNamespaceName,
@@ -1309,7 +1337,7 @@ mod tests {
     fn page_request(page_size: usize, token: Option<&str>) -> String {
         match token {
             Some(token) => format!("{TABLES_PATH}?pageSize={page_size}&pageToken={token}"),
-            None => format!("{TABLES_PATH}?pageSize={page_size}"),
+            None => format!("{TABLES_PATH}?pageSize={page_size}&pageToken="),
         }
     }
 
@@ -1436,7 +1464,7 @@ mod tests {
             assert_eq!(
                 server.list_requests(),
                 [
-                    format!("{path}?pageSize=1"),
+                    format!("{path}?pageSize=1&pageToken="),
                     format!("{path}?pageSize=1&pageToken=p1")
                 ]
             );

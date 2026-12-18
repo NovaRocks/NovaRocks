@@ -26,9 +26,43 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'analytics' AND name = 'orders
 ## 角色重启与配置迁移
 
 为临时集群预置可部署的 catalog 配置。从各角色目录移除 `novarocks.state-store.*` 和 `novarocks.application.state-store-policy.*`。新 FE 可按名读取和刷新同格式的湖上目标，无需迁移本地库。
-重启后普通查询先走基表。按名读取、系统表查询和刷新不会填充改写索引。
+重启后 FE 从空索引开始，发出 READY 后立即扫描。查询不等首轮完成，缺少候选时仍可走基表。
+按名读取、系统表查询和刷新不会填充改写索引。无需为了恢复改写而手工刷新 MV。
+
 从角色目录中移除旧的 MV 管理调度和 Iceberg 维护配置。现有维护命令和迁移边界如下。
 新建 MV 时移除旧刷新策略、间隔、暂停和写者属性。通用 Iceberg 表的显式维护仍使用该表支持的过程。
+
+## 改写候选何时恢复
+
+每个 FE 独立使用本地服务凭据列举已准入且支持读取视图的 Iceberg 目录。它逐页读取
+namespace 与公开视图，按名加载视图，对相关 MV 继续读取结果表和绑定。后台不会刷新数据或读取基表行。
+查询仍在本句内回湖核对对象、权限、来源与新鲜度。其他 FE 的变更可能要等下一次完整覆盖才被发现。
+扫描期间本 FE 已确认的同名修改优先，改名后重读与外部变更交错时仍可能暂时漏选或保留旧候选。
+
+只在 FE 的 `novarocks.properties` 中设置常规间隔，单位为毫秒。下例为默认值。
+
+```properties
+novarocks.runtime.mv-rewrite-index-reconciliation-interval-ms=600000
+```
+
+间隔从常规轮结束时算起，必须为正且能由单调时钟表示。回退到不认识此键的版本前先移除该键。
+新准入和换代冲突会触发补扫，过期通知核对一次后丢弃。补扫不推迟常规轮。
+一次只跑一轮，所有选中目录完成或报告失败后才一起合并。每次后台请求单独使用 300 秒期限，
+持续续页仍可能拖慢其他目录。缩短间隔会增加每个 FE 对同一座湖的请求量。
+
+- 能力探测或 namespace 列举失败时保留旧目录，按运行时实例从 100 毫秒起指数退避并加入抖动，
+  最晚由常规轮重试。每次从第一页重读，第 k 页持续失败时，N 次补扫会额外读取 N × k 页，
+  另计探测和单次 HTTP 内的重试。缺少静态能力的目录跳过。
+- 单个 namespace 列举失败时保留该范围，单项失败只保留该名字，等后续扫描恢复。
+  删除前必须另取完整清单，不能用索引代替查引用或查所有者。
+- FE 停止时取消在途请求，等原任务退出后再关闭 catalog。共享 REST 会话初始化返回的取消错误
+  仍按读取范围处理，只有本任务的停止信号能结束对账。
+
+排查漏选时先看 FE 的 `novarocks_mv_reconciliation_rounds_total` 的 trigger、outcome 和
+`last_completed_timestamp_seconds`（同一前缀）。部分完成也会更新时间，需结合
+`running`、`catalogs_processed`、`catalog_retries_total`、`skipped_views_total` 与逐目录日志判断。
+`index_entries` 只统计当前准入分区中的候选数。再用 EXPLAIN 核对实际改写目标，确认查询开启改写、
+候选在前 16 个名字内，且发布可用。见 [改写候选对账](../../adr/ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md)。
 
 ## 旧对象与名字重用
 

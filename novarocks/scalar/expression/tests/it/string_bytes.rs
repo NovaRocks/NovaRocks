@@ -975,3 +975,77 @@ fn beta_after_dictionary_cast_matches_expanded_values_and_error_positions() {
     }
     assert_eq!(alloc.outstanding(), 0);
 }
+
+#[test]
+fn soundex_keeps_its_width_and_try_catches_only_the_selected_bad_letter() {
+    let columns = [varchar("s", 0, 12)];
+    let input = batch(
+        &columns,
+        vec![Arc::new(StringArray::from(vec![
+            Some("猫"),
+            Some("Robert猫"),
+            Some("猫"),
+            None,
+            Some("ß"),
+        ]))],
+    );
+    let selection = Selection::try_sparse(5, &[1, 2, 3, 4]).unwrap();
+    let host = Arc::new(CountingAllocator::new(usize::MAX));
+    for (sql, errors) in [("soundex(s)", 1), ("TRY(soundex(s))", 0)] {
+        let (program, ty) = text_program(sql, &columns).unwrap();
+        assert_eq!(ty.value_type().kind(), &varchar_kind(4));
+        let output = evaluate(
+            &mut instance(&program, &host),
+            &input,
+            selection,
+            &HarnessControl,
+        )
+        .unwrap();
+        assert_eq!(
+            view_strings(&output),
+            [Some("R163".into()), None, None, Some("S000".into())]
+        );
+        assert_eq!(output.errors().len(), errors);
+        if let [error] = output.errors() {
+            assert_eq!(error.selected_ordinal(), 1);
+            assert_eq!(
+                error.reason(),
+                DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+            );
+        }
+    }
+    assert_eq!(host.outstanding(), 0);
+}
+
+#[test]
+fn try_does_not_hide_edit_distance_scratch_refusal() {
+    let columns = [varchar("s", 0, 1000)];
+    let value = "a".repeat(1000);
+    let input = batch(
+        &columns,
+        vec![Arc::new(StringArray::from(vec!["b", &value]))],
+    );
+    let (program, _) = text_program("TRY(levenshtein_distance(s,s))", &columns).unwrap();
+    let host = Arc::new(CountingAllocator::new(4096));
+    let mut evaluator = instance(&program, &host);
+    evaluate(
+        &mut evaluator,
+        &input,
+        Selection::try_sparse(2, &[0]).unwrap(),
+        &HarnessControl,
+    )
+    .unwrap();
+    assert!(matches!(
+        evaluate(
+            &mut evaluator,
+            &input,
+            Selection::try_sparse(2, &[1]).unwrap(),
+            &HarnessControl
+        ),
+        Err(ExprEvaluationFailure::Kernel(
+            KernelFailure::ResourceExhausted
+        ))
+    ));
+    drop(evaluator);
+    assert_eq!(host.outstanding(), 0);
+}

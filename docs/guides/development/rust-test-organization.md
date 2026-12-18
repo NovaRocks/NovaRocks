@@ -423,8 +423,7 @@ Execution 及其下游的测试。
 
 同名的 fixture 不一定该合并。先比较语义和输入责任：同一事实的重复构造收口到一处，语义不同的本地 stub 即使长得相似也各自保留。
 
-testkit 构造领域输入，也可以按 ADR-0140 承载跨实现共用的行为 suite，例如 `novarocks/state-store/testkit` 里供各 provider
-调用的一致性检查，其中的预期按契约手写。它不实现被测的消费规则，也不给出由被测代码算出来的预期。
+testkit 构造领域输入，也可以承载跨实现共用的行为测试，预期按契约手写。它不实现被测的消费规则，也不给出由被测代码算出来的预期。
 
 “同 crate”一级只服务 `src/` 内的测试树；`tests/it/` 是另一个 crate，看不见 `cfg(test)` 模块，用自己的 `fixtures` 模块。
 同一份 helper 既被留在 `src/` 的白盒测试使用、又被本 crate `tests/it/` 的测试使用时，放进本 crate 的门控 testkit 模块，不复制。
@@ -493,7 +492,7 @@ Expression 从原 testkit 路径重导出共享的控制替身和计数宿主，
 由几部分组成的输入按部分归属，由使用它的测试树或 testkit 组装。例如 `novarocks-sql-testkit` 里的内置函数目录 helper
 只为一个控制替身依赖 SQL，它的事实 owner 是 Functions。
 
-新建领域 testkit 时参照 `novarocks/state-store/testkit/Cargo.toml` 的形态：
+新建领域 testkit 可使用以下清单。
 
 ```toml
 [package]

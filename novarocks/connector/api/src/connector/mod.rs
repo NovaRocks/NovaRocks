@@ -85,10 +85,9 @@ pub use context::{
 };
 pub use control::{
     ConnectorControlBinding, ConnectorControlCreation, ConnectorControlFactory,
-    ConnectorControlFactoryRequest, ConnectorControlFactoryResolver, ConnectorControlPlanningPin,
-    ConnectorControlRegistry, ConnectorControlResolver, ConnectorExecutionDistribution,
-    ConnectorScanPlanning, ConnectorSessionDefault, ConnectorSessionDefaultValue,
-    ConnectorSessionDefaults,
+    ConnectorControlFactoryRequest, ConnectorControlPlanningPin, ConnectorControlRegistry,
+    ConnectorControlResolver, ConnectorExecutionDistribution, ConnectorScanPlanning,
+    ConnectorSessionDefault, ConnectorSessionDefaultValue, ConnectorSessionDefaults,
 };
 pub use credential_lease::{
     ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedCredentialLeaseSink,
@@ -138,12 +137,13 @@ pub use io_bytes::{ConnectorIoBytes, ConnectorIoBytesRecorder};
 pub use listing::{ConnectorListingCollector, ConnectorListingPageSize};
 pub use metadata::{
     ConnectorDerivedView, ConnectorListNamespacesRequest, ConnectorListTablesRequest,
-    ConnectorMetadata, ConnectorMvSourceWindow, ConnectorNamespaceRequest,
-    ConnectorReadReferenceFactsRequest, ConnectorTableJobAdmissionRequest, ConnectorTableJobKind,
-    ConnectorTableMetadata, ConnectorTableMetadataHeader, ConnectorTableObjectBinding,
-    ConnectorTableObjectCaptureRequest, ConnectorTableObjectRebindRequest,
-    ConnectorTableObjectSnapshotFuture, ConnectorTablePreparation, ConnectorTablePreparationFuture,
-    ConnectorTableRequest, ConnectorTableResolution,
+    ConnectorMetadata, ConnectorMvSourceWindow, ConnectorNamespacePageRequest,
+    ConnectorNamespaceRequest, ConnectorReadReferenceFactsRequest,
+    ConnectorTableJobAdmissionRequest, ConnectorTableJobKind, ConnectorTableMetadata,
+    ConnectorTableMetadataHeader, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
+    ConnectorTableObjectRebindRequest, ConnectorTableObjectSnapshotFuture,
+    ConnectorTablePreparation, ConnectorTablePreparationFuture, ConnectorTableRequest,
+    ConnectorTableResolution,
 };
 pub use metadata_discovery::{
     DiscoveredColumn, DiscoveredRelation, DiscoveryAllocation, DiscoveryColumnProjection,
@@ -188,6 +188,7 @@ pub use mv_storage_observation::{
     MvSourceFieldPath, MvSourceFormatVersion, MvSourceObjectKind, MvSourcePathBinding,
     MvSourceSchemaObservation, MvStorageObservationPort, UnavailableMvStorageObservationPort,
 };
+pub use novarocks_connector_types::ConnectorNamespaceListPage;
 pub use original_result_scope::{
     ConnectorOriginalResultScope, ConnectorOriginalResultScopeCheck, OriginalResultCheckClass,
     OriginalResultCheckError,
@@ -261,7 +262,7 @@ pub use statistics::{
     StatisticsSummaryReadOriginal, StatisticsSummaryReadResult,
 };
 pub use view_metadata::{
-    ConnectorListViewsRequest, ConnectorMvInventoryTablePageRequest,
+    ConnectorListViewsRequest, ConnectorListingMode, ConnectorMvInventoryTablePageRequest,
     ConnectorMvStorageReferenceRequest, ConnectorMvViewVersionChange, ConnectorViewMetadata,
     ConnectorViewPageRequest, ConnectorViewPreparation, ConnectorViewPreparationFuture,
     ConnectorViewRequest,

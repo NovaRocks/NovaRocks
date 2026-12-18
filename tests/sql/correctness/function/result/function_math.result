@@ -280,3 +280,18 @@ true	true	true	true	true
 -- types	double	double	double	double	double	double	double
 invalid_probability	invalid_degrees	invalid_density	invalid_shape	invalid_inverse	invalid_trials	invalid_scale
 NULL	NULL	NULL	NULL	NULL	NULL	NULL
+
+-- query 66
+-- types	double	double	double	boolean	double	boolean	double	double
+dot	missing	empty_dot	missing_times_inf	orthogonal	exact_distance	similarity	euclidean
+11.0	3.0	0.0	true	1.0	true	1.0	5.0
+
+-- query 67
+-- types	double	double	double	double	double	double	double
+null_dot	null_cos	null_coordinate	bad_dot	bad_length	empty_distance	guarded
+NULL	NULL	NULL	NULL	NULL	NULL	42.0
+
+-- query 71
+-- types	double	double	boolean	double	double	boolean
+large_distance	large_map	negative_infinity	small_map	tiny_distance	tiny_map
+1.0	0.0	true	0.0	NULL	true

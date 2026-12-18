@@ -111,9 +111,8 @@ impl IcebergConnectorFactory {
         &self.provider_id
     }
 
-    /// Build provider-private state before an attachment is durably recorded
-    /// or a binding is published.  Dropping the returned value releases the
-    /// catalog client and all generation-local reservations.
+    /// Build provider-private state before publishing a binding. Dropping
+    /// the returned value releases the catalog client and all generation-local reservations.
     pub fn prepare_unpublished(
         &self,
         request: &ConnectorControlFactoryRequest,
@@ -171,13 +170,23 @@ impl IcebergConnectorFactory {
                     control.cloned(),
                 ),
             };
-            return self.finish_unpublished(runtime, Vec::new(), control);
+            return self.finish_unpublished(runtime, control);
         }
         let properties = catalog_properties
             .execution_properties()
             .iter()
             .map(|property| (property.key().to_string(), property.value().to_string()))
             .collect::<Vec<_>>();
+        // CatalogProperties already checks syntax, duplicates and common secret
+        // markers. These additional spellings apply only to non-deployment input.
+        for (key, _) in &properties {
+            if ["access-key", "private-key", "private_key"]
+                .iter()
+                .any(|marker| key.contains(marker))
+            {
+                return Err(invalid(format!("credential-like catalog property: {key}")));
+            }
+        }
         let rest_access_delegation = rest_access_delegation_mode(catalog_properties, &properties)?;
         // Bind the FE metadata principal independently from the execution-data
         // declaration inspected above. A vended data binding chooses the
@@ -218,24 +227,18 @@ impl IcebergConnectorFactory {
         )
         .map_err(invalid)?
         .without_object_store_config();
-        // CatalogProperties is the already-validated, credential-free durable
-        // definition supplied by the Coordinator. Parsing may normalize aliases
-        // and add provider-private defaults for this runtime, but a factory
-        // must never turn that private representation into new desired state.
-        let durable_properties = properties.clone();
         let runtime = IcebergMetadataContext::try_new_with_rest_access_delegation_and_control(
             IcebergCatalogControlState::new(configuration),
             control_resources,
             rest_access_delegation,
             control.cloned(),
         );
-        self.finish_unpublished(runtime, durable_properties, control)
+        self.finish_unpublished(runtime, control)
     }
 
     fn finish_unpublished(
         &self,
         runtime: Result<IcebergMetadataContext, String>,
-        durable_properties: Vec<(String, String)>,
         control: Option<&MaterializationContext>,
     ) -> Result<IcebergUnpublishedControl, ConnectorError> {
         if let Some(control) = control {
@@ -243,7 +246,6 @@ impl IcebergConnectorFactory {
         }
         Ok(IcebergUnpublishedControl {
             runtime: Arc::new(runtime.map_err(unavailable)?),
-            durable_properties,
         })
     }
 }
@@ -380,11 +382,7 @@ impl IcebergConnectorFactory {
             }));
         }
         let runtime = Arc::clone(unpublished.runtime());
-        let creation = ConnectorControlCreation::try_new(
-            &request,
-            binding,
-            unpublished.durable_properties().to_vec(),
-        )?;
+        let creation = ConnectorControlCreation::try_new(&request, binding)?;
         Ok((creation, runtime))
     }
 }
@@ -403,38 +401,15 @@ impl ConnectorControlFactory for IcebergConnectorFactory {
     }
 }
 
-#[allow(dead_code)] // Held until the provider has assembled every capability.
 #[derive(Debug)]
 pub struct IcebergUnpublishedControl {
     runtime: Arc<IcebergMetadataContext>,
-    durable_properties: Vec<(String, String)>,
 }
 
 impl IcebergUnpublishedControl {
     pub(crate) fn runtime(&self) -> &Arc<IcebergMetadataContext> {
         &self.runtime
     }
-
-    pub fn durable_properties(&self) -> &[(String, String)] {
-        &self.durable_properties
-    }
-}
-
-#[cfg(test)]
-fn credential_like_property(key: &str) -> bool {
-    let normalized = key.to_ascii_lowercase();
-    [
-        "password",
-        "secret",
-        "token",
-        "credential",
-        "accesskey",
-        "access_key",
-        "private-key",
-        "private_key",
-    ]
-    .iter()
-    .any(|marker| normalized.contains(marker))
 }
 
 fn rest_access_delegation_mode(
@@ -614,6 +589,18 @@ mod tests {
             binding,
             runtime.handle().clone(),
         ));
+        for key in ["s3.access-key", "private-key", "private_key"] {
+            let request = rest_factory_request(
+                &factory,
+                "http://127.0.0.1:8181".into(),
+                vec![(key.into(), "request-only".into())],
+            );
+            let error = factory
+                .prepare_unpublished(&request)
+                .expect_err("credential-like key");
+            assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+            assert!(error.to_string().contains(key));
+        }
         for kind in [Some("unknown"), Some("hadoop"), None] {
             let mut properties = vec![(
                 "iceberg.catalog.warehouse".into(),
@@ -651,11 +638,12 @@ mod tests {
         ));
         let mut typed_properties = warehouse.catalog_properties().to_vec();
         typed_properties.push(("type".into(), "iceberg".into()));
-        let mut request_properties = typed_properties.clone();
-        request_properties.extend([
-            ("aws.s3.access_key".into(), "not-durable".into()),
-            ("aws.s3.secret_key".into(), "not-durable".into()),
-        ]);
+        let request_properties = vec![
+            ("uri".into(), "http://invalid.example".into()),
+            ("iceberg.catalog.warehouse".into(), "file:///wrong".into()),
+            ("aws.s3.access_key".into(), "request-only".into()),
+            ("aws.s3.secret_key".into(), "request-only".into()),
+        ];
         let instance_id = ConnectorInstanceId::parse("ice").expect("instance ID");
         let request = factory_request_with_catalog_properties(
             &factory,
@@ -664,22 +652,15 @@ mod tests {
             catalog_properties(instance_id, &typed_properties, Vec::new()),
         );
         let unpublished = factory.prepare_unpublished(&request).expect("runtime");
-        let mut expected_durable_properties = typed_properties.clone();
-        expected_durable_properties.sort_by(|left, right| left.0.cmp(&right.0));
-
-        assert_eq!(
-            unpublished.durable_properties(),
-            expected_durable_properties.as_slice(),
-            "provider runtime normalization must not rewrite the typed durable definition"
-        );
+        let config = unpublished.runtime().control_state().configuration();
+        assert_eq!(config.rest_uri.as_deref(), Some(warehouse.uri().as_str()));
+        assert_eq!(config.warehouse_uri, warehouse.warehouse());
         assert!(
-            unpublished
-                .durable_properties()
+            config
+                .properties
                 .iter()
-                .all(|(key, _)| !credential_like_property(key))
+                .all(|(key, _)| !matches!(key.as_str(), "aws.s3.access_key" | "aws.s3.secret_key"))
         );
-        let client = Arc::clone(unpublished.runtime().novarocks_catalog());
-        assert!(Arc::strong_count(&client) >= 1);
     }
 
     #[test]
@@ -697,7 +678,7 @@ mod tests {
             binding,
             runtime.handle().clone(),
         ));
-        let request_properties = vec![
+        let typed_properties = vec![
             ("iceberg.catalog.type".into(), "rest".into()),
             ("uri".into(), warehouse.uri()),
             (
@@ -708,14 +689,12 @@ mod tests {
                 "aws.s3.endpoint".to_string(),
                 "http://minio:9000".to_string(),
             ),
-            ("aws.s3.access_key".to_string(), "request-only".to_string()),
-            ("aws.s3.secret_key".to_string(), "request-only".to_string()),
         ];
-        let typed_properties = request_properties
-            .iter()
-            .filter(|(key, _)| !credential_like_property(key))
-            .cloned()
-            .collect::<Vec<_>>();
+        let mut request_properties = typed_properties.clone();
+        request_properties.extend([
+            ("aws.s3.access_key".into(), "request-only".into()),
+            ("aws.s3.secret_key".into(), "request-only".into()),
+        ]);
         let instance_id = ConnectorInstanceId::parse("ice").expect("instance ID");
         let request = factory_request_with_catalog_properties(
             &factory,
@@ -736,7 +715,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_reuses_server_credentials_from_typed_binding() {
+    fn rebuilding_control_reuses_server_credentials_from_typed_binding() {
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let config = object_store_config();
@@ -782,28 +761,18 @@ mod tests {
         );
         let request = factory_request_with_catalog_properties(
             &factory,
-            instance_id.clone(),
-            typed_properties,
-            catalog_properties.clone(),
-        );
-        let first = factory.prepare_unpublished(&request).expect("create");
-        let durable = first.durable_properties().to_vec();
-        assert!(
-            durable
-                .iter()
-                .all(|(key, _)| !credential_like_property(key))
-        );
-        drop(first);
-
-        let restored = factory_request_with_catalog_properties(
-            &factory,
             instance_id,
-            durable,
+            typed_properties,
             catalog_properties,
         );
-        factory
-            .prepare_unpublished(&restored)
-            .expect("restore with server credentials");
+        for _ in 0..2 {
+            let control = factory
+                .prepare_unpublished(&request)
+                .expect("create with role credentials");
+            let config = control.runtime().control_state().configuration();
+            assert_eq!(config.warehouse_uri, "s3://warehouse/iceberg");
+            assert_eq!(config.rest_uri.as_deref(), Some(warehouse.uri().as_str()));
+        }
     }
 
     #[test]
@@ -924,7 +893,7 @@ mod tests {
 
         let creation = factory.create_control(request).expect("control creation");
         assert!(observed_key.lock().expect("key lock").is_none());
-        let (binding, _) = creation.into_parts();
+        let binding = creation.into_binding();
         let expected_handle = CatalogHandle::new(
             binding.descriptor().instance_id.clone(),
             CatalogVersion::from_bytes([7; 32]),
@@ -983,7 +952,7 @@ mod tests {
         let request = factory_request(&factory, "ice", warehouse.catalog_properties().to_vec());
 
         let creation = factory.create_control(request).expect("control creation");
-        let (binding, _) = creation.into_parts();
+        let binding = creation.into_binding();
         let error = match binding.with_catalog_properties(
             CatalogProperties::new(
                 CatalogHandle::new(

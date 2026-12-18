@@ -22,7 +22,6 @@
 //! their respective application domains and are intentionally absent.
 
 mod application;
-pub mod attachment;
 mod control_host;
 pub mod desired_state;
 mod generation;
@@ -30,14 +29,8 @@ mod service;
 pub use application::{
     CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind, CatalogApplicationPort,
     CatalogConfigurationAdmission, CatalogConfigurationObservation, CatalogCreateCommand,
-    CatalogDropCommand, CatalogMutationCommitted, CatalogMutationReceipt,
-    CatalogRuntimeObservation, CatalogRuntimePublisherSink, validate_catalog_create_name,
-    validate_catalog_drop_name,
-};
-pub use attachment::{
-    CATALOG_DESIRED_STATE_FAMILY, CatalogAttachment, CatalogAttachmentError,
-    CatalogAttachmentErrorKind, CatalogAttachmentRepository, CatalogAttachmentVersioned,
-    CatalogAttachmentWakeup, CatalogAttachmentWakeupSignal,
+    CatalogDropCommand, CatalogMutationReceipt, CatalogRuntimeObservation,
+    CatalogRuntimePublisherSink, validate_catalog_create_name, validate_catalog_drop_name,
 };
 pub use control_host::{ConnectorControlHost, ConnectorControlRetirement, ConnectorWriteStackPin};
 pub use desired_state::{
@@ -49,6 +42,8 @@ pub use desired_state::{
 pub use generation::{
     CatalogGenerationError, CatalogGenerationOwner, CatalogGenerationPin, PreparedCatalogGeneration,
 };
+#[cfg(novarocks_dev_controls)]
+pub use service::MaterializationObserver;
 pub use service::{
     CatalogApplicationService, CatalogMaterializationConfig, CatalogProjectionCounts,
 };

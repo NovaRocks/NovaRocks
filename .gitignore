@@ -30,6 +30,7 @@ nosetests.xml
 /docker/iceberg-rest/runtime/
 /docker/iceberg-hive/runtime/
 /docker/mysql-state-store/runtime/
+/docker/foundationdb/runtime/
 /logs/
 /reports/
 __pycache__/

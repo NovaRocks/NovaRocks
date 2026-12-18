@@ -286,8 +286,8 @@ fn materialize_control_blocking(
         .create_control_with_runtime_and_control(request, Some(&context))
         .map_err(ConnectorMaterializationError::from)?;
     context.check_active()?;
-    let (control, _durable_properties) = creation.into_parts();
-    let control = control
+    let control = creation
+        .into_binding()
         .with_catalog_properties(catalog_properties)
         .map_err(ConnectorMaterializationError::from)?;
 

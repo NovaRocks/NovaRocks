@@ -5,6 +5,13 @@ domain: [frontend-mv, configuration, frontend-durable-records]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0343
+    scope: "Retention of the storage contract and backend implementations in rule 5 only."
+    link: "ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md"
+  - id: ADR-0344
+    scope: "Background discovery and the duration of cold misses after restart. Query verification, local writes and stateless deployment remain in force."
+    link: "ADR-0344-reconcile-mv-rewrite-candidates-from-iceberg.md"
 partially-supersedes:
   - id: ADR-0294
     scope: "Rule 5, local MV projection and reconstruction. Public definition and private object ownership remain in force."

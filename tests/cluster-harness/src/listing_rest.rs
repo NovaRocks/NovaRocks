@@ -47,6 +47,8 @@ pub enum ListingMode {
     PagedOverflow,
     NameOverflow,
     TokenCycle,
+    IncompleteViews,
+    IncompleteTables,
     Delayed,
 }
 
@@ -57,6 +59,8 @@ pub struct ListingSnapshot {
     pub namespace_pages: u64,
     pub table_pages: u64,
     pub view_pages: u64,
+    pub page_token_requests: u64,
+    pub page_size_requests: u64,
     pub emitted_entries: u64,
     pub emitted_name_bytes: u64,
     pub table_loads: u64,
@@ -445,13 +449,19 @@ async fn reply(state: Arc<FixtureState>, method: Method, uri: Uri) -> Result<Res
         .query()
         .unwrap_or("")
         .split('&')
-        .find_map(|q| q.strip_prefix("pageToken="))
-        .unwrap_or("");
+        .find_map(|q| q.strip_prefix("pageToken="));
+    let requested = uri
+        .query()
+        .unwrap_or("")
+        .split('&')
+        .find_map(|q| q.strip_prefix("pageSize="));
     let mode = {
         let mut facts = state
             .facts
             .lock()
             .map_err(|_| anyhow::anyhow!("listing fixture lock poisoned"))?;
+        facts.audit.page_token_requests += u64::from(token.is_some());
+        facts.audit.page_size_requests += u64::from(requested.is_some());
         facts.audit.active_listing_requests += 1;
         facts.audit.peak_listing_requests = facts
             .audit
@@ -471,20 +481,19 @@ async fn reply(state: Arc<FixtureState>, method: Method, uri: Uri) -> Result<Res
         Duration::from_millis(15)
     };
     tokio::time::sleep(delay).await;
-    let requested = uri
-        .query()
-        .unwrap_or("")
-        .split('&')
-        .find_map(|q| q.strip_prefix("pageSize="));
-    let page_size = requested
-        .map(str::parse::<usize>)
-        .transpose()?
-        .unwrap_or(PAGE_SIZE);
-    ensure!(
-        (1..=PAGE_SIZE).contains(&page_size),
-        "page request outside fixture support"
-    );
-    let (names, continuation) = listing_page(mode, kind, token, page_size)?;
+    let page_size = match (token, requested) {
+        (None, None) => usize::MAX,
+        (Some(_), Some(size)) => {
+            let size = size.parse::<usize>()?;
+            ensure!(
+                (1..=PAGE_SIZE).contains(&size),
+                "page request outside fixture support"
+            );
+            size
+        }
+        _ => anyhow::bail!("expected both page parameters or neither"),
+    };
+    let (names, continuation) = listing_page(mode, kind, token.unwrap_or_default(), page_size)?;
     let mut facts = state
         .facts
         .lock()
@@ -547,6 +556,17 @@ fn listing_page(
     };
     if kind != "namespaces" {
         match mode {
+            ListingMode::IncompleteViews | ListingMode::IncompleteTables => {
+                let incomplete = matches!(
+                    (mode, kind),
+                    (ListingMode::IncompleteViews, "views")
+                        | (ListingMode::IncompleteTables, "tables")
+                );
+                return Ok((
+                    vec![format!("{prefix}000000")],
+                    incomplete.then(|| "more".to_owned()),
+                ));
+            }
             ListingMode::TokenCycle => {
                 return Ok((
                     vec![format!(
@@ -704,7 +724,7 @@ mod tests {
         assert_eq!(fixture.snapshot().unwrap().table_loads, 1);
         let page: Value = client
             .get(format!(
-                "{}/v1/namespaces/cl_ns_0000/tables?pageSize=128",
+                "{}/v1/namespaces/cl_ns_0000/tables?pageSize=128&pageToken=",
                 fixture.endpoint()
             ))
             .send()
@@ -716,6 +736,16 @@ mod tests {
         assert_eq!(page["identifiers"].as_array().unwrap().len(), 128);
         assert_eq!(page["next-page-token"], "128");
         let namespace = format!("{}/v1/namespaces/cl_ns_0000", fixture.endpoint());
+        let all: Value = client
+            .get(format!("{namespace}/tables"))
+            .send()
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .unwrap();
+        assert_eq!(all["identifiers"].as_array().unwrap().len(), MEMBERS);
+        assert!(all.get("next-page-token").is_none());
         let view = format!("{namespace}/views/cl_view_000000");
         let loaded: Value = client
             .get(&view)

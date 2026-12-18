@@ -286,7 +286,7 @@ pub struct CatalogServiceMaterializer<'a> {
     loader: Box<dyn QueryTableBindingLoader + 'a>,
     local_views: Option<novarocks_query::view::LocalViewSnapshot>,
     system_relations: Option<Arc<novarocks_query::system_tables::SystemTableRegistry>>,
-    /// Coordinator-owned attachment admission. The loader still owns the exact
+    /// Coordinator-owned catalog admission. The loader still owns the exact
     /// connector lease; this gate preserves Absent versus Unavailable before
     /// Core can materialize an external table.
     catalog_application: Option<&'a dyn novarocks_catalog::CatalogApplicationPort>,
@@ -475,7 +475,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
             })?;
         if &current != expected {
             return Err(CatalogResolutionError::failed(
-                "catalog attachment generation changed while acquiring its planning pin",
+                "catalog generation changed while acquiring its planning pin",
             ));
         }
         Ok(())
@@ -945,7 +945,7 @@ impl CatalogServiceMaterializer<'_> {
             });
             if quoted.is_none() && self.original_catalog_admission(catalog)? != observation {
                 return Err(contract_error(
-                    "catalog attachment generation changed while acquiring its planning pin",
+                    "catalog generation changed while acquiring its planning pin",
                 ));
             }
             return original_catalog_fact(need, resolved).map(OriginalCatalogLookup::Fact);
@@ -1042,7 +1042,7 @@ impl CatalogServiceMaterializer<'_> {
             && self.original_catalog_admission(&relation.catalog)? != lookup.observation
         {
             return Err(contract_error(
-                "catalog attachment generation changed while acquiring its planning pin",
+                "catalog generation changed while acquiring its planning pin",
             ));
         }
         let binding = self.bindings.binding(token).map_err(contract_error)?;
@@ -1165,7 +1165,7 @@ impl IcebergMetadataTableProvider for CatalogServiceMaterializer<'_> {
 /// admission gate.
 ///
 /// Every analyzer entry point passes the state's application port: an external
-/// table can only be materialized while its attachment is `Ready` in this
+/// table can only be materialized while its catalog is `Ready` in this
 /// process, and there is no ungated variant to fall back to.
 pub fn build_catalog_service_provider<'a>(
     current_catalog: Option<&'a str>,
@@ -1948,7 +1948,7 @@ mod tests {
     impl ChangingCatalogApplication {
         fn observation(generation: u64) -> novarocks_catalog::CatalogRuntimeObservation {
             novarocks_catalog::CatalogRuntimeObservation {
-                attachment_id: if generation == 1 {
+                source_entry_id: if generation == 1 {
                     uuid::Uuid::from_u128(1)
                 } else {
                     uuid::Uuid::from_u128(2)
@@ -2094,7 +2094,7 @@ mod tests {
 
         assert_eq!(
             error,
-            "catalog attachment generation changed while acquiring its planning pin"
+            "catalog generation changed while acquiring its planning pin"
         );
     }
 

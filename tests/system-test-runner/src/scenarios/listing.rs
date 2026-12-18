@@ -17,6 +17,7 @@
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
 use super::declarations::EXPLICIT_DISTRIBUTED;
+use super::mv_recovery::control_plan::{self, FeLaunchIntent};
 use super::mv_uea7::{
     install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
@@ -29,6 +30,7 @@ use novarocks_cluster_harness::listing_rest::{
     OBJECT_STORE_LIST_BODY_BYTES,
 };
 use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
+use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -37,6 +39,23 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 use std::time::{Duration, Instant};
+
+// All four listing fixtures install a scan-eligible REST catalog. Authorize the
+// barrier on their single coordinator launch before any provider traffic.
+pub(super) fn listing_plan(
+    root: &Path,
+    token: &str,
+    cluster_size: usize,
+    deadline: Instant,
+) -> Result<Option<ClusterTestSessionPlan>> {
+    let grant = control_plan::index_first(root, token)?;
+    control_plan::plan(
+        cluster_size,
+        deadline,
+        vec![FeLaunchIntent::MvActions(vec![grant])],
+    )
+    .map(Some)
+}
 
 #[derive(Default)]
 pub struct CatalogListing {
@@ -157,6 +176,9 @@ impl Scenario for CatalogListing {
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::InProcessRest)
             .with_heavy(EXPLICIT_DISTRIBUTED)
+            .with_observation(crate::scenario::ScenarioObservation::Prelaunch(
+                "Hold the first MV index scan during foreground listing observations",
+            ))
             .with_observation(crate::scenario::ScenarioObservation::DuringExecution(
                 "catalog listing and independent page-count observations",
             ))
@@ -176,7 +198,31 @@ impl Scenario for CatalogListing {
             ListingRestFixture::start()?,
         )
     }
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        scenario_root: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<ClusterTestSessionPlan>> {
+        listing_plan(scenario_root, Self::FIRST_SCAN, cluster_size, deadline)
+    }
+
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        control_plan::before_first_scan(context, Self::FIRST_SCAN, |context| {
+            self.foreground(context)
+        })
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.fixtures.teardown()
+    }
+}
+
+impl CatalogListing {
+    const FIRST_SCAN: &'static str = "sdk-listing-first";
+
+    fn foreground(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         require_listing_snapshot_capacity(context)?;
         let baseline = resource_baseline(context)?;
@@ -233,17 +279,25 @@ impl Scenario for CatalogListing {
             );
             Ok(json!({"rows":views.len(),"provider":fixture.snapshot()?}))
         })?);
-        {
-            let mode = ListingMode::TokenCycle;
+        for (phase, mode, table_pages, view_loads) in [
+            ("drop-refusal", ListingMode::TokenCycle, 0, 0),
+            ("drop-incomplete-views", ListingMode::IncompleteViews, 0, 0),
+            (
+                "drop-incomplete-tables",
+                ListingMode::IncompleteTables,
+                1,
+                1,
+            ),
+        ] {
             fixture.set_mode(mode)?;
-            phases.push(record_listing_phase(context, "drop-refusal", || {
+            phases.push(record_listing_phase(context, phase, || {
                 let error = listing_sql(
                     &mut control,
                     "DROP SCHEMA cl_normal.cl_ns_0000 CASCADE",
                     deadline,
                 )
                 .err()
-                .context("cyclic discovery must refuse the whole DROP")?;
+                .context("incomplete inventory must refuse the whole DROP")?;
                 let diagnostic = listing_public_error(&error)?.message.clone();
                 let expected_kind = "CorruptData";
                 if !diagnostic.contains(expected_kind) {
@@ -251,10 +305,18 @@ impl Scenario for CatalogListing {
                 }
                 let audit = fixture.snapshot()?;
                 ensure!(
-                    audit.destructive_mutations == 0,
-                    "DROP mutated provider state before complete discovery"
+                    audit.view_pages == 1
+                        && audit.table_pages == table_pages
+                        && audit.view_loads == view_loads
+                        && audit.page_token_requests == 0
+                        && audit.page_size_requests == 0,
+                    "DROP did not stop at the incomplete {mode:?} inventory: {audit:?}"
                 );
-                Ok(json!({"mode":format!("{mode:?}"),"provider":audit}))
+                ensure!(
+                    audit.destructive_mutations == 0 && audit.table_commits == 0,
+                    "DROP mutated provider state before complete discovery: {audit:?}"
+                );
+                Ok(json!({"mode":format!("{mode:?}"),"error":diagnostic,"provider":audit}))
             })?);
         }
         fixture.set_mode(ListingMode::PagedOverflow)?;
@@ -309,6 +371,13 @@ impl Scenario for CatalogListing {
             )?;
             let audit = fixture.snapshot()?;
             ensure!(
+                audit.view_pages == 1
+                    && audit.table_pages == 1
+                    && audit.page_token_requests == 0
+                    && audit.page_size_requests == 0,
+                "DROP requires two complete inventories: {audit:?}"
+            );
+            ensure!(
                 audit.destructive_mutations == (MEMBERS * 2 + 1) as u64,
                 "DROP omitted table, view or namespace mutations"
             );
@@ -321,17 +390,13 @@ impl Scenario for CatalogListing {
                 .join("listing-functional-evidence.json"),
             serde_json::to_vec_pretty(&json!({
                 "input_freeze":"docs/testing/mem-1-m07/inputs/cl-listing-freeze-v2.json",
-                "catalog_attachment_oracle":"RWM-10d static attachment completes with zero listing and metadata loads",
+                "catalog_attachment_oracle":"foreground attachment with the first MV index scan held performs zero listings and metadata loads",
                 "fixture":"controlled standard REST protocol; no row data",
                 "scope":"functional listing, pagination, complete refusal and mutation evidence; no allocator measurement or capacity proof",
                 "phases":phases
             }))?,
         )?;
         Ok(())
-    }
-
-    fn teardown(&self) -> Result<()> {
-        self.fixtures.teardown()
     }
 }
 
@@ -627,6 +692,9 @@ impl Scenario for ObjectStoreListingBoundary {
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::InProcessRest)
             .with_heavy(EXPLICIT_DISTRIBUTED)
+            .with_observation(crate::scenario::ScenarioObservation::Prelaunch(
+                "Hold the first MV index scan during foreground listing observations",
+            ))
             .with_observation(crate::scenario::ScenarioObservation::DuringExecution(
                 "object-store response boundary and listing outcomes",
             ))
@@ -649,7 +717,31 @@ impl Scenario for ObjectStoreListingBoundary {
         )
     }
 
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        scenario_root: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<ClusterTestSessionPlan>> {
+        listing_plan(scenario_root, Self::FIRST_SCAN, cluster_size, deadline)
+    }
+
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        control_plan::before_first_scan(context, Self::FIRST_SCAN, |context| {
+            self.foreground(context)
+        })
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.fixtures.teardown()
+    }
+}
+
+impl ObjectStoreListingBoundary {
+    const FIRST_SCAN: &'static str = "opendal-listing-first";
+
+    fn foreground(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let baseline = resource_baseline(context)?;
         let fixture = self.fixtures.lock()?;
@@ -702,10 +794,6 @@ impl Scenario for ObjectStoreListingBoundary {
         await_resource_convergence(context, &baseline, "OpenDAL listing boundary")?;
         Ok(())
     }
-
-    fn teardown(&self) -> Result<()> {
-        self.fixtures.teardown()
-    }
 }
 
 impl Scenario for CatalogListingCancellation {
@@ -721,6 +809,9 @@ impl Scenario for CatalogListingCancellation {
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::InProcessRest)
             .with_heavy(EXPLICIT_DISTRIBUTED)
+            .with_observation(crate::scenario::ScenarioObservation::Prelaunch(
+                "Hold the first MV index scan during foreground listing observations",
+            ))
             .with_observation(crate::scenario::ScenarioObservation::DuringExecution(
                 "held catalog configuration and listing cancellation observations",
             ))
@@ -741,7 +832,31 @@ impl Scenario for CatalogListingCancellation {
             ListingRestFixture::start_with_held_catalog_config()?,
         )
     }
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        scenario_root: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<ClusterTestSessionPlan>> {
+        listing_plan(scenario_root, Self::FIRST_SCAN, cluster_size, deadline)
+    }
+
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        control_plan::before_first_scan(context, Self::FIRST_SCAN, |context| {
+            self.foreground(context)
+        })
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.fixtures.teardown()
+    }
+}
+
+impl CatalogListingCancellation {
+    const FIRST_SCAN: &'static str = "sdk-listing-cancel-first";
+
+    fn foreground(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         require_listing_snapshot_capacity(context)?;
         let baseline = resource_baseline(context)?;
@@ -1079,10 +1194,6 @@ impl Scenario for CatalogListingCancellation {
         })?;
         await_resource_convergence(context, &baseline, "listing cancellation")?;
         Ok(())
-    }
-
-    fn teardown(&self) -> Result<()> {
-        self.fixtures.teardown()
     }
 }
 

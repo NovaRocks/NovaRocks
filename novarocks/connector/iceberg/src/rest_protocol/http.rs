@@ -1100,38 +1100,44 @@ mod original_admission_tests {
     }
     #[tokio::test]
     async fn shared_auth_waiter_receives_the_actual_attempt_cause_after_starter_drop() {
-        let server = TestServer::start(Script::new());
-        let fixture = CoordinatorFixture::new(
-            &[("uri", &server.url())],
-            Some(oauth2_identity("client", "private-secret")),
-            RestHttpClient::new().unwrap(),
-        )
-        .await;
-        let selected = source_error();
-        let first = Port::new(Some(selected.clone()), false);
-        let other = Port::new(
-            Some(ConnectorError::new(
-                ConnectorErrorKind::PermissionDenied,
-                "other request refusal",
-            )),
-            true,
-        );
-        let a = first.context();
-        let b = other.context();
-        let mut starter = Box::pin(fixture.endpoints.binding_in(&a));
-        let mut waiter = Box::pin(fixture.endpoints.binding_in(&b));
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(starter.as_mut().poll(&mut cx).is_pending());
-        assert!(waiter.as_mut().poll(&mut cx).is_pending());
-        assert_eq!(first.seen.lock().unwrap().len(), 1);
-        assert!(other.seen.lock().unwrap().is_empty());
-        drop(starter);
-        first.release();
-        assert_eq!(waiter.await.unwrap_err(), selected);
-        assert!(
-            other.seen.lock().unwrap().is_empty(),
-            "joining never borrows another request's admission authority"
-        );
-        assert!(server.requests().is_empty());
+        // A joined request must observe cancellation of the initiating
+        // admission unchanged, even if its own request is still active.
+        for selected in [
+            source_error(),
+            ConnectorError::observed_cancellation("starter stopped"),
+        ] {
+            let server = TestServer::start(Script::new());
+            let fixture = CoordinatorFixture::new(
+                &[("uri", &server.url())],
+                Some(oauth2_identity("client", "private-secret")),
+                RestHttpClient::new().unwrap(),
+            )
+            .await;
+            let first = Port::new(Some(selected.clone()), false);
+            let other = Port::new(
+                Some(ConnectorError::new(
+                    ConnectorErrorKind::PermissionDenied,
+                    "other request refusal",
+                )),
+                true,
+            );
+            let a = first.context();
+            let b = other.context();
+            let mut starter = Box::pin(fixture.endpoints.binding_in(&a));
+            let mut waiter = Box::pin(fixture.endpoints.binding_in(&b));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(starter.as_mut().poll(&mut cx).is_pending());
+            assert!(waiter.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(first.seen.lock().unwrap().len(), 1);
+            assert!(other.seen.lock().unwrap().is_empty());
+            drop(starter);
+            first.release();
+            assert_eq!(waiter.await.unwrap_err(), selected);
+            assert!(
+                other.seen.lock().unwrap().is_empty(),
+                "joining never borrows another request's admission authority"
+            );
+            assert!(server.requests().is_empty());
+        }
     }
 }

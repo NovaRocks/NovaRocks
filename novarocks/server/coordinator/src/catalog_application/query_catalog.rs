@@ -279,7 +279,7 @@ pub(super) fn load_connector_table_materialization_at_pin(
 
     let instance_id = planning_pin.binding().descriptor().instance_id.clone();
     // The query-wide collector is attached at admitted query preparation, but
-    // only this exact planning pin knows which durable catalog generation a
+    // only this exact planning pin knows which catalog generation a
     // metadata response belongs to. Decorate this one request after acquiring
     // the lease so a multi-catalog query cannot misattribute a vended seed.
     let context = if context.vended_credential_lease_sink().is_some() {
@@ -350,7 +350,7 @@ pub(super) async fn load_connector_table_materialization_at_pin_async(
 
     let instance_id = planning_pin.binding().descriptor().instance_id.clone();
     // The query-wide collector is attached at admitted query preparation, but
-    // only this exact planning pin knows which durable catalog generation a
+    // only this exact planning pin knows which catalog generation a
     // metadata response belongs to. Decorate this one request after acquiring
     // the lease so a multi-catalog query cannot misattribute a vended seed.
     let context = if context.vended_credential_lease_sink().is_some() {

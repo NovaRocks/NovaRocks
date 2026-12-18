@@ -54,25 +54,28 @@ impl MutationRoute {
         }
     }
 
-    fn request(&self, binding: &SessionBinding) -> (Method, String, bool) {
-        match self {
-            Self::CommitTable(table) => (Method::POST, binding.table_url(table), true),
-            Self::CreateTable(namespace) => (Method::POST, binding.tables_url(namespace), true),
+    fn request(
+        &self,
+        binding: &SessionBinding,
+    ) -> Result<(Method, String, bool), novarocks_connector_types::ConnectorError> {
+        Ok(match self {
+            Self::CommitTable(table) => (Method::POST, binding.table_url(table)?, true),
+            Self::CreateTable(namespace) => (Method::POST, binding.tables_url(namespace)?, true),
             Self::CreateNamespace => (Method::POST, binding.namespaces_url(), true),
             Self::DropNamespace(namespace) => {
-                (Method::DELETE, binding.namespace_url(namespace), false)
+                (Method::DELETE, binding.namespace_url(namespace)?, false)
             }
-            Self::DropTable(table) => (Method::DELETE, binding.table_url(table), false),
+            Self::DropTable(table) => (Method::DELETE, binding.table_url(table)?, false),
             Self::PurgeTable(table) => (
                 Method::DELETE,
-                format!("{}?purgeRequested=true", binding.table_url(table)),
+                SessionBinding::with_query(binding.table_url(table)?, "purgeRequested", "true")?,
                 false,
             ),
-            Self::CreateView(namespace) => (Method::POST, binding.views_url(namespace), true),
-            Self::ReplaceView(view) => (Method::POST, binding.view_url(view), true),
-            Self::DropView(view) => (Method::DELETE, binding.view_url(view), false),
+            Self::CreateView(namespace) => (Method::POST, binding.views_url(namespace)?, true),
+            Self::ReplaceView(view) => (Method::POST, binding.view_url(view)?, true),
+            Self::DropView(view) => (Method::DELETE, binding.view_url(view)?, false),
             Self::RenameView => (Method::POST, binding.rename_view_url(), true),
-        }
+        })
     }
 }
 
@@ -138,7 +141,7 @@ impl PreparedRestMutation {
             _ = tokio::time::sleep_until(preparation.deadline().into()) => return Err(PreparationFailure(novarocks_connector_api::connector::ConnectorMutationFailure::new(novarocks_connector_api::connector::ConnectorMutationFailureKind::DeadlineExceeded, "REST publication preparation deadline elapsed"))),
         }
         preparation.check_active().map_err(stopped)?;
-        let (method, endpoint, has_body) = route.request(&session);
+        let (method, endpoint, has_body) = route.request(&session)?;
         let parsed = reqwest::Url::parse(&endpoint).map_err(|_| {
             Error::new(ErrorKind::DataInvalid, "Invalid prepared REST mutation URL")
         })?;
@@ -464,6 +467,83 @@ mod tests {
             Some(descriptor.key.to_string().as_str())
         );
         assert_eq!(server.count("GET", "/v1/config"), 1);
+    }
+
+    #[tokio::test]
+    async fn recovered_commit_keeps_the_original_route_body_and_idempotency_key() {
+        const PATH: &str = "/v1/namespaces/MiX%2Bdb/tables/a+b%252B%23%3F";
+        let server = TestServer::start(Script::new()
+            .on("GET", "/v1/config", Reply::json(200, &serde_json::json!({"defaults":{},"overrides":{},"idempotency-key-lifetime":"PT1H"})))
+            .on("POST", PATH, Reply::status(409)));
+        let endpoints = endpoints(&server).await;
+        let stop = ConnectorStopOwner::new();
+        let preparation = context(&stop);
+        let generation = novarocks_connector_types::testkit::provider_binding_epoch();
+        endpoints.publication_generation.bind(generation).unwrap();
+        let ident = TableIdent::new(NamespaceIdent::new("MiX+db".into()), "a b%2B#?".into());
+        let body = crate::rest_protocol::wire::CommitTableRequest {
+            identifier: Some(ident.clone()),
+            requirements: vec![],
+            updates: vec![],
+        };
+        let mut original = PublicationDescriptor::catalog(
+            [5; 16],
+            vec![ident.to_string()],
+            serde_json::to_vec(&body).unwrap(),
+            AttributionPlan::ObserveOnly,
+        )
+        .unwrap();
+        let prepare = async |descriptor: &PublicationDescriptor| {
+            PreparedRestMutation::prepare(
+                endpoints.clone(),
+                MutationRoute::CommitTable(ident.clone()),
+                descriptor,
+                generation,
+                &preparation,
+                expectation(),
+                false,
+                None,
+            )
+            .await
+        };
+        let first = prepare(&original).await.unwrap();
+        assert_eq!(first.binding().endpoint, format!("{}{PATH}", server.url()));
+        original.binding = Some(first.binding().clone());
+        let restored: PublicationDescriptor =
+            serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();
+        let second = prepare(&restored).await.unwrap();
+        assert_eq!(restored.binding.as_ref(), Some(second.binding()));
+        assert_eq!(second.request.url(), first.request.url());
+        // Re-preparation does not reissue a mutation. Dispatch the restored
+        // request once and inspect the actual wire identity.
+        let outcome = second
+            .send(
+                CatalogEvidencePolicy::default()
+                    .begin_evidence(&preparation)
+                    .unwrap(),
+                crate::catalog::publication_send::CatalogHandoff::open(
+                    &preparation,
+                    restored.operation_id,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome.stage,
+            RestSendStage::Status { code: 409, .. }
+        ));
+        let requests = server.requests_to("POST", PATH);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].header("idempotency-key"),
+            Some(original.key.to_string().as_str())
+        );
+        assert_eq!(requests[0].body, original.request);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&requests[0].body).unwrap()["identifier"],
+            serde_json::json!({"namespace":["MiX+db"],"name":"a b%2B#?"})
+        );
     }
 
     #[tokio::test]

@@ -2140,7 +2140,7 @@ async fn a_cancelled_use_cannot_replace_the_next_generation_or_its_output() {
             session.cancel_current(QueryCancellationReason::ClientCancelRequested);
             assert!(futures::poll!(&mut use_old).is_pending());
             // Check both sides of the configured cut. Resume the host clock
-            // before joining unrelated state-store and supervisor services.
+            // before joining supervisor services.
             let tick = Duration::from_millis(1);
             tokio::time::advance(service.query_control.termination_timeout() - tick).await;
             assert!(futures::poll!(&mut use_old).is_pending());
@@ -2266,7 +2266,7 @@ async fn prepared_insert_and_table_execute_only_transfer_live_preparations() {
                         session.cancel_current(QueryCancellationReason::ClientCancelRequested);
                         assert!(futures::poll!(&mut call).is_pending());
                         // Check both sides of the configured cut. Resume the host clock
-                        // before joining unrelated state-store and supervisor services.
+                        // before joining supervisor services.
                         let tick = Duration::from_millis(1);
                         tokio::time::advance(service.query_control.termination_timeout() - tick)
                             .await;

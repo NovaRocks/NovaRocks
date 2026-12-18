@@ -210,9 +210,9 @@ pub trait TaskParticipationFacts: Send + Sync {
     /// The filter participant is the participation's, but a status version and
     /// a retained payload are a task's, so one task has to carry the participation's
     /// terminal feedback to the coordinator. A required scope selects the original
-    /// installed producer task. Ordinary feedback uses the first submitted task
-    /// of the participation. A query with no filter participant on this backend
-    /// answers `false`, which is the ordinary case and not a failure.
+    /// installed producer task. Ordinary feedback uses the first submitted
+    /// producer of a publishing channel. A query with no filter participant
+    /// on this backend answers `false`, which is the ordinary case.
     fn bind_runtime_filter_feedback(
         &self,
         execution: QueryExecutionId,

@@ -91,10 +91,20 @@ impl PartialEq for ConnectorMvViewVersionChange {
 
 impl Eq for ConnectorMvViewVersionChange {}
 
+/// Discovery can tolerate a moving page boundary. A destructive operation
+/// needs one complete response and must reject any continuation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConnectorListingMode {
+    /// None starts pagination. Some replays the provider's opaque token.
+    Page(Option<Arc<str>>),
+    /// Request the whole list without pagination parameters.
+    Complete,
+}
+
 #[derive(Clone)]
 pub struct ConnectorMvInventoryTablePageRequest {
     pub listing: super::ConnectorListTablesRequest,
-    pub page_token: Option<Arc<str>>,
+    pub mode: ConnectorListingMode,
 }
 
 #[derive(Clone)]
@@ -106,7 +116,7 @@ pub struct ConnectorMvStorageReferenceRequest {
 #[derive(Clone)]
 pub struct ConnectorViewPageRequest {
     pub listing: ConnectorListViewsRequest,
-    pub page_token: Option<Arc<str>>,
+    pub mode: ConnectorListingMode,
 }
 
 /// One completed view observation, fenced to its original control generation.

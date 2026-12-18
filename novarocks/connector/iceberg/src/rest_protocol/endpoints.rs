@@ -29,7 +29,9 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_api::connector::{
+    ConnectorListingMode, ConnectorOperationControl, ConnectorRequestContext,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use reqwest::Method;
 use reqwest::header::HeaderValue;
@@ -402,23 +404,20 @@ impl RestEndpoints {
         }
     }
 
-    /// One exact child listing for an exhaustive MV storage reference search.
+    /// One governed namespace request for discovery or complete reference lookup.
     pub(crate) async fn list_inventory_namespaces_page_in(
         &self,
         parent: Option<&NamespaceIdent>,
-        page_token: Option<&str>,
+        mode: &ConnectorListingMode,
         page_size: usize,
         context: &RequestContext,
     ) -> Result<ListNamespaceResponse, ConnectorError> {
         const OPERATION: &str = "list MV inventory namespaces";
         let binding = self.binding_in(context).await?;
-        let url = page_url(binding.namespaces_url(), page_token, page_size, OPERATION)?;
+        let url = listing_url(binding.namespaces_url(), mode, page_size, OPERATION)?;
         let url = if let Some(parent) = parent {
-            let mut url = url::Url::parse(&url)
-                .map_err(|_| unavailable("invalid MV inventory namespace URL".to_owned()))?;
-            url.query_pairs_mut()
-                .append_pair("parent", &parent.to_url_string());
-            url.into()
+            SessionBinding::validate_namespace(parent)?;
+            SessionBinding::with_query(url, "parent", &parent.to_url_string())?
         } else {
             url
         };
@@ -442,7 +441,7 @@ impl RestEndpoints {
         const OPERATION: &str = "list tables";
         let binding = self.binding().await?;
         let url = page_url(
-            binding.tables_url(namespace),
+            binding.tables_url(namespace)?,
             page_token,
             page_size,
             OPERATION,
@@ -464,7 +463,7 @@ impl RestEndpoints {
         let binding = self.binding().await?;
         self.require_view_endpoint(&binding, LIST_VIEWS)?;
         let url = page_url(
-            binding.views_url(namespace),
+            binding.views_url(namespace)?,
             page_token,
             page_size,
             OPERATION,
@@ -481,11 +480,11 @@ impl RestEndpoints {
     pub(crate) async fn list_views_page_bytes_in(
         &self,
         namespace: &NamespaceIdent,
-        page_token: Option<&str>,
+        mode: &ConnectorListingMode,
         page_size: usize,
         context: &RequestContext,
     ) -> Result<Vec<u8>, ConnectorError> {
-        self.list_relation_page_bytes_in(false, namespace, page_token, page_size, context)
+        self.relation_bytes_in(false, namespace, mode, page_size, context)
             .await
     }
 
@@ -497,15 +496,28 @@ impl RestEndpoints {
         page_size: usize,
         context: &RequestContext,
     ) -> Result<Vec<u8>, ConnectorError> {
+        let mode = ConnectorListingMode::Page(page_token.map(Arc::from));
+        self.relation_bytes_in(tables, namespace, &mode, page_size, context)
+            .await
+    }
+
+    async fn relation_bytes_in(
+        &self,
+        tables: bool,
+        namespace: &NamespaceIdent,
+        mode: &ConnectorListingMode,
+        page_size: usize,
+        context: &RequestContext,
+    ) -> Result<Vec<u8>, ConnectorError> {
         let operation = if tables { "list tables" } else { "list views" };
         let binding = self.binding_in(context).await?;
         let collection = if tables {
-            binding.tables_url(namespace)
+            binding.tables_url(namespace)?
         } else {
             self.require_view_endpoint(&binding, LIST_VIEWS)?;
-            binding.views_url(namespace)
+            binding.views_url(namespace)?
         };
-        let url = page_url(collection, page_token, page_size, operation)?;
+        let url = listing_url(collection, mode, page_size, operation)?;
         match self
             .get_in(operation, &binding, url, None, &[200], context)
             .await?
@@ -520,14 +532,14 @@ impl RestEndpoints {
     pub(crate) async fn list_inventory_views_page_in(
         &self,
         namespace: &NamespaceIdent,
-        page_token: Option<&str>,
+        mode: &ConnectorListingMode,
         page_size: usize,
         context: &RequestContext,
     ) -> Result<ListTablesResponse, ConnectorError> {
         self.list_inventory_relations_page_in(
             InventoryRelation::View,
             namespace,
-            page_token,
+            mode,
             page_size,
             context,
         )
@@ -538,14 +550,14 @@ impl RestEndpoints {
     pub(crate) async fn list_inventory_tables_page_in(
         &self,
         namespace: &NamespaceIdent,
-        page_token: Option<&str>,
+        mode: &ConnectorListingMode,
         page_size: usize,
         context: &RequestContext,
     ) -> Result<ListTablesResponse, ConnectorError> {
         self.list_inventory_relations_page_in(
             InventoryRelation::Table,
             namespace,
-            page_token,
+            mode,
             page_size,
             context,
         )
@@ -556,24 +568,21 @@ impl RestEndpoints {
         &self,
         relation: InventoryRelation,
         namespace: &NamespaceIdent,
-        page_token: Option<&str>,
+        mode: &ConnectorListingMode,
         page_size: usize,
         context: &RequestContext,
     ) -> Result<ListTablesResponse, ConnectorError> {
         let binding = self.binding_in(context).await?;
         let (operation, collection) = match relation {
-            InventoryRelation::Table => ("list MV inventory tables", "tables"),
+            InventoryRelation::Table => {
+                ("list MV inventory tables", binding.tables_url(namespace)?)
+            }
             InventoryRelation::View => {
                 self.require_view_endpoint(&binding, LIST_VIEWS)?;
-                ("list MV inventory views", "views")
+                ("list MV inventory views", binding.views_url(namespace)?)
             }
         };
-        let url = page_url(
-            inventory_relation_url(&binding, namespace, collection, None)?,
-            page_token,
-            page_size,
-            operation,
-        )?;
+        let url = listing_url(collection, mode, page_size, operation)?;
         match self
             .get_in(operation, &binding, url, None, &[200], context)
             .await?
@@ -598,7 +607,7 @@ impl RestEndpoints {
             delegated,
             etag,
             &binding,
-            binding.table_url(table),
+            binding.table_url(table)?,
             &RequestContext::for_read(),
         )
         .await
@@ -687,7 +696,7 @@ impl RestEndpoints {
         let request_context = RequestContext::from_connector(context);
         let binding = self.binding_in(&request_context).await?;
         context.check_active()?;
-        let mut url = reqwest::Url::parse(&binding.table_url(table)).map_err(|_| {
+        let mut url = reqwest::Url::parse(&binding.table_url(table)?).map_err(|_| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "Complete metadata route is invalid",
@@ -777,7 +786,7 @@ impl RestEndpoints {
                 delegated,
                 None,
                 &binding,
-                binding.load_table_url(table, snapshots),
+                binding.load_table_url(table, snapshots)?,
                 context,
             )
             .await?
@@ -808,7 +817,7 @@ impl RestEndpoints {
                 OPERATION,
                 &binding,
                 Method::HEAD,
-                binding.namespace_url(namespace),
+                binding.namespace_url(namespace)?,
                 None,
                 &[200, 204],
             )
@@ -827,7 +836,7 @@ impl RestEndpoints {
     ) -> Result<bool, ConnectorError> {
         const OPERATION: &str = "check namespace existence";
         let binding = self.binding_in(context).await?;
-        let url = binding.namespace_url(namespace);
+        let url = binding.namespace_url(namespace)?;
         let head = binding.namespace_head_advertised();
         let answer = if head {
             self.send_in(
@@ -866,7 +875,7 @@ impl RestEndpoints {
             .get(
                 OPERATION,
                 &binding,
-                binding.namespace_url(namespace),
+                binding.namespace_url(namespace)?,
                 None,
                 &[200],
             )
@@ -899,7 +908,7 @@ impl RestEndpoints {
                 OPERATION,
                 &binding,
                 method,
-                binding.table_url(table),
+                binding.table_url(table)?,
                 None,
                 success,
             )
@@ -921,7 +930,7 @@ impl RestEndpoints {
         let binding = self.binding().await?;
         self.require_view_endpoint(&binding, LOAD_VIEW)?;
         match self
-            .get(OPERATION, &binding, binding.view_url(view), None, &[200])
+            .get(OPERATION, &binding, binding.view_url(view)?, None, &[200])
             .await?
         {
             Answer::Success { body, .. } => Ok(LoadedViewDocument {
@@ -941,7 +950,7 @@ impl RestEndpoints {
         const OPERATION: &str = "load view";
         let binding = self.binding_in(context).await?;
         self.require_view_endpoint(&binding, LOAD_VIEW)?;
-        let url = inventory_relation_url(&binding, view.namespace(), "views", Some(view.name()))?;
+        let url = binding.view_url(view)?;
         match self
             .get_in(OPERATION, &binding, url, None, &[200], context)
             .await?
@@ -971,7 +980,7 @@ impl RestEndpoints {
                 OPERATION,
                 &binding,
                 Method::HEAD,
-                binding.view_url(view),
+                binding.view_url(view)?,
                 None,
                 &[200, 204],
             )
@@ -1042,7 +1051,7 @@ impl RestEndpoints {
     ) -> Result<(Option<String>, RestDelegation), ConnectorError> {
         const OPERATION: &str = "acquire table credentials";
         let binding = self.binding_in(context).await.map_err(retryable)?;
-        let url = binding.table_url(table);
+        let url = binding.table_url(table)?;
         self.authorize_credential_destination(&url)?;
         match self
             .get_in(
@@ -1309,6 +1318,18 @@ pub(crate) async fn acquire_routed_with_access(
     }
 }
 
+fn listing_url(
+    base: String,
+    mode: &ConnectorListingMode,
+    page_size: usize,
+    operation: &'static str,
+) -> Result<String, ConnectorError> {
+    match mode {
+        ConnectorListingMode::Page(token) => page_url(base, token.as_deref(), page_size, operation),
+        ConnectorListingMode::Complete => Ok(base),
+    }
+}
+
 /// Append the single-page parameters exactly as upstream encodes query pairs.
 fn page_url(
     base: String,
@@ -1316,6 +1337,12 @@ fn page_url(
     page_size: usize,
     operation: &'static str,
 ) -> Result<String, ConnectorError> {
+    if page_token == Some("") {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            format!("Iceberg REST {operation} continuation must be non-empty"),
+        ));
+    }
     if page_size == 0 {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
@@ -1330,9 +1357,8 @@ fn page_url(
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("pageSize", &page_size.to_string());
-        if let Some(token) = page_token {
-            pairs.append_pair("pageToken", token);
-        }
+        // Iceberg REST distinguishes an explicit first page from a complete listing.
+        pairs.append_pair("pageToken", page_token.unwrap_or_default());
     }
     Ok(url.into())
 }
@@ -1408,33 +1434,6 @@ async fn scan_body<S: ViewSink>(
 enum InventoryRelation {
     Table,
     View,
-}
-
-fn inventory_relation_url(
-    binding: &SessionBinding,
-    namespace: &NamespaceIdent,
-    collection: &str,
-    name: Option<&str>,
-) -> Result<String, ConnectorError> {
-    let namespace = namespace.to_url_string();
-    if matches!(namespace.as_str(), "." | "..") || matches!(name, Some("." | "..")) {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            "Iceberg MV inventory identity cannot be represented as an exact REST path",
-        ));
-    }
-    let mut url = url::Url::parse(&binding.namespaces_url())
-        .map_err(|_| unavailable("invalid MV inventory relation URL".to_owned()))?;
-    {
-        let mut path = url
-            .path_segments_mut()
-            .map_err(|_| unavailable("invalid MV inventory relation URL path".to_owned()))?;
-        path.push(&namespace).push(collection);
-        if let Some(name) = name {
-            path.push(name);
-        }
-    }
-    Ok(url.into())
 }
 
 fn status_error(operation: &'static str, code: u16) -> ConnectorError {
@@ -1852,10 +1851,97 @@ mod tests {
             queries,
             [
                 Some("pageSize=10&pageToken=a+b%26c".to_string()),
-                Some("pageSize=7".to_string()),
+                Some("pageSize=7&pageToken=".to_string()),
                 Some("pageSize=3&pageToken=t1".to_string()),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn encoded_resource_paths_identify_distinct_objects_on_the_wire() {
+        use super::{ConnectorListingMode, RequestContext};
+        const PLUS: &str = "/v1/namespaces/Sales%2B+%1FQ%252B/tables/a%2Bb";
+        const SPACE: &str = "/v1/namespaces/Sales%2B+%1FQ%252B/tables/a+b";
+        const VIEW: &str = "/v1/namespaces/Sales%2B+%1FQ%252B/views/MiX%23%3F%E9%9B%AA";
+        let namespace = NamespaceIdent::from_strs(["Sales+ ", "Q%2B"]).unwrap();
+        let plus = TableIdent::new(namespace.clone(), "a+b".into());
+        let space = TableIdent::new(namespace.clone(), "a b".into());
+        let view = TableIdent::new(namespace.clone(), "MiX#?雪".into());
+        let mut first = load_response(false);
+        let mut second = load_response(false);
+        first["metadata"]["table-uuid"] = serde_json::json!(uuid::Uuid::from_u128(1));
+        second["metadata"]["table-uuid"] = serde_json::json!(uuid::Uuid::from_u128(2));
+        let server = TestServer::start(
+            Script::new()
+                .on(
+                    "GET",
+                    "/v1/config",
+                    Reply::config(
+                        &[],
+                        &[],
+                        Some(&[TABLE_HEAD, super::HEAD_VIEW, super::LOAD_VIEW]),
+                    ),
+                )
+                .on(
+                    "GET",
+                    "/v1/namespaces",
+                    Reply::json(200, &serde_json::json!({"namespaces":[]})),
+                )
+                .on("GET", PLUS, Reply::json(200, &first))
+                .on("GET", SPACE, Reply::json(200, &second))
+                .on("HEAD", PLUS, Reply::status(204))
+                .on("HEAD", VIEW, Reply::status(204))
+                .on(
+                    "GET",
+                    VIEW,
+                    Reply::json(200, &serde_json::json!({"metadata":{}})),
+                ),
+        );
+        let endpoints = generation(&server, &[], None).await;
+        let http = RequestContext::for_read();
+        endpoints
+            .list_inventory_namespaces_page_in(
+                Some(&namespace),
+                &ConnectorListingMode::Complete,
+                256,
+                &http,
+            )
+            .await
+            .unwrap();
+        assert!(endpoints.table_exists(&plus).await.unwrap());
+        assert!(endpoints.view_exists(&view).await.unwrap());
+        endpoints.load_view_document_in(&view, &http).await.unwrap();
+        let (table, _) = endpoints
+            .load_table_with_snapshots(&plus, false, crate::catalog::SnapshotLoading::Refs)
+            .await
+            .unwrap();
+        assert_eq!(table.metadata().uuid(), uuid::Uuid::from_u128(1));
+        let ConditionalTableLoad::Complete { table, .. } = endpoints
+            .load_table_conditional(&space, false, None)
+            .await
+            .unwrap()
+        else {
+            panic!("expected a full representation")
+        };
+        assert_eq!(table.metadata().uuid(), uuid::Uuid::from_u128(2));
+        assert_eq!(
+            server.requests_to("GET", PLUS)[0].query(),
+            Some("snapshots=refs")
+        );
+        assert_eq!(server.requests_to("GET", SPACE)[0].query(), None);
+        assert_eq!(
+            server.requests_to("GET", "/v1/namespaces")[0].query(),
+            Some("parent=Sales%2B+%1FQ%252B")
+        );
+        assert_eq!(server.count("HEAD", PLUS), 1);
+        assert_eq!(server.count("HEAD", VIEW), 1);
+        assert_eq!(server.count("GET", VIEW), 1);
+        let bad = TableIdent::new(namespace, "..".into());
+        assert_eq!(
+            endpoints.table_exists(&bad).await.unwrap_err().kind(),
+            ConnectorErrorKind::Unsupported
+        );
+        assert_eq!(non_session(server.requests()).len(), 6);
     }
 
     #[tokio::test]

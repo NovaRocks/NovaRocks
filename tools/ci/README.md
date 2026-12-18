@@ -392,8 +392,7 @@ for test in tools/ci/tests/verification-*-test.py; do python3 "$test" || exit 1;
 ## Dependency and lint policy
 
 Dependency direction belongs to crate structure and review, following the
-[SPI](../../docs/guides/development/spi-boundary.md),
-[StateStore](../../docs/guides/development/state-store-boundary.md) and
+[SPI](../../docs/guides/development/spi-boundary.md) and
 [Memory](../../docs/guides/development/memory-boundary.md) guides and
 [ADR-0190](../../docs/adr/ADR-0190-dependency-direction-by-structure-and-review.md). CI does not add dependency-boundary,
 source-shape or product-prerequisite checks.
