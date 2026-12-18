@@ -19,6 +19,8 @@ under the License.
 
 # SQL 类型、表达式和 NULL
 
+[函数与运算符](../functions/README.md) · [按名称查公开签名](../functions/index.md)
+
 [用户手册](../README.md) · [语句索引](../sql-statements/README.md) · [迁移检查](../migration/README.md)
 
 SQL 使用 Trino 方言。字符值写成 `'Asia'`，标识符需要引用时用双引号，例如 `"sales$snapshots"`。名字通常写成 `catalog.schema.table`。给表取别名之后，在这一层查询里用别名限定列。

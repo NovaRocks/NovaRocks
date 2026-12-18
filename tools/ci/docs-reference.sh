@@ -27,7 +27,8 @@ esac
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cargo run --locked -p novarocks-server --bin novarocks -- --config-support > "$tmp/config-support.md"
-cargo run --locked -p novarocks-server-application --example documentation > "$tmp/session.md"
+cargo run --locked -p novarocks-server-application --example documentation -- session > "$tmp/session.md"
+cargo run --locked -p novarocks-server-application --example documentation -- functions > "$tmp/index.md"
 
 publish() {
     local path=$1
@@ -42,3 +43,4 @@ publish() {
 
 publish docs/guides/deployment/config-support.md
 publish docs/zh/user-guide/configuration/session.md
+publish docs/zh/user-guide/functions/index.md

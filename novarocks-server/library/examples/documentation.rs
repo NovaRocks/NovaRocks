@@ -115,7 +115,69 @@ fn session() -> Result<String> {
     Ok(output)
 }
 
+fn functions() -> Result<String> {
+    use novarocks_functions::FunctionKind;
+    use novarocks_server_application::{
+        composition::compose_process_function_set, static_plan::ServerStaticPlan,
+    };
+
+    let installed = compose_process_function_set()?;
+    let plan = ServerStaticPlan::compose(&installed, &ServerProviderManifest::seal()?)?;
+    let catalog = plan
+        .coordinator_required_constant_interpreter()
+        .sealed_functions();
+    let mut rows: Vec<_> = catalog
+        .public_function_overloads()
+        .map(|entry| {
+            let kind = match entry.kind {
+                FunctionKind::Scalar => "scalar",
+                FunctionKind::Aggregate => "aggregate",
+                FunctionKind::Window => "window",
+                FunctionKind::Table => "table",
+            };
+            (entry.name, kind, entry.argument_types, entry.return_type)
+        })
+        .collect();
+    rows.sort_unstable();
+    let mut output = String::from(
+        "# 公开函数签名\n\n[函数用法](README.md) · 由 `tools/ci/docs-reference.sh write` 生成。\n\n\
+         按名称查找，或用 `SHOW FUNCTIONS` 核对当前服务。参数中的 `T` 表示类型变量，— 表示参数列表为空。\
+         `count` 的空参数形式在 SQL 中写成 `count(*)`。\n",
+    );
+    let mut previous = None;
+    for (name, kind, args, result) in rows {
+        let letter = name
+            .chars()
+            .next()
+            .expect("function name")
+            .to_ascii_uppercase();
+        if previous != Some(letter) {
+            writeln!(
+                output,
+                "\n## {letter}\n\n| 名称 | 类别 | 参数类型 | 返回类型 |\n|---|---|---|---|"
+            )?;
+            previous = Some(letter);
+        }
+        let args = if args.is_empty() {
+            "—".into()
+        } else {
+            format!("`{}`", cell(args))
+        };
+        writeln!(
+            output,
+            "| `{}` | {kind} | {args} | `{}` |",
+            cell(name),
+            cell(result)
+        )?;
+    }
+    Ok(output)
+}
+
 fn main() -> Result<()> {
-    print!("{}", session()?);
+    match std::env::args().nth(1).as_deref() {
+        Some("session") => print!("{}", session()?),
+        Some("functions") => print!("{}", functions()?),
+        _ => anyhow::bail!("Usage: documentation <session|functions>"),
+    }
     Ok(())
 }
