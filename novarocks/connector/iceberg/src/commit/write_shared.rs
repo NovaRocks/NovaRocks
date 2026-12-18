@@ -818,9 +818,8 @@ mod tests {
             ),
             (3, "hll", Type::Primitive(PrimitiveType::Binary)),
             (4, "bitmap", Type::Primitive(PrimitiveType::Binary)),
-            (5, "largeint", Type::Primitive(PrimitiveType::Fixed(16))),
-            (6, "plain_fixed", Type::Primitive(PrimitiveType::Fixed(16))),
-            (7, "plain_binary", Type::Primitive(PrimitiveType::Binary)),
+            (5, "plain_fixed", Type::Primitive(PrimitiveType::Fixed(16))),
+            (6, "plain_binary", Type::Primitive(PrimitiveType::Binary)),
         ]
         .into_iter()
         .map(|(id, name, field_type)| Arc::new(NestedField::optional(id, name, field_type)))
@@ -875,7 +874,10 @@ mod tests {
 
     #[test]
     fn frozen_write_fields_keep_provider_uuid_variant_and_declared_opaque_domains() {
-        let metadata = metadata(HashMap::from([(crate::schema_mapping::nominal_declaration::PROPERTY.into(),r#"{"version":1,"fields":[{"id":3,"domain":"hll"},{"id":4,"domain":"bitmap"},{"id":5,"domain":"largeint"}]}"#.into())]));
+        let metadata = metadata(HashMap::from([(
+            crate::schema_mapping::nominal_declaration::PROPERTY.into(),
+            r#"{"version":1,"fields":[{"id":3,"domain":"hll"},{"id":4,"domain":"bitmap"}]}"#.into(),
+        )]));
         let expected = [
             (
                 "uuid",
@@ -885,11 +887,6 @@ mod tests {
             ("variant", DataType::LargeBinary, ValueLogicalType::Variant),
             ("hll", DataType::Binary, ValueLogicalType::Hll),
             ("bitmap", DataType::Binary, ValueLogicalType::Bitmap),
-            (
-                "largeint",
-                DataType::FixedSizeBinary(16),
-                ValueLogicalType::LargeInt,
-            ),
             (
                 "plain_fixed",
                 DataType::FixedSizeBinary(16),
@@ -1013,7 +1010,7 @@ mod tests {
     fn canonical_data_fields_separate_raw_fixed_storage_without_reinterpreting_nominal_domains() {
         let metadata = metadata(HashMap::from([(
             crate::schema_mapping::nominal_declaration::PROPERTY.into(),
-            r#"{"version":1,"fields":[{"id":3,"domain":"hll"},{"id":4,"domain":"bitmap"},{"id":5,"domain":"largeint"}]}"#.into(),
+            r#"{"version":1,"fields":[{"id":3,"domain":"hll"},{"id":4,"domain":"bitmap"}]}"#.into(),
         )]));
         let original =
             crate::scalar_integer_domain::metadata_sql_schema(&metadata, metadata.current_schema())
@@ -1022,7 +1019,7 @@ mod tests {
             canonical_data_write_fields(&metadata, creation)
         })
         .unwrap();
-        assert_eq!(fields.len(), 7);
+        assert_eq!(fields.len(), 6);
         for (ordinal, request) in fields.iter().enumerate() {
             assert_eq!(request.field().name(), original.field(ordinal).name());
             assert_eq!(
@@ -1034,7 +1031,7 @@ mod tests {
                 original.field(ordinal).metadata()
             );
             let input = request.execution_type().unwrap();
-            if ordinal == 5 {
+            if ordinal == 4 {
                 assert_eq!(input.data_type(), &DataType::Binary);
                 assert_eq!(input.logical_type(), ValueLogicalType::Physical);
                 assert_eq!(request.field().data_type(), &DataType::Binary);
@@ -1042,7 +1039,7 @@ mod tests {
                     request.storage_type(),
                     Some(&FunctionValueType::new(DataType::FixedSizeBinary(16), true))
                 );
-            } else if ordinal == 6 {
+            } else if ordinal == 5 {
                 assert_eq!(input.data_type(), &DataType::BinaryView);
                 assert_eq!(request.field().data_type(), &DataType::BinaryView);
                 assert_eq!(
@@ -1059,7 +1056,6 @@ mod tests {
             (1, ValueLogicalType::Variant),
             (2, ValueLogicalType::Hll),
             (3, ValueLogicalType::Bitmap),
-            (4, ValueLogicalType::LargeInt),
         ] {
             assert_eq!(
                 fields[ordinal].execution_type().unwrap().logical_type(),
@@ -1181,18 +1177,13 @@ mod tests {
 
     #[test]
     fn frozen_write_fields_reject_conflicting_provider_domain_declarations() {
-        for (name, domain) in [
-            ("plain_fixed", "hll"),
-            ("plain_binary", "largeint"),
-            ("uuid", "largeint"),
-        ] {
+        for (name, domain) in [("plain_fixed", "hll"), ("uuid", "bitmap")] {
             let metadata = metadata(HashMap::from([(
                 crate::schema_mapping::nominal_declaration::PROPERTY.into(),
                 format!(
                     r#"{{"version":1,"fields":[{{"id":{},"domain":"{domain}"}}]}}"#,
                     match name {
-                        "plain_fixed" => 6,
-                        "plain_binary" => 7,
+                        "plain_fixed" => 5,
                         "uuid" => 1,
                         _ => unreachable!(),
                     }

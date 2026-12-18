@@ -676,29 +676,26 @@ mod tests {
         let mut input = headers();
         input.append(
             "x-trino-session",
-            HeaderValue::from_static("query_timeout=1, sql_mode=A%2CB%3DC+%2B%E4%B8%AD"),
+            HeaderValue::from_static("count=1, label=A%2CB%3DC+%2B%E4%B8%AD"),
         );
-        input.append(
-            "x-trino-session",
-            HeaderValue::from_static("query_timeout=2"),
-        );
+        input.append("x-trino-session", HeaderValue::from_static("count=2"));
         let request = parse(&input).unwrap();
         assert_eq!(
             request.properties,
             [
-                ("query_timeout".into(), "2".into()),
-                ("sql_mode".into(), "A,B=C +中".into())
+                ("count".into(), "2".into()),
+                ("label".into(), "A,B=C +中".into())
             ]
         );
         for value in [
-            "query_timeout",
+            "count",
             "=1",
             ".foo=1",
             "foo.=1",
-            "query_timeout=1=2",
-            "sql_mode=%",
-            "sql_mode=%2G",
-            "sql_mode=%FF",
+            "count=1=2",
+            "label=%",
+            "label=%2G",
+            "label=%FF",
         ] {
             let mut input = headers();
             input.insert("x-trino-session", HeaderValue::from_str(value).unwrap());
@@ -964,12 +961,12 @@ mod tests {
         assert_eq!(encode_form_value("A,B=C +中"), "A%2CB%3DC+%2B%E4%B8%AD");
     }
     #[test]
-    fn retired_alias_is_rejected_and_canonical_effects_do_not_clear_properties() {
+    fn sql_property_names_are_normalized_in_errors_and_session_effects() {
         use novarocks_query::sql::session::registry::SessionPropertyError;
         let registry = SessionPropertyRegistry::new().unwrap();
         assert!(matches!(
-            registry.prepare_sql("CBO_DISABLED_RULES", SessionPropertyValue::Varchar("new_rule".into())),
-            Err(SessionPropertyError::UnknownProperty { name }) if name == "cbo_disabled_rules"
+            registry.prepare_sql("UNKNOWN_KEY", SessionPropertyValue::Varchar("new_rule".into())),
+            Err(SessionPropertyError::UnknownProperty { name }) if name == "unknown_key"
         ));
         let effects = SessionEffects::property(
             registry

@@ -646,13 +646,6 @@ impl RpcTestControls {
             }
             let kind =
                 QueryLifecycleFaultKind::parse(action.strip_prefix("bind-").unwrap_or(action))
-                    .filter(|kind| {
-                        !matches!(
-                            kind,
-                            QueryLifecycleFaultKind::TerminalAckDrop
-                                | QueryLifecycleFaultKind::TerminalSnapshotConflict
-                        )
-                    })
                     .ok_or("Fault action is unsupported")?;
             let root = PathBuf::from(
                 parameters

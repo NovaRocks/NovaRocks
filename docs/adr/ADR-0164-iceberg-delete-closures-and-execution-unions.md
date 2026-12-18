@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0345
+  - id: ADR-0347
     scope: "Merge equality keys by batch and require readiness per application. Preserve FE membership and complete endpoints."
-    link: "ADR-0345-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
+    link: "ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
 date: 2026-09-29
 provenance:
   - "PR: https://github.com/NovaRocks/NovaRocks/pull/1127"

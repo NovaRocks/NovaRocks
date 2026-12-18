@@ -56,18 +56,15 @@ fn view_query_span_retains_actual_definition_and_properties_use_real_parameters(
 }
 
 #[test]
-fn legacy_view_syntax_and_invalid_clause_order_are_refused() {
+fn invalid_view_clauses_and_clause_order_are_refused() {
     for sql in [
         "CREATE OR REPLACE VIEW IF NOT EXISTS v AS SELECT 1",
-        "CREATE MATERIALIZED VIEW v DISTRIBUTED BY HASH(a) BUCKETS 3 AS SELECT 1",
         "CREATE MATERIALIZED VIEW v GRACE PERIOD INTERVAL '2' AS SELECT 1",
         "CREATE MATERIALIZED VIEW v WHEN STALE ERROR AS SELECT 1",
         "CREATE MATERIALIZED VIEW v COMMENT 'c' WHEN STALE FAIL AS SELECT 1",
         "CREATE VIEW v AS WITH SESSION x = 1 SELECT 1",
         "ALTER MATERIALIZED VIEW IF EXISTS v SET PROPERTIES k=1",
         "ALTER MATERIALIZED VIEW v SET PROPERTIES (x = 1)",
-        "REFRESH MATERIALIZED VIEW v FULL",
-        "DROP MATERIALIZED VIEW v FORCE",
     ] {
         assert!(parser::parse_statement(sql).is_err(), "{sql}");
     }

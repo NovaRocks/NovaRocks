@@ -449,3 +449,59 @@ fn local_memory_limit_round_trip_keeps_signed_detail_target_and_delta() {
     );
     assert_eq!(LocalMemoryConsumers::decode(detail).unwrap()[0].bytes, 256);
 }
+
+#[test]
+fn process_limit_round_trip_keeps_the_process_bound_and_post_purge_resident() {
+    use novarocks_execution_types::{
+        failure::{
+            FailureClass, FailureFact, ResourceDimension, ResourceFacts, ResourceScope,
+            memory_reason,
+        },
+        local_memory::{LocalMemoryLimitFacts, ProcessMemoryLimitFacts},
+        task_execution::status::{TaskFailure, TerminationDetail},
+    };
+
+    let (_, task) = participation_and_task();
+    let fact = FailureFact::new(
+        FailureClass::Resource,
+        memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+    )
+    .with_resource(ResourceFacts {
+        request_scope: None,
+        constraint_scope: Some(ResourceScope::Process),
+        dimension: ResourceDimension::Bytes,
+        requested: None,
+        required_growth: None,
+        limit: Some(1024),
+        live: Some(1152),
+        committed: None,
+    });
+    let detail = SafeDetail::new("Worker process reached its memory limit").unwrap();
+    let original = TaskStatus::try_new(
+        task,
+        TaskStatusVersion::new(2).unwrap(),
+        TaskState::Failed,
+        Some(TerminationDetail::Failed(TaskFailure::new(fact, detail))),
+        TaskOutputFacts::default(),
+    )
+    .unwrap();
+    let bytes = encode_task_status(&original).encode_to_vec();
+    let wire = novarocks_proto::novarocks::TaskStatus::decode(bytes.as_slice()).unwrap();
+    let status = decode_task_status(&wire, FieldPath::root("task")).unwrap();
+    assert_eq!(original, status);
+    let Some(TerminationDetail::Failed(error)) = status.termination() else {
+        panic!("missing process failure")
+    };
+    let detail = error.detail().as_str();
+    assert_eq!(
+        ProcessMemoryLimitFacts::from_failure(error.fact(), detail),
+        Some(ProcessMemoryLimitFacts {
+            limit_bytes: 1024,
+            resident_after_purge_bytes: 1152
+        })
+    );
+    assert_eq!(
+        LocalMemoryLimitFacts::from_failure(error.fact(), detail),
+        None
+    );
+}

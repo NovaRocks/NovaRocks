@@ -106,16 +106,12 @@ FROM ${case_db}.t1 ORDER BY k1;
 SELECT CAST(c_int AS DECIMAL(9,0)) FROM ${case_db}.t1 WHERE k1 = 1;
 
 -- query 13
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-SELECT CAST(NULL AS LARGEINT);
-
--- query 14
 -- Trino 484 admits this coefficient through an overflowing absolute value.
 -- A successful DECIMAL result must fit its declared precision.
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT CAST(c_bigint AS DECIMAL(9,0)) FROM ${case_db}.t1 WHERE k1 = 2;
 
--- query 15
+-- query 14
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.t1;

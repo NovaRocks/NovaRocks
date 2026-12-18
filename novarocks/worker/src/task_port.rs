@@ -524,15 +524,76 @@ impl TaskRuntimePort {
             phase,
         });
     }
+    pub(crate) fn process_memory_phase(&self) -> Option<TaskFailurePhase> {
+        use novarocks_execution_types::TaskState;
+        if self.execution_retired.load(Ordering::Acquire)
+            || self.is_stopped()
+            || self
+                .local_work
+                .get()
+                .is_some_and(crate::WorkerLocalWork::cleanup_started)
+            || !self.proposals.accepting_sources()
+        {
+            return None;
+        }
+        let current = self.published.borrow();
+        if !current.status_published
+            || current.neutral_accepted().is_some()
+            || !matches!(
+                current.status.state(),
+                TaskState::Planned | TaskState::Running | TaskState::Flushing
+            )
+        {
+            return None;
+        }
+        Some(if current.status.installed() {
+            TaskFailurePhase::Execution
+        } else {
+            TaskFailurePhase::Preparation
+        })
+    }
+
+    pub(crate) fn submit_process_memory(
+        &self,
+        cause: ExecutionFailure,
+        still_open: impl FnOnce() -> bool,
+    ) -> Result<crate::ProcessMemorySubmission, crate::ProcessMemoryOutcome> {
+        let phase = self
+            .process_memory_phase()
+            .ok_or(crate::ProcessMemoryOutcome::Stale)?;
+        if !still_open() {
+            return Err(crate::ProcessMemoryOutcome::Stopping);
+        }
+        Ok(self
+            .submit_handoff(TaskConclusionProposal::Failed { cause, phase }, true)
+            .expect("observed process memory submission"))
+    }
+
     pub(crate) fn submit(&self, proposal: TaskConclusionProposal<ExecutionFailure>) {
+        let _ = self.submit_handoff(proposal, false);
+    }
+
+    fn submit_handoff(
+        &self,
+        proposal: TaskConclusionProposal<ExecutionFailure>,
+        observe: bool,
+    ) -> Option<crate::ProcessMemorySubmission> {
         if !matches!(&proposal, TaskConclusionProposal::Succeeded) {
             self.begin_cleanup();
         }
         let _ready = ProposalReadyAfterHandoff(self.pending.as_ref());
+        let at = observe.then(std::time::Instant::now);
         let handoff = self.proposals.submit(proposal);
+        let receipt = at.map(|at| crate::ProcessMemorySubmission {
+            at,
+            transferred: handoff.transferred,
+            discarded: handoff.discarded.is_some(),
+            error: handoff.error.is_some(),
+        });
         // Any rejected source destructor runs on the submitting host after
         // both handoff and wake metadata locks have been released.
         drop(handoff.discarded);
+        receipt
     }
     pub(crate) fn report_cleanup(&self, cause: &ExecutionFailure, phase: TaskFailurePhase) {
         let mut prepared = crate::PreparedCleanupDiagnostic::from_failure(cause, phase);

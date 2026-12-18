@@ -36,7 +36,17 @@ fn directory_lookup_does_not_hold_the_participation_cell_and_removed_aliases_can
     fixture.complete_materialize_handoff(materialize);
     let directory = fixture.service.directory();
     let address = directory.participation(fixture.identity).unwrap();
-    let stale_alias = address.clone();
+    let query = fixture.identity.query_execution_id().query_id();
+    let mut indexed = directory.query_addresses(query);
+    assert_eq!(indexed.len(), 1);
+    let stale_alias = indexed.pop().unwrap();
+    assert_eq!(stale_alias.participation(), fixture.identity);
+    for other in [
+        novarocks_execution_types::QueryId::new(query.high() ^ 1, query.low()),
+        novarocks_execution_types::QueryId::new(query.high(), query.low() ^ 1),
+    ] {
+        assert!(directory.query_addresses(other).is_empty());
+    }
     let guard = address.lock().unwrap();
     let scope = guard.scope().clone();
     let baseline = scope.snapshot().unwrap();
@@ -116,6 +126,7 @@ fn directory_lookup_does_not_hold_the_participation_cell_and_removed_aliases_can
     // It calls dispose_service_bootstrap; no synthetic removal bit is used.
     let (host, retirement) = fixture.actual_model_refusal_retirement();
     let directory_removed = directory.participation(identity).is_none();
+    assert!(directory.query_addresses(query).is_empty());
     let old_address_cannot_borrow = stale_alias.lock().is_none() && address.lock().is_none();
     fixture.finish_retired_participation(host, retirement);
     let old_alias_stays_empty = stale_alias.lock().is_none();

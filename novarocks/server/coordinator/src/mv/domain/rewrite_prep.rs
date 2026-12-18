@@ -198,7 +198,12 @@ impl From<SqlCompileError> for MvRewriteDefinitionError {
         if is_statement_control_failure(&error) {
             Self::Statement(error)
         } else {
-            Self::CatalogRead(error)
+            match error {
+                SqlCompileError::Analyze(cause) if cause.stored_definition().is_some() => {
+                    Self::StoredDefinition(cause)
+                }
+                other => Self::CatalogRead(other),
+            }
         }
     }
 }
@@ -569,24 +574,13 @@ mod tests {
 
     use super::{MvRewriteDefinitionError, accept_mv_rewrite_candidate};
 
-    #[test]
-    fn rewrite_requires_the_exact_original_view_declaration() {
-        use super::freeze_mv_rewrite_selection;
-        use crate::mv::domain::persistence::source_bindings::view_binding_dependency;
-        use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorExactSemanticRevision, ConnectorInstanceId,
-            ConnectorProviderId,
-        };
-        use novarocks_mv::freshness::mv_read_binding_matches;
-        use novarocks_mv::persistence::codec::{SourceEndpointVisibility, ViewBindingFacts};
-        use novarocks_mv::{
-            persistence::test_support::{KeyedProjectionFixture, observed_current_keyed},
-            product::MvTarget,
-        };
-        use novarocks_sql::planning::catalog::{
-            SqlMvViewDependency, SqlViewColumn, SqlViewDefinition, SqlViewDialect, SqlViewOrigin,
-        };
-        let stored = SqlViewDefinition {
+    use novarocks_sql::compiler::SqlCompileError;
+    use novarocks_sql::planning::catalog::{
+        SqlMvViewDependency, SqlViewColumn, SqlViewDefinition, SqlViewDialect, SqlViewOrigin,
+    };
+
+    fn stored_view() -> SqlViewDefinition {
+        SqlViewDefinition {
             identity: novarocks_catalog_types::naming::TableIdentity::new(
                 "ice",
                 "sales",
@@ -608,7 +602,67 @@ mod tests {
                     false,
                 ),
             }]),
+        }
+    }
+
+    #[test]
+    fn qualification_failure_describes_the_named_view_and_skips_only_that_candidate() {
+        use crate::query_execution::completion_facts::view_storage::prepare_storage_definition;
+        use novarocks_sql::compiler::SqlCompileControl;
+        let mut view = stored_view();
+        view.raw_sql = "SELECT mystery '1' AS id FROM orders".into();
+        let control = SqlCompileControl::unbounded();
+        let prepare = |definition: &_| {
+            prepare_storage_definition(definition, &control, |_| Ok(Default::default()))
         };
+        let error = prepare(&view)
+            .err()
+            .expect("bad type during storage qualification");
+        let SqlCompileError::Analyze(cause) = &error else {
+            panic!("expected analysis failure")
+        };
+        assert_eq!(
+            cause.stored_definition().unwrap().name(),
+            view.identity.fqn()
+        );
+        assert_eq!(
+            cause.stored_view_definition_source(),
+            Some(view.raw_sql.as_ref())
+        );
+        let capture = Capture::default();
+        tracing::subscriber::with_default(capture.clone(), || {
+            assert!(
+                accept_mv_rewrite_candidate("bad", Err(error.into()))
+                    .unwrap()
+                    .is_none()
+            );
+        });
+        let events = capture.0.lock().unwrap();
+        let [event] = events.as_slice() else {
+            panic!("one warning per skipped candidate")
+        };
+        assert_eq!(event.level, tracing::Level::WARN);
+        assert!(event.fields["error"].contains(&view.identity.fqn()));
+        assert!(event.fields["error"].contains(" at 1:8: "));
+        let (_, next) = prepare(&stored_view()).unwrap();
+        assert_eq!(next.needs()[0].relation().fqn(), "ice.sales.orders");
+    }
+
+    #[test]
+    fn rewrite_requires_the_exact_original_view_declaration() {
+        use super::freeze_mv_rewrite_selection;
+        use crate::mv::domain::persistence::source_bindings::view_binding_dependency;
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorExactSemanticRevision, ConnectorInstanceId,
+            ConnectorProviderId,
+        };
+        use novarocks_mv::freshness::mv_read_binding_matches;
+        use novarocks_mv::persistence::codec::{SourceEndpointVisibility, ViewBindingFacts};
+        use novarocks_mv::{
+            persistence::test_support::{KeyedProjectionFixture, observed_current_keyed},
+            product::MvTarget,
+        };
+        let stored = stored_view();
         let fixture =
             KeyedProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11));
         let projection = fixture.build().unwrap();
@@ -829,7 +883,7 @@ mod tests {
             assert!(
                 accept_mv_rewrite_candidate(
                     "candidate-17",
-                    Err(MvRewriteDefinitionError::StoredDefinition(error)),
+                    Err(SqlCompileError::Analyze(error).into()),
                 )
                 .unwrap()
                 .is_none()

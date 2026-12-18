@@ -218,20 +218,7 @@ fn unnest_uses_complete_selected_relation_domain() {
 }
 
 #[test]
-fn retired_largeint_syntax_does_not_redeclare_an_ordinary_fixed_carrier() {
-    for sql in [
-        "SELECT CAST('9223372036854775808' AS LARGEINT)",
-        "SELECT CAST(NULL AS LARGEINT)",
-        "SELECT CAST(NULL AS ARRAY(LARGEINT))",
-    ] {
-        let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-        let error = super::analyze(&query, &SourceCatalog, "default").unwrap_err();
-        assert_eq!(
-            error.kind(),
-            crate::analyze_error::AnalyzeErrorKind::TypeMismatch
-        );
-        assert_eq!(error.message(), "Unknown type: largeint");
-    }
+fn decimal_and_json_casts_leave_an_ordinary_fixed_carrier_physical() {
     assert_eq!(
         analyze("SELECT CAST('9223372036854775808' AS DECIMAL(38,0))").output_columns[0]
             .value_type

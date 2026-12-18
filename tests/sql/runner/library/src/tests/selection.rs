@@ -182,12 +182,14 @@ fn incompatible_storage_reports_each_selected_requirement_before_shared_inputs()
 }
 
 #[test]
-fn mixed_clean_dataset_and_fault_profiles_get_separate_batches() {
+fn lifecycle_audits_get_fresh_roles_alongside_writes_and_clean_datasets() {
     use novarocks_cluster_harness::LaunchProfile::{FaultScenario, Performance};
     let cli = Cli::try_parse_from([
         "runner",
         "--feature",
         "query.recovery",
+        "--member",
+        "sql-case:iceberg-dml/writer_open_partition_limit",
         "--member",
         "sql-case:tpc-h/q2",
     ])
@@ -220,12 +222,15 @@ fn mixed_clean_dataset_and_fault_profiles_get_separate_batches() {
             .any(|requirements| requirements.fault_profile)
     );
     let batches = fixture_batches_for_tests(&selected.requirements);
-    assert_eq!(batches.len(), 2);
-    assert!(batches[0].cases.contains_key("query-lifecycle"));
+    assert_eq!(batches.len(), 3);
     assert_eq!(batches[0].variant.profile, FaultScenario);
-    assert!(batches[1].cases.contains_key("tpc-h"));
-    assert_eq!(batches[1].variant.profile, Performance);
-    let plan = batches[1].record(1, crate::config::FixtureStorageKind::Minio);
+    assert_eq!(batches[0].variant, batches[1].variant);
+    assert_eq!(batches[0].cases["iceberg-dml"].len(), 1);
+    assert_eq!(batches[1].cases.len(), 1);
+    assert_eq!(batches[1].cases["query-lifecycle"].len(), 3);
+    assert!(batches[2].cases.contains_key("tpc-h"));
+    assert_eq!(batches[2].variant.profile, Performance);
+    let plan = batches[2].record(2, crate::config::FixtureStorageKind::Minio);
     assert_eq!(plan["members"], serde_json::json!(["sql-case:tpc-h/q2"]));
     assert_eq!(plan["fixture"], "dataset/tpc-h/1");
     assert_eq!(plan["storage"], "minio");

@@ -867,37 +867,25 @@ fn source_filters_aliases_distinct_and_general_query_controls_are_retained() {
 }
 
 #[test]
-fn literal_target_casts_preserve_the_source_and_reject_retired_sql_types() {
-    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
-    for (domain, source, target_name) in [
-        (ValueLogicalType::Bitmap, "CAST(NULL AS BITMAP)", "BITMAP"),
-        (ValueLogicalType::Hll, "CAST(NULL AS HLL)", "HLL"),
-    ] {
-        let declared =
-            FunctionValueType::try_with_logical_type(DataType::Binary, true, domain).unwrap();
-        let target = ColumnDef::from_value_type("v".into(), declared, None).unwrap();
-        let query = shape(&format!("VALUES ROW({source})"), &[target]);
-        let original_call = cast_input(rows(&query)[0][0], target_name);
-        assert!(ast::SyntaxEq::syntax_eq(
-            original_call,
-            &novarocks_sql_parser::parser::parse_expression(source).unwrap(),
-        ));
-        for source in [
-            query,
-            parse_query(&format!("SELECT CAST(X'00' AS {target_name})")),
-        ] {
-            let novarocks_sql::compiler::SqlCompileError::Analyze(error) =
-                analyze_shaped_query(source).expect_err("retired SQL type")
-            else {
-                panic!("expected typed SQL analysis error");
-            };
-            assert_eq!(error.kind(), AnalyzeErrorKind::TypeMismatch);
-            assert_eq!(
-                error.message(),
-                format!("Unknown type: {}", target_name.to_ascii_lowercase())
-            );
-        }
-    }
+fn target_cast_preserves_the_original_expression_and_unknown_type_span() {
+    let sql = "VALUES ROW(CAST(NULL AS mystery))";
+    let query = shape(sql, &[column("v", DataType::Int64)]);
+    let original = cast_input(rows(&query)[0][0], "BIGINT");
+    assert!(original.syntax_eq(
+        &novarocks_sql_parser::parser::parse_expression("CAST(NULL AS mystery)").unwrap()
+    ));
+    let novarocks_sql::compiler::SqlCompileError::Analyze(error) =
+        analyze_shaped_query(query).expect_err("unknown cast target")
+    else {
+        panic!("expected typed SQL analysis error");
+    };
+    assert_eq!(error.kind(), AnalyzeErrorKind::TypeMismatch);
+    assert_eq!(error.message(), "Unknown type: mystery");
+    let start = sql.find("mystery").unwrap();
+    assert_eq!(
+        error.span(),
+        Some(Span::new(start, start + "mystery".len()))
+    );
 }
 
 #[test]

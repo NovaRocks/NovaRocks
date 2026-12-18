@@ -172,7 +172,7 @@ fn numeric_arithmetic_project_preserves_concrete_carriers_through_the_root_bound
                             && parent.schema().fields().len() == 2
                             && node.output_layout().schema().fields().len() == 1
                         {
-                            producers.push((program.clone(), node.local_id().unwrap(), *input));
+                            producers.push((program.clone(), node.local_id(), *input));
                         }
                     }
                 }
@@ -310,7 +310,7 @@ fn project_casts_final_output_to_declared_slot_type() {
                     && parent.schema().field(0).data_type() == &DataType::Int64
                     && node.output_layout().schema().field(0).data_type() == &DataType::Int32
                 {
-                    producers.push((program.clone(), node.local_id().unwrap(), *input));
+                    producers.push((program.clone(), node.local_id(), *input));
                 }
             }
         }
@@ -367,7 +367,7 @@ fn identity_fixture() -> (Arc<LocalProgram>, ProgramNodeId, Chunk) {
                     && layout.schema().field(0).data_type() == fields[0].data_type()
                     && layout.schema().field(0).is_nullable() == fields[0].is_nullable()
                 {
-                    producers.push((program.clone(), node.local_id().unwrap(), *input));
+                    producers.push((program.clone(), node.local_id(), *input));
                 }
             }
         }

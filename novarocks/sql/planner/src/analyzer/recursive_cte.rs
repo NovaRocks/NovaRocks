@@ -284,12 +284,7 @@ impl AnalyzerContext<'_> {
         let mut output_columns = Vec::new();
         reserve(&mut projection, sources.aliases.len())?;
         reserve(&mut output_columns, sources.aliases.len())?;
-        self.append_wildcard_projection(
-            &scope,
-            &mut projection,
-            &mut output_columns,
-            sources.cte.span,
-        )?;
+        self.append_wildcard_projection(&scope, &mut projection, &mut output_columns)?;
         Ok(project_recursive_relation(
             relation,
             projection,

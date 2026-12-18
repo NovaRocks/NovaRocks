@@ -23,7 +23,7 @@ use crate::{
     lane::{
         CoverageError, RecordOwner, RecordRef, RecordRegion, RecordStorePin, ResponsibilityClass,
     },
-    sync::{Arc, AtomicI64, AtomicU64, Mutex, Ordering, Weak},
+    sync::{Arc, AtomicI64, AtomicU32, AtomicU64, Mutex, Ordering, Weak},
 };
 
 use super::{AttemptMemoryLimit, MemoryPool, QueryContext};
@@ -81,6 +81,7 @@ pub(crate) struct RecordRoute {
     in_flight: AtomicU64,
     direct: AtomicI64,
     subtree: AtomicI64,
+    guarantee_hint: Option<AtomicU32>,
     peak: AtomicU64,
     query: UnsafeCell<Option<QueryRoute>>,
 }
@@ -97,15 +98,32 @@ impl RecordRoute {
             in_flight: AtomicU64::new(0),
             direct: AtomicI64::new(0),
             subtree: AtomicI64::new(0),
+            guarantee_hint: (query.parent.is_none()
+                && matches!(query.consumer, MemoryConsumer::Stage(_)))
+            .then(|| AtomicU32::new(0)),
             peak: AtomicU64::new(0),
             query: UnsafeCell::new(Some(query)),
         }
     }
 
     fn add_subtree(&self, delta: i64) {
-        let after = self.subtree.fetch_add(delta, Ordering::AcqRel) + delta;
+        let before = self.subtree.fetch_add(delta, Ordering::AcqRel);
+        let after = before + delta;
         if after > 0 {
             self.peak.fetch_max(after as u64, Ordering::Release);
+        }
+        if before >= MemoryTrackingContext::TASK_GUARANTEE_BYTES
+            && after < MemoryTrackingContext::TASK_GUARANTEE_BYTES
+            && let Some(hint) = &self.guarantee_hint
+        {
+            // The original report or transfer publishes the version and
+            // signals the receiver after updating the query and pool.
+            hint.store(1, Ordering::Release);
+            // Keep concurrent Tasks in the same release sequence when
+            // an older signal drains several hints before their versions.
+            self.pool
+                .task_guarantee_hints
+                .fetch_or(1, Ordering::Release);
         }
     }
 
@@ -143,7 +161,7 @@ impl RecordRoute {
         let route = unsafe { &mut *self.query.get() }.take().unwrap();
         let delta = self.direct.swap(0, Ordering::AcqRel);
         debug_assert_eq!(delta, self.subtree.load(Ordering::Acquire));
-        self.subtree.store(0, Ordering::Release);
+        self.add_subtree(-delta);
         route.report_ancestors(-delta);
         route.query.transfer_to_residual(delta);
     }
@@ -343,6 +361,9 @@ impl QueryContext {
 }
 
 impl MemoryTrackingContext {
+    /// Small Tasks can keep making progress while the shared pool is full.
+    pub const TASK_GUARANTEE_BYTES: i64 = 1024 * 1024;
+
     fn query_route(&self) -> &QueryRoute {
         // SAFETY: this open owner excludes close for the duration of the borrow.
         unsafe { &*self.0.route.query.get() }.as_ref().unwrap()
@@ -397,6 +418,46 @@ impl MemoryTrackingContext {
         MemoryTrackingObservation(self.0.route.clone())
     }
 
+    fn task_root(&self) -> &Self {
+        let mut root = self;
+        while let Some(parent) = root.query_route().parent.as_ref() {
+            root = parent;
+        }
+        root
+    }
+
+    /// Stable while the original Task or its observation remains alive.
+    pub fn task_key(&self) -> usize {
+        std::ptr::from_ref(&*self.task_root().0.route).addr()
+    }
+
+    pub fn task_observation(&self) -> MemoryTrackingObservation {
+        self.task_root().observe()
+    }
+
+    /// Foreign records report directly. The one active slot is the entire
+    /// unpublished adjustment to both this Task and its pool.
+    #[cfg(not(loom))]
+    pub fn pending_task_bytes(&self) -> i64 {
+        crate::attribution::tls::task_delta(self.0.route.task_root)
+    }
+
+    /// Recheck a saved restriction without requiring another positive step.
+    #[cfg(not(loom))]
+    pub fn is_task_restricted(&self) -> bool {
+        let pending = i128::from(self.pending_task_bytes());
+        let root = self.task_root();
+        let pool = root.query().pool();
+        i128::from(root.accounted_bytes()) + pending >= i128::from(Self::TASK_GUARANTEE_BYTES)
+            && i128::from(pool.accounted_bytes()) + pending >= i128::from(pool.capacity_bytes())
+    }
+
+    /// Reads the active step from an operator or its parent Task.
+    #[cfg(not(loom))]
+    pub fn peek_step_growth(&self) -> i128 {
+        crate::attribution::tls::peek_step_growth(self.0.route.task_root)
+    }
+
     pub fn accounted_bytes(&self) -> i64 {
         self.0.route.subtree.load(Ordering::Acquire)
     }
@@ -414,19 +475,19 @@ impl MemoryTrackingContext {
     }
 
     #[cfg(not(loom))]
-    fn enter(&self) -> Result<MemoryContextGuard<'_>, CoverageError> {
+    fn enter(&self, start_step: bool) -> Result<MemoryContextGuard<'_>, CoverageError> {
         use crate::attribution::tls;
         let Some(binding) = tls::install_memory(
             self.record_ref(),
             self.0.route.task_root,
             self.query().identity(),
+            start_step,
         ) else {
             return Err(CoverageError::BindingUnavailable);
         };
         Ok(MemoryContextGuard {
             context: self,
             binding,
-            step_start: 0,
             thread: std::marker::PhantomData,
         })
     }
@@ -434,7 +495,7 @@ impl MemoryTrackingContext {
     /// Run one synchronous unit with this owner installed on the current thread.
     #[cfg(not(loom))]
     pub fn run<T>(&self, run: impl FnOnce() -> T) -> Result<T, CoverageError> {
-        let _binding = self.enter()?;
+        let _binding = self.enter(false)?;
         Ok(run())
     }
 
@@ -444,8 +505,7 @@ impl MemoryTrackingContext {
         &self,
         run: impl FnOnce(&mut MemoryContextGuard<'_>) -> T,
     ) -> Result<T, CoverageError> {
-        let mut binding = self.enter()?;
-        binding.step_start = crate::attribution::tls::memory_growth(self.record_ref());
+        let mut binding = self.enter(true)?;
         Ok(run(&mut binding))
     }
 
@@ -482,8 +542,6 @@ pub struct MemoryContextGuard<'a> {
     context: &'a MemoryTrackingContext,
     #[cfg(not(loom))]
     binding: crate::attribution::tls::RestoreMemory,
-    #[cfg(not(loom))]
-    step_start: i128,
     thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
@@ -492,12 +550,16 @@ impl MemoryContextGuard<'_> {
         self.context
     }
 
+    #[cfg(not(loom))]
+    pub fn peek_step_growth(&self) -> i128 {
+        self.context.peek_step_growth()
+    }
+
     /// Reads the signed ordinary growth since the previous step boundary.
     /// The cursor never publishes a pool delta.
     #[cfg(not(loom))]
     pub fn take_step_growth(&mut self) -> i128 {
-        let current = crate::attribution::tls::memory_growth(self.context.record_ref());
-        current - std::mem::replace(&mut self.step_start, current)
+        crate::attribution::tls::take_step_growth(self.context.0.route.task_root)
     }
 }
 
@@ -513,6 +575,15 @@ impl Drop for MemoryContextGuard<'_> {
 pub struct MemoryTrackingObservation(Arc<RecordRoute>);
 
 impl MemoryTrackingObservation {
+    /// The notification pump consumes one hint per registered Task root,
+    /// then wakes all of that Task's interested drivers together.
+    pub fn take_guarantee_hint(&self) -> bool {
+        self.0
+            .guarantee_hint
+            .as_ref()
+            .is_some_and(|hint| hint.swap(0, Ordering::AcqRel) != 0)
+    }
+
     pub fn accounted_bytes(&self) -> i64 {
         self.0.subtree.load(Ordering::Acquire)
     }

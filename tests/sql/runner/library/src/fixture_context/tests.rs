@@ -377,33 +377,21 @@ fn mv_state_cases_use_the_owned_namespace() {
 }
 
 #[test]
-fn management_status_rewrites_only_its_positional_namespace_literal() {
-    let mapping = BTreeMap::from([("owned".into(), "mapped'namespace".into())]);
-    let sql = "CALL NoVaRocks_Mv_Management_Status('owned', 'owned', 'owned');";
+fn only_mv_procedure_table_arguments_bind_the_fixture_namespace() {
+    let mapping = BTreeMap::from([("owned".into(), "mapped".into())]);
+    let sql = r#"CALL ice.system.novarocks_imv_stateless_rebuild("table" => 'owned.mv', level => 'package');"#;
     assert_eq!(
         rewrite_sql_identifiers(sql, &mapping),
-        "CALL NoVaRocks_Mv_Management_Status('owned', 'mapped''namespace', 'owned');"
+        sql.replace("owned.mv", "mapped.mv")
     );
     for unchanged in [
-        "CALL novarocks_mv_management_status(catalog => 'owned', namespace => 'owned', \"table\" => 'owned');",
-        "CALL novarocks_mv_management_status('owned', 'owned');",
-        "CALL novarocks_mv_management_status('owned', 'owned', 'owned', 'owned');",
-        "CALL owned.novarocks_mv_management_status('owned', 'owned', 'owned');",
-        "CALL novarocks_mv_management_status('owned', 'owned', 1);",
+        r#"CALL ice.system.other_procedure("table" => 'owned.mv');"#,
         "CALL other_procedure('owned', 'owned', 'owned');",
-        "SELECT 'owned', 'novarocks_mv_management_status', 'CALL other_procedure(owned)';",
-        "-- CALL novarocks_mv_management_status('owned', 'owned', 'owned');\nSELECT 1;",
+        "SELECT 'owned', 'CALL other_procedure(owned)';",
+        "-- CALL other_procedure('owned');\nSELECT 1;",
     ] {
         assert_eq!(rewrite_sql_identifiers(unchanged, &mapping), unchanged);
     }
-    let escaped = BTreeMap::from([("old'namespace".into(), "new'namespace".into())]);
-    assert_eq!(
-        rewrite_sql_identifiers(
-            "CALL novarocks_mv_management_status('old''namespace', 'old''namespace', 'old''namespace');",
-            &escaped,
-        ),
-        "CALL novarocks_mv_management_status('old''namespace', 'new''namespace', 'old''namespace');"
-    );
 }
 
 /// Observes the private fixture namespace and mutation-oracle metadata before execution.

@@ -295,11 +295,6 @@ impl CatalogSymbols {
                 *value = self.relation_array(value)?;
             }
         }
-        if let Some(control) = &mut meta.mv_resume_management
-            && let Some(new) = self.lookup(&control.catalog)
-        {
-            control.catalog = new.into();
-        }
         if let Some(control) = &mut meta.imv_stateless_rebuild
             && let Some(catalog) = &mut control.catalog
             && let Some(new) = self.lookup(catalog)
@@ -429,32 +424,6 @@ enum Display {
     Explain,
     MvIdentity,
 }
-/// The existing MV inspection call owns only these three positional literals.
-pub(crate) fn mv_management_status_literals(call: &TrinoCall) -> Option<[&Literal; 3]> {
-    let [name] = call.name.parts.as_slice() else {
-        return None;
-    };
-    if !name
-        .value
-        .eq_ignore_ascii_case("novarocks_mv_management_status")
-    {
-        return None;
-    }
-    let [catalog, schema, view] = call.arguments.as_slice() else {
-        return None;
-    };
-    let literals = [catalog, schema, view].map(|arg| match (&arg.name, &arg.value) {
-        (None, Expr::Literal(literal)) if matches!(literal.kind, LiteralKind::String(_)) => {
-            Some(literal)
-        }
-        _ => None,
-    });
-    let [Some(catalog), Some(schema), Some(view)] = literals else {
-        return None;
-    };
-    Some([catalog, schema, view])
-}
-
 pub(crate) fn quoted(sql: &str, span: Span, value: &str) -> String {
     match sql.as_bytes().get(span.start()) {
         Some(b'`') => format!("`{value}`"),
@@ -560,11 +529,6 @@ impl Visit for CatalogEdits<'_> {
             TrinoStatement::Use(s) => {
                 if let Some(catalog) = &s.catalog {
                     self.ident(catalog);
-                }
-            }
-            TrinoStatement::Call(call) => {
-                if let Some([catalog, _, _]) = mv_management_status_literals(call) {
-                    self.literal(catalog);
                 }
             }
             _ => {}
@@ -1233,14 +1197,11 @@ SET SESSION external.owned = 'owned';"#
     }
 
     #[test]
-    fn typed_controls_status_argument_and_metadata_cells_bind_without_data_rewrites() {
+    fn metadata_cells_bind_without_data_rewrites() {
         let s = symbols();
         let name = s.lookup("owned").unwrap();
-        let sql = "CALL novarocks_mv_management_status('owned', 'ns', 'target'); SELECT catalog_name AS c, 'owned' AS business FROM owned.information_schema.schemata WHERE catalog_name='owned';";
+        let sql = "SELECT catalog_name AS c, 'owned' AS business FROM owned.information_schema.schemata WHERE catalog_name='owned';";
         let out = s.rewrite_source(sql).unwrap();
-        assert!(out.contains(&format!(
-            "novarocks_mv_management_status('{name}', 'ns', 'target')"
-        )));
         assert!(out.contains(&format!("WHERE catalog_name='{name}'")));
         assert!(out.contains("'owned' AS business"));
         let mut result = crate::types::ResultSet {
@@ -1736,7 +1697,7 @@ SET SESSION external.owned = 'owned';"#
         let bound = crate::parser::load_sql_case_from_file(hms_source, &meta, &marker, &hms_vars)
             .unwrap()
             .unwrap();
-        assert_eq!(bound.steps.len(), 60);
+        assert_eq!(bound.steps.len(), 58);
         assert_eq!(bound.steps[1].sql, "SHOW CATALOGS LIKE 'ice_hms';");
         assert!(
             bound.steps[11]
@@ -1749,8 +1710,8 @@ SET SESSION external.owned = 'owned';"#
                 .contains(" FOR VERSION AS OF 731 ORDER BY id;")
         );
         assert!(!bound.steps[11].sql.contains("${hms_first_snapshot_id}"));
-        let existing_namespace_drop = &bound.steps[52];
-        assert_eq!(existing_namespace_drop.query_number, 53);
+        let existing_namespace_drop = &bound.steps[50];
+        assert_eq!(existing_namespace_drop.query_number, 51);
         assert_eq!(
             existing_namespace_drop.sql,
             format!(
@@ -1758,8 +1719,8 @@ SET SESSION external.owned = 'owned';"#
                 namespaces[&base]
             )
         );
-        let absent_namespace_drop = &bound.steps[53];
-        assert_eq!(absent_namespace_drop.query_number, 54);
+        let absent_namespace_drop = &bound.steps[51];
+        assert_eq!(absent_namespace_drop.query_number, 52);
         assert_eq!(
             absent_namespace_drop.sql,
             format!(
@@ -1769,42 +1730,42 @@ SET SESSION external.owned = 'owned';"#
         );
         assert!(existing_namespace_drop.meta.expect_error.is_some());
         assert!(absent_namespace_drop.meta.expect_error.is_some());
-        assert_eq!(bound.steps[57].query_number, 58);
+        assert_eq!(bound.steps[55].query_number, 56);
         assert!(
-            bound.steps[57]
+            bound.steps[55]
                 .sql
                 .contains(&format!("FROM {sealed_catalog}.information_schema.tables"))
         );
-        assert_eq!(bound.steps[58].query_number, 59);
+        assert_eq!(bound.steps[56].query_number, 57);
         assert!(
-            bound.steps[56]
+            bound.steps[54]
                 .sql
                 .contains("FROM system.metadata.materialized_views")
         );
         assert!(
-            bound.steps[56]
+            bound.steps[54]
                 .sql
                 .contains(&format!("catalog_name = '{sealed_catalog}'"))
         );
         assert!(
-            bound.steps[56]
+            bound.steps[54]
                 .sql
                 .contains(&format!("schema_name = '{}'", namespaces[&base]))
         );
         assert!(
-            bound.steps[58]
+            bound.steps[56]
                 .sql
                 .contains(&format!("FROM {sealed_catalog}.information_schema.tables"))
         );
-        assert!(bound.steps[58].sql.contains("table_type = 'VIEW'"));
+        assert!(bound.steps[56].sql.contains("table_type = 'VIEW'"));
         assert!(
-            bound.steps[58]
+            bound.steps[56]
                 .sql
                 .contains(&format!("table_schema = '{}'", namespaces[&base]))
         );
-        assert!(bound.steps[58].meta.expect_error.is_none());
-        assert_eq!(bound.steps[59].query_number, 60);
-        assert!(bound.steps[59].meta.cleanup);
+        assert!(bound.steps[56].meta.expect_error.is_none());
+        assert_eq!(bound.steps[57].query_number, 58);
+        assert!(bound.steps[57].meta.cleanup);
         let expected_uri = format!("{syntax_warehouse}/iru7/{}/v1/data", namespaces[&base]);
         assert!(
             bound.steps[39]

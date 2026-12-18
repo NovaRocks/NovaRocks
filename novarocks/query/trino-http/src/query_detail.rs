@@ -982,6 +982,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_limit_details_never_infer_the_message_from_the_shared_code() {
+        let control = QueryControlService::new(Arc::new(
+            QueryApplicationControl::with_client_query_history(
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+                ClientQueryHistoryConfig::default(),
+            ),
+        ));
+        let failure = ClientQueryFailure {
+            code: 131_079,
+            name: "EXCEEDED_LOCAL_MEMORY_LIMIT",
+            error_type: "INSUFFICIENT_RESOURCES",
+        };
+        for message in [
+            None,
+            Some("Query exceeded per-node memory limit of 100kB [Allocated: 90kB, Delta: 20kB]"),
+            Some(
+                "Worker process reached its memory limit of 16GB (jemalloc resident after purge 17GB)",
+            ),
+        ] {
+            let registration = control
+                .register_client_query(
+                    control.mint_client_query_id(),
+                    novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
+                    None,
+                    None,
+                    ClientQueryTime::now(),
+                )
+                .unwrap();
+            control
+                .settle_client_query(
+                    &registration,
+                    ClientQueryConclusion::Failed(failure),
+                    ClientQueryTime::now(),
+                )
+                .unwrap();
+            if let Some(message) = message {
+                registration.retain_public_failure(failure, message);
+            }
+            let reply = response(&control, "root", registration.id().as_str(), false);
+            let body = axum::body::to_bytes(reply.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let detail: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(detail["errorCode"]["code"], failure.code);
+            assert_eq!(detail["errorCode"]["name"], failure.name);
+            match message {
+                Some(message) => assert_eq!(detail["failureInfo"]["message"], message),
+                None => assert!(detail.get("failureInfo").is_none()),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn history_backing_lives_through_socket_flush_and_frame_aliases() {
         use hyper::body::Body as HttpBody;
         use std::{future::poll_fn, pin::Pin};

@@ -56,13 +56,15 @@ SQL 结果旁的 `*.effective-config.json` 记录角色模板目录摘要，以�
 
 suite 在 `suite.toml` 的 `[conditions]` 声明默认条件，在 `[case_conditions.<stem>]` 写逐例覆盖。声明的 `catalogs` 是该成员完整的用途集合。runner 按批次选集把用途、物理端点、warehouse 和角色凭据引用写入启动快照。每个成员用原 run 和 ordinal 分配 schema。清理入口按准确 catalog 与 schema 核对资源，FE 重启复用本批快照。
 
+`query-lifecycle` 在独立批次启动角色。该套件在每个用例前检查进程没有分离工作，用例后核对累计计数及换进程记录。其他套件的失败写入可能仍持有清理责任，不能共用这些进程。
+
 `fixture_case_local_views` 声明该 case 在内置 `default_catalog` 中实际需要的 schema、视图名与操作。runner 在绑定 case 变量后只允许对应视图操作。普通视图支持创建、替换和删除。明确声明的 `create-materialized-view` 让原负例到达 FE 做产品准入。这些声明只授予对象级操作，原 schema 清理仍受 catalog 和 schema 归属检查约束。
 
 依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。runner 为该 suite 生成 `iceberg.catalog.type=hive_metastore` 和本次运行的 HMS warehouse 扩展。列举准入资源上界由默认 connector 组件测试保护。
 
-HMS 的 `iceberg-hms` suite 以封闭的 `hms-read-only-compatibility-v1` case 输入合同声明准备工作。runner 先做纯定义读取和 case 选择，由同一运行的 owner 在最终 SQL 绑定前准备真实表并冻结首个 append snapshot ID；只读发现入口不启动 producer，也不补造 snapshot ID。准备沿原 run 身份、namespace、storage 和截止时间执行，cloneable 的 SQL case 不携带清理权限。
+HMS 的 `iceberg-hms` suite 使用封闭的 `hms-read-only-compatibility-v1` 输入。按 [HMS 准备说明](fixtures/iceberg-hms/README.md) 在独立命名空间用 Spark 建表，向本次配置提供准备回执。runner 只读列举和选择不启动 Spark。实际绑定从回执取得首个 append snapshot ID、命名空间及数据位置。清理权限随原准备记录保管。
 
-固定 recipe 的 q1 核验 Spark 准备回执，q2 观察已预置的 `ice_hms`。q11 以 metadata 查询和独立行断言核验冻结 ID，q12 保留 numeric `VERSION AS OF` 和原三行期望。q40 仍使用同一 binding 的 catalog、namespace、warehouse 和 V1 源文件。现有资产包括 60 步和 40 个拒绝断言。q53 和 q54 核对已存在和缺失 schema 的 RESTRICT 只读拒绝，q55 比较变更前后的库存。q57 观察 MV，q58 列举库中的表，q59 核对 HMS 没有视图列举能力时的空结果。q60 由 Spark owner 清理。准备回执、实际 SQL 和输入的摘要保存在 `tests/sql/.runtime/hms-evidence/<namespace>/`。
+58 步配方的 q1 核验回执，q2 观察预置的 `ice_hms`。q11 核对首次快照，q12 用同一 ID 执行数字形式的 `VERSION AS OF` 并检查三行结果。q40 复用该 catalog、命名空间、warehouse 和 V1 源文件。q51、q52 核对已存在与缺失 schema 的 RESTRICT 只读拒绝，q53 比较操作前后库存。q55 查看 MV，q56 列表，q57 检查 VIEW 空结果。q58 由 Spark 清理。准备回执、实际 SQL 和输入的摘要保存在 `tests/sql/.runtime/hms-evidence/<namespace>/`。
 
 该 owner 在公共收尾中保管失败、取消和未使用的准备结果；清理首次派发前持久登记，同一次失败或 Unknown 不自动重派。远端 Spark settlement、原 host 进程组及 Server 的真实退出分别取证，未知状态保留原 intent，截止时间不续期。具体 fixture 操作见 [HMS fixture](fixtures/iceberg-hms/README.md)。
 

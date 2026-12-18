@@ -20,13 +20,11 @@ under the License.
 # NovaRocks
 
 NovaRocks is a Rust analytical query engine. Its production runtime is
-the FE/BE role model. The `standalone` command starts a `fe` or `be` role,
-or supervises both through `all-in-one` for local development.
+the FE/BE role model. Run `bin/launcher run --etc-dir DIR` with one role directory per process.
 
-- `fe` owns the Trino HTTP SQL entrypoint, planning, and distributed coordination.
-- `be` owns local fragment execution and the gRPC boundary.
-- `all-in-one` is a test and local-development convenience. It keeps the FE/BE
-  application boundary rather than adding a direct-call shortcut.
+- `coordinator` (FE) owns the Trino HTTP SQL entrypoint, planning, and distributed coordination.
+- `worker` (BE) owns local fragment execution and the gRPC boundary.
+- `all-in-one` supervises both normal roles for local testing with a pair of role directories.
 
 The binary's sealed Connector manifest retains Iceberg and Paimon. Iceberg
 supports the existing read/write surface. Paimon catalog configuration and
@@ -36,9 +34,8 @@ reads requires paimon-rust and its dependencies to support Arrow 60 and zstd
 0.14, and the authorized-read boundary in
 [ADR-0138](docs/adr/ADR-0138-vendored-paimon-read-host-patch.md) to be satisfied
 again; see [ADR-0204](docs/adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md). The
-StarRocks connector source is retained only as retired reference code: it has no
-active read capability, and Server rejects legacy `[connector.starrocks]`
-configuration.
+StarRocks connector source remains available for reference. The Server
+provider manifest exposes no StarRocks reads.
 
 NovaRocks is still experimental and is not production-ready. It is useful for
 iterating on distributed execution, connector, and Iceberg semantics and for
@@ -266,37 +263,26 @@ Common suites include `ssb`, `tpc-h`, `tpc-ds`, `cte`, `join`, `filter`,
 
 The root workspace builds the FE/BE runtime, the Iceberg Connector, and
 the suspended Paimon Connector contract and binding crate without a StarRocks
-server toolchain. The retired
-StarRocks connector crate is not part of the Server provider manifest.
+server toolchain. Use the [test workflow](docs/guides/development/test-governance.md)
+to prepare the workspace and run owner-specific tests.
 
 ```bash
-cargo fmt --all
-cargo clippy --workspace --all-targets
-cargo build --workspace
-cargo test --workspace
-```
-
-`--workspace` matters: the root manifest sets `default-members =
-["novarocks-server"]`, so without it these commands cover only the server
-package and every other member's tests are skipped.
-
-Use targeted package tests while iterating on a workspace crate:
-
-```bash
-cargo test -p novarocks
-cargo test -p novarocks-native-adapter
-cargo test -p novarocks-server
+python3 tools/ci/fmt-workspace.py --check
+cargo clippy --workspace --all-targets --profile dev --locked --target-dir target -- -D warnings
+tools/ci/dev-test.sh prepare "logs/dev-$(date -u +%Y%m%dT%H%M%SZ)/artifacts.json"
+tools/ci/dev-test.sh test
+tools/ci/dev-test.sh doc
 ```
 
 Tests are layered by owner. Pick the layer that owns what you changed:
 
 | Layer | Entry point |
 | --- | --- |
-| Owner-local component tests | `cargo test -p <crate>` |
+| Owner-local component tests | `tools/ci/dev-test.sh test -E 'package(=novarocks-native-adapter)'` |
 | SQL / result / plan-shape contracts | `novarocks-sql-test` runner, see `tests/sql/README.md` |
 | Real 1FE+3BE lifecycle, faults, recovery | `cargo run -p novarocks-system-test-cli -- --list` |
-| Server binary composition, readiness, signal | `cargo test -p novarocks-server --test server_binary_smoke` |
-| Process, log and TCP-port mechanics | `cargo test -p novarocks-test-support` |
+| Server binary composition, readiness, signal | `tools/ci/dev-test.sh test -E 'binary(=server_binary_smoke)'` |
+| Process, log and TCP-port mechanics | `tools/ci/dev-test.sh test -E 'package(=novarocks-test-support)'` |
 
 ## License
 

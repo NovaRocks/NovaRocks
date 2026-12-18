@@ -24,7 +24,7 @@ use crate::sync::LoomTryUpdate as _;
 use crate::{
     ExternalRef,
     protection::WorkerMemoryLayout,
-    sync::{Arc, AtomicI64, AtomicU64, Mutex, Ordering, Weak},
+    sync::{Arc, AtomicI64, AtomicU32, AtomicU64, Mutex, Ordering, Weak},
 };
 
 mod growth;
@@ -179,23 +179,28 @@ impl LocalMemoryManager {
     /// Sample every live query once, without retaining it in the response.
     pub fn worker_snapshot(&self) -> Option<WorkerMemorySnapshot> {
         let worker = self.worker.as_ref()?;
-        let queries = {
-            let entries = worker.registry.entries.lock().unwrap();
-            let mut queries = Vec::with_capacity(entries.len());
-            queries.extend(entries.values().filter_map(|entry| entry.context.upgrade()));
-            queries
-        };
-        // Dropping the last strong reference re-enters the registry.
-        let balances = queries
-            .into_iter()
-            .map(|query| (query.id, query.bytes.accounted()))
-            .collect();
+        let balances = worker
+            .registry
+            .sample(|query| (query.id, query.bytes.accounted()));
         Some(WorkerMemorySnapshot {
             capacity_bytes: worker.pool.capacity_bytes(),
             accounted_bytes: worker.pool.accounted_bytes(),
             residual_bytes: worker.pool.residual_bytes(),
             balances,
         })
+    }
+
+    /// Local victim selection needs the posted balance and the part still
+    /// awaiting allocation. Neither reading retains the original query.
+    pub fn query_growth_balances(&self) -> Option<Vec<(ExternalRef, i64, u64)>> {
+        let worker = self.worker.as_ref()?;
+        Some(worker.registry.sample(|query| {
+            (
+                query.id,
+                query.bytes.accounted(),
+                query.outstanding.load(Ordering::Acquire),
+            )
+        }))
     }
 
     pub fn effective_query_limit(&self, requested_bytes: Option<u64>) -> Option<u64> {
@@ -222,16 +227,19 @@ impl WorkerMemory {
     }
 }
 
-/// A decrease advances the version even when no receiver has subscribed.
+/// Refunds, residual transfers and expansions advance the same availability
+/// version even when no receiver has subscribed.
 /// The nonblocking datagram wakes an already parked consumer. A full socket
 /// already contains a signal for the consumer to drain.
 #[derive(Debug)]
 pub struct MemoryPool {
-    capacity: u64,
+    layout_capacity: u64,
+    capacity: AtomicU64,
     accounted: AtomicI64,
     outstanding: AtomicU64,
     residual: AtomicI64,
     decrease_version: AtomicU64,
+    task_guarantee_hints: AtomicU32,
     waiters: Arc<AtomicU64>,
     #[cfg(not(miri))]
     signal: UnixDatagram,
@@ -250,11 +258,13 @@ impl MemoryPool {
         #[cfg(miri)]
         let receiver = None;
         Ok(Self {
-            capacity,
+            layout_capacity: capacity,
+            capacity: AtomicU64::new(capacity),
             accounted: AtomicI64::new(0),
             outstanding: AtomicU64::new(0),
             residual: AtomicI64::new(0),
             decrease_version: AtomicU64::new(0),
+            task_guarantee_hints: AtomicU32::new(0),
             waiters: Arc::new(AtomicU64::new(0)),
             #[cfg(not(miri))]
             signal,
@@ -262,8 +272,28 @@ impl MemoryPool {
         })
     }
 
-    pub const fn capacity_bytes(&self) -> u64 {
-        self.capacity
+    pub fn capacity_bytes(&self) -> u64 {
+        self.capacity.load(Ordering::Acquire)
+    }
+
+    /// The Worker publishes one effective capacity from its validated layout.
+    /// Shrinking the pool leaves all existing reservations in place.
+    pub fn publish_capacity_bytes(&self, bytes: u64) {
+        assert!(bytes <= self.layout_capacity);
+        if self.capacity.swap(bytes, Ordering::AcqRel) < bytes {
+            self.publish_availability();
+        }
+    }
+
+    pub fn is_full(&self) -> bool {
+        i128::from(self.accounted_bytes()) >= i128::from(self.capacity_bytes())
+    }
+
+    /// The sole receiver drains this flag before examining registered Task
+    /// roots. A concurrent hint may precede its version or its datagram, so
+    /// process a set flag even when the observed version has not changed.
+    pub fn take_task_guarantee_hints(&self) -> bool {
+        self.task_guarantee_hints.swap(0, Ordering::AcqRel) != 0
     }
 
     pub fn accounted_bytes(&self) -> i64 {
@@ -298,7 +328,7 @@ impl MemoryPool {
             .try_update(Ordering::AcqRel, Ordering::Acquire, |before| {
                 before
                     .checked_add(delta)
-                    .filter(|after| i128::from(*after) <= i128::from(self.capacity))
+                    .filter(|after| i128::from(*after) <= i128::from(self.capacity_bytes()))
             })
             .is_ok()
     }
@@ -306,14 +336,18 @@ impl MemoryPool {
     fn report(&self, delta: i64) {
         self.accounted.fetch_add(delta, Ordering::AcqRel);
         if delta < 0 {
-            self.decrease_version.fetch_add(1, Ordering::SeqCst);
-            #[cfg(not(miri))]
-            if self.waiters.load(Ordering::SeqCst) != 0 {
-                loop {
-                    match self.signal.send(&[0]) {
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                        _ => break,
-                    }
+            self.publish_availability();
+        }
+    }
+
+    fn publish_availability(&self) {
+        self.decrease_version.fetch_add(1, Ordering::SeqCst);
+        #[cfg(not(miri))]
+        if self.waiters.load(Ordering::SeqCst) != 0 {
+            loop {
+                match self.signal.send(&[0]) {
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    _ => break,
                 }
             }
         }
@@ -370,6 +404,17 @@ struct QueryMemory {
 }
 
 impl QueryRegistry {
+    fn sample<T>(&self, read: impl Fn(&QueryMemory) -> T) -> Vec<T> {
+        let queries = {
+            let entries = self.entries.lock().unwrap();
+            let mut queries = Vec::with_capacity(entries.len());
+            queries.extend(entries.values().filter_map(|entry| entry.context.upgrade()));
+            queries
+        };
+        // Dropping the last strong reference re-enters the registry.
+        queries.into_iter().map(|query| read(&query)).collect()
+    }
+
     fn open(
         registry: &Arc<Self>,
         pool: &Arc<MemoryPool>,
@@ -476,6 +521,9 @@ impl QueryContext {
     fn transfer_to_residual(&self, delta: i64) {
         self.0.bytes.report(None, -delta);
         self.0.pool.residual.fetch_add(delta, Ordering::AcqRel);
+        if delta > 0 {
+            self.0.pool.publish_availability();
+        }
     }
 }
 

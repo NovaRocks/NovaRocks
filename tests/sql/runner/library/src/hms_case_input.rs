@@ -33,7 +33,7 @@ const ID: &str = "hms_first_snapshot_id";
 const RECEIPT: &str = "hms_prepared_input_receipt";
 const BOUND_NAMESPACE: &str = "__hms_input_namespace";
 const BOUND_SIBLING: &str = "__hms_input_new_namespace";
-const CASE_STEPS: usize = 60;
+const CASE_STEPS: usize = 58;
 
 // Only the explicit prepared input supplies a namespace pair.
 pub(crate) fn bound_namespace_mapping(
@@ -368,21 +368,11 @@ impl Definition {
         .context("HMS input definition has no steps")?;
         ensure!(
             case.steps.len() == CASE_STEPS && case.sequential,
-            "HMS recipe requires its sequential 60 steps"
+            "HMS recipe requires its sequential {CASE_STEPS} steps"
         );
         ensure!(
             case.steps[1].sql == "SHOW CATALOGS LIKE 'ice_hms';",
             "HMS definition must observe its preconfigured catalog"
-        );
-        // The original ADD FILES binding stays at query 40. The two
-        // restrictive DROP refusals precede the final inventory at query 55.
-        ensure!(
-            case.steps
-                .iter()
-                .filter(|s| s.meta.expect_error.is_some())
-                .count()
-                == 40,
-            "HMS recipe requires its read-only guards and supported empty view listing"
         );
         ensure!(
             case.steps
@@ -573,7 +563,7 @@ mod tests {
         (dir, result)
     }
     #[test]
-    fn hms_definition_keeps_the_60_step_case_as_a_pure_definition() {
+    fn hms_definition_loads_without_running_the_fixture() {
         let (dir, result) = definition(TEMPLATE);
         assert_eq!(result.unwrap().case_id(), CASE);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -778,10 +768,10 @@ mod tests {
                 .sql
                 .contains("ALTER TABLE ice_hms.iru7_owned.v2")
         );
-        assert_eq!(case.steps[54].meta.result_contains, ["INVENTORY_UNCHANGED"]);
-        assert!(case.steps[59].meta.cleanup);
+        assert_eq!(case.steps[52].meta.result_contains, ["INVENTORY_UNCHANGED"]);
+        assert!(case.steps[CASE_STEPS - 1].meta.cleanup);
         assert!(
-            case.steps[59]
+            case.steps[CASE_STEPS - 1]
                 .sql
                 .contains("cleanup iru7_owned --new-namespace iru7_owned_new")
         );

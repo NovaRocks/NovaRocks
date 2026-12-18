@@ -67,6 +67,17 @@ fn processor_for_key_count(
     Arc<RuntimeErrorState>,
     Arc<LayoutProbe>,
 ) {
+    let (factory, input) = count_factory(distinct, key_type, literal_rows, false);
+    let (processor, error, tracker) = prepared_processor(factory);
+    (processor, input, error, tracker)
+}
+
+fn count_factory(
+    distinct: bool,
+    key_type: FunctionValueType,
+    literal_rows: &[Vec<novarocks_functions::ConstantValue>],
+    filtered_count: bool,
+) -> (CompiledAggregateProcessorFactory, Chunk) {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
     let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
@@ -87,23 +98,25 @@ fn processor_for_key_count(
             &fixture_sources,
         );
     let source = builder.reserve_node_id().unwrap();
-    let keys = values(
-        &mut builder,
-        source,
-        std::slice::from_ref(&key_type),
-        literal_rows,
-    );
+    let mut types = vec![key_type.clone()];
+    if filtered_count {
+        types.push(FunctionValueType::new(DataType::Boolean, true));
+    }
+    let keys = values(&mut builder, source, &types, literal_rows);
+    let calls = (1..=if filtered_count { 2 } else { 1 })
+        .map(|id| CallSpec {
+            bound: &count,
+            phase: AggregatePhase::Single,
+            id: AggregateCallId::new(id),
+            arguments: if distinct { vec![keys[0]] } else { Vec::new() },
+            distinct: false,
+        })
+        .collect::<Vec<_>>();
     let (node, _) = add_aggregate(
         &mut builder,
         source,
-        &keys,
-        &[CallSpec {
-            bound: &count,
-            phase: AggregatePhase::Single,
-            id: AggregateCallId::new(1),
-            arguments: if distinct { vec![keys[0]] } else { Vec::new() },
-            distinct: false,
-        }],
+        &keys[..1],
+        &calls,
         AggregateGrouping::Complete,
     );
     let definition = finish(
@@ -126,7 +139,7 @@ fn processor_for_key_count(
         fields: output
             .columns
             .iter()
-            .zip([key_type, count.result_type()])
+            .zip(std::iter::once(key_type).chain(calls.iter().map(|_| count.result_type())))
             .enumerate()
             .map(|(ordinal, (value, ty))| ResultField {
                 domain: crate::test_result_domain::result_value_domain(&ty),
@@ -158,8 +171,23 @@ fn processor_for_key_count(
     );
     let node = program.graph().root();
     let error = Arc::new(RuntimeErrorState::default());
-    let factory =
+    let mut factory =
         CompiledAggregateProcessorFactory::try_new(program, node, Arc::clone(&error)).unwrap();
+    if filtered_count {
+        // Exercise the original FILTER channel alongside unfiltered COUNT.
+        factory.calls[1].filter_column = Some(1);
+    }
+    (factory, input)
+}
+
+fn prepared_processor(
+    factory: CompiledAggregateProcessorFactory,
+) -> (
+    CompiledAggregateProcessor,
+    Arc<RuntimeErrorState>,
+    Arc<LayoutProbe>,
+) {
+    let error = factory.error.clone();
     let tracker = LayoutProbe::new("CompiledAggregateFailureLatchTest");
     let mut processor = CompiledAggregateProcessor {
         name: factory.name,
@@ -179,6 +207,8 @@ fn processor_for_key_count(
         instances: None,
         key_table: None,
         states: None,
+        state_host: None,
+        pending: None,
         groups: 0,
         emission: None,
         failed: None,
@@ -193,7 +223,7 @@ fn processor_for_key_count(
     processor
         .prepare()
         .expect("prepare actual aggregate schema");
-    (processor, input, error, tracker)
+    (processor, error, tracker)
 }
 #[test]
 fn aggregate_filter_pairs_original_rows_with_compact_groups() {
@@ -288,7 +318,14 @@ fn compiled_aggregate_k_cross_dictionary_generations_share_dense_states_and_expo
             .assign_groups(&[array], &declared, rows, owner.as_ref())
             .unwrap();
         assert_eq!(mapping, expected);
-        processor.grow_states().unwrap();
+        with_context(&RuntimeState::default(), |ctx| {
+            assert!(
+                processor
+                    .grow_states(ctx, &mut StateGrowthCursor::default())
+                    .unwrap()
+                    .is_none()
+            );
+        });
         let call = &processor.calls[0];
         let input = SelectedAggregateUpdateInput::try_new_with_typed_source_lookup(
             call.handle.contract().as_ref(),
@@ -908,4 +945,483 @@ fn compiled_aggregate_empty_count_star_opens_one_scope_for_state_and_output_indi
     assert_eq!(count.value(0), 0);
     assert!(memory.peak_bytes().unwrap() > std::mem::size_of::<usize>() as u64);
     assert_eq!(memory.context().unwrap().accounted_bytes(), 0);
+}
+
+struct AggregatePressure {
+    state: Arc<RuntimeState>,
+    task: novarocks_memory::MemoryTrackingContext,
+    held: novarocks_memory::MemoryGrowth,
+    pump: crate::runtime::node_memory::PoolNotificationPump,
+}
+
+impl AggregatePressure {
+    fn new() -> Self {
+        use crate::runtime::execution_runtime::{
+            component_worker_runtime, test_execution_function_set,
+        };
+        let (runtime, manager, pump) = component_worker_runtime(test_execution_function_set());
+        let state = RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime))
+            .with_test_query_memory();
+        let binding = state.query_memory().unwrap().clone().for_operator(None);
+        let task = binding.memory_context().clone();
+        let mut held = task.growth();
+        held.set_bytes(novarocks_memory::MemoryTrackingContext::TASK_GUARANTEE_BYTES as u64)
+            .unwrap();
+        assert!(std::ptr::eq(task.query().pool(), manager.pool().unwrap()));
+        Self {
+            state: Arc::new(state.with_query_memory(Some(binding))),
+            task,
+            held,
+            pump,
+        }
+    }
+
+    fn restrict(&self) {
+        self.task
+            .query()
+            .pool()
+            .publish_capacity_bytes(self.held.remaining_bytes());
+        assert!(self.task.is_task_restricted());
+    }
+
+    fn resume(&self) {
+        self.task.query().pool().publish_capacity_bytes(8 << 20);
+        assert!(!self.task.is_task_restricted());
+    }
+
+    fn posted(&self) -> u64 {
+        self.task.query().outstanding_growth_bytes() - self.held.remaining_bytes()
+    }
+
+    fn step(
+        &self,
+        action: impl FnOnce(&mut DriverStep<'_>) -> ExecutionResult<StepResult>,
+    ) -> ExecutionResult<StepResult> {
+        use crate::exec::pipeline::driver_step::DriverTurn;
+        let mut turn = DriverTurn::new(std::num::NonZeroU64::MIN);
+        turn.bind_runtime(self.state.clone());
+        let error = self.state.error_state();
+        self.task
+            .run(|| {
+                let mut conversions = ValueConversionContext::default();
+                let mut ctx = DriverStep::new(&error, &mut turn, &mut conversions)
+                    .with_memory_context(Some(&self.task));
+                action(&mut ctx)
+            })
+            .unwrap()
+    }
+
+    fn assert_parked(&self, result: &StepResult, expected: u64) {
+        assert!(matches!(
+            result.next,
+            NextStep::Wait(WaitFact {
+                reason: crate::exec::pipeline::step::WaitReason::Memory,
+                ..
+            })
+        ));
+        assert!(result.output.is_none());
+        assert_eq!(result.committed_rows, 0);
+        assert_eq!(self.posted(), expected);
+    }
+}
+
+impl Drop for AggregatePressure {
+    fn drop(&mut self) {
+        self.state
+            .execution_runtime()
+            .unwrap()
+            .shutdown_driver_execution()
+            .unwrap();
+    }
+}
+
+fn count_batch() -> (CompiledAggregateProcessorFactory, Chunk) {
+    use crate::exec::operators::family_fixture::constant_sources::{boolean, i64, null};
+    count_factory(
+        false,
+        int64(true),
+        &[
+            vec![i64(7), boolean(true)],
+            vec![null(), boolean(false)],
+            vec![i64(7), null()],
+            vec![i64(2), boolean(true)],
+            vec![null(), boolean(true)],
+            vec![i64(7), boolean(false)],
+        ],
+        true,
+    )
+}
+
+fn group_counts(chunk: &Chunk) -> Vec<Vec<Option<i64>>> {
+    chunk
+        .columns()
+        .iter()
+        .map(|column| {
+            column
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .iter()
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn compiled_aggregate_second_column_wait_keeps_initialized_prefix_and_exact_balance() {
+    for stop in [false, true] {
+        let pressure = AggregatePressure::new();
+        let (factory, input) = count_batch();
+        let (mut processor, _, _) = prepared_processor(factory);
+        processor.bind_runtime_state(&pressure.state).unwrap();
+        processor.ensure_state().unwrap();
+        // Use the real two-state block constructor to cross two boundaries
+        // per column with a short, independently countable input.
+        let host = processor.state_host.clone().unwrap();
+        let columns = processor.states.as_mut().unwrap();
+        for column in columns.iter_mut() {
+            *column = AggregateStateColumn::try_new(
+                column.handle().clone(),
+                host.clone(),
+                NonZeroUsize::new(2).unwrap(),
+            )
+            .unwrap();
+        }
+        let bytes = 2 * columns[0].handle().state_layout().pad_to_align().size();
+        assert!(bytes > 0 && bytes < novarocks_memory::attribution::ATTRIBUTION_THRESHOLD_BYTES);
+        pressure.restrict();
+        let mut result = pressure
+            .step(|ctx| processor.apply(ctx, PreparedInput::for_test(input)))
+            .unwrap();
+        for (index, lens, blocks) in [
+            (0, [0, 0], [0, 0]),
+            (0, [2, 0], [1, 0]),
+            (1, [3, 0], [2, 0]),
+            (1, [3, 2], [2, 1]),
+        ] {
+            pressure.assert_parked(&result, bytes as u64);
+            let saved = processor.pending.as_ref().unwrap();
+            assert_eq!(saved.growth.column, index);
+            assert_eq!(saved.input.as_ref().unwrap().mapping, [0, 1, 0, 2, 1, 0]);
+            assert_eq!(processor.groups, 3);
+            let states = processor.states.as_ref().unwrap();
+            for column in 0..2 {
+                assert_eq!(states[column].len(), lens[column]);
+                assert_eq!(states[column].backing_bytes(), blocks[column] * bytes);
+            }
+            for _ in 0..2 {
+                let still_waiting = pressure.step(|ctx| processor.drive(ctx)).unwrap();
+                pressure.assert_parked(&still_waiting, bytes as u64);
+                assert_eq!(processor.states.as_ref().unwrap()[index].len(), lens[index]);
+            }
+            if stop && index == 1 {
+                processor.cancel();
+                assert!(processor.pending.is_none() && processor.states.is_none());
+                assert_eq!(pressure.posted(), 0);
+                assert_eq!(
+                    pressure.task.query().accounted_bytes(),
+                    pressure.held.remaining_bytes() as i64
+                );
+                break;
+            }
+            // The first small block consumes its posted bytes without
+            // decreasing Q. One byte of headroom admits only that allocation.
+            let pool = pressure.task.query().pool();
+            pool.publish_capacity_bytes(pool.accounted_bytes() as u64 + 1);
+            result = pressure.step(|ctx| processor.drive(ctx)).unwrap();
+        }
+        if stop {
+            continue;
+        }
+        assert_eq!(result.committed_rows, 6);
+        assert!(matches!(result.next, NextStep::NeedInput));
+        assert_eq!(pressure.posted(), 0);
+        assert!(processor.pending.is_none());
+        pressure.resume();
+        let output = pressure
+            .step(|ctx| processor.finish(ctx))
+            .unwrap()
+            .output
+            .unwrap();
+        assert_eq!(
+            group_counts(&output),
+            [
+                vec![Some(7), None, Some(2)],
+                vec![Some(3), Some(2), Some(1)],
+                vec![Some(1), Some(1), Some(1)]
+            ]
+        );
+    }
+}
+
+#[test]
+fn compiled_aggregate_growth_resumes_local_partial_and_merge_once() {
+    let mut actual = Vec::new();
+    for park in [false, true] {
+        let pressure = AggregatePressure::new();
+        let (factory, mut input) = count_batch();
+        let (partial, final_stage) = factory.into_local_update_stages().unwrap();
+        for (factory, rows) in [(partial, 6), (final_stage, 3)] {
+            let (mut processor, _, _) = prepared_processor(factory);
+            processor.bind_runtime_state(&pressure.state).unwrap();
+            if park {
+                pressure.restrict();
+            }
+            let mut result = pressure
+                .step(|ctx| processor.apply(ctx, PreparedInput::for_test(input)))
+                .unwrap();
+            if park {
+                let layout = processor.states.as_ref().unwrap()[0]
+                    .next_block_layout()
+                    .unwrap();
+                assert!(
+                    layout.size() >= novarocks_memory::attribution::ATTRIBUTION_THRESHOLD_BYTES
+                );
+                let bytes =
+                    (layout.size() + novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES) as u64;
+                pressure.assert_parked(&result, bytes);
+                assert_eq!(processor.states.as_ref().unwrap()[0].backing_bytes(), 0);
+                pressure.resume();
+                result = pressure.step(|ctx| processor.drive(ctx)).unwrap();
+            }
+            assert_eq!(result.committed_rows, rows);
+            assert_eq!(pressure.posted(), 0);
+            assert!(matches!(result.next, NextStep::NeedInput));
+            input = pressure
+                .step(|ctx| processor.finish(ctx))
+                .unwrap()
+                .output
+                .unwrap();
+        }
+        actual.push(group_counts(&input));
+    }
+    assert_eq!(actual[0], actual[1]);
+    assert_eq!(
+        actual[1],
+        [
+            vec![Some(7), None, Some(2)],
+            vec![Some(3), Some(2), Some(1)],
+            vec![Some(1), Some(1), Some(1)]
+        ]
+    );
+}
+
+#[test]
+fn compiled_aggregate_pending_growth_failure_keeps_original_error_and_returns_balance() {
+    let (mut processor, input, _, _) = processor();
+    let pressure = AggregatePressure::new();
+    processor.bind_runtime_state(&pressure.state).unwrap();
+    pressure.restrict();
+    let result = pressure
+        .step(|ctx| processor.apply(ctx, PreparedInput::for_test(input)))
+        .unwrap();
+    assert!(matches!(result.next, NextStep::Wait(_)));
+    assert!(pressure.posted() > 0);
+    processor.state_host.as_ref().unwrap().refuse_next_layout();
+    pressure.resume();
+    let first = pressure.step(|ctx| processor.drive(ctx)).unwrap_err();
+    assert!(pressure.state.error().unwrap().same_occurrence(&first));
+    assert_eq!(pressure.posted(), 0);
+    assert!(processor.states.is_none() && processor.pending.is_none());
+    assert!(
+        pressure
+            .step(|ctx| processor.drive(ctx))
+            .unwrap_err()
+            .same_occurrence(&first)
+    );
+}
+
+#[test]
+fn compiled_aggregate_empty_global_finish_resumes_through_transform_drive() {
+    let pressure = AggregatePressure::new();
+    let program = super::schema_prepare_tests::count_star_program();
+    let factory = CompiledAggregateProcessorFactory::try_new(
+        program.clone(),
+        program.graph().root(),
+        pressure.state.error_state(),
+    )
+    .unwrap();
+    let bytes = factory.calls[0].handle.state_layout().pad_to_align().size() as u64;
+    let mut operator = factory.create(1, 0);
+    operator.set_construction_factory(aggregate_fixture::runtime_construction_factory(
+        LayoutProbe::new("empty parked count"),
+        pressure.state.error_state(),
+    ));
+    operator.prepare().unwrap();
+    operator.bind_runtime_state(&pressure.state).unwrap();
+    pressure.restrict();
+    let result = pressure
+        .step(|ctx| {
+            operator.finish(ctx)?;
+            operator.drive(ctx)
+        })
+        .unwrap();
+    pressure.assert_parked(&result, bytes);
+    let NextStep::Wait(wait) = result.next else {
+        unreachable!()
+    };
+    pressure.resume();
+    pressure.pump.dispatch();
+    assert!(wait.is_ready(), "empty aggregate wake");
+    let output = pressure.step(|ctx| operator.drive(ctx)).unwrap();
+    assert!(matches!(output.next, NextStep::Finished));
+    assert_eq!(group_counts(&output.output.unwrap()), [vec![Some(0)]]);
+    assert_eq!(pressure.posted(), 0);
+    assert!(
+        pressure
+            .step(|ctx| operator.drive(ctx))
+            .unwrap()
+            .output
+            .is_none()
+    );
+    operator.close().unwrap();
+}
+
+#[test]
+fn compiled_aggregate_parked_input_advances_topn_once_after_updates() {
+    use crate::exec::operators::family_fixture::constant_sources::utf8;
+    let (mut processor, input, _, _) = processor_for_key_count(
+        false,
+        FunctionValueType::new(DataType::Utf8, true),
+        &[
+            vec![utf8("z".into())],
+            vec![utf8("a".into())],
+            vec![utf8("z".into())],
+        ],
+    );
+    let pressure = AggregatePressure::new();
+    processor.bind_runtime_state(&pressure.state).unwrap();
+    pressure.restrict();
+    let result = pressure
+        .step(|ctx| processor.apply(ctx, PreparedInput::for_test(input)))
+        .unwrap();
+    assert!(matches!(result.next, NextStep::Wait(_)));
+    // The fixture has no scan. Feed the actual newly assigned K classes to
+    // the installed boundary and session at the saved post-assignment point.
+    let (topn, events) = {
+        let table = processor.key_table.as_ref().unwrap();
+        let ids = (0..processor.groups)
+            .map(|index| table.key_id_at(index).unwrap())
+            .collect::<Vec<_>>();
+        let input = processor.pending.as_ref().unwrap().input.as_ref().unwrap();
+        let read = table
+            .read_keys(&ids, input.owner.as_ref(), &processor.control)
+            .unwrap();
+        CompiledAggregateTopN::observe_parked_groups(
+            processor.program.graph().root(),
+            processor.control.clone(),
+            &read,
+            &ids,
+        )
+    };
+    processor.topn = Some(topn);
+    for _ in 0..2 {
+        assert!(matches!(
+            pressure.step(|ctx| processor.drive(ctx)).unwrap().next,
+            NextStep::Wait(_)
+        ));
+        assert_eq!(processor.topn.as_ref().unwrap().pending_rows(), 0);
+        assert_eq!(events(), (0, 0));
+    }
+    pressure.resume();
+    assert_eq!(
+        pressure
+            .step(|ctx| processor.drive(ctx))
+            .unwrap()
+            .committed_rows,
+        3
+    );
+    assert_eq!(processor.topn.as_ref().unwrap().pending_rows(), 3);
+    assert_eq!(events(), (0, 0));
+    let output = pressure
+        .step(|ctx| processor.finish(ctx))
+        .unwrap()
+        .output
+        .unwrap();
+    assert_eq!(
+        output.columns()[1]
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .values()
+            .as_ref(),
+        &[2, 1]
+    );
+    assert_eq!(events(), (1, 1));
+}
+
+#[test]
+fn compiled_aggregate_directory_growth_keeps_existing_state_block_and_limits_the_next_step() {
+    let pressure = AggregatePressure::new();
+    let (mut processor, seed, _, _) = processor();
+    processor.bind_runtime_state(&pressure.state).unwrap();
+    pressure
+        .step(|ctx| processor.apply(ctx, PreparedInput::for_test(seed.clone())))
+        .unwrap();
+    let before = processor
+        .key_table
+        .as_ref()
+        .unwrap()
+        .directory_capacity_for_test();
+    let backing = processor.states.as_ref().unwrap()[0].backing_bytes();
+    let count = before + 1;
+    assert!(
+        count + 2
+            <= backing
+                / processor.calls[0]
+                    .handle
+                    .state_layout()
+                    .pad_to_align()
+                    .size()
+    );
+    let additional = Chunk::try_new_with_chunk_schema(
+        RecordBatch::try_new(
+            seed.schema().clone(),
+            vec![Arc::new(Int64Array::from_iter_values(3..3 + count as i64)) as ArrayRef],
+        )
+        .unwrap(),
+        seed.chunk_schema_ref(),
+    )
+    .unwrap();
+    pressure.restrict();
+    let result = pressure
+        .state
+        .query_memory()
+        .unwrap()
+        .run_attributed_with_boundaries(|guard| {
+            let result = processor
+                .apply_for_test(&pressure.state, additional)
+                .unwrap();
+            assert!(guard.take_step_growth() > 0);
+            assert!(pressure.task.is_task_restricted());
+            result
+        })
+        .unwrap();
+    assert!(matches!(result.next, NextStep::NeedInput));
+    assert_eq!(result.committed_rows, count as u64);
+    assert!(
+        processor
+            .key_table
+            .as_ref()
+            .unwrap()
+            .directory_capacity_for_test()
+            > before
+    );
+    assert_eq!(
+        processor.states.as_ref().unwrap()[0].backing_bytes(),
+        backing
+    );
+    assert_eq!(pressure.posted(), 0);
+    pressure.resume();
+    let output = processor
+        .finalize_for_test(&pressure.state)
+        .unwrap()
+        .output
+        .unwrap();
+    let rows = group_counts(&output);
+    assert_eq!(
+        rows[0],
+        (1..=count as i64 + 2).map(Some).collect::<Vec<_>>()
+    );
+    assert_eq!(rows[1], vec![Some(1); count + 2]);
 }

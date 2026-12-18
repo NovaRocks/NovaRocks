@@ -198,10 +198,6 @@ fn iceberg_type_with_output(
             primitive(PrimitiveType::Int)
         }
         ConnectorDataType::BigInt => primitive(PrimitiveType::Long),
-        ConnectorDataType::LargeInt => primitive(PrimitiveType::Fixed(
-            u64::try_from(novarocks_scalar_types::LARGEINT_BYTE_WIDTH)
-                .expect("positive LargeInt width"),
-        )),
         ConnectorDataType::Float => primitive(PrimitiveType::Float),
         ConnectorDataType::Double => primitive(PrimitiveType::Double),
         ConnectorDataType::Decimal { precision, scale } => {
@@ -626,7 +622,7 @@ mod tests {
             name: "payload".into(),
             data_type: ConnectorDataType::Struct(vec![ConnectorStructField {
                 name: "items".into(),
-                data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::LargeInt)),
+                data_type: ConnectorDataType::Array(Box::new(ConnectorDataType::Hll)),
                 nullable: false,
             }]),
             nullable: true,
@@ -645,7 +641,7 @@ mod tests {
         assert_ne!(struct_type.fields()[0].id, list_type.element_field.id);
         assert_eq!(
             list_type.element_field.field_type.as_ref(),
-            &Type::Primitive(PrimitiveType::Fixed(16))
+            &Type::Primitive(PrimitiveType::Binary)
         );
     }
 

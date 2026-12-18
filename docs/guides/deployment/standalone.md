@@ -146,8 +146,7 @@ cargo run -p novarocks-server -- all-in-one \
 投影保留，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复须等待
 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138 的授权读取边界；
 见 [ADR-0204](../../adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md) 与
-[Paimon Connector（读取暂停）](../connectors/paimon.md) 中保留的历史 fixture 和支持矩阵。旧
-`[connector.starrocks]` 配置会在解析阶段明确失败。
+[Paimon Connector（读取暂停）](../connectors/paimon.md) 中保留的历史 fixture 和支持矩阵。StarRocks 源码仅供参考，Server 未注册该连接器。
 
 ## 停止与排障
 

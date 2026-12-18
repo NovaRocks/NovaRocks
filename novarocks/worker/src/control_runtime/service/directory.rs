@@ -212,6 +212,25 @@ impl ParticipationDirectory {
 }
 
 impl ParticipationDirectory {
+    /// This index is ordered by both query halves and then the attempt.
+    /// Only matching addresses escape the directory lock, in attempt order.
+    pub(in crate::control_runtime) fn query_addresses(
+        &self,
+        query: novarocks_execution_types::QueryId,
+    ) -> Vec<ParticipationHostAddress> {
+        use novarocks_execution_types::{AttemptId, QueryExecutionId};
+        let Ok(first) = QueryExecutionId::new(query, AttemptId::new(1).unwrap()) else {
+            return Vec::new();
+        };
+        let state = self.state();
+        state
+            .executions
+            .range(first..)
+            .take_while(|(execution, _)| execution.query_id() == query)
+            .map(|(_, participation)| state.participations[participation].clone())
+            .collect()
+    }
+
     /// Copy actual metadata addresses under the short directory lock only.
     /// A published cell's original owner is taken before its address is removed.
     pub(in crate::control_runtime) fn try_census_addresses(

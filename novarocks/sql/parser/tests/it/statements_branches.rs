@@ -84,7 +84,6 @@ fn branch_mode_collision_precedes_property_construction_and_old_forms_are_syntax
     assert_eq!(&source[span.start()..span.end()], "CREATE");
 
     for source in [
-        "ALTER TABLE t CREATE BRANCH b",
         "CREATE BRANCH b AS OF VERSION 1 IN TABLE t",
         "CREATE BRANCH b IN TABLE t WITH (snapshot_id = 1)",
         "CREATE BRANCH b WITH () IN TABLE t",

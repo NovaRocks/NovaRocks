@@ -177,6 +177,7 @@ Catalog and schema enumeration, metadata visibility, and inspection
 - `sql-case:materialized-view/mv_show_metadata_shape`
 - `sql-case:materialized-view/system_materialized_views`
 - `sql-case:sql-reject/iceberg_object_lookup`
+- `sql-case:sql-reject/metadata_admission`
 - `sql-case:sql-reject/system_catalog_contract`
 
 **System primary**
@@ -342,7 +343,6 @@ Decimal precision, arithmetic, storage, and overflow behavior
 
 - `sql-case:decimal/abs_result_width_contract`
 - `sql-case:decimal/decimal_error_policy_contract`
-- `sql-case:decimal/decimal_largeint_add_sub`
 - `sql-case:decimal/decimal_legacy_mul_effect`
 - `sql-case:decimal/decimal_overflow_promotion_contract`
 - `sql-case:decimal/decimal_type_carrier_boundary`
@@ -411,6 +411,10 @@ Exchange flow control, backpressure, and progress
 - `system-scenario:exchange/bounded-backpressure` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/control-liveness` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/long-wait-without-idle-failure` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
+
+**System secondary**
+
+- `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
 
 ### `exchange.gather`
 
@@ -589,7 +593,6 @@ Iceberg insert, update, merge, and write-side value adaptation
 - `sql-case:iceberg-dml/insert_delete_select`
 - `sql-case:iceberg-dml/insert_exact_numeric_input`
 - `sql-case:iceberg-dml/insert_implicit_varchar_varbinary_rejected`
-- `sql-case:iceberg-dml/insert_overwrite_retired`
 - `sql-case:iceberg-dml/insert_values_select_repeated`
 - `sql-case:iceberg-dml/int_insert_cast`
 - `sql-case:iceberg-dml/merge_insert_row_id_unique`
@@ -978,7 +981,6 @@ Materialized view definition eligibility and explicit capability rejection
 - `sql-case:materialized-view/iceberg_ivm_union_shape_rejects_unsupported`
 - `sql-case:materialized-view/iceberg_rest_mv_ddl_errors`
 - `sql-case:materialized-view/iceberg_rest_mv_storage_capability_required`
-- `sql-case:materialized-view/reject_starrocks_storage_engine`
 - `sql-case:materialized-view/trino_mv_aggregate_admission`
 
 ### `mv.aggregate`
@@ -1011,7 +1013,6 @@ Materialized view creation, discovery, administration, and dependency lifecycle
 - `sql-case:materialized-view/materialized_view_states_contract`
 - `sql-case:materialized-view/mv_lifecycle_edges`
 - `sql-case:materialized-view/mv_public_view_lifecycle`
-- `sql-case:materialized-view/mv_retired_management_calls`
 - `sql-case:materialized-view/mv_view_non_current_read_rejected`
 - `sql-case:mv-storage/mv_catalog_discovery_isolation`
 - `sql-case:mv-storage/mv_catalog_isolation`
@@ -1532,6 +1533,9 @@ Runtime query memory attribution and retention
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)
 - `system-scenario:execution-failure/heterogeneous-node-query-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
+- `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
+- `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
+- `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
 - `system-scenario:memory-attribution/observation-families` · [definition](../system-test-runner/src/scenarios/memory_attribution.rs)
 - `system-scenario:task-creation/creation-payload-lifetime` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-execution/cte-retained-query-limit` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
@@ -1563,6 +1567,8 @@ Query recovery or explicit failure after execution participants exit
 
 **System secondary**
 
+- `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
+- `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
 - `system-scenario:work-termination/fe-root-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 - `system-scenario:work-termination/worker-control-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 
@@ -1892,7 +1898,6 @@ SQL session configuration and property semantics
 - `sql-case:session/session_admission_errors`
 - `sql-case:session/session_client_compat_statements`
 - `sql-case:session/session_property_registry`
-- `sql-case:session/session_retired_syntax`
 - `sql-case:session/trc5e_trino_session_semantics`
 
 **SQL secondary**
@@ -1923,9 +1928,11 @@ SQL parsing, syntax boundaries, and unsupported command forms
 - `sql-case:project/trc5e_deep_nesting`
 - `sql-case:project/trc5e_trino_lexical_semantics`
 - `sql-case:sql-reject/command_family_drift`
-- `sql-case:sql-reject/legacy_statements_retired`
-- `sql-case:sql-reject/metadata_retired_syntax`
 - `sql-case:sql-reject/trailing_token_drift`
+
+**SQL secondary**
+
+- `sql-case:sql-reject/metadata_admission`
 
 ### `state.lifecycle`
 
@@ -2015,8 +2022,6 @@ Snapshot expiration, file compaction, and maintenance procedures
 
 - `sql-case:iceberg-compatibility/spark_v2_upgrade_optimize_unnumbered_history`
 - `sql-case:iceberg-compatibility/spark_v3_optimize_preserves_row_ids`
-- `sql-case:iceberg/iceberg_spark_procedures_basic`
-- `sql-case:iceberg/iceberg_spark_procedures_errors`
 - `sql-case:iceberg/iceberg_v3_expire_snapshots`
 - `sql-case:iceberg/iceberg_v3_optimize_compact_data_files`
 - `sql-case:iceberg/iceberg_v3_optimize_row_lineage`
@@ -2125,6 +2130,9 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
 - `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)
+- `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
+- `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
+- `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)

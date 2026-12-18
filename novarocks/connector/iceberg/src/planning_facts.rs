@@ -24,8 +24,8 @@ use arrow::datatypes::SchemaRef;
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::{
     CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorColumnDefault, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceId, ConnectorRetiredReadField, ConnectorTableColumnPlanningFact,
-    ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
+    ConnectorInstanceId, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
+    ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
     ConnectorTableForeignKeyConstraint, ConnectorTableIdentity, ConnectorTablePlanningFacts,
     ConnectorTableUniqueConstraint,
 };
@@ -198,6 +198,7 @@ fn table_planning_columns<'a>(
         .iter()
         .enumerate()
         .map(|(ordinal, field)| {
+            control.check_active()?;
             let visibility = if field
                 .metadata()
                 .get(CONNECTOR_FIELD_HIDDEN_FROM_SQL)
@@ -211,24 +212,6 @@ fn table_planning_columns<'a>(
                 .iceberg_schema
                 .and_then(|schema| schema.as_struct().fields().get(ordinal));
             let domain = source.and_then(|source| input.nominal_declarations.get(&source.id));
-            let mut retired_read_fields = Vec::new();
-            if let Some(source) = source
-                && !input.nominal_declarations.is_empty()
-            {
-                crate::schema_mapping::nominal_declaration::visit_retired_read_fields(
-                    source,
-                    input.nominal_declarations,
-                    &mut Vec::new(),
-                    &mut |path, field| {
-                        retired_read_fields.push(ConnectorRetiredReadField {
-                            field_path: path.iter().map(|name| (*name).to_owned()).collect(),
-                            field_id: field.id,
-                            sql_type: "LARGEINT",
-                        });
-                    },
-                    &mut || control.check_active(),
-                )?;
-            }
             let semantic_kind = match domain {
                 Some(crate::schema_mapping::nominal_declaration::NominalSourceDomain::Bitmap) => {
                     ConnectorTableColumnSemanticKind::Bitmap
@@ -236,7 +219,7 @@ fn table_planning_columns<'a>(
                 Some(crate::schema_mapping::nominal_declaration::NominalSourceDomain::Hll) => {
                     ConnectorTableColumnSemanticKind::Hll
                 }
-                _ => ConnectorTableColumnSemanticKind::None,
+                None => ConnectorTableColumnSemanticKind::None,
             };
             let role = if input
                 .metadata_columns
@@ -286,8 +269,7 @@ fn table_planning_columns<'a>(
                 role,
             )
             .with_write_default(write_default)
-            .with_write_input(write_input)
-            .with_retired_read_fields(retired_read_fields))
+            .with_write_input(write_input))
         })
         .collect::<Result<Vec<_>, ConnectorError>>()?;
     let metadata = input.table_metadata;

@@ -60,6 +60,24 @@ impl TrackedStateAllocator {
         })
     }
 
+    /// The original instance posts exactly once before yielding. Ungoverned
+    /// test hosts continue through their ordinary allocator.
+    pub(crate) fn prepare_state_block(
+        self: &Arc<Self>,
+        layout: Layout,
+    ) -> Result<Option<StateBlockGrowth>, KernelFailure> {
+        self.blocks
+            .as_ref()
+            .map(|blocks| {
+                Ok(StateBlockGrowth {
+                    allocator: self.clone(),
+                    layout,
+                    balance: blocks.post(layout)?,
+                })
+            })
+            .transpose()
+    }
+
     #[cfg(test)]
     pub(crate) fn refuse_next_layout(&self) {
         self.blocks
@@ -123,12 +141,57 @@ struct InstanceBlocks {
     refuse_next_layout: std::sync::atomic::AtomicBool,
 }
 
+pub(crate) struct StateBlockGrowth {
+    allocator: Arc<TrackedStateAllocator>,
+    layout: Layout,
+    pub(crate) balance: novarocks_memory::MemoryGrowth,
+}
+
+impl StateBlockGrowth {
+    pub(crate) fn initialize(
+        mut self,
+        column: &mut novarocks_functions::AggregateStateColumn,
+        control: &dyn novarocks_functions::KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        let blocks = self
+            .allocator
+            .blocks
+            .as_ref()
+            .expect("posted instance growth");
+        let host: Arc<dyn AggregateStateAllocator> = self.allocator.clone();
+        // SAFETY: check both original host and exact layout before using
+        // its normal block constructor. The column owns the returned block.
+        unsafe {
+            column.push_with_block(control, |allocator, layout| {
+                if !Arc::ptr_eq(&host, allocator) || layout != self.layout {
+                    return Err(KernelFailure::InvalidProgram(KernelDiagnostic::new(
+                        "aggregate state growth changed allocator or layout",
+                    )));
+                }
+                allocate_block(
+                    &blocks.context,
+                    &mut self.balance,
+                    layout,
+                    #[cfg(test)]
+                    &blocks.refuse_next_layout,
+                )
+            })?;
+        }
+        Ok(())
+    }
+}
+
 impl InstanceBlocks {
-    fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
+    fn post(&self, layout: Layout) -> Result<novarocks_memory::MemoryGrowth, KernelFailure> {
         let mut growth = self.context.growth();
         growth
             .set_bytes(layout_bytes(layout).map_err(layout_refusal)?)
             .map_err(|cause| ExecutionFailure::growth_kernel_refusal(&self.context, cause))?;
+        Ok(growth)
+    }
+
+    fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
+        let mut growth = self.post(layout)?;
         allocate_block(
             &self.context,
             &mut growth,

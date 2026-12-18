@@ -51,9 +51,6 @@ pub enum MvDependencyObjectType {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum MvDependencyStorageEngine {
     Unclassified,
-    /// Legacy serialized value retained for explicit rejection/migration.
-    /// It is not an internal-table capability.
-    StarRocks,
     Iceberg,
     ExternalTable,
 }
@@ -116,16 +113,6 @@ pub fn iceberg_mv_dependency_ref(
     }
 }
 
-pub fn starrocks_mv_dependency_ref(database: &str, table: &str) -> MvDependencyObjectRef {
-    MvDependencyObjectRef {
-        catalog: None,
-        database_or_namespace: database.to_string(),
-        name: table.to_string(),
-        object_type: MvDependencyObjectType::MaterializedView,
-        storage_engine: MvDependencyStorageEngine::StarRocks,
-    }
-}
-
 pub fn iceberg_table_object_ref(
     catalog: &str,
     namespace: &str,
@@ -151,22 +138,6 @@ pub fn external_table_object_ref(
         name: table.to_string(),
         object_type: MvDependencyObjectType::Table,
         storage_engine: MvDependencyStorageEngine::ExternalTable,
-    }
-}
-
-/// Build a legacy StarRocks identity while reading persisted state.
-/// New connector-backed tables must use `external_table_object_ref`.
-#[allow(
-    dead_code,
-    reason = "Retained for staged materialized-view integration and recovery wiring."
-)]
-pub fn starrocks_table_object_ref(database: &str, table: &str) -> MvDependencyObjectRef {
-    MvDependencyObjectRef {
-        catalog: None,
-        database_or_namespace: database.to_string(),
-        name: table.to_string(),
-        object_type: MvDependencyObjectType::Table,
-        storage_engine: MvDependencyStorageEngine::StarRocks,
     }
 }
 

@@ -98,9 +98,6 @@ catalogs = ["ice_rest"]
 [case_conditions.insert_implicit_varchar_varbinary_rejected]
 catalogs = ["ice_rest"]
 
-[case_conditions.insert_overwrite_retired]
-default_catalog = "default_catalog"
-
 [case_conditions.insert_values_select_repeated]
 catalogs = ["ice_rest"]
 

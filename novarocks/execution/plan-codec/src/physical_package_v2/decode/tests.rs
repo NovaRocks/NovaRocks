@@ -906,38 +906,6 @@ fn current_package_refuses_a_legacy_eos_after_a_valid_constant_record() {
 }
 
 #[test]
-fn original_revision_47_stream_is_refused_by_the_current_receiver() {
-    // Original cv_package emitted at a9b7293be9 through the public package
-    // encoder. The old payload contains Schema, one RecordBatch, and EOS.
-    let bytes = include_bytes!("fixtures/revision_47_constant_package.pb");
-    let old = wire::FragmentPackage::decode(bytes.as_slice()).unwrap();
-    assert_eq!(old.constants.len(), 1);
-    let frame = &old.constants[0].arrow_ipc;
-    assert_eq!(frame[..4], [0xff; 4]);
-    assert_eq!(frame[frame.len() - 8..], [255, 255, 255, 255, 0, 0, 0, 0]);
-    assert!(matches!(
-        refused(bytes),
-        PackageDecodeError::Wire(PackageWireError::InvalidSource(
-            "package contains a retired wire field"
-        ))
-    ));
-}
-
-#[test]
-fn original_revision_46_sender_package_is_refused_by_the_current_receiver() {
-    // Emitted by the original cv_package fixture at 2cc1ed48f62e.
-    // Includes the removed original call request and package source-policy
-    // fields. Keep the original bytes, including the old field numbers.
-    let bytes = include_bytes!("fixtures/revision_46_constant_package.pb");
-    assert!(matches!(
-        refused(bytes),
-        PackageDecodeError::Wire(PackageWireError::InvalidSource(
-            "package contains a retired wire field"
-        ))
-    ));
-}
-
-#[test]
 fn absent_required_components_are_refused_without_defaults() {
     let package = rich_package();
     type PackageMutation = fn(&mut wire::FragmentPackage);

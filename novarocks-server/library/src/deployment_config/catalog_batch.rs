@@ -46,8 +46,6 @@ use sha2::{Digest, Sha256};
 use super::catalog_declaration::{
     PreparedIcebergDeclaration, prepare_iceberg_catalog_file, read_catalog_properties,
 };
-#[cfg(test)]
-use super::catalog_files::{CatalogDeploymentConfig, CatalogDeploymentFiles};
 use super::catalog_files::{CatalogFiles, discover_static};
 use super::declarations::DeclarationRegistry;
 use super::properties::RawProperty;
@@ -287,41 +285,6 @@ fn visible_catalog_error(
         source.into()
     } else {
         error.context(source)
-    }
-}
-
-#[cfg(test)]
-impl CatalogDeploymentConfig {
-    /// Read, validate and freeze the entire role batch. The result contains
-    /// neither live providers nor partially published catalog generations.
-    pub fn prepare_with_env(
-        &self,
-        role: ClusterRole,
-        role_toml: &Path,
-        namespaces: Option<&[u8]>,
-        mut lookup: impl FnMut(&str) -> Option<OsString>,
-    ) -> Result<PreparedCatalogDeployment> {
-        let files = match self.preflight(role, role_toml)? {
-            CatalogDeploymentFiles::DevMemory => return Ok(PreparedCatalogDeployment::DevMemory),
-            CatalogDeploymentFiles::Static(files) => files,
-        };
-        let registry = DeclarationRegistry::trino_484()?;
-        let namespaces = EnvNamespaces::parse(namespaces).map_err(|error| {
-            anyhow!(
-                "invalid environment namespace declaration at line {} ({:?})",
-                error.line,
-                error.kind
-            )
-        })?;
-        let mut environment = BTreeMap::new();
-        let mut lookup_once = |key: &str| {
-            environment
-                .entry(key.to_owned())
-                .or_insert_with(|| lookup(key))
-                .clone()
-        };
-        prepare_static_catalogs(registry, role, &files, &namespaces, &mut lookup_once)
-            .map(|(prepared, _)| prepared)
     }
 }
 

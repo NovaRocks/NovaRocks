@@ -169,7 +169,6 @@ pub mod test_support {
         fn transaction(&self) -> Self::Transaction {}
     }
 
-    #[derive(Clone)]
     struct FixtureCodec {
         adapter: novarocks_connector_api::connector::read_stack::adapter::ReadRuntimeAdapter<
             FixtureRuntime,
@@ -218,31 +217,8 @@ pub mod test_support {
                     ),
                 ),
             }),
-            std::sync::Arc::new(codec.clone()),
             std::sync::Arc::new(codec),
         )
-    }
-
-    impl novarocks_connector_api::ConnectorReadRelationRecipeCompiler for FixtureCodec {
-        type Error = novarocks_connector_types::ConnectorCodecError;
-
-        fn compile_private(
-            &self,
-            draft: &novarocks_connector_types::ConnectorReadRelationRecipeDraft,
-        ) -> Result<novarocks_connector_types::ConnectorReadRelationRecipeDraft, Self::Error>
-        {
-            // This test fixture has no provider-private bytes. Product bindings
-            // use their provider's strict pure codec instead.
-            Ok(draft.clone())
-        }
-
-        fn compile_split_private(
-            &self,
-            _binding: &novarocks_connector_types::ConnectorReadBinding,
-            draft: &novarocks_connector_types::ConnectorReadRecipeSplitDraft,
-        ) -> Result<novarocks_connector_types::ConnectorReadRecipeSplitDraft, Self::Error> {
-            Ok(draft.clone())
-        }
     }
 
     impl novarocks_connector_api::connector::ConnectorReadWireDecoder for FixtureCodec {

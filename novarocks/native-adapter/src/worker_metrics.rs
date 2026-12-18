@@ -20,14 +20,19 @@ use std::sync::{Arc, Mutex};
 mod runtime_control;
 
 use crate::management_http::RoleMetricsRenderer;
+use crate::node_metrics::register_gauge as gauge;
 use crate::node_metrics::{ProcessMemoryMetrics, RpcTransportMetrics, register_node_info};
 use crate::worker_task_execution::RpcQueryExecutionResourceSnapshot;
-use novarocks_cluster_types::ClusterRole;
+use novarocks_cluster_types::{ClusterRole, WorkerProcessId};
 use novarocks_memory::attribution::readout::{
     AttributionSnapshot, CLASS_LABELS, PRODUCTION_LABELS,
 };
 use novarocks_memory::lane::REGION_LABELS;
 use novarocks_memory::observe::PhysicalMemoryReading;
+use novarocks_memory::{
+    pressure::{PressureDecision, PressureSample, PurgeError, PurgeOutcome},
+    protection::WorkerMemoryLayout,
+};
 use once_cell::sync::Lazy;
 use prometheus::{
     HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
@@ -60,6 +65,7 @@ pub struct WorkerMetricsRegistry {
     inbound_retention: Option<Arc<novarocks_worker::TaskInboundCapabilities>>,
     process_memory: Option<(ProcessMemoryObservation, ProcessMemoryGauges)>,
     transport_memory: Option<(novarocks_memory::LaneShards, IntGauge, IntGauge)>,
+    memory_wait: MemoryWaitMetrics,
     exchange_flow: ExchangeFlowMetrics,
     exchange_runtime:
         Option<Arc<novarocks_execution::runtime::execution_runtime::ExecutionRuntime>>,
@@ -324,6 +330,302 @@ pub enum FileCacheSnapshot {
     },
 }
 
+fn counter<P: Atomic + 'static>(
+    registry: &Registry,
+    name: &str,
+    help: &str,
+    labels: &[&str],
+) -> Result<GenericCounterVec<P>, String> {
+    let value = GenericCounterVec::<P>::new(Opts::new(name, help), labels)
+        .map_err(|e| format!("construct {name}: {e}"))?;
+    registry
+        .register(Box::new(value.clone()))
+        .map_err(|e| format!("register {name}: {e}"))?;
+    Ok(value)
+}
+
+fn absolute<P: Atomic>(counter: &GenericCounterVec<P>, labels: &[&str], value: P::T) {
+    // These collectors are private to this registry. Its scrape lock
+    // covers reset, absolute publication and collection as one operation.
+    let metric = counter.with_label_values(labels);
+    metric.reset();
+    metric.inc_by(value);
+}
+
+/// The original Worker cycle, retained independently of live pool and OS scrapes.
+#[derive(Debug)]
+pub struct WorkerPressureSnapshot {
+    pub decision: PressureDecision,
+    pub process: WorkerProcessId,
+    pub protection: Option<novarocks_worker::ProcessMemoryProtection>,
+    pub submissions: u64,
+}
+
+#[derive(Clone)]
+pub struct WorkerPressureObservation {
+    pub layout: WorkerMemoryLayout,
+    pub cache: Option<novarocks_memory::LaneShards>,
+    latest: Arc<Mutex<Option<Arc<WorkerPressureSnapshot>>>>,
+}
+
+impl WorkerPressureObservation {
+    pub fn new(layout: WorkerMemoryLayout, cache: Option<novarocks_memory::LaneShards>) -> Self {
+        Self {
+            layout,
+            cache,
+            latest: Arc::default(),
+        }
+    }
+
+    pub fn publish(
+        &self,
+        decision: PressureDecision,
+        process: WorkerProcessId,
+        protection: Option<novarocks_worker::ProcessMemoryProtection>,
+    ) {
+        let mut latest = self.latest.lock().expect("worker pressure observation");
+        let previous = latest.as_ref().map_or(0, |cycle| cycle.submissions);
+        // Delivery can lose a first-cause race after the actual submission.
+        let submitted = protection
+            .as_ref()
+            .is_some_and(|result| result.submission.is_some());
+        *latest = Some(Arc::new(WorkerPressureSnapshot {
+            decision,
+            process,
+            protection,
+            submissions: previous.saturating_add(u64::from(submitted)),
+        }));
+    }
+
+    pub fn snapshot(&self) -> Option<Arc<WorkerPressureSnapshot>> {
+        self.latest
+            .lock()
+            .expect("worker pressure observation")
+            .clone()
+    }
+}
+
+struct MemoryWaitMetrics {
+    count: IntCounterVec,
+    active: IntGaugeVec,
+    elapsed: prometheus::CounterVec,
+    ended: IntCounterVec,
+}
+
+impl MemoryWaitMetrics {
+    fn new(registry: &Registry) -> Result<Self, String> {
+        Ok(Self {
+            count: counter(
+                registry,
+                "novarocks_memory_waits_total",
+                "Driver waits for Worker pool memory.",
+                &[],
+            )?,
+            active: gauge(
+                registry,
+                "novarocks_memory_waits_active",
+                "Drivers currently waiting for Worker pool memory.",
+                &[],
+            )?,
+            elapsed: counter(
+                registry,
+                "novarocks_memory_wait_seconds_total",
+                "Elapsed time in completed Driver memory waits.",
+                &[],
+            )?,
+            ended: counter(
+                registry,
+                "novarocks_memory_wait_ends_total",
+                "Driver memory waits ended by reason.",
+                &["reason"],
+            )?,
+        })
+    }
+
+    fn publish(&self, stats: novarocks_execution::runtime::node_memory::MemoryParkingStats) {
+        absolute(&self.count, &[], stats.count);
+        self.active
+            .with_label_values(&[])
+            .set(gauge_value(stats.active));
+        absolute(
+            &self.elapsed,
+            &[],
+            stats.elapsed_nanos as f64 / 1_000_000_000.0,
+        );
+        for (reason, value) in [
+            ("capacity", stats.capacity),
+            ("guarantee", stats.guarantee),
+            ("control", stats.control),
+            ("deadline", stats.deadline),
+            ("other", stats.other),
+            ("abandoned", stats.abandoned),
+        ] {
+            absolute(&self.ended, &[reason], value);
+        }
+    }
+}
+
+/// The stage labels refer to recorded inputs. A later scrape of live query
+/// or file cache balances cannot reconstruct the pressure decision.
+struct PressureMetrics {
+    sample: IntGaugeVec,
+    available: IntGaugeVec,
+    sampled_at: IntGaugeVec,
+    epoch: IntGaugeVec,
+    decision: IntGaugeVec,
+    purge: IntGaugeVec,
+    submissions: IntCounterVec,
+}
+
+impl PressureMetrics {
+    fn new(registry: &Registry, layout: WorkerMemoryLayout) -> Result<Self, String> {
+        let bounds = gauge(
+            registry,
+            "novarocks_memory_layout_bytes",
+            "Frozen Worker layout before pressure corrections.",
+            &["component"],
+        )?;
+        for (label, bytes) in [
+            ("process", layout.process_bound_bytes()),
+            ("headroom", layout.headroom_bytes()),
+            ("cache", layout.cache_budget_bytes()),
+            ("pool", layout.pool_capacity_bytes()),
+        ] {
+            bounds.with_label_values(&[label]).set(gauge_value(bytes));
+        }
+        Ok(Self {
+            sample: gauge(
+                registry,
+                "novarocks_memory_pressure_sample_bytes",
+                "Last Worker pressure inputs by sampling stage. Signed values are retained.",
+                &["stage", "source"],
+            )?,
+            available: gauge(
+                registry,
+                "novarocks_memory_pressure_sample_available",
+                "Whether a particular input was available in this sampling stage.",
+                &["stage", "source"],
+            )?,
+            sampled_at: gauge(
+                registry,
+                "novarocks_memory_pressure_sample_timestamp_milliseconds",
+                "Original allocator sampling time in Unix milliseconds.",
+                &["stage"],
+            )?,
+            epoch: gauge(
+                registry,
+                "novarocks_memory_pressure_allocator_epoch",
+                "Allocator epoch obtained at the sampling stage.",
+                &["stage"],
+            )?,
+            decision: gauge(
+                registry,
+                "novarocks_memory_pressure_decision_bytes",
+                "Pool correction and targets from the last Worker pressure decision.",
+                &["component"],
+            )?,
+            purge: gauge(
+                registry,
+                "novarocks_memory_pressure_purge",
+                "Outcome of the last Worker pressure cycle's purge decision.",
+                &["outcome"],
+            )?,
+            submissions: counter(
+                registry,
+                "novarocks_memory_process_protection_submissions_total",
+                "Local process memory protection submissions, including those losing the first-cause race.",
+                &[],
+            )?,
+        })
+    }
+
+    fn publish(&self, snapshot: Option<&WorkerPressureSnapshot>) {
+        absolute(
+            &self.submissions,
+            &[],
+            snapshot.map_or(0, |s| s.submissions),
+        );
+        let Some(snapshot) = snapshot else { return };
+        // All of these series describe just this cycle. A previous after-purge
+        // sample or a now unavailable statistic must disappear on this scrape.
+        for metric in [
+            &self.sample,
+            &self.available,
+            &self.sampled_at,
+            &self.epoch,
+            &self.decision,
+            &self.purge,
+        ] {
+            metric.reset();
+        }
+        let decision = &snapshot.decision;
+        self.publish_stage("initial", &decision.before);
+        let purge = match &decision.purge {
+            PurgeOutcome::NotRequested => "not_requested",
+            PurgeOutcome::Failed(PurgeError::SystemAllocator) => "system_allocator",
+            PurgeOutcome::Failed(PurgeError::Mallctl(_)) => "mallctl_failed",
+            PurgeOutcome::Succeeded(after) => {
+                self.publish_stage("after_purge", after);
+                "succeeded"
+            }
+        };
+        self.purge.with_label_values(&[purge]).set(1);
+        for (label, bytes) in [
+            ("cache_deduction", decision.cache_deduction_bytes),
+            ("previous_target", Some(decision.previous_target_bytes)),
+            ("target", decision.target_bytes),
+            (
+                "effective_capacity",
+                Some(decision.effective_capacity_bytes),
+            ),
+        ] {
+            if let Some(bytes) = bytes {
+                self.decision
+                    .with_label_values(&[label])
+                    .set(gauge_value(bytes));
+            }
+        }
+    }
+
+    fn publish_stage(&self, stage: &str, sample: &PressureSample) {
+        let allocator = &sample.allocator;
+        if let Ok(elapsed) = allocator.sampled_at.duration_since(std::time::UNIX_EPOCH) {
+            self.sampled_at
+                .with_label_values(&[stage])
+                .set(i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX));
+        }
+        self.available
+            .with_label_values(&[stage, "epoch"])
+            .set(i64::from(allocator.stats.is_ok()));
+        if let Ok(stats) = &allocator.stats {
+            self.epoch
+                .with_label_values(&[stage])
+                .set(gauge_value(stats.epoch));
+        }
+        for (source, value) in [
+            ("allocated", allocator.allocated_bytes().map(i128::from)),
+            ("active", allocator.active_bytes().map(i128::from)),
+            ("resident", allocator.resident_bytes().map(i128::from)),
+            ("accounted", sample.accounted_bytes.map(i128::from)),
+            ("residual", sample.residual_bytes.map(i128::from)),
+            (
+                "outstanding_growth",
+                sample.outstanding_growth_bytes.map(i128::from),
+            ),
+            ("cache_tagged", sample.cache_tagged_bytes),
+        ] {
+            self.available
+                .with_label_values(&[stage, source])
+                .set(i64::from(value.is_some()));
+            if let Some(value) = value {
+                self.sample
+                    .with_label_values(&[stage, source])
+                    .set(signed_gauge_value(value));
+            }
+        }
+    }
+}
+
 /// What the Backend `/metrics` endpoint reports about this process's memory.
 ///
 /// Supplied by the process that owns the allocator and the probes; this crate
@@ -332,6 +634,8 @@ pub enum FileCacheSnapshot {
 /// because the sources overlap and must never be summed.
 #[derive(Clone)]
 pub struct ProcessMemoryObservation {
+    /// Supervisor-published Worker decisions. Test fixtures without a supervisor may omit these.
+    pub pressure: Option<WorkerPressureObservation>,
     pub memory_pool: Option<Arc<novarocks_memory::LocalMemoryManager>>,
     pub file_cache: Arc<dyn Fn() -> FileCacheSnapshot + Send + Sync>,
     /// The allocator that serves this process, as a stable label.
@@ -351,6 +655,7 @@ pub struct ProcessMemoryObservation {
 /// one registry, so two registries in one process never share readings.
 struct ProcessMemoryGauges {
     common: ProcessMemoryMetrics,
+    pressure: Option<PressureMetrics>,
     counted_live: IntGaugeVec,
     attribution: AttributionGauges,
 }
@@ -390,32 +695,6 @@ struct AttributionGauges {
 }
 impl AttributionGauges {
     fn new(registry: &Registry) -> Result<Self, String> {
-        fn gauge(
-            registry: &Registry,
-            name: &str,
-            help: &str,
-            labels: &[&str],
-        ) -> Result<IntGaugeVec, String> {
-            let value = IntGaugeVec::new(Opts::new(name, help), labels)
-                .map_err(|e| format!("construct {name}: {e}"))?;
-            registry
-                .register(Box::new(value.clone()))
-                .map_err(|e| format!("register {name}: {e}"))?;
-            Ok(value)
-        }
-        fn counter<P: Atomic + 'static>(
-            registry: &Registry,
-            name: &str,
-            help: &str,
-            labels: &[&str],
-        ) -> Result<GenericCounterVec<P>, String> {
-            let value = GenericCounterVec::<P>::new(Opts::new(name, help), labels)
-                .map_err(|e| format!("construct {name}: {e}"))?;
-            registry
-                .register(Box::new(value.clone()))
-                .map_err(|e| format!("register {name}: {e}"))?;
-            Ok(value)
-        }
         Ok(Self {
             operations: counter(
                 registry,
@@ -510,7 +789,7 @@ impl AttributionGauges {
             pool_capacity: gauge(
                 registry,
                 "novarocks_memory_pool_capacity_bytes",
-                "Frozen bytes available for the Worker query memory pool.",
+                "Current effective Worker query pool capacity after pressure corrections.",
                 &[],
             )?,
             pool_accounted: gauge(
@@ -599,13 +878,6 @@ impl AttributionGauges {
         pool: Option<novarocks_memory::PoolMemorySnapshot>,
         file_cache: FileCacheSnapshot,
     ) {
-        fn absolute<P: Atomic>(counter: &GenericCounterVec<P>, labels: &[&str], value: P::T) {
-            // These collectors are private to this registry. Its scrape lock
-            // covers reset, absolute publication and collection as one operation.
-            let metric = counter.with_label_values(labels);
-            metric.reset();
-            metric.inc_by(value);
-        }
         fn scalar(gauge: &IntGaugeVec, value: i128) {
             gauge.with_label_values(&[]).set(signed_gauge_value(value));
         }
@@ -930,6 +1202,7 @@ impl WorkerMetricsRegistry {
         novarocks_execution::runtime::scan_stream_metrics::register_scan_stream_metrics(&registry)?;
         let exchange_flow = ExchangeFlowMetrics::new(&registry)?;
         Ok(Self {
+            memory_wait: MemoryWaitMetrics::new(&registry)?,
             runtime_control: runtime_control::RuntimeControlMetrics::new(&registry)?,
             registry,
             rpc_query_resources: None,
@@ -1000,6 +1273,11 @@ impl WorkerMetricsRegistry {
             "band",
         )?;
         let attribution = AttributionGauges::new(registry)?;
+        let pressure = observation
+            .pressure
+            .as_ref()
+            .map(|owner| PressureMetrics::new(registry, owner.layout))
+            .transpose()?;
 
         if let Some((bytes, bound)) = observation.visible_memory {
             visible.with_label_values(&[bound]).set(gauge_value(bytes));
@@ -1011,6 +1289,7 @@ impl WorkerMetricsRegistry {
             observation,
             ProcessMemoryGauges {
                 common,
+                pressure,
                 counted_live,
                 attribution,
             },
@@ -1079,6 +1358,10 @@ impl WorkerMetricsRegistry {
         let _scrape = self.scrape_lock.lock().expect("backend metric scrape lock");
         self.exchange_flow
             .sample(self.exchange_runtime.as_deref())?;
+        if let Some(runtime) = &self.exchange_runtime {
+            self.memory_wait
+                .publish(runtime.node_memory().parking_stats());
+        }
         self.runtime_control.sample(self.worker_node.as_ref());
         let node = self
             .worker_node
@@ -1245,7 +1528,23 @@ impl WorkerMetricsRegistry {
                 .memory_pool
                 .as_deref()
                 .and_then(novarocks_memory::LocalMemoryManager::pool_snapshot);
-            publish_process_memory(gauges, counted, physical, pool, (observation.file_cache)());
+            publish_process_memory(gauges, counted, pool, (observation.file_cache)());
+            if let Some(owner) = &observation.pressure {
+                let snapshot = owner.snapshot();
+                gauges
+                    .pressure
+                    .as_ref()
+                    .expect("registered pressure metrics")
+                    .publish(snapshot.as_deref());
+                gauges.common.publish_worker(
+                    physical,
+                    snapshot
+                        .as_ref()
+                        .map(|s| &s.decision.latest_sample().allocator),
+                );
+            } else {
+                gauges.common.publish(physical);
+            }
         }
         if let Some((owner, bytes, covered)) = &self.transport_memory {
             let sample = owner.snapshot();
@@ -1965,7 +2264,6 @@ pub(crate) fn rpc_async_first_poll_lag(class: &'static str, duration: std::time:
 fn publish_process_memory(
     gauges: &ProcessMemoryGauges,
     counted: AttributionSnapshot,
-    physical: PhysicalMemoryReading,
     pool: Option<novarocks_memory::PoolMemorySnapshot>,
     file_cache: FileCacheSnapshot,
 ) {
@@ -1978,7 +2276,6 @@ fn publish_process_memory(
         .with_label_values(&["tagged"])
         .set(gauge_value(counted.process.tagged.live_bytes));
     gauges.attribution.publish(counted, pool, file_cache);
-    gauges.common.publish(physical);
 }
 
 /// Byte counts fit an `i64` gauge on any real machine; saturate rather than

@@ -1359,7 +1359,7 @@ impl<'a> AnalyzerContext<'a> {
                 let (from, scope) = self.analyze_table_query(table)?;
                 let mut projection = Vec::new();
                 let mut columns = Vec::new();
-                self.append_wildcard_projection(&scope, &mut projection, &mut columns, table.span)?;
+                self.append_wildcard_projection(&scope, &mut projection, &mut columns)?;
                 Ok((
                     QueryBody::Select(ResolvedSelect {
                         from: Some(from),
@@ -2859,7 +2859,6 @@ impl<'a> AnalyzerContext<'a> {
                             scope,
                             &mut projection,
                             &mut output_columns,
-                            columns.span,
                         )?;
                         continue;
                     };
@@ -2902,7 +2901,6 @@ impl<'a> AnalyzerContext<'a> {
                     {
                         self.check_control()?;
                         found = true;
-                        scope.check_read_column(*col_id, &[], columns.span)?;
                         let typed = TypedExpr {
                             kind: ExprKind::ColumnRef {
                                 column_id: *col_id,
@@ -2945,11 +2943,9 @@ impl<'a> AnalyzerContext<'a> {
         scope: &AnalyzerScope,
         projection: &mut Vec<ProjectItem>,
         output_columns: &mut Vec<OutputColumn>,
-        span: novarocks_sql_parser::Span,
     ) -> Result<(), AnalyzeError> {
         for (qualifier, col_name, col_id, value_type, field_name) in scope.iter_columns() {
             self.check_control()?;
-            scope.check_read_column(*col_id, &[], span)?;
             let (typed, id) = if let Some(expr) = field_name
                 .as_deref()
                 .and_then(|name| scope.computed_column_for(name))
@@ -5345,7 +5341,7 @@ mod tests {
                             data_type: arrow::datatypes::DataType::FixedSizeBinary(16),
                             nullable: false,
                             write_default: None,
-                            logical_type: Some(novarocks_catalog_types::schema::SqlType::LargeInt),
+                            logical_type: None,
                         },
                         ColumnDef {
                             name: "details".into(),
@@ -5385,31 +5381,14 @@ mod tests {
                             logical_type: None,
                         },
                     ],
-                    source: {
-                        use novarocks_connector_types::ConnectorRetiredReadField;
-                        let mut source = sql_test_scan_source(
-                            "test_catalog",
-                            database,
-                            table,
-                            SqlScanKind::Data {
-                                version: SqlTableVersionSelector::Current,
-                            },
-                        );
-                        let ScanSource::Sql(scan) = &mut source;
-                        scan.retired_read_fields = vec![
-                            ConnectorRetiredReadField {
-                                field_path: vec!["n".into()],
-                                field_id: 3,
-                                sql_type: "LARGEINT",
-                            },
-                            ConnectorRetiredReadField {
-                                field_path: vec!["details".into(), "n".into()],
-                                field_id: 5,
-                                sql_type: "LARGEINT",
-                            },
-                        ];
-                        source
-                    },
+                    source: sql_test_scan_source(
+                        "test_catalog",
+                        database,
+                        table,
+                        SqlScanKind::Data {
+                            version: SqlTableVersionSelector::Current,
+                        },
+                    ),
                 }),
                 _ => Err(format!("table not found: {table}")),
             }
@@ -9100,32 +9079,22 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_and_delta_scans_check_retired_paths_before_binding_operators() {
+    fn ordinary_and_delta_scans_resolve_nested_and_fixed_fields() {
         for relation in [
             "cat.ns.iv_orders",
             "TABLE(__nr_ivm_delta('cat.ns.iv_orders',100,200))",
         ] {
-            for projection in ["1", "t.o_orderkey", "t.details.id", "t._row_id"] {
-                let sql = format!("SELECT {projection} FROM {relation} AS t");
-                parse_raw_and_analyze(&sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
-            }
-            for (projection, field, id) in [
-                ("n + 1", "n", 3),
-                ("t.n + 1", "n", 3),
-                ("t.details.n", "details.n", 5),
-                ("t.details", "details.n", 5),
+            for projection in [
+                "1",
+                "t.o_orderkey",
+                "t.details.id",
+                "t._row_id",
+                "t.details.n",
+                "t.n",
+                "t.details",
             ] {
                 let sql = format!("SELECT {projection} FROM {relation} AS t");
-                let query = parse_query(&sql).unwrap();
-                let Err(error) = analyze(&query, &TestCatalog, "default") else {
-                    panic!("accepted {sql}")
-                };
-                assert_eq!(
-                    error.kind(),
-                    crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression,
-                    "{sql}: {error}"
-                );
-                assert!(error.message().contains(&format!("Field {field} (ID {id}) uses retired SQL type LARGEINT in table cat.ns.iv_orders")), "{sql}: {error}");
+                parse_raw_and_analyze(&sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
             }
         }
     }

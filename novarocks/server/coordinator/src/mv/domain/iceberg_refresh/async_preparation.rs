@@ -182,39 +182,30 @@ impl RefreshBindingObservation {
     }
 }
 
+fn stored_analysis_failure(error: RefreshError, view: &TableIdentity, sql: &str) -> RefreshError {
+    use crate::mv::domain::refresh::definition::{is_definition_failure, stored_analysis_error};
+    if error.0.compile_control_error().is_none()
+        && error.0.original_failure().is_none()
+        && let Some(cause) = error.0.analyze_error().filter(|e| is_definition_failure(e))
+    {
+        return novarocks_sql::compiler::SqlCompileError::Analyze(stored_analysis_error(
+            view,
+            sql,
+            cause.clone(),
+        ))
+        .into();
+    }
+    error
+}
+
 pub(crate) fn definition_analysis_failure(
     cause: &RefreshError,
 ) -> DefinitionAnalysisFailure<RefreshError> {
-    use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind};
-    fn deterministic(error: &AnalyzeError) -> bool {
-        if error.control_error().is_some() || error.source_failure().is_some() {
-            return false;
-        }
-        if let Some(cause) =
-            std::error::Error::source(error).and_then(|error| error.downcast_ref::<AnalyzeError>())
-        {
-            return deterministic(cause);
-        }
-        matches!(
-            error.kind(),
-            AnalyzeErrorKind::UnknownTable
-                | AnalyzeErrorKind::UnknownCatalog
-                | AnalyzeErrorKind::UnknownSchema
-                | AnalyzeErrorKind::UnknownColumn
-                | AnalyzeErrorKind::UnknownFunction
-                | AnalyzeErrorKind::UnknownType
-                | AnalyzeErrorKind::AmbiguousFunctionCall
-                | AnalyzeErrorKind::TypeMismatch
-                | AnalyzeErrorKind::InvalidFunctionArgument
-                | AnalyzeErrorKind::UnsupportedQueryShape
-                | AnalyzeErrorKind::MvDefinitionEffect
-                | AnalyzeErrorKind::InvalidView
-                | AnalyzeErrorKind::ViewIsStale
-                | AnalyzeErrorKind::ViewIsRecursive
-        )
-    }
     if cause.0.compile_control_error().is_none()
-        && cause.0.analyze_error().is_some_and(deterministic)
+        && cause
+            .0
+            .analyze_error()
+            .is_some_and(crate::mv::domain::refresh::definition::is_definition_failure)
     {
         DefinitionAnalysisFailure::Deterministic(cause.clone())
     } else {
@@ -223,7 +214,10 @@ pub(crate) fn definition_analysis_failure(
 }
 
 fn stale_definition_error(diagnostic: String, cause: Option<RefreshError>) -> RefreshError {
-    let stale = novarocks_sql::analyze_error::AnalyzeError::view_is_stale(diagnostic, None);
+    let stale = match cause.as_ref().and_then(|cause| cause.0.analyze_error()) {
+        Some(error) if error.stored_definition().is_some() => error.clone().into_stale_view(),
+        _ => novarocks_sql::analyze_error::AnalyzeError::view_is_stale(diagnostic, None),
+    };
     let failure =
         MvApplicationError::from_compile(novarocks_sql::compiler::SqlCompileError::Analyze(stale));
     RefreshError(
@@ -294,7 +288,8 @@ pub(crate) async fn prepare_refresh_binding_candidate(
 
     let definition = stored.definition();
     let resolution = &definition.query.resolution;
-    let query = read_stored_mv_query(&definition.query.effective_sql, &stored_mv_identity(stored))
+    let identity = stored_mv_identity(stored);
+    let query = read_stored_mv_query(&definition.query.effective_sql, &identity)
         .map_err(novarocks_sql::compiler::SqlCompileError::Analyze)?;
     let query = canonicalize_iceberg_mv_select_query(
         &query,
@@ -311,7 +306,8 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         Some(stored.binding()),
         context,
     )
-    .await?;
+    .await
+    .map_err(|error| stored_analysis_failure(error, &identity, &definition.query.effective_sql))?;
     let sql = analysis
         .refresh_input
         .create_persistence_facts()

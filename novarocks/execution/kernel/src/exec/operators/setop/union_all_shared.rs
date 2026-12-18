@@ -176,6 +176,34 @@ impl UnionAllSharedState {
         Ok(())
     }
 
+    /// Inspect the same queue and producer count as next_chunk, without
+    /// claiming another publication. Sampling before the lock covers a
+    /// publication or final close racing the scheduler's wait installation.
+    pub(crate) fn observe_input_drain(&self) -> crate::exec::pipeline::shape::SourceDrain {
+        use crate::exec::pipeline::{
+            shape::SourceDrain,
+            step::{WaitFact, WaitReason},
+        };
+        let observable = self.observable();
+        let observed_generation = observable.generation();
+        let state = self.inner.lock().expect("union all state lock");
+        if !state.buffer.is_empty() {
+            return SourceDrain::Intake;
+        }
+        if state.remaining_producers == 0 {
+            return SourceDrain::Finished;
+        }
+        SourceDrain::Wait {
+            fact: WaitFact {
+                reason: WaitReason::Input,
+                observable,
+                observed_generation,
+                deadline: None,
+            },
+            retained_work: false,
+        }
+    }
+
     pub(crate) fn next_chunk(&self) -> crate::exec::pipeline::shape::SourceRead {
         use crate::exec::pipeline::shape::SourceRead;
         let notify = self.observable.defer_notify();
@@ -352,6 +380,65 @@ mod tests {
             "producer lifecycle settles once"
         );
     }
+    #[test]
+    fn drain_observes_publication_and_last_close_without_claiming_a_queued_tail() {
+        use crate::exec::pipeline::{shape::SourceDrain, step::NextStep};
+
+        for close_before_pull in [true, false] {
+            let state = RuntimeState::default();
+            let shared = UnionAllSharedState::new_with_limits(2, 7, 1, 1);
+            let mut source = UnionAllSourceFactory::new(shared.clone(), 7).create(1, 0);
+            shared.producer_finished();
+            let Some(SourceDrain::Wait {
+                fact: publication,
+                retained_work: false,
+            }) = source.source_drain().unwrap()
+            else {
+                panic!("the empty queue still has one live producer");
+            };
+            assert!(!publication.is_ready());
+            shared.push_chunk(chunk(3)).unwrap();
+            assert!(publication.is_ready());
+            if close_before_pull {
+                shared.producer_finished();
+            }
+            assert!(matches!(
+                source.source_drain().unwrap(),
+                Some(SourceDrain::Intake)
+            ));
+            let control = state.error_state();
+            let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
+            let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
+            let mut ctx =
+                DriverStep::new(&control, &mut work, &mut conversions).with_source_drain(true);
+            assert!(source.drive(&mut ctx).unwrap().output.is_none());
+            assert!(
+                !shared.need_input(),
+                "the original queue still owns its tail"
+            );
+            let tail = source.drive_for_test(&state).unwrap();
+            assert_eq!(tail.output.unwrap().len(), 3);
+            assert!(matches!(tail.next, NextStep::Runnable));
+            if !close_before_pull {
+                let Some(SourceDrain::Wait { fact, .. }) = source.source_drain().unwrap() else {
+                    panic!("the original producer has not closed");
+                };
+                assert!(!fact.is_ready());
+                shared.producer_finished();
+                assert!(fact.is_ready());
+            }
+            assert!(matches!(
+                source.source_drain().unwrap(),
+                Some(SourceDrain::Finished)
+            ));
+            assert!(shared.normal_input_exhausted());
+            let ended = source.drive_for_test(&state).unwrap();
+            assert!(matches!(ended.next, NextStep::Finished));
+            assert!(ended.output.is_none());
+            source.close().unwrap();
+        }
+    }
+
     #[test]
     fn producer_cancel_wakes_empty_source_and_last_retained_row_precedes_eos() {
         let rt = RuntimeState::default();

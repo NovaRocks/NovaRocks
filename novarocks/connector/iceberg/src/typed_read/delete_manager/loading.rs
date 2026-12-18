@@ -123,7 +123,7 @@ struct Target {
     sequence: i64,
 }
 
-// Design: ADR-0345 (docs/adr/ADR-0345-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md)
+// Design: ADR-0347 (docs/adr/ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md)
 struct PhysicalRead {
     #[cfg(novarocks_dev_controls)]
     decode: DecodeKey,

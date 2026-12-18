@@ -103,6 +103,18 @@ impl fmt::Debug for AggregateStateColumn {
     }
 }
 
+fn required_block(block: Layout, states_per_block: usize, initialized: usize) -> Option<Layout> {
+    (block.size() != 0 && initialized.is_multiple_of(states_per_block)).then_some(block)
+}
+
+#[test]
+fn zero_sized_states_never_request_backing() {
+    let empty = Layout::from_size_align(0, 32).unwrap();
+    for initialized in 0..=4 {
+        assert!(required_block(empty, 2, initialized).is_none());
+    }
+}
+
 impl AggregateStateColumn {
     pub fn try_new(
         handle: PreparedAggregateHandle,
@@ -157,8 +169,48 @@ impl AggregateStateColumn {
             .sum()
     }
 
+    /// Exact backing needed by the next push. Slot metadata, zero-sized
+    /// states and unused positions in the current block need no new backing.
+    pub fn next_block_layout(&self) -> Option<Layout> {
+        required_block(self.block_layout, self.states_per_block, self.states.len())
+    }
+
     /// Initialize the next group's state and return its index.
     pub fn push(&mut self, control: &dyn KernelEvaluationControl) -> Result<usize, KernelFailure> {
+        self.push_inner(control, StateBackingBlock::try_new)
+    }
+
+    /// Construct the next state with a host-prepared block. Only the backing
+    /// allocation uses the supplied operation, never slot metadata or initializers.
+    ///
+    /// # Safety
+    /// On success the operation must return a fresh, uniquely owned block
+    /// with the requested layout from the supplied allocator. This column
+    /// returns it through that same allocator's release operation.
+    pub unsafe fn push_with_block(
+        &mut self,
+        control: &dyn KernelEvaluationControl,
+        allocate: impl FnOnce(
+            &Arc<dyn AggregateStateAllocator>,
+            Layout,
+        ) -> Result<NonNull<u8>, KernelFailure>,
+    ) -> Result<usize, KernelFailure> {
+        if self.next_block_layout().is_none() {
+            return Err(invalid("aggregate state does not require a new block"));
+        }
+        self.push_inner(control, |allocator, layout| {
+            StateBackingBlock::try_new_with(allocator, layout, allocate)
+        })
+    }
+
+    fn push_inner(
+        &mut self,
+        control: &dyn KernelEvaluationControl,
+        construct: impl FnOnce(
+            Arc<dyn AggregateStateAllocator>,
+            Layout,
+        ) -> Result<StateBackingBlock, KernelFailure>,
+    ) -> Result<usize, KernelFailure> {
         let index = self.states.len();
         self.states
             .try_reserve(1)
@@ -174,10 +226,7 @@ impl AggregateStateColumn {
                 self.blocks
                     .try_reserve(1)
                     .map_err(|_| KernelFailure::ResourceExhausted)?;
-                new_block = Some(StateBackingBlock::try_new(
-                    Arc::clone(&self.allocator),
-                    self.block_layout,
-                )?);
+                new_block = Some(construct(Arc::clone(&self.allocator), self.block_layout)?);
             }
             let block = new_block
                 .as_ref()
@@ -310,10 +359,21 @@ impl StateBackingBlock {
         allocator: Arc<dyn AggregateStateAllocator>,
         layout: Layout,
     ) -> Result<Self, KernelFailure> {
+        Self::try_new_with(allocator, layout, |host, layout| host.allocate(layout))
+    }
+
+    fn try_new_with(
+        allocator: Arc<dyn AggregateStateAllocator>,
+        layout: Layout,
+        allocate: impl FnOnce(
+            &Arc<dyn AggregateStateAllocator>,
+            Layout,
+        ) -> Result<NonNull<u8>, KernelFailure>,
+    ) -> Result<Self, KernelFailure> {
         let pointer = if layout.size() == 0 {
             None
         } else {
-            Some(allocator.allocate(layout)?)
+            Some(allocate(&allocator, layout)?)
         };
         Ok(Self {
             pointer,

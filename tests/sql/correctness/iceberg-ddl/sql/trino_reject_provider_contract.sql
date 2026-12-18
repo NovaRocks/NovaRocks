@@ -97,6 +97,14 @@ ALTER TABLE p14_source EXECUTE optimize_manifests WHERE id > 0;
 SET SESSION ice_rest.no_such = 1;
 
 -- query 20
+-- @expect_trino_error=TYPE_NOT_FOUND,USER_ERROR
+CREATE TABLE p14_bad_table (n mystery);
+
+-- query 21
+-- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
+SELECT * FROM p14_bad_table;
+
+-- query 22
 -- @skip_result_check=true
 -- @cleanup=true
 DROP MATERIALIZED VIEW IF EXISTS ice_rest.p14_reject_${uuid0}.p14_bad_mv;

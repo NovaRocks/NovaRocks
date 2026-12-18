@@ -68,6 +68,9 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(heterogeneous::NodeQueryLimits::default()),
         Box::new(cluster_memory::ClusterMemory::new(true)),
         Box::new(cluster_memory::ClusterMemory::new(false)),
+        Box::new(cluster_memory::Probe::Drain.scenario()),
+        Box::new(cluster_memory::Probe::Arbitration.scenario()),
+        Box::new(cluster_memory::Probe::Process.scenario()),
     ]
 }
 

@@ -72,14 +72,17 @@
 //!
 //! jemalloc's defaults are compiled in, background purge threads only on
 //! Linux: jemalloc is built without them on macOS, where asking for them makes
-//! its initialisation fail. jemalloc also reads `_RJEM_MALLOC_CONF` at start-up
-//! and lets it override the compiled defaults, so instead of claiming the
-//! environment is ignored, the process logs the configuration that took
-//! effect.
+//! its initialisation fail. Linux links the ordinary C allocation symbols,
+//! so jemalloc reads `MALLOC_CONF` there. Prefixed targets such as macOS use
+//! `_RJEM_MALLOC_CONF`. Direct C allocations on the same heap appear in
+//! jemalloc statistics but bypass Rust query attribution.
 
 use novarocks_memory::observe::{
-    AllocatorInternalsReading, AllocatorSnapshot, CoverageDescriptor, PhysicalMemoryReading,
+    AllocatorInternalsReading, AllocatorSample, AllocatorSnapshot, AllocatorUnavailable,
+    CoverageDescriptor, PhysicalMemoryReading,
 };
+use novarocks_memory::pressure::PurgeError;
+use std::time::SystemTime;
 
 use crate::cgroup_memory;
 use crate::memory_limit::{self, CgroupFinding};
@@ -139,9 +142,12 @@ pub const fn process_allocator() -> ProcessAllocator {
 /// The jemalloc configuration that took effect in this process.
 ///
 /// Read back through `mallctl` rather than restated from the build, because
-/// `_RJEM_MALLOC_CONF` overrides the compiled defaults at start-up.
+/// the allocator's startup environment can override the compiled defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JemallocConfiguration {
+    /// The single startup key selected by the linked jemalloc prefix.
+    pub malloc_conf_env: &'static str,
+    pub statistics: bool,
     /// `opt.background_thread`. The process never changes it at run time, so
     /// the option is also the running state.
     pub background_thread: bool,
@@ -171,23 +177,55 @@ pub fn jemalloc_configuration() -> Result<Option<JemallocConfiguration>, String>
 
 #[cfg(feature = "jemalloc")]
 mod jemalloc {
-    use novarocks_memory::observe::AllocatorInternalsReading;
-    use tikv_jemalloc_ctl::{config, epoch, opt, raw, stats};
+    use novarocks_memory::observe::JemallocStats;
+    use tikv_jemalloc_ctl::{config, opt, raw, stats};
 
-    use super::JemallocConfiguration;
+    use super::{AllocatorUnavailable, JemallocConfiguration, PurgeError};
 
     /// Reads jemalloc's statistics after refreshing them: jemalloc caches its
     /// statistics until the epoch advances.
-    pub(super) fn internals() -> Option<AllocatorInternalsReading> {
-        fn bytes<E>(value: Result<usize, E>) -> Option<u64> {
-            value.ok().and_then(|bytes| u64::try_from(bytes).ok())
+    pub(super) fn internals() -> Result<JemallocStats, AllocatorUnavailable> {
+        read_statistics(|| {})
+    }
+    pub(super) fn read_statistics(
+        after_active: impl FnOnce(),
+    ) -> Result<JemallocStats, AllocatorUnavailable> {
+        fn bytes(value: Result<usize, impl std::fmt::Display>) -> Result<u64, String> {
+            value
+                .map(|bytes| bytes as u64)
+                .map_err(|error| error.to_string())
         }
-        epoch::advance().ok()?;
-        Some(AllocatorInternalsReading {
-            allocated_bytes: bytes(stats::allocated::read())?,
-            active_bytes: bytes(stats::active::read())?,
-            resident_bytes: bytes(stats::resident::read())?,
+        let epoch = tikv_jemalloc_ctl::epoch::advance()
+            .map_err(|error| AllocatorUnavailable::JemallocRefreshFailed(error.to_string()))?;
+        Ok(JemallocStats {
+            epoch,
+            allocated_bytes: bytes(stats::allocated::read()),
+            active_bytes: bytes(stats::active::read()),
+            resident_bytes: {
+                after_active();
+                bytes(stats::resident::read())
+            },
         })
+    }
+
+    pub(super) fn purge() -> Result<(), PurgeError> {
+        use std::ptr::null_mut;
+        // SAFETY: In jemalloc 5.3.1 MALLCTL_ARENAS_ALL is 4096. The
+        // NUL-terminated purge command takes no input and returns no data,
+        // so oldp, oldlenp and newp must be null and newlen must be zero.
+        let status = unsafe {
+            tikv_jemalloc_sys::mallctl(
+                c"arena.4096.purge".as_ptr(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                0,
+            )
+        };
+        match status {
+            0 => Ok(()),
+            code => Err(PurgeError::Mallctl(code)),
+        }
     }
 
     pub(super) fn configuration() -> Result<JemallocConfiguration, String> {
@@ -200,6 +238,14 @@ mod jemalloc {
             .map_err(|error| format!("read config.malloc_conf: {error}"))?
             .trim_end_matches('\0');
         Ok(JemallocConfiguration {
+            // SAFETY: config.stats has the jemalloc bool type.
+            statistics: unsafe { raw::read::<bool>(b"config.stats\0") }
+                .map_err(|error| format!("read config.stats: {error}"))?,
+            malloc_conf_env: if cfg!(target_os = "linux") {
+                "MALLOC_CONF"
+            } else {
+                "_RJEM_MALLOC_CONF"
+            },
             background_thread,
             dirty_decay_ms,
             muzzy_decay_ms,
@@ -252,6 +298,25 @@ pub fn coverage() -> CoverageDescriptor {
 /// stays unknown rather than zero. This reads files and allocator statistics,
 /// so it belongs to scrape and sampling paths, never to an allocator callback.
 pub fn sample_physical() -> PhysicalMemoryReading {
+    let mut reading = sample_os();
+    let allocator = sample_allocator();
+    if let (Some(allocated_bytes), Some(active_bytes), Some(resident_bytes)) = (
+        allocator.allocated_bytes(),
+        allocator.active_bytes(),
+        allocator.resident_bytes(),
+    ) {
+        reading.allocator_internals = Some(AllocatorInternalsReading {
+            allocated_bytes,
+            active_bytes,
+            resident_bytes,
+        });
+    }
+    reading
+}
+
+/// Worker metrics take only these live OS readings. Their allocator readings
+/// come separately from the last published pressure cycle.
+pub fn sample_os() -> PhysicalMemoryReading {
     let limited_cgroup = memory_limit::visible_memory().and_then(|visible| match &visible.cgroup {
         CgroupFinding::Limited { layout, .. } => Some(layout),
         _ => None,
@@ -266,18 +331,41 @@ pub fn sample_physical() -> PhysicalMemoryReading {
     PhysicalMemoryReading {
         cgroup_anonymous_bytes,
         process_resident_bytes,
-        allocator_internals: allocator_internals(),
+        allocator_internals: None,
     }
 }
 
-#[cfg(feature = "jemalloc")]
-fn allocator_internals() -> Option<AllocatorInternalsReading> {
-    jemalloc::internals()
+#[cfg(all(test, feature = "jemalloc"))]
+pub(crate) fn sample_with_interleaving(after_active: impl FnOnce()) -> AllocatorSample {
+    AllocatorSample {
+        stats: jemalloc::read_statistics(after_active),
+        sampled_at: SystemTime::now(),
+    }
 }
 
-#[cfg(not(feature = "jemalloc"))]
-fn allocator_internals() -> Option<AllocatorInternalsReading> {
-    None
+/// Attempt a single refresh. Only the Worker sampling loop advances its
+/// epoch, independently of metrics scrapes.
+pub fn sample_allocator() -> AllocatorSample {
+    #[cfg(feature = "jemalloc")]
+    let stats = jemalloc::internals();
+    #[cfg(not(feature = "jemalloc"))]
+    let stats = Err(AllocatorUnavailable::SystemAllocator);
+    AllocatorSample {
+        sampled_at: SystemTime::now(),
+        stats,
+    }
+}
+
+/// Success acknowledges the command, with no claim about bytes released.
+pub fn purge_all_arenas() -> Result<(), PurgeError> {
+    #[cfg(feature = "jemalloc")]
+    {
+        jemalloc::purge()
+    }
+    #[cfg(not(feature = "jemalloc"))]
+    {
+        Err(PurgeError::SystemAllocator)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -363,6 +451,8 @@ pub fn log_allocator_configuration() {
         Ok(Some(configuration)) => tracing::info!(
             target: "novarocks::memory_observation",
             allocator,
+            malloc_conf_env = configuration.malloc_conf_env,
+            statistics = configuration.statistics,
             background_thread = configuration.background_thread,
             dirty_decay_ms = configuration.dirty_decay_ms,
             muzzy_decay_ms = configuration.muzzy_decay_ms,
@@ -399,6 +489,9 @@ fn blind_spot_labels(coverage: CoverageDescriptor) -> String {
         .collect::<Vec<_>>()
         .join(",")
 }
+
+#[cfg(all(test, target_os = "linux", feature = "jemalloc"))]
+mod linux;
 
 #[cfg(test)]
 mod tests {
@@ -605,6 +698,10 @@ mod tests {
         let configuration = jemalloc_configuration()
             .expect("jemalloc configuration is readable")
             .expect("a jemalloc build reports its configuration");
+        #[cfg(target_os = "linux")]
+        assert_eq!(configuration.malloc_conf_env, "MALLOC_CONF");
+        #[cfg(target_os = "macos")]
+        assert_eq!(configuration.malloc_conf_env, "_RJEM_MALLOC_CONF");
         assert_eq!(
             configuration.background_thread,
             cfg!(target_os = "linux"),
@@ -627,6 +724,37 @@ mod tests {
     #[test]
     fn a_build_without_jemalloc_reports_no_jemalloc_configuration() {
         assert_eq!(jemalloc_configuration(), Ok(None));
+    }
+
+    #[cfg(feature = "jemalloc")]
+    #[test]
+    fn purge_all_arenas_allows_a_fresh_epoch_even_without_a_resident_drop() {
+        let before = sample_allocator();
+        let result = purge_all_arenas();
+        let after = sample_allocator();
+        eprintln!(
+            "allocator={:?} before={before:?} purge={result:?} after={after:?}",
+            process_allocator()
+        );
+        assert_eq!(result, Ok(()));
+        for sample in [&before, &after] {
+            assert!(sample.allocated_bytes().is_some());
+            assert!(sample.active_bytes().is_some());
+            assert!(sample.resident_bytes().is_some());
+        }
+        assert!(after.stats.unwrap().epoch > before.stats.unwrap().epoch);
+        assert!(sample_os().allocator_internals.is_none());
+    }
+
+    #[cfg(not(feature = "jemalloc"))]
+    #[test]
+    fn system_allocator_has_no_physical_pressure_controls() {
+        let sample = sample_allocator();
+        assert_eq!(sample.stats, Err(AllocatorUnavailable::SystemAllocator));
+        assert_eq!(sample.allocated_bytes(), None);
+        assert_eq!(sample.active_bytes(), None);
+        assert_eq!(sample.resident_bytes(), None);
+        assert_eq!(purge_all_arenas(), Err(PurgeError::SystemAllocator));
     }
 
     #[test]

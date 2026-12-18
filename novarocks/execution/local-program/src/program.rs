@@ -27,8 +27,7 @@ use crate::SlotId;
 use arrow_schema::{DataType, FieldRef};
 use novarocks_connector_api::ConnectorReadProgramRecipe;
 use novarocks_connector_types::{
-    ConnectorEnvelopeHeader, ConnectorMutationContributionGroupId, ConnectorRowMutationEffect,
-    WriteTargetOrdinal,
+    ConnectorMutationContributionGroupId, ConnectorRowMutationEffect, WriteTargetOrdinal,
 };
 use novarocks_functions::ResolvedAggregateSignature;
 use novarocks_scalar_types::{
@@ -38,8 +37,7 @@ use novarocks_scalar_types::{
 use crate::{
     BindingRequirement, BindingRequirements, CompileProfile, DiagnosticSourceNodeId,
     LayoutCompileError, ProgramNodeId, ProgramRootRef, ScanSourceKind, SinkCompileError,
-    StaticConnectorScan, StaticFilterConsumer, StaticFilterProducer, StaticLayout,
-    StaticSinkProgram, StaticValues,
+    StaticFilterConsumer, StaticFilterProducer, StaticLayout, StaticSinkProgram, StaticValues,
 };
 
 /// Limit for the portion of a LocalProgram path that uses recursive pipeline
@@ -1077,64 +1075,20 @@ impl ProgramNodeKind {
     }
 }
 
-/// Migration input only. A final compiled program accepts the complete-input
-/// seal; the payload-only legacy branch is retired with the Execution bridge.
-#[derive(Clone, Debug)]
-pub enum ProgramScanSource {
-    Legacy(Arc<StaticConnectorScan>),
-    Compiled(Arc<ConnectorReadProgramRecipe>),
-}
-impl From<StaticConnectorScan> for ProgramScanSource {
-    fn from(source: StaticConnectorScan) -> Self {
-        Self::Legacy(Arc::new(source))
-    }
-}
-impl From<ConnectorReadProgramRecipe> for ProgramScanSource {
-    fn from(source: ConnectorReadProgramRecipe) -> Self {
-        Self::Compiled(Arc::new(source))
-    }
-}
-impl ProgramScanSource {
-    pub fn compiled(&self) -> Option<&ConnectorReadProgramRecipe> {
-        match self {
-            Self::Compiled(recipe) => Some(recipe),
-            Self::Legacy(_) => None,
-        }
-    }
-    pub fn relation_header(&self) -> &ConnectorEnvelopeHeader {
-        match self {
-            Self::Legacy(scan) => scan.recipe().draft().relation().table().header(),
-            Self::Compiled(recipe) => recipe.frozen().scan().recipe().relation().table().header(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum ProgramNodeIdentity {
-    Legacy(i32),
-    Local(ProgramNodeId),
-}
+/// Each scan shares the complete provider-compiled recipe.
+pub type ProgramScanSource = Arc<ConnectorReadProgramRecipe>;
 
 #[derive(Clone, Debug)]
 pub struct ProgramNode {
-    identity: ProgramNodeIdentity,
+    id: ProgramNodeId,
     physical_sources: Arc<[DiagnosticSourceNodeId]>,
     kind: ProgramNodeKind,
     output_layout: StaticLayout,
 }
 
 impl ProgramNode {
-    /// Existing construction bridge only; it is not a compiled node identity.
-    pub fn new(node_id: i32, kind: ProgramNodeKind, output_layout: StaticLayout) -> Self {
-        Self {
-            identity: ProgramNodeIdentity::Legacy(node_id),
-            physical_sources: Arc::from([]),
-            kind,
-            output_layout,
-        }
-    }
     /// Exact local binding identity and diagnostic physical sources occupy
-    /// separate namespaces. A sparse u32 source is never cast to a legacy ID.
+    /// separate namespaces.
     pub fn new_local(
         id: ProgramNodeId,
         sources: Vec<DiagnosticSourceNodeId>,
@@ -1142,23 +1096,14 @@ impl ProgramNode {
         output_layout: StaticLayout,
     ) -> Self {
         Self {
-            identity: ProgramNodeIdentity::Local(id),
+            id,
             physical_sources: Arc::from(sources),
             kind,
             output_layout,
         }
     }
-    pub const fn local_id(&self) -> Option<ProgramNodeId> {
-        match self.identity {
-            ProgramNodeIdentity::Local(id) => Some(id),
-            ProgramNodeIdentity::Legacy(_) => None,
-        }
-    }
-    pub const fn legacy_node_id(&self) -> Option<i32> {
-        match self.identity {
-            ProgramNodeIdentity::Legacy(id) => Some(id),
-            ProgramNodeIdentity::Local(_) => None,
-        }
+    pub const fn local_id(&self) -> ProgramNodeId {
+        self.id
     }
     pub fn physical_sources(&self) -> &[DiagnosticSourceNodeId] {
         &self.physical_sources
@@ -1192,7 +1137,6 @@ pub enum LocalProgramError {
     UnreachableNode,
     TooDeep,
     ExpandedLimit,
-    DuplicateNode,
     InvalidExpression,
     InvalidNodeShape,
     LayoutMismatch,
@@ -1443,7 +1387,9 @@ impl LocalProgramGraph {
             Ok(program) => Ok(program),
             Err(ProgramCompileError::Program(error)) => Err(error),
             Err(ProgramCompileError::Control(_)) => {
-                unreachable!("legacy graph has no compile observer")
+                unreachable!(
+                    "graph validation without a compile observer cannot return a control error"
+                )
             }
         }
     }
@@ -1547,23 +1493,11 @@ impl LocalProgramGraph {
         }
         let mut depths = Vec::with_capacity(nodes.len());
         let mut expansions = Vec::with_capacity(nodes.len());
-        let mut ids = BTreeSet::new();
         for (index, node) in nodes.iter().enumerate() {
-            // Only per-Task sidecar nodes require unique IDs; wrappers
-            // retain the original allowance to share a diagnostic wire ID.
-            if node.local_id().is_some_and(|id| id.index() != index) {
-                return Err(LocalProgramError::InvalidNodeShape.into());
-            }
-            let duplicate = matches!(
-                node.kind,
-                ProgramNodeKind::Scan { .. }
-                    | ProgramNodeKind::ExchangeSource { .. }
-                    | ProgramNodeKind::TableWriter { .. }
-                    | ProgramNodeKind::TableFinish { .. }
-            ) && node.legacy_node_id().is_some_and(|id| !ids.insert(id));
+            let same = node.local_id().index() == index;
             work.step()?;
-            if duplicate {
-                return Err(LocalProgramError::DuplicateNode.into());
+            if !same {
+                return Err(LocalProgramError::InvalidNodeShape.into());
             }
             let recursive_step = usize::from(node.kind.linear_pipeline_input().is_none());
             let mut depth = recursive_step;
@@ -2894,9 +2828,15 @@ mod tests {
             let units = read_units(&layout);
             LocalProgramGraph::try_new(
                 vec![
-                    ProgramNode::new(1, ProgramNodeKind::Values { values }, layout.clone()),
-                    ProgramNode::new(
-                        2,
+                    ProgramNode::new_local(
+                        ProgramNodeId::new(0),
+                        vec![],
+                        ProgramNodeKind::Values { values },
+                        layout.clone(),
+                    ),
+                    ProgramNode::new_local(
+                        ProgramNodeId::new(1),
+                        vec![],
                         ProgramNodeKind::GroupedTopN {
                             input: ProgramNodeId::new(0),
                             group_by: vec![crate::test_support::root(0, 0)],
@@ -2968,9 +2908,15 @@ mod tests {
             };
             LocalProgramGraph::try_new(
                 vec![
-                    ProgramNode::new(1, ProgramNodeKind::Values { values }, layout.clone()),
-                    ProgramNode::new(
-                        2,
+                    ProgramNode::new_local(
+                        ProgramNodeId::new(0),
+                        vec![],
+                        ProgramNodeKind::Values { values },
+                        layout.clone(),
+                    ),
+                    ProgramNode::new_local(
+                        ProgramNodeId::new(1),
+                        vec![],
                         ProgramNodeKind::TableFinish {
                             count_mode: novarocks_result_types::FinishCountMode::WriterReported,
                             input_roles: novarocks_result_types::FinishInputs {
@@ -3027,9 +2973,15 @@ mod tests {
             let units = read_units(&layout);
             LocalProgramGraph::try_new(
                 vec![
-                    ProgramNode::new(1, ProgramNodeKind::Values { values }, layout.clone()),
-                    ProgramNode::new(
-                        2,
+                    ProgramNode::new_local(
+                        ProgramNodeId::new(0),
+                        vec![],
+                        ProgramNodeKind::Values { values },
+                        layout.clone(),
+                    ),
+                    ProgramNode::new_local(
+                        ProgramNodeId::new(1),
+                        vec![],
                         ProgramNodeKind::Sort {
                             input: ProgramNodeId::new(0),
                             order_by: vec![],
@@ -3078,9 +3030,15 @@ mod tests {
         let (values, layout) = values();
         let exprs = read_units(&layout);
         let nodes = vec![
-            ProgramNode::new(1, ProgramNodeKind::Values { values }, layout.clone()),
-            ProgramNode::new(
-                2,
+            ProgramNode::new_local(
+                ProgramNodeId::new(0),
+                vec![],
+                ProgramNodeKind::Values { values },
+                layout.clone(),
+            ),
+            ProgramNode::new_local(
+                ProgramNodeId::new(1),
+                vec![],
                 ProgramNodeKind::Project {
                     input: ProgramNodeId::new(0),
                     is_subordinate: false,
@@ -3125,9 +3083,15 @@ mod tests {
         let project = ProgramNodeId::new(2);
         let graph = LocalProgramGraph::try_new(
             vec![
-                ProgramNode::new(0, ProgramNodeKind::Values { values }, layout.clone()),
-                ProgramNode::new(
-                    1,
+                ProgramNode::new_local(
+                    ProgramNodeId::new(0),
+                    vec![],
+                    ProgramNodeKind::Values { values },
+                    layout.clone(),
+                ),
+                ProgramNode::new_local(
+                    ProgramNodeId::new(1),
+                    vec![],
                     ProgramNodeKind::Limit {
                         input: ProgramNodeId::new(0),
                         limit: Some(15),
@@ -3136,8 +3100,9 @@ mod tests {
                     },
                     layout.clone(),
                 ),
-                ProgramNode::new(
-                    2,
+                ProgramNode::new_local(
+                    ProgramNodeId::new(2),
+                    vec![],
                     ProgramNodeKind::Project {
                         input: instance_limit,
                         is_subordinate: false,
@@ -3175,9 +3140,15 @@ mod tests {
         let (values, layout) = values();
         let exprs = Vec::new();
         let nodes = vec![
-            ProgramNode::new(1, ProgramNodeKind::Values { values }, layout.clone()),
-            ProgramNode::new(
-                2,
+            ProgramNode::new_local(
+                ProgramNodeId::new(0),
+                vec![],
+                ProgramNodeKind::Values { values },
+                layout.clone(),
+            ),
+            ProgramNode::new_local(
+                ProgramNodeId::new(1),
+                vec![],
                 ProgramNodeKind::Limit {
                     input: ProgramNodeId::new(1),
                     limit: Some(1),
@@ -3203,8 +3174,9 @@ mod tests {
     fn validates_profile_layout_identity() {
         let (values, layout) = values();
         let program = LocalProgramGraph::try_new(
-            vec![ProgramNode::new(
-                1,
+            vec![ProgramNode::new_local(
+                ProgramNodeId::new(0),
+                vec![],
                 ProgramNodeKind::Values { values },
                 layout.clone(),
             )],
@@ -3224,14 +3196,16 @@ mod tests {
     #[test]
     fn rejects_exponential_dag_expansion_before_instantiation() {
         let (values, layout) = values();
-        let mut nodes = vec![ProgramNode::new(
-            1,
+        let mut nodes = vec![ProgramNode::new_local(
+            ProgramNodeId::new(0),
+            vec![],
             ProgramNodeKind::Values { values },
             layout.clone(),
         )];
         for index in 1..=17 {
-            nodes.push(ProgramNode::new(
-                i32::try_from(index + 1).unwrap(),
+            nodes.push(ProgramNode::new_local(
+                ProgramNodeId::new(index),
+                vec![],
                 ProgramNodeKind::UnionAll {
                     inputs: vec![ProgramNodeId::new(index - 1); 2],
                 },
@@ -3266,7 +3240,7 @@ mod tests {
             );
             if id == 0 {
                 let graph = result.unwrap();
-                assert_eq!(graph.nodes()[0].local_id(), Some(ProgramNodeId::new(0)));
+                assert_eq!(graph.nodes()[0].local_id(), ProgramNodeId::new(0));
                 assert_eq!(
                     graph.nodes()[0].physical_sources(),
                     &[DiagnosticSourceNodeId::new(u32::MAX)]
@@ -3283,9 +3257,15 @@ mod tests {
         let empty_expressions = || Vec::new();
         let unreachable = LocalProgramGraph::try_new(
             vec![
-                ProgramNode::new(1, ProgramNodeKind::Values { values }, layout.clone()),
-                ProgramNode::new(
-                    2,
+                ProgramNode::new_local(
+                    ProgramNodeId::new(0),
+                    vec![],
+                    ProgramNodeKind::Values { values },
+                    layout.clone(),
+                ),
+                ProgramNode::new_local(
+                    ProgramNodeId::new(1),
+                    vec![],
                     ProgramNodeKind::ExchangeSource {
                         runtime_filters: vec![].into(),
                         hash_partition_exprs: vec![],
@@ -3304,8 +3284,9 @@ mod tests {
         ));
 
         let unbound = LocalProgramGraph::try_new(
-            vec![ProgramNode::new(
-                2,
+            vec![ProgramNode::new_local(
+                ProgramNodeId::new(0),
+                vec![],
                 ProgramNodeKind::ExchangeSource {
                     runtime_filters: vec![].into(),
                     hash_partition_exprs: vec![],
@@ -3327,15 +3308,17 @@ mod tests {
     fn linear_pipeline_steps_do_not_consume_recursive_depth() {
         let build = |recursive_steps| {
             let (values, layout) = values();
-            let mut nodes = vec![ProgramNode::new(
-                1,
+            let mut nodes = vec![ProgramNode::new_local(
+                ProgramNodeId::new(0),
+                vec![],
                 ProgramNodeKind::Values { values },
                 layout.clone(),
             )];
             for _ in 0..recursive_steps {
                 let ordinal = nodes.len();
-                nodes.push(ProgramNode::new(
-                    i32::try_from(ordinal + 1).unwrap(),
+                nodes.push(ProgramNode::new_local(
+                    ProgramNodeId::new(ordinal),
+                    vec![],
                     ProgramNodeKind::Limit {
                         input: ProgramNodeId::new(ordinal - 1),
                         limit: Some(1),
@@ -3347,8 +3330,9 @@ mod tests {
             }
             for _ in 0..2 * MAX_RECURSIVE_PIPELINE_BUILD_DEPTH {
                 let ordinal = nodes.len();
-                nodes.push(ProgramNode::new(
-                    i32::try_from(ordinal + 1).unwrap(),
+                nodes.push(ProgramNode::new_local(
+                    ProgramNodeId::new(ordinal),
+                    vec![],
                     ProgramNodeKind::Project {
                         input: ProgramNodeId::new(ordinal - 1),
                         is_subordinate: false,
@@ -3382,14 +3366,16 @@ mod tests {
     fn flat_program_node_counts_scale_n_2n_4n() {
         for width in [8usize, 16, 32] {
             let (values, layout) = values();
-            let mut nodes = vec![ProgramNode::new(
-                1,
+            let mut nodes = vec![ProgramNode::new_local(
+                ProgramNodeId::new(0),
+                vec![],
                 ProgramNodeKind::Values { values },
                 layout.clone(),
             )];
             for ordinal in 0..width {
-                nodes.push(ProgramNode::new(
-                    i32::try_from(ordinal + 2).unwrap(),
+                nodes.push(ProgramNode::new_local(
+                    ProgramNodeId::new(ordinal + 1),
+                    vec![],
                     ProgramNodeKind::Limit {
                         input: ProgramNodeId::new(ordinal),
                         limit: Some(1),
@@ -3438,8 +3424,9 @@ mod tests {
         )
         .unwrap();
         let result = LocalProgramGraph::try_new_with_sink(
-            vec![ProgramNode::new(
-                1,
+            vec![ProgramNode::new_local(
+                ProgramNodeId::new(0),
+                vec![],
                 ProgramNodeKind::Values { values },
                 layout.clone(),
             )],
@@ -3524,8 +3511,9 @@ mod tests {
     fn exchange_fixture(edges: usize, children: bool) -> GraphFixture {
         let (_, layout) = values();
         let units = read_units(&layout);
-        let mut nodes = vec![ProgramNode::new(
-            7,
+        let mut nodes = vec![ProgramNode::new_local(
+            ProgramNodeId::new(0),
+            vec![],
             ProgramNodeKind::ExchangeSource {
                 runtime_filters: vec![].into(),
                 hash_partition_exprs: if children {
@@ -3537,8 +3525,9 @@ mod tests {
             layout.clone(),
         )];
         if children {
-            nodes.push(ProgramNode::new(
-                8,
+            nodes.push(ProgramNode::new_local(
+                ProgramNodeId::new(1),
+                vec![],
                 ProgramNodeKind::UnionAll {
                     inputs: vec![ProgramNodeId::new(0); edges],
                 },
@@ -3737,7 +3726,7 @@ mod tests {
         ] {
             let nodes = vec![
                 source.nodes()[0].clone(),
-                ProgramNode::new(8, kind, layout.clone()),
+                ProgramNode::new_local(ProgramNodeId::new(1), vec![], kind, layout.clone()),
             ];
             assert!(
                 matches!(LocalProgramGraph::try_new(nodes.clone(), ProgramNodeId::new(1), &source.units, source.profile(), source.requirements().clone()), Err(actual) if actual == expected)

@@ -181,16 +181,8 @@ mod tests {
             serde_json::from_str(&encoded).expect("deserialize");
         decoded.validate().expect("validated decoded definition");
         assert_eq!(decoded, definition);
-    }
 
-    #[test]
-    fn serde_rejects_old_starrocks_definitions_without_relabeling() {
-        let source = r#"{"format_version":1,"raw_query_source":"SELECT 1","dialect":"starrocks","resolution":{"default_catalog":"catalog","default_database":"database"}}"#;
-        let error = serde_json::from_str::<PersistedQueryDefinition>(source).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("unknown variant `starrocks`, expected `trino`")
-        );
+        let unknown = encoded.replace(r#""trino""#, r#""unrecognized""#);
+        assert!(serde_json::from_str::<PersistedQueryDefinition>(&unknown).is_err());
     }
 }

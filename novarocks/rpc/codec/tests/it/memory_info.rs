@@ -114,5 +114,26 @@ fn the_complete_encoding_must_fit_both_control_message_limits() {
     let exact =
         MemoryInfoRequest::parse_for_worker(request(actual).to_proto(), process, actual).unwrap();
     assert_eq!(exact.respond(0, 0, 0, entries()).unwrap(), full);
-    assert_eq!(exact.decode(full).unwrap().balances.len(), 256);
+    assert_eq!(exact.decode(full.clone()).unwrap().balances.len(), 256);
+    for (caller, worker) in [(actual, actual + 1), (actual + 1, actual)] {
+        let negotiated =
+            MemoryInfoRequest::parse_for_worker(request(caller).to_proto(), process, worker)
+                .unwrap();
+        assert_eq!(negotiated.respond(0, 0, 0, entries()).unwrap(), full);
+        let negotiated = MemoryInfoRequest::parse_for_worker(
+            request(caller - 1).to_proto(),
+            process,
+            worker - 1,
+        )
+        .unwrap();
+        let error = negotiated.respond(0, 0, 0, entries()).unwrap_err();
+        assert_eq!(error.kind(), &ProtocolErrorKind::Capacity);
+        assert_eq!(
+            error.detail(),
+            format!(
+                "complete worker memory report requires {actual} bytes, allowed {} bytes",
+                actual - 1
+            )
+        );
+    }
 }

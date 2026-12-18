@@ -174,3 +174,323 @@ fn memory_park_releases_worker_and_accepts_control_or_owner_wakeup() {
     }
     executor.shutdown().unwrap();
 }
+
+use crate::exec::pipeline::{
+    driver::{BEFORE_MEMORY_UNBIND, PipelineDriver},
+    driver_step::DriverStep,
+    operator::OperatorLifecycle,
+    operator_factory::OperatorFactory,
+    shape::{Source, SourceDrain, SourceKernel},
+    step::{NextStep, StepResult},
+};
+use crate::runtime::{
+    execution_runtime::{ExecutionRuntime, component_worker_runtime, test_execution_function_set},
+    node_memory::PoolNotificationPump,
+    task::ExecutionResult,
+};
+use novarocks_memory::{MemoryGrowth, MemoryTrackingContext};
+use std::sync::atomic::AtomicUsize;
+
+pub(super) const MIB: u64 = 1024 * 1024;
+pub(super) const KEY: (i64, i64) = (37, 4);
+
+pub(super) struct PressureTask {
+    pub(super) runtime: Arc<ExecutionRuntime>,
+    pub(super) state: Arc<RuntimeState>,
+    pub(super) task: MemoryTrackingContext,
+    pub(super) pump: PoolNotificationPump,
+}
+
+impl PressureTask {
+    pub(super) fn new(limit: u64) -> Self {
+        let (runtime, manager, pump) = component_worker_runtime(test_execution_function_set());
+        let id = QueryId::new(37, 3);
+        let query = manager
+            .open_query(ExternalRef::new(37, 3), Some(limit))
+            .unwrap();
+        let task = query
+            .open_memory_context(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        let execution = QueryExecutionId::new(id, AttemptId::new(1).unwrap()).unwrap();
+        let binding =
+            QueryMemoryBinding::for_worker_context(execution, &manager, task.clone()).unwrap();
+        let state = Arc::new(
+            RuntimeState::for_local_execution(
+                None,
+                None,
+                Some(id),
+                None,
+                None,
+                Some(runtime.clone()),
+            )
+            .with_query_memory(Some(binding)),
+        );
+        Self {
+            runtime,
+            state,
+            task,
+            pump,
+        }
+    }
+
+    pub(super) fn context(&self) -> Arc<TaskContext> {
+        Arc::new(TaskContext::new(
+            None,
+            self.state.clone(),
+            Some(KEY),
+            None,
+            None,
+            None,
+        ))
+    }
+
+    pub(super) fn driver(&self, id: i32, source: PostingSource) -> PipelineDriver {
+        PipelineDriver::new(
+            id,
+            vec![
+                Box::new(Source::new(source)),
+                crate::exec::operators::NoopSinkFactory::new().create(1, 0),
+            ],
+            None,
+            Vec::new(),
+            self.state.clone(),
+            Some(KEY),
+        )
+    }
+}
+
+pub(super) struct PostingSource {
+    growth: MemoryGrowth,
+    bytes: u64,
+    pub(super) polls: Arc<AtomicUsize>,
+    before_boundary: Option<Box<dyn FnOnce() + Send>>,
+    on_drain: Option<Box<dyn FnOnce() + Send>>,
+    input: Option<Arc<WaitSource>>,
+}
+
+impl PostingSource {
+    pub(super) fn new(task: &MemoryTrackingContext, bytes: u64) -> Self {
+        Self {
+            growth: task.growth(),
+            bytes,
+            polls: Arc::new(AtomicUsize::new(0)),
+            before_boundary: None,
+            on_drain: None,
+            input: None,
+        }
+    }
+}
+
+impl OperatorLifecycle for PostingSource {
+    fn name(&self) -> &str {
+        "POOL_PRESSURE_SOURCE"
+    }
+}
+
+impl SourceKernel for PostingSource {
+    fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+        let next = if self.polls.fetch_add(1, Ordering::AcqRel) == 0 {
+            self.growth.set_bytes(self.bytes).unwrap();
+            if let Some(publish) = self.before_boundary.take() {
+                publish();
+            }
+            NextStep::Runnable
+        } else {
+            NextStep::Finished
+        };
+        Ok(StepResult::new(None, next, 0))
+    }
+
+    fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
+        if let Some(publish) = self.on_drain.take() {
+            publish();
+        }
+        if let Some(input) = &self.input {
+            let observed_generation = input.event.generation();
+            if !input.ready.load(Ordering::Acquire) {
+                return Ok(SourceDrain::Wait {
+                    fact: crate::exec::pipeline::step::WaitFact {
+                        reason: crate::exec::pipeline::step::WaitReason::Input,
+                        observable: input.event.clone(),
+                        observed_generation,
+                        deadline: None,
+                    },
+                    retained_work: false,
+                });
+            }
+        }
+        Ok(SourceDrain::Intake)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ReleasePoint {
+    BeforeSubscription,
+    Draining,
+    Unbinding,
+    BeforeInstall,
+    Parked,
+}
+
+#[test]
+fn last_refund_or_expansion_survives_every_driver_handoff() {
+    use ReleasePoint::*;
+
+    for expansion in [false, true] {
+        for point in [
+            BeforeSubscription,
+            Draining,
+            Unbinding,
+            BeforeInstall,
+            Parked,
+        ] {
+            let fixture = PressureTask::new(8 * MIB);
+            let pool = fixture.task.query().pool();
+            pool.publish_capacity_bytes(2 * MIB);
+            let mut held = fixture.task.growth();
+            held.set_bytes(MIB).unwrap();
+            let task = fixture.task.clone();
+            let release: Box<dyn FnOnce() + Send> = if expansion {
+                Box::new(move || task.query().pool().publish_capacity_bytes(2 * MIB + 1))
+            } else {
+                // Only this one byte can turn the exact fill into spare capacity.
+                // Keep the remaining balance alive outside the callback.
+                let mut last = task.growth();
+                held.set_bytes(MIB - 1).unwrap();
+                last.set_bytes(1).unwrap();
+                Box::new(move || drop(last))
+            };
+            let mut release = Some(release);
+            let mut source = PostingSource::new(&fixture.task, MIB);
+            let polls = source.polls.clone();
+            match point {
+                BeforeSubscription => source.before_boundary = release.take(),
+                Draining => source.on_drain = release.take(),
+                Unbinding => BEFORE_MEMORY_UNBIND.with(|slot| {
+                    let publish = release.take().unwrap();
+                    *slot.borrow_mut() = Some(publish);
+                }),
+                BeforeInstall | Parked => {}
+            }
+            let mut driver = fixture.driver(1, source);
+            match point {
+                BeforeSubscription | Draining | Unbinding => {
+                    // No notification pump runs until the original driver has
+                    // rechecked on its own thread.
+                    let mut result = driver.process(TURN);
+                    if result == DriverState::Ready {
+                        driver.set_ready();
+                        result = driver.process(TURN);
+                    }
+                    assert_eq!(result, DriverState::Finished);
+                    drop(driver);
+                }
+                BeforeInstall | Parked => {
+                    let (endpoint, generation, deadline) = memory_park(&mut driver);
+                    assert_eq!(deadline, None);
+                    assert_eq!(polls.load(Ordering::Acquire), 1);
+                    assert!(pool.is_full());
+                    let schedule = driver.schedule_state();
+                    let shared = Arc::new(ExecutorShared::new());
+                    let dispatcher = EventDispatcher::new();
+                    let context = fixture.context();
+                    let scheduler = context.event_scheduler();
+                    scheduler.attach_executor(shared.clone(), &dispatcher);
+                    let completion = DriverGroupCompletion::new(1, fixture.state.error_state());
+                    let runner = DriverRunner::new(driver, completion.clone(), context, TURN);
+                    if matches!(point, BeforeInstall) {
+                        release.take().unwrap()();
+                        fixture.pump.dispatch();
+                        assert_ne!(endpoint.generation(), generation);
+                    }
+                    assert!(scheduler.add_blocked(runner, BlockedReason::Memory).is_ok());
+                    if matches!(point, Parked) {
+                        wait_until(|| schedule.is_in_blocked());
+                        release.take().unwrap()();
+                        fixture.pump.dispatch();
+                    }
+                    wait_until(|| !shared.queue.lock().unwrap().is_empty());
+                    let mut ready = shared.queue.lock().unwrap().pop_front().unwrap();
+                    assert_eq!(ready.process_for_test(TURN), DriverState::Finished);
+                    ready.driver_finished();
+                    assert_eq!(completion.conclusion(), Some(Ok(())));
+                    assert!(dispatcher.close_and_drain().is_empty());
+                }
+            }
+            assert_eq!(polls.load(Ordering::Acquire), 2);
+            assert!(fixture.runtime.node_memory().waits().is_empty());
+            drop(held);
+            assert_eq!(pool.accounted_bytes(), 0);
+            fixture.runtime.shutdown_driver_execution().unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_recovered_pool_that_fills_again_keeps_the_original_intake_closed() {
+    let fixture = PressureTask::new(8 * MIB);
+    let pool = fixture.task.query().pool();
+    pool.publish_capacity_bytes(MIB);
+    let source = PostingSource::new(&fixture.task, MIB);
+    let polls = source.polls.clone();
+    let mut driver = fixture.driver(1, source);
+    let (endpoint, generation, _) = memory_park(&mut driver);
+    pool.publish_capacity_bytes(MIB + 1);
+    fixture.pump.dispatch();
+    assert_ne!(endpoint.generation(), generation);
+    pool.publish_capacity_bytes(MIB);
+    driver.set_ready();
+    let (endpoint, generation, _) = memory_park(&mut driver);
+    assert_eq!(polls.load(Ordering::Acquire), 1);
+    pool.publish_capacity_bytes(MIB + 1);
+    fixture.pump.dispatch();
+    assert_ne!(endpoint.generation(), generation);
+    driver.set_ready();
+    assert_eq!(driver.process(TURN), DriverState::Finished);
+    assert_eq!(polls.load(Ordering::Acquire), 2);
+    drop(driver);
+    assert!(fixture.runtime.node_memory().waits().is_empty());
+    fixture.runtime.shutdown_driver_execution().unwrap();
+}
+
+#[test]
+fn input_publication_while_restricted_rechecks_then_parks_until_control_stops_the_driver() {
+    let fixture = PressureTask::new(8 * MIB);
+    let pool = fixture.task.query().pool();
+    pool.publish_capacity_bytes(MIB);
+    let input = WaitSource::new(false);
+    let mut source = PostingSource::new(&fixture.task, MIB);
+    source.input = Some(input.clone());
+    let polls = source.polls.clone();
+    let mut driver = fixture.driver(1, source);
+    let (endpoint, generation, _) = memory_park(&mut driver);
+    input.release();
+    assert_ne!(endpoint.generation(), generation);
+    driver.set_ready();
+    let _park = memory_park(&mut driver);
+    assert_eq!(polls.load(Ordering::Acquire), 1);
+    assert_eq!(input.event.num_observers(), 0);
+    let schedule = driver.schedule_state();
+    let completion = DriverGroupCompletion::new(1, fixture.state.error_state());
+    let executor = GlobalDriverExecutor::new(1);
+    assert!(executor.submit(vec![DriverRunner::new(
+        driver,
+        completion.clone(),
+        fixture.context(),
+        TURN,
+    )]));
+    wait_until(|| schedule.is_in_blocked());
+    let stop: ExecutionFailure = TaskCancelDetail::new("cancel restricted intake").into();
+    fixture.state.error_state().set_error(stop.clone());
+    wait_until(|| completion.stopped_fact().is_some());
+    let failure = completion.stopped_fact().unwrap().conclusion().unwrap_err();
+    assert!(failure.same_occurrence(&stop));
+    assert_eq!(polls.load(Ordering::Acquire), 1);
+    executor.shutdown().unwrap();
+    assert!(fixture.runtime.node_memory().waits().is_empty());
+    assert_eq!(pool.accounted_bytes(), 0);
+    fixture.runtime.shutdown_driver_execution().unwrap();
+}

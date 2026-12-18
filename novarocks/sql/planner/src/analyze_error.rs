@@ -393,6 +393,7 @@ impl AnalyzeErrorKind {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct StoredViewAnalysisCause {
+    definition: Option<StoredDefinition>,
     source_sql: std::sync::Arc<str>,
     error: AnalyzeError,
 }
@@ -526,6 +527,7 @@ impl AnalyzeError {
         );
         error.view_cause = Some(Box::new(StoredDefinitionCause::Analysis(
             StoredViewAnalysisCause {
+                definition: None,
                 source_sql,
                 error: cause,
             },
@@ -569,30 +571,39 @@ impl AnalyzeError {
         error
     }
 
-    pub fn stored_definition_retired_type(
+    /// The inner position belongs to the stored SQL, never to its caller.
+    pub fn stored_definition_analysis_failure(
         definition: StoredDefinition,
         source_sql: std::sync::Arc<str>,
-        type_span: Span,
-        type_name: &str,
+        cause: AnalyzeError,
     ) -> Self {
-        let location = type_span.to_user_error_location(&source_sql);
+        let public = cause.to_user_error(Some(&source_sql));
+        let position = public.location().map_or_else(String::new, |location| {
+            format!(" at {}:{}", location.line(), location.column())
+        });
         let mut error = Self::invalid_view(
             format!(
-                "Materialized view '{}' must be rebuilt: stored SQL uses retired type {type_name} at {}:{}",
+                "Failed analyzing stored view '{}': {}{position}: {}",
                 definition.name(),
-                location.line(),
-                location.column(),
+                public.code(),
+                public.message()
             ),
             None,
         );
-        error.view_cause = Some(Box::new(StoredDefinitionCause::Source(
-            StoredDefinitionSourceCause {
-                definition,
+        error.view_cause = Some(Box::new(StoredDefinitionCause::Analysis(
+            StoredViewAnalysisCause {
+                definition: Some(definition),
                 source_sql,
-                parser_error: None,
+                error: cause,
             },
         )));
         error
+    }
+
+    /// Refresh reports a stale view while retaining the saved definition and cause.
+    pub fn into_stale_view(mut self) -> Self {
+        self.kind = AnalyzeErrorKind::ViewIsStale;
+        self
     }
 
     pub fn stored_definition_not_query(
@@ -619,7 +630,10 @@ impl AnalyzeError {
 
     pub fn stored_definition(&self) -> Option<&StoredDefinition> {
         match self.view_cause.as_deref()? {
-            StoredDefinitionCause::Analysis(cause) => cause.error.stored_definition(),
+            StoredDefinitionCause::Analysis(cause) => cause
+                .definition
+                .as_ref()
+                .or_else(|| cause.error.stored_definition()),
             StoredDefinitionCause::Source(cause) => Some(&cause.definition),
         }
     }
@@ -632,6 +646,7 @@ impl AnalyzeError {
         outer.source_sql = None;
         outer.view_cause = Some(Box::new(StoredDefinitionCause::Analysis(
             StoredViewAnalysisCause {
+                definition: None,
                 source_sql,
                 error: self,
             },

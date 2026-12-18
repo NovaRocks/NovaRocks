@@ -376,7 +376,7 @@ fn configured_session_metadata_distinguishes_tuning_and_unsupported_requirements
             "1MB",
             "sql.admit.invalid_session_property",
         ),
-        ("query_timeout", "1", "sql.admit.invalid_session_property"),
+        ("no_such_key", "1", "sql.admit.invalid_session_property"),
     ] {
         let error = state
             .apply_session_property_text(&registry, name, value)
@@ -514,7 +514,7 @@ fn sql_effect_rendering_roundtrips_without_normalizing_varchar() {
 }
 
 #[test]
-fn names_share_one_declaration_without_retired_aliases() {
+fn sql_names_ignore_case_while_headers_require_canonical_spelling() {
     let registry = registry();
     let lower = registry
         .lookup_system("novarocks_pipeline_dop", SessionPropertyOrigin::Header)
@@ -528,17 +528,10 @@ fn names_share_one_declaration_without_retired_aliases() {
             .lookup_system("NOVAROCKS_PIPELINE_DOP", SessionPropertyOrigin::Header)
             .is_err()
     );
-    for name in [
-        "autocommit",
-        "catalog",
-        "cbo_disabled_rules",
-        "trc_unknown_property",
-    ] {
-        assert!(matches!(
-            registry.lookup_system(name, SessionPropertyOrigin::Sql),
-            Err(SessionPropertyError::UnknownProperty { .. })
-        ));
-    }
+    assert!(matches!(
+        registry.lookup_system("trc_unknown_property", SessionPropertyOrigin::Sql),
+        Err(SessionPropertyError::UnknownProperty { .. })
+    ));
     assert!(
         registry
             .prepare_sql("novarocks_pipeline_dop", SessionPropertyValue::Bigint(1))

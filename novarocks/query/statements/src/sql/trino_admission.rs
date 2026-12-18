@@ -807,27 +807,9 @@ fn admit_trino_explain_analyze(
 }
 
 #[cfg(test)]
-mod retired_ddl_tests {
+mod tests {
     use super::*;
     use novarocks_sql_parser::parser::parse_statement;
-
-    #[test]
-    fn retired_statement_spelling_has_a_syntax_error() {
-        for source in [
-            "SHOW PROCESSLIST",
-            "SHOW FULL PROCESSLIST",
-            "CREATE TABLE IF NOT EXISTS ice.db.orders (id INT NOT NULL DEFAULT 7 COMMENT 'key') PRIMARY KEY(id) PARTITION BY day(id) DISTRIBUTED BY HASH(id) BUCKETS 4 COMMENT 'orders' PROPERTIES('format-version'='3')",
-            "CREATE TABLE ice.db.measures (id BIGINT SUM NOT NULL DEFAULT 7 COMMENT 'id') AGGREGATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 4 COMMENT 'table' PROPERTIES('format-version'='3')",
-            "ALTER TABLE ice.db.orders ADD COLUMN address.zip INT DEFAULT 94107 AFTER address.city",
-        ] {
-            let error = parse_statement(source).unwrap_err().to_user_error(source);
-            assert_eq!(
-                error.code().as_str(),
-                "sql.parse.unexpected_token",
-                "{source}"
-            );
-        }
-    }
 
     #[test]
     fn current_catalog_add_column_and_show_commands_retain_their_owners() {
@@ -848,12 +830,6 @@ mod retired_ddl_tests {
         ));
         assert!(crate::statement_kind::StatementKind::ShowStats.is_row_kind());
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_sql_parser::parser::parse_statement;
 
     fn admit(source: &str) -> Result<TrinoStatementAction, QueryServiceError> {
         let statement = parse_statement(source).unwrap_or_else(|error| panic!("{source}: {error}"));
@@ -1291,14 +1267,11 @@ mod tests {
             let error = admit(&sql).unwrap_err();
             assert_eq!(error.user_error().unwrap().code(), ErrorCodeId::new(code));
         }
-        for procedure in ["rebuild", "rebuild(1)", "rebuild WHERE x > 1", "optimize"] {
-            let error =
-                admit(&format!("ALTER MATERIALIZED VIEW mv EXECUTE {procedure}")).unwrap_err();
-            assert_eq!(
-                error.user_error().unwrap().code(),
-                ErrorCodeId::new("sql.admit.unsupported_statement")
-            );
-        }
+        let error = admit("ALTER MATERIALIZED VIEW mv EXECUTE optimize").unwrap_err();
+        assert_eq!(
+            error.user_error().unwrap().code(),
+            ErrorCodeId::new("sql.admit.unsupported_statement")
+        );
         assert!(matches!(
             admit("ALTER MATERIALIZED VIEW mv SET PROPERTIES primary_key = ARRAY['v']").unwrap(),
             TrinoStatementAction::Prepare(

@@ -24,10 +24,7 @@ use crate::SlotId;
 use crate::*;
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
-use novarocks_connector_api::{
-    ConnectorReadProgramCompiler, ConnectorReadProgramRecipe, ConnectorReadRelationRecipe,
-    ConnectorReadRelationRecipeCompiler,
-};
+use novarocks_connector_api::{ConnectorReadProgramCompiler, ConnectorReadProgramRecipe};
 use novarocks_connector_types::*;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, NR_LOGICAL_TYPE_KEY, ValueLogicalType,
@@ -67,8 +64,6 @@ impl ConnectorReadProgramCompiler for IdentityFixture {
     ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<Self::Error>> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)
             .map_err(PureProviderCompileError::Control)?;
-        // The actual port receives full public source/root facts. No legacy
-        // payload-only validation is used to authorize the full seal.
         let public = frozen.public_facts();
         assert_eq!(public.source().input_version().as_bytes(), &[9]);
         assert_eq!(public.logical_types(), &[ValueLogicalType::Json]);
@@ -83,24 +78,6 @@ impl ConnectorReadProgramCompiler for IdentityFixture {
         let canonical = canonical(frozen.scan().recipe());
         work.finish().map_err(PureProviderCompileError::Control)?;
         Ok(canonical)
-    }
-}
-// This independent legacy fixture proves rejection of its payload-only seal;
-// it never transforms a legacy scan into a full compiled read.
-impl ConnectorReadRelationRecipeCompiler for IdentityFixture {
-    type Error = ConnectorError;
-    fn compile_private(
-        &self,
-        draft: &ConnectorReadRelationRecipeDraft,
-    ) -> Result<ConnectorReadRelationRecipeDraft, Self::Error> {
-        Ok(draft.clone())
-    }
-    fn compile_split_private(
-        &self,
-        _: &ConnectorReadBinding,
-        draft: &ConnectorReadRecipeSplitDraft,
-    ) -> Result<ConnectorReadRecipeSplitDraft, Self::Error> {
-        Ok(draft.clone())
     }
 }
 fn canonical(draft: &ConnectorReadRelationRecipeDraft) -> ConnectorReadRelationRecipeDraft {
@@ -191,22 +168,6 @@ pub(super) fn recipe() -> ConnectorReadProgramRecipe {
         &frozen(),
         &IdentityFixture,
         &Control::default(),
-    )
-    .unwrap()
-}
-fn legacy() -> StaticConnectorScan {
-    let recipe =
-        ConnectorReadRelationRecipe::try_compile_with_provider(&draft(), &IdentityFixture).unwrap();
-    StaticConnectorScan::try_new(
-        recipe,
-        vec![StaticScanAssignment::new(
-            Arc::from("json_source"),
-            ConnectorValueType::NonComparable,
-        )],
-        TupleDomain::all(),
-        TupleDomain::all(),
-        None,
-        vec![],
     )
     .unwrap()
 }
@@ -355,9 +316,6 @@ fn complete_read_seal_preserves_explicit_json_without_duplicating_root_field_tag
     let recipe = recipe();
     let facts = recipe.frozen().public_facts().clone();
     let shared: ProgramScanSource = recipe.clone().into();
-    let ProgramScanSource::Compiled(expected_arc) = &shared else {
-        panic!("complete seal");
-    };
     let checked = checked(shared.clone(), schema(), ValueLogicalType::Json);
     let graph_ptr = checked.graph.nodes().as_ptr();
     let program = finish(checked, &Control::default()).unwrap();
@@ -365,11 +323,8 @@ fn complete_read_seal_preserves_explicit_json_without_duplicating_root_field_tag
     let ProgramNodeKind::Scan { source, .. } = program.graph().nodes()[0].kind() else {
         panic!("scan");
     };
-    let ProgramScanSource::Compiled(actual_arc) = source else {
-        panic!("retained complete seal");
-    };
-    assert!(Arc::ptr_eq(expected_arc, actual_arc));
-    let retained = source.compiled().unwrap();
+    assert!(Arc::ptr_eq(&shared, source));
+    let retained = source.as_ref();
     assert_eq!(retained, &recipe);
     assert_eq!(retained.frozen().public_facts(), &facts);
     assert_eq!(
@@ -467,20 +422,6 @@ fn final_read_links_reject_source_schema_and_same_carrier_logical_retagging() {
 }
 
 #[test]
-fn final_owner_rejects_real_payload_only_legacy_scan_without_promoting_it() {
-    let source: ProgramScanSource = legacy().into();
-    assert!(source.compiled().is_none());
-    assert_eq!(
-        finish(
-            checked(source, schema(), ValueLogicalType::Json),
-            &Control::default()
-        )
-        .unwrap_err(),
-        LocalProgramCompileError::Provider(ProviderLinkError::LegacyScan(ProgramNodeId::new(0)))
-    );
-}
-
-#[test]
 fn actual_final_scan_owner_refusals_keep_original_control_at_every_callback() {
     let source = checked(recipe().into(), schema(), ValueLogicalType::Json);
     let baseline = Control::default();
@@ -513,7 +454,6 @@ fn actual_final_scan_owner_refusals_keep_original_control_at_every_callback() {
 #[test]
 fn scan_input_addresses_cover_exactly_the_actual_scans() {
     let source = checked(recipe().into(), schema(), ValueLogicalType::Json);
-    // A scan without an address cannot borrow a legacy node ID.
     assert_eq!(
         finish_with(source.clone(), BTreeMap::new(), &Control::default()).unwrap_err(),
         LocalProgramCompileError::ScanInputMismatch(ProgramNodeId::new(0))

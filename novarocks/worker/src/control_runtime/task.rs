@@ -1053,6 +1053,23 @@ impl TaskHostRecord {
     pub(crate) fn port(&self) -> Arc<TaskRuntimePort> {
         self.resources.port.clone()
     }
+    /// Capture metadata only. A retained or rejected Task can no longer
+    /// receive new open-summary proposals.
+    pub(super) fn process_memory_port(
+        &self,
+        participation: ParticipationRef,
+    ) -> Option<(PayloadId, std::sync::Weak<TaskRuntimePort>)> {
+        if self.participation != participation
+            || !self.request_admission_open()
+            || self.resources.open_summary.as_ref()?.is_closed()
+        {
+            return None;
+        }
+        Some((
+            self.original_payload_id(),
+            Arc::downgrade(&self.resources.port),
+        ))
+    }
     /// Attach the Task's fixed loading-paid producer position before exposing
     /// the original port or loader job. Notifications never reissue this role.
     pub(crate) fn admit_open_summary(

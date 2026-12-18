@@ -1143,3 +1143,377 @@ fn growth_flushes_pending_bytes_of_its_own_query_only() {
     .unwrap();
     check_balances(&task, 0, 0);
 }
+
+#[test]
+fn effective_capacity_drives_both_snapshots_and_conditional_growth_only() {
+    const GIB: u64 = 1024 * MIB;
+    let layout =
+        WorkerMemoryLayout::with_cache_budget(16 * GIB, Some(4 * GIB), Some(10 * GIB), 2 * GIB)
+            .unwrap();
+    let manager = LocalMemoryManager::from_worker_layout(layout).unwrap();
+    let pool = manager.pool().unwrap();
+    let query = manager.open_query(QUERY, None).unwrap();
+    let task = query
+        .open_memory_context(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let mut growth = task.growth();
+    let posted = 19 * GIB / 2;
+    growth.set_bytes(posted).unwrap();
+    let version = pool.decrease_version();
+    for (capacity, full) in [(10 * GIB, false), (17 * GIB / 2, true), (0, true)] {
+        pool.publish_capacity_bytes(capacity);
+        let aggregate = manager.pool_snapshot().unwrap();
+        let worker = manager.worker_snapshot().unwrap();
+        assert_eq!(aggregate.capacity_bytes, capacity);
+        assert_eq!(worker.capacity_bytes, capacity);
+        assert_eq!(aggregate.accounted_bytes, posted as i64);
+        assert_eq!(worker.accounted_bytes, posted as i64);
+        assert_eq!(worker.balances, [(QUERY, posted as i64)]);
+        assert_eq!(pool.is_full(), full);
+        assert_eq!(layout.pool_capacity_bytes(), 10 * GIB);
+        assert_eq!(manager.effective_query_limit(None), Some(10 * GIB));
+        assert_eq!(query.limit_bytes(), 10 * GIB);
+        assert_eq!(pool.decrease_version(), version);
+        if full {
+            assert!(!growth.try_set_bytes(posted + 1).unwrap());
+            assert_eq!(growth.remaining_bytes(), posted);
+            check_balances(&task, posted as i64, posted);
+        }
+    }
+    // Required growth retains the independent query limit even at E = 0.
+    growth.set_bytes(posted + 1).unwrap();
+    growth.set_bytes(posted).unwrap();
+    assert!(pool.decrease_version() > version);
+    let before = pool.decrease_version();
+    pool.publish_capacity_bytes(posted + 1);
+    assert!(pool.decrease_version() > before);
+    assert!(!pool.is_full());
+    assert!(!growth.try_set_bytes(posted + 2).unwrap());
+    assert!(growth.try_set_bytes(posted + 1).unwrap());
+    assert!(pool.is_full());
+    check_balances(&task, (posted + 1) as i64, posted + 1);
+    pool.publish_capacity_bytes(10 * GIB);
+    assert!(!pool.is_full());
+    drop(growth);
+    pool.publish_capacity_bytes(0);
+    assert!(pool.is_full());
+    check_balances(&task, 0, 0);
+}
+
+#[test]
+fn posted_growth_is_counted_once_across_turns_and_in_local_selection() {
+    let manager = LocalMemoryManager::for_worker(256 * MIB, 0, 200 * MIB).unwrap();
+    let query = manager.open_query(QUERY, None).unwrap();
+    let task = query
+        .open_memory_context(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let child = task.open_child("Aggregation").unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let old_layout = charged_layout(64 * MIB);
+    let new_layout = charged_layout(80 * MIB);
+    let old = child
+        .run(|| unsafe { allocator.alloc(old_layout) })
+        .unwrap();
+    assert!(!old.is_null());
+    let check = |posted: u64, outstanding: u64, realized: u64| {
+        let accounted = (posted * MIB) as i64;
+        check_balances(&task, accounted, outstanding * MIB);
+        let local = manager.query_growth_balances().unwrap();
+        assert_eq!(local, [(QUERY, accounted, outstanding * MIB)]);
+        assert_eq!(
+            manager.worker_snapshot().unwrap().balances,
+            [(QUERY, accounted)]
+        );
+        assert_eq!(
+            i128::from(local[0].1) - i128::from(local[0].2),
+            i128::from(realized * MIB)
+        );
+    };
+    let mut operation = child.growth();
+    task.run_with_boundaries(|turn| {
+        operation.set_bytes(96 * MIB).unwrap();
+        check(160, 96, 64);
+        assert_eq!(turn.peek_step_growth(), i128::from(96 * MIB));
+        assert_eq!(child.pending_task_bytes(), 0);
+        // Double counting the step would incorrectly fill this pool.
+        assert!(!task.is_task_restricted());
+        assert_eq!(turn.take_step_growth(), i128::from(96 * MIB));
+        query.pool().publish_capacity_bytes(160 * MIB);
+        assert!(child.is_task_restricted());
+    })
+    .unwrap();
+    let new = task
+        .run_with_boundaries(|turn| {
+            assert_eq!(turn.peek_step_growth(), 0);
+            assert!(child.is_task_restricted());
+            query.pool().publish_capacity_bytes(160 * MIB + 1);
+            assert!(!child.is_task_restricted());
+            let new = operation
+                .run(|| unsafe { allocator.alloc(new_layout) })
+                .unwrap();
+            assert!(!new.is_null());
+            assert_eq!(turn.take_step_growth(), 0);
+            check(160, 16, 144);
+            drop(operation);
+            check(144, 0, 144);
+            assert_eq!(turn.take_step_growth(), -i128::from(16 * MIB));
+            new
+        })
+        .unwrap();
+    // SAFETY: both live blocks are released once using their original layouts.
+    unsafe {
+        allocator.dealloc(old, old_layout);
+        allocator.dealloc(new, new_layout);
+    }
+    check(0, 0, 0);
+    drop((child, task, query));
+    assert!(manager.query_growth_balances().unwrap().is_empty());
+}
+
+#[test]
+fn long_allocation_publishes_both_balances_before_the_operation_exits() {
+    const GIB: u64 = 1024 * MIB;
+    let task = growth_task(4 * GIB, 3 * GIB);
+    let allocator = AttributingAllocator::new(System);
+    // Return each block immediately to keep the fixture's live storage small.
+    // Physical frees reduce Q and never restore the consumed reservation.
+    let layout = charged_layout(64 * MIB);
+    let mut op = task.growth();
+    op.set_bytes(3 * GIB).unwrap();
+    op.run(|| {
+        for _ in 0..32 {
+            let block = unsafe { allocator.alloc(layout) };
+            assert!(!block.is_null());
+            unsafe { allocator.dealloc(block, layout) };
+        }
+        check_balances(&task, GIB as i64, GIB);
+    })
+    .unwrap();
+    assert_eq!(op.remaining_bytes(), GIB);
+    drop(op);
+    check_balances(&task, 0, 0);
+}
+
+#[test]
+fn step_cursor_and_pending_slot_follow_the_task_across_child_bindings() {
+    let allocator = AttributingAllocator::new(System);
+    let layout = charged_layout(520);
+    for total in [MIB - 1, MIB, MIB + 1] {
+        let task = growth_task(4 * MIB, 3 * MIB);
+        let pool = task.query().pool();
+        let child = task.open_child("Aggregation").unwrap();
+        let peer = task.open_peer(MemoryConsumer::Stage(1)).unwrap();
+        assert_eq!(child.task_key(), task.task_key());
+        assert_ne!(child.task_key(), peer.task_key());
+        let mut growth = task.growth();
+        task.run_with_boundaries(|turn| {
+            growth.set_bytes(total - 520).unwrap();
+            let block = child
+                .run(|| {
+                    let block = unsafe { allocator.alloc(layout) };
+                    assert!(!block.is_null());
+                    assert_eq!(pool.accounted_bytes(), total as i64 - 520);
+                    assert_eq!(child.pending_task_bytes(), 520);
+                    assert_eq!(task.pending_task_bytes(), 520);
+                    assert_eq!(peer.pending_task_bytes(), 0);
+                    assert_eq!(turn.peek_step_growth(), i128::from(total));
+                    assert_eq!(child.peek_step_growth(), i128::from(total));
+                    assert_eq!(peer.peek_step_growth(), 0);
+                    for capacity in [total - 1, total, total + 1] {
+                        pool.publish_capacity_bytes(capacity);
+                        let restricted = total >= MIB && capacity <= total;
+                        assert_eq!(task.is_task_restricted(), restricted);
+                        assert_eq!(child.is_task_restricted(), restricted);
+                    }
+                    assert_eq!(turn.take_step_growth(), i128::from(total));
+                    assert_eq!(child.peek_step_growth(), 0);
+                    assert_eq!(child.pending_task_bytes(), 520);
+                    block
+                })
+                .unwrap();
+            assert_eq!(task.pending_task_bytes(), 0);
+            assert_eq!(pool.accounted_bytes(), total as i64);
+            // A different Task fills the pool without changing this step.
+            let foreign = std::thread::scope(|threads| {
+                threads
+                    .spawn(|| {
+                        let mut op = peer.growth();
+                        op.set_bytes(MIB).unwrap();
+                        op
+                    })
+                    .join()
+                    .unwrap()
+            });
+            assert!(pool.is_full());
+            assert_eq!(turn.take_step_growth(), 0);
+            child
+                .run(|| {
+                    unsafe { allocator.dealloc(block, layout) };
+                    assert_eq!(turn.peek_step_growth(), -520);
+                    assert_eq!(child.pending_task_bytes(), -520);
+                    assert!(!task.is_task_restricted());
+                })
+                .unwrap();
+            assert_eq!(turn.take_step_growth(), -520);
+            drop(foreign);
+            assert_eq!(turn.take_step_growth(), 0);
+        })
+        .unwrap();
+        drop(growth);
+        check_balances(&task, 0, 0);
+    }
+}
+
+#[test]
+fn only_task_roots_crossing_below_the_guarantee_set_a_hint() {
+    let task = growth_task(8 * MIB, 8 * MIB);
+    let pool = task.query().pool();
+    pool.publish_capacity_bytes(0);
+    let observation = task.task_observation();
+    let child = task.open_child("Aggregation").unwrap();
+    let peer = task.open_peer(MemoryConsumer::Stage(1)).unwrap();
+    let shared = task
+        .open_peer(MemoryConsumer::Named("RuntimeFilter"))
+        .unwrap();
+    let mut other = shared.growth();
+    other.set_bytes(MIB).unwrap();
+    drop(other);
+    assert!(!pool.take_task_guarantee_hints());
+    assert!(!shared.observe().take_guarantee_hint());
+    for source in [&task, &child] {
+        let mut direct = task.growth();
+        direct.set_bytes(3 * MIB / 4).unwrap();
+        let mut growth = source.growth();
+        growth.set_bytes(MIB / 2).unwrap();
+        growth.set_bytes(MIB / 4).unwrap();
+        assert_eq!(observation.accounted_bytes(), MIB as i64);
+        assert!(task.is_task_restricted());
+        assert!(!pool.take_task_guarantee_hints());
+        let before = pool.decrease_version();
+        growth.set_bytes(MIB / 4 - 1).unwrap();
+        assert!(pool.decrease_version() > before);
+        assert!(!task.is_task_restricted());
+        assert!(pool.is_full());
+        assert!(pool.take_task_guarantee_hints());
+        assert!(!peer.observe().take_guarantee_hint());
+        assert!(!child.observe().take_guarantee_hint());
+        assert!(child.task_observation().take_guarantee_hint());
+        assert!(!observation.take_guarantee_hint());
+        drop((growth, direct));
+        assert!(!pool.take_task_guarantee_hints());
+    }
+}
+
+#[test]
+fn live_child_transfer_restores_the_task_guarantee_without_a_pool_refund() {
+    let task = growth_task(4 * MIB, 3 * MIB);
+    let pool = task.query().pool();
+    pool.publish_capacity_bytes(MIB);
+    let child = task.open_child("Aggregation").unwrap();
+    let allocator = AttributingAllocator::new(System);
+    let layout = charged_layout(MIB / 2);
+    let block = child.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+    assert!(!block.is_null());
+    let mut growth = task.growth();
+    growth.set_bytes(3 * MIB / 4).unwrap();
+    let observation = child.task_observation();
+    assert_eq!(observation.accounted_bytes(), 5 * MIB as i64 / 4);
+    assert!(task.is_task_restricted());
+    let before = pool.decrease_version();
+    #[cfg(not(miri))]
+    let receiver = {
+        let receiver = pool.take_decrease_receiver().unwrap();
+        receiver.set_nonblocking(true).unwrap();
+        receiver
+    };
+    let _wait = pool.register_decrease_wait();
+    drop(child);
+    #[cfg(not(miri))]
+    assert_eq!(receiver.recv(&mut [0]).unwrap(), 1);
+    assert!(pool.decrease_version() > before);
+    assert_eq!(pool.accounted_bytes(), 5 * MIB as i64 / 4);
+    assert_eq!(pool.residual_bytes(), MIB as i64 / 2);
+    assert_eq!(observation.accounted_bytes(), 3 * MIB as i64 / 4);
+    assert!(pool.is_full());
+    assert!(!task.is_task_restricted());
+    assert!(pool.take_task_guarantee_hints());
+    assert!(observation.take_guarantee_hint());
+    // The final free follows its original record into residual.
+    let before = pool.decrease_version();
+    unsafe { allocator.dealloc(block, layout) };
+    assert!(pool.decrease_version() > before);
+    assert!(!pool.is_full());
+    assert!(!pool.take_task_guarantee_hints());
+    drop(growth);
+    check_balances(&task, 0, 0);
+}
+
+#[cfg(not(miri))]
+#[test]
+fn last_byte_refund_and_expansion_each_signal_an_existing_waiter() {
+    const GIB: u64 = 1024 * MIB;
+    let manager = LocalMemoryManager::for_worker(10 * GIB, 0, 10 * GIB).unwrap();
+    let open = |id| {
+        manager
+            .open_query(id, None)
+            .unwrap()
+            .open_memory_context(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap()
+    };
+    let first = open(QUERY);
+    let other = open(ExternalRef::new(378, 701));
+    let pool = manager.pool().unwrap();
+    let receiver = pool.take_decrease_receiver().unwrap();
+    receiver.set_nonblocking(true).unwrap();
+    let mut a = first.growth();
+    let mut b = other.growth();
+    a.set_bytes(6 * GIB).unwrap();
+    b.set_bytes(6 * GIB).unwrap();
+    assert_eq!(pool.accounted_bytes(), 12 * GIB as i64);
+    let first_wait = pool.register_decrease_wait();
+    let second_wait = pool.register_decrease_wait();
+    let mut last = pool.decrease_version();
+    let mut receive = |expected, full| {
+        assert_eq!(receiver.recv(&mut [0]).unwrap(), 1);
+        let next = pool.decrease_version();
+        assert!(next > last);
+        last = next;
+        assert_eq!(pool.accounted_bytes(), expected);
+        assert_eq!(pool.is_full(), full);
+        assert!(!pool.take_task_guarantee_hints());
+    };
+    for count in 1..=4 {
+        let refund = count * 64 * 1024;
+        a.set_bytes(6 * GIB - refund).unwrap();
+        receive((12 * GIB - refund) as i64, true);
+    }
+    a.set_bytes(4 * GIB).unwrap();
+    receive(10 * GIB as i64, true);
+    a.set_bytes(4 * GIB - 1).unwrap();
+    receive(10 * GIB as i64 - 1, false);
+    pool.publish_capacity_bytes(10 * GIB - 1);
+    assert!(pool.is_full());
+    assert_eq!(
+        receiver.recv(&mut [0]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    pool.publish_capacity_bytes(10 * GIB);
+    receive(10 * GIB as i64 - 1, false);
+    drop((first_wait, second_wait));
+    let before = pool.decrease_version();
+    drop((a, b));
+    assert!(pool.decrease_version() > before);
+    assert_eq!(
+        receiver.recv(&mut [0]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}

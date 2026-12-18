@@ -158,6 +158,16 @@ impl ExecutionFailure {
         }
     }
 
+    /// A Worker may select an idle Task. No query growth or allocation
+    /// triggered this failure, so there is no consumer list to capture.
+    pub fn process_memory_limit(limit_bytes: u64, resident_after_purge_bytes: u64) -> Option<Self> {
+        novarocks_memory_failure::ProcessMemoryLimitFailure::new(
+            limit_bytes,
+            resident_after_purge_bytes,
+        )
+        .map(Self::from_domain)
+    }
+
     pub fn task_memory_limit(
         context: &novarocks_memory::MemoryTrackingContext,
         exceeded: novarocks_memory::ExceededMemoryLimit,
@@ -397,6 +407,15 @@ impl ExecutionFailure {
         &self,
         fact: novarocks_failure_types::FailureFact,
     ) -> novarocks_execution_types::status::SafeDetail {
+        if fact.reason() == novarocks_failure_types::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+            && fact.resource().and_then(|facts| facts.constraint_scope)
+                == Some(novarocks_failure_types::ResourceScope::Process)
+        {
+            // The FE renders both byte values from the original typed fact.
+            return novarocks_execution_types::status::SafeDetail::truncating(
+                "Worker process reached its memory limit",
+            );
+        }
         if fact.reason() == novarocks_failure_types::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
             && let ExecutionFailureCause::Connector(source) = self.cause()
             && let Some(detail) = source.cause().public_failure_detail()

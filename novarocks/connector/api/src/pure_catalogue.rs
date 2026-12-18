@@ -65,8 +65,7 @@ impl PureProviderManifestEntry {
     }
 }
 
-/// Only the complete-input pure interfaces are admitted here. A payload-only
-/// recipe compiler or a runtime factory cannot fill either facet.
+/// Pure compilers receive complete inputs before Task resources are opened.
 pub struct PureProviderProgramDefinition<E: Error + 'static> {
     provider: ConnectorProviderId,
     read: Option<Arc<dyn ConnectorReadProgramCompiler<Error = E>>>,

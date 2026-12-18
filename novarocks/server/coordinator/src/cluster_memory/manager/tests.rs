@@ -160,6 +160,68 @@ fn cluster_memory_withdrawal_rejoin_and_same_version_do_not_inherit_old_authorit
 }
 
 #[test]
+fn cluster_memory_in_flight_then_failed_peer_and_same_address_replacement() {
+    let a = member(1);
+    let mut b = member(2);
+    b.state = WorkerNodeState::Draining;
+    let mut s = Sampler::default();
+    let (tx, mut rx) = watch::channel(Arc::default());
+    let now = Instant::now();
+    let q1 = QueryId::new(1, 1);
+    let q2 = QueryId::new(1, 2);
+    s.reconcile(&BTreeMap::from([
+        (a.process_id, a.clone()),
+        (b.process_id, b.clone()),
+    ]));
+    let mut initial = request(&mut s, &b, now, 10);
+    initial.result.as_mut().unwrap().balances = BTreeMap::from([(q1, 1), (q2, 5)]);
+    initial.result.as_mut().unwrap().residual_bytes = 4;
+    s.complete(Some(initial));
+    s.publish(now, &tx);
+    let mut peer = request(&mut s, &b, now + PERIOD, 10);
+    for (n, expected) in [(1, (7, 8)), (2, (6, 3))] {
+        let mut fresh = request(&mut s, &a, now + PERIOD * n, 10);
+        let report = fresh.result.as_mut().unwrap();
+        report.balances = BTreeMap::from([(q1, 6), (q2, 3)]);
+        report.residual_bytes = 1;
+        s.complete(Some(fresh));
+        let completed = s.publish(now + PERIOD * n, &tx);
+        let view = rx.borrow_and_update().clone();
+        assert_eq!(view.version, u64::from(n) + 1);
+        let scores = view.scores(&completed);
+        assert_eq!(
+            (scores.queries[&q1].blocked, scores.queries[&q2].blocked),
+            expected
+        );
+        assert!(scores.queries[&q1].fresh_pressure && scores.queries[&q2].fresh_pressure);
+        assert!(view.positive_last_balance(q2));
+        if n == 1 {
+            assert!(s.pending.contains_key(&b.process_id));
+            assert_eq!(completed, BTreeSet::from([a.process_id]));
+            peer.result = Err(MemoryInfoError::Timeout);
+            s.complete(Some(peer));
+            peer = request(&mut s, &b, now + PERIOD * 2, 10);
+        }
+    }
+    let mut replacement = member(3);
+    replacement.endpoint = b.endpoint.clone();
+    s.reconcile(&BTreeMap::from([(
+        replacement.process_id,
+        replacement.clone(),
+    )]));
+    s.complete(Some(peer));
+    assert!(s.publish(now + PERIOD * 3, &tx).is_empty());
+    let current = rx.borrow_and_update();
+    assert_eq!(current.version, 4);
+    assert_eq!(current.nodes.len(), 1);
+    assert!(
+        current.nodes[&replacement.process_id]
+            .last_success
+            .is_none()
+    );
+}
+
+#[test]
 fn cluster_memory_failed_read_retains_only_d2_evidence_not_trigger() {
     let a = member(1);
     let id = a.process_id;

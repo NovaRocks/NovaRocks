@@ -33,6 +33,22 @@ driver 通过 `run_with_boundaries` 借用 `MemoryContextGuard`，在步界读�
 [实例峰值测试](../../../novarocks/execution/kernel/src/runtime/task_measurements/instance_tests.rs)
 与 [ADR-0339](../../adr/ADR-0339-name-memory-contexts-by-lifetime.md)。
 
+## 池满与物理压力
+
+`MemoryPool` 的有效容量可以降低到零。完整已计达到有效容量时，当前步净增为正且
+Task 子树达到 1 MiB 的 driver 停止新摄取。登记后复查余量、保证与原停止条件，
+解绑后复核首因。原通知泵合并退款和扩容，在仅有 Task 重获保证时只唤醒相应等待者。
+源头可以推进已有工作、空队列结束和原尾批，不能趁排空接收新输入。
+
+`CompiledAggregateProcessor` 在状态列新块的唯一登记后、分配前可以让出。
+`drive` 从原列的初始化长度继续，保留组号、求值结果和原输入。同步键表仍在步界检查。
+聚合取消时销毁已初始化部分，退回未用余额。已发送的 Exchange 或 Root 数据按原引用退款。
+
+`pressure::decide` 从进程布局和同阶段样本推导有效容量。仅校正和本地保护扣除未兑现余额。
+Worker 抓取读取最近完成周期的分配器样本及原时间，实时池和缓存指标各自取样。
+系统分配器下保留池等待和 FE 仲裁，缺少 jemalloc 物理校正、回收及进程兜底。
+见 [ADR-0345](../../adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md)。
+
 ## 稳定归属与残留
 
 分配尾标的 `RecordRef` 只有记录下标与代次。稳定 64 B 记录通过强引用、

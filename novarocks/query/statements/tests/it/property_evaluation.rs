@@ -1246,7 +1246,7 @@ fn trino_catalog_using_is_independent_of_original_with_arguments() {
     port.exhausted();
     assert!(actual.if_not_exists);
     assert_eq!(actual.name, "Warehouse");
-    assert_eq!(actual.connector_name.as_deref(), Some("iceberg"));
+    assert_eq!(actual.connector_name, "iceberg");
     assert_eq!(
         actual.properties,
         vec![
@@ -1257,19 +1257,19 @@ fn trino_catalog_using_is_independent_of_original_with_arguments() {
 }
 
 #[test]
-fn trino_catalog_rejects_type_at_the_original_name_before_its_value() {
+fn trino_catalog_evaluates_properties_in_order_and_rejects_default_at_its_assignment() {
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let source =
-        "CREATE CATALOG warehouse USING iceberg WITH (setting = 'good', \"TyPe\" = DEFAULT)";
+        "CREATE CATALOG warehouse USING iceberg WITH (setting = 'good', warehouse = DEFAULT)";
     let TrinoStatement::CreateCatalog(statement) = parse_statement(source).unwrap() else {
         panic!("real CREATE CATALOG");
     };
     let original = statement.properties[0].value.as_ref().unwrap();
     let expected = DdlPropertyScope::Catalog.to_user_error(
         source,
-        statement.properties[1].name.span,
-        "Catalog property 'type' cannot override the USING connector",
+        statement.properties[1].span,
+        "Catalog property DEFAULT is not supported",
     );
     let mut port = Port::new(vec![Call {
         expression: original,

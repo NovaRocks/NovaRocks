@@ -1124,6 +1124,49 @@ impl ParticipationHostRecord {
             .map_err(ParticipationHostError::ActorTurn)?;
         Ok(owner)
     }
+    /// Inspect live Task publications only after releasing this host lock.
+    /// Revalidation never selects a different Task in the same attempt.
+    pub(super) fn process_memory_ports(
+        &self,
+        expected: Option<super::node_api::ProcessMemoryTarget>,
+    ) -> Vec<(
+        super::node_api::ProcessMemoryTarget,
+        std::sync::Weak<crate::task_port::TaskRuntimePort>,
+    )> {
+        if self.resources.failure.is_some()
+            || self.resources.control_admission_closed
+            || self.resources.execution_close_epoch.is_some()
+            || self
+                .local_work
+                .as_ref()
+                .is_some_and(crate::WorkerLocalWork::cleanup_started)
+        {
+            return Vec::new();
+        }
+        let capture = |owner: &TaskHostOwner| {
+            let TaskHostOwner::Ready(host) = owner else {
+                return None;
+            };
+            let (payload, port) = host.process_memory_port(self.identity)?;
+            let target = super::node_api::ProcessMemoryTarget {
+                participation: self.identity,
+                task: host.task_id(),
+                payload,
+            };
+            Some((target, port))
+        };
+        if let Some(target) = expected {
+            return self
+                .tasks
+                .get(&target.task)
+                .and_then(capture)
+                .filter(|(current, _)| *current == target)
+                .into_iter()
+                .collect();
+        }
+        self.tasks.values().filter_map(capture).collect()
+    }
+
     pub(crate) fn task(&mut self, task: TaskIdentity) -> Option<&mut TaskHostRecord> {
         match self.tasks.get_mut(&task)? {
             TaskHostOwner::Ready(host) => Some(host),

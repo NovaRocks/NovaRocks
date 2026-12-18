@@ -32,9 +32,7 @@ use crate::typed_read::{
     IcebergSystemTableType, IcebergTableHandle, TableChangesColumnRole, change_op_column_handle,
 };
 use arrow::datatypes::{DataType, Field, FieldRef, TimeUnit};
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadPublicSchema, ConnectorTableHandle, SchemaTableName,
-};
+use novarocks_connector_api::connector::read_stack::ConnectorReadPublicSchema;
 use novarocks_connector_types::{
     ConnectorCodecError, ConnectorCodecErrorKind, ConnectorError, ConnectorFieldPath,
 };
@@ -48,17 +46,6 @@ use std::{collections::BTreeMap, sync::Arc};
 type Failure = PureProviderCompileError<ConnectorCodecError>;
 mod typed_compare;
 mod typed_source;
-
-fn sql_table_name(relation: &IcebergRuntimeRelation) -> Option<&SchemaTableName> {
-    match relation {
-        IcebergRuntimeRelation::Table(table) if !table.is_data_rewrite_read() => {
-            Some(table.schema_table_name())
-        }
-        IcebergRuntimeRelation::ChangeWindow(window) => Some(window.schema_table_name()),
-        IcebergRuntimeRelation::TableFunction(function) => Some(function.schema_table_name()),
-        _ => None,
-    }
-}
 
 /// Complete-input correspondence only. Public source properties/coverage and
 /// unsupported relation kinds are also checked by the enclosing source owner.
@@ -736,17 +723,6 @@ fn compare_public(
         .last()
         .copied()
         .unwrap_or(column.base_field_id());
-    if let (Some(table), Some(declaration)) = (sql_table_name(relation), declaration)
-        && let Some(field) = crate::schema_mapping::nominal_declaration::retired_largeint_field(
-            declaration,
-            nominals,
-            &mut || work.step(),
-        )?
-    {
-        return Err(source_error(
-            crate::schema_mapping::nominal_declaration::retired_largeint_error(table, field),
-        ));
-    }
     typed_compare::value(
         &value_declaration,
         actual.value_type(),
@@ -1302,7 +1278,7 @@ mod tests {
     }
 
     #[test]
-    fn exact_uuid_variant_and_legacy_declared_nominal_storage_are_distinct() {
+    fn exact_uuid_variant_and_declared_nominal_storage_are_distinct() {
         let schema = schema(vec![
             NestedField::required(1, "u", Type::Primitive(PrimitiveType::Uuid)),
             NestedField::required(2, "v", Type::Variant(crate::iceberg::spec::VariantType)),
@@ -1399,7 +1375,6 @@ mod tests {
             &public(wrong_source, original.logical_types().to_vec()),
         );
         let mut logical = original.logical_types().to_vec();
-        logical[2] = ValueLogicalType::LargeInt;
         logical[3] = ValueLogicalType::Hll;
         let authored = public(arrow.fields().iter().cloned().collect(), logical.clone());
         rejected(&relation, &columns, &authored);
@@ -1451,7 +1426,7 @@ mod tests {
     }
 
     #[test]
-    fn pinned_data_rewrites_preserve_fixed_and_nominal_storage_without_exposing_it_in_sql() {
+    fn pinned_data_rewrites_preserve_fixed_storage_and_sql_projects_binary() {
         use crate::iceberg::spec::StructType;
         use crate::schema_mapping::nominal_declaration::NominalSourceDomain;
         use crate::typed_read::IcebergPinnedDataFileSet;
@@ -1462,8 +1437,8 @@ mod tests {
             Type::Struct(StructType::new(vec![
                 Arc::new(NestedField::required(
                     2,
-                    "legacy",
-                    Type::Primitive(PrimitiveType::Fixed(16)),
+                    "state",
+                    Type::Primitive(PrimitiveType::Binary),
                 )),
                 Arc::new(NestedField::optional(
                     3,
@@ -1473,10 +1448,8 @@ mod tests {
             ])),
         )]);
         let table = table(&schema, BTreeMap::new())
-            .with_nominal_declarations(BTreeMap::from([(2, NominalSourceDomain::LargeInt)]))
+            .with_nominal_declarations(BTreeMap::from([(2, NominalSourceDomain::Hll)]))
             .unwrap();
-        // MV partition reads pin files too. Their SQL projection and the
-        // retirement rule are independent of that restriction.
         let files = ["s3://warehouse/db/events/data/file.parquet"];
         let mut wire = table.to_proto();
         wire.pinned_data_files = Some(IcebergPinnedDataFileSet::try_new(files).unwrap().to_proto());
@@ -1488,7 +1461,7 @@ mod tests {
         );
         let rewrite = IcebergRuntimeRelation::Table(IcebergTableHandle::from_proto(&wire).unwrap());
         let pair = IcebergColumnHandle::base_column_of(&schema, 1).unwrap();
-        let legacy = pair.dereference(&[2]).unwrap();
+        let state = pair.dereference(&[2]).unwrap();
         let raw = pair.dereference(&[3]).unwrap();
         let mut request = |_| Ok(());
         let mut observe = |_| Ok(());
@@ -1509,17 +1482,21 @@ mod tests {
                 projected.schema().field(0).data_type(),
                 &DataType::BinaryView
             );
-            for selected in [&legacy, &pair] {
-                let error = publish(relation, selected).unwrap_err();
-                let PureProviderCompileError::Provider(error) = error else {
-                    panic!("expected typed provider rejection");
-                };
-                assert_eq!(
-                    error.kind(),
-                    novarocks_connector_types::ConnectorErrorKind::Unsupported
-                );
-                assert!(error.message().contains("db.events field legacy (ID 2)"));
-            }
+            assert_eq!(
+                publish(relation, &state)
+                    .unwrap()
+                    .execution_schema()
+                    .unwrap()
+                    .binding(0)
+                    .unwrap()
+                    .logical_type(),
+                ValueLogicalType::Hll
+            );
+            let projected = publish(relation, &pair).unwrap();
+            let DataType::Struct(fields) = projected.schema().field(0).data_type() else {
+                panic!("expected a projected pair")
+            };
+            assert_eq!(fields[1].data_type(), &DataType::BinaryView);
         }
 
         let (execution, source) = publish(&rewrite, &pair)
@@ -1530,14 +1507,14 @@ mod tests {
         let DataType::Struct(fields) = value.data_type() else {
             panic!("expected the stored pair");
         };
-        assert_eq!(fields[0].data_type(), &DataType::FixedSizeBinary(16));
+        assert_eq!(fields[0].data_type(), &DataType::Binary);
         assert_eq!(fields[1].data_type(), &DataType::FixedSizeBinary(16));
         assert!(!fields[0].is_nullable());
         assert!(fields[1].is_nullable());
         assert!(value.nullable());
         assert_eq!(
             value.value_type().child_type_at(0).unwrap().kind(),
-            &ValueKind::Nominal(ValueLogicalType::LargeInt)
+            &ValueKind::Nominal(ValueLogicalType::Hll)
         );
         let exact = ConnectorReadPublicFacts::try_new_typed(
             public(vec![], vec![]).source().clone(),

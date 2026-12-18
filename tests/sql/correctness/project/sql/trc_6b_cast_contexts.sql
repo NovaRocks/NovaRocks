@@ -51,7 +51,7 @@ SELECT CAST(length(NULL) AS BIGINT) AS empty_length, CAST(length('abc') AS BIGIN
 
 -- query 9
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-SELECT CAST(NULL AS ARRAY(LARGEINT));
+SELECT CAST(NULL AS ARRAY(mystery));
 
 -- query 10
 -- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR

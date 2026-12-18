@@ -1396,7 +1396,7 @@ impl CatalogApplicationService {
                 "development dynamic catalog already exists",
             ));
         }
-        let provider = catalog_provider_id(command.connector_name.as_deref(), &command.properties)?;
+        let provider = parse_catalog_provider_id(&command.connector_name)?;
         let logical = crate::CatalogLogicalConfig::try_new(
             instance.clone(),
             provider.clone(),
@@ -1508,47 +1508,6 @@ impl CatalogApplicationService {
     }
 }
 
-fn catalog_provider_id(
-    connector_name: Option<&str>,
-    properties: &[(String, String)],
-) -> Result<ConnectorProviderId, CatalogApplicationError> {
-    let Some(connector_name) = connector_name else {
-        return provider_id_from_properties(properties);
-    };
-    if properties
-        .iter()
-        .any(|(key, _)| key.eq_ignore_ascii_case("type"))
-    {
-        return Err(CatalogApplicationError::new(
-            CatalogApplicationErrorKind::InvalidRequest,
-            "Catalog property 'type' cannot override the USING connector",
-        ));
-    }
-    parse_catalog_provider_id(connector_name)
-}
-
-fn provider_id_from_properties(
-    properties: &[(String, String)],
-) -> Result<ConnectorProviderId, CatalogApplicationError> {
-    let mut providers = properties
-        .iter()
-        .filter(|(key, _)| key.eq_ignore_ascii_case("type"))
-        .map(|(_, value)| value.as_str());
-    let Some(provider) = providers.next() else {
-        return Err(CatalogApplicationError::new(
-            CatalogApplicationErrorKind::InvalidRequest,
-            "CREATE CATALOG requires exactly one type property",
-        ));
-    };
-    if providers.next().is_some() {
-        return Err(CatalogApplicationError::new(
-            CatalogApplicationErrorKind::InvalidRequest,
-            "CREATE CATALOG requires exactly one type property",
-        ));
-    }
-    parse_catalog_provider_id(provider)
-}
-
 fn parse_catalog_provider_id(
     provider: &str,
 ) -> Result<ConnectorProviderId, CatalogApplicationError> {
@@ -1623,7 +1582,7 @@ mod tests {
                         CatalogCreateCommand {
                             instance_id: instance_id.clone(),
                             display_name: name.into(),
-                            connector_name: None,
+                            connector_name: "invalid provider".into(),
                             properties: vec![],
                             if_not_exists: conditional,
                         },
@@ -1678,7 +1637,7 @@ mod tests {
         CatalogCreateCommand {
             instance_id: instance_id.clone(),
             display_name: instance_id.as_str().into(),
-            connector_name: Some("iceberg".into()),
+            connector_name: "iceberg".into(),
             properties: vec![
                 ("iceberg.catalog.type".into(), "rest".into()),
                 ("uri".into(), "http://127.0.0.1:8181".into()),
@@ -2129,61 +2088,6 @@ mod tests {
         })
         .await
         .expect("a retired projection must be materialized again");
-    }
-
-    #[test]
-    fn using_provider_name_controls_selection_independently_of_configuration() {
-        let properties = vec![("iceberg.catalog.type".to_owned(), "rest".to_owned())];
-        assert_eq!(
-            catalog_provider_id(Some("iceberg"), &properties)
-                .expect("public provider identity")
-                .as_str(),
-            "iceberg"
-        );
-        assert_eq!(
-            catalog_provider_id(Some("paimon"), &properties)
-                .expect("properties do not rename the selected provider")
-                .as_str(),
-            "paimon"
-        );
-        let override_property = vec![("TyPe".to_owned(), "paimon".to_owned())];
-        assert_eq!(
-            catalog_provider_id(Some("iceberg"), &override_property)
-                .expect_err("caller cannot author a second provider")
-                .kind(),
-            CatalogApplicationErrorKind::InvalidRequest
-        );
-        assert_eq!(
-            catalog_provider_id(None, &override_property)
-                .expect("legacy property author remains available")
-                .as_str(),
-            "paimon"
-        );
-    }
-
-    #[test]
-    fn create_catalog_requires_one_type_property() {
-        assert_eq!(
-            provider_id_from_properties(&[])
-                .expect_err("missing type must fail")
-                .kind(),
-            CatalogApplicationErrorKind::InvalidRequest
-        );
-        assert_eq!(
-            provider_id_from_properties(&[
-                ("type".to_string(), "iceberg".to_string()),
-                ("TYPE".to_string(), "starrocks".to_string()),
-            ])
-            .expect_err("duplicate type must fail")
-            .kind(),
-            CatalogApplicationErrorKind::InvalidRequest
-        );
-        assert_eq!(
-            provider_id_from_properties(&[("type".to_string(), "iceberg".to_string())])
-                .expect("one type")
-                .as_str(),
-            "iceberg"
-        );
     }
 
     struct DrainingControlResolver {

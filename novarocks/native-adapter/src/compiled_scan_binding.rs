@@ -174,7 +174,6 @@ enum ScanBindingContractFailure {
         source: std::num::TryFromIntError,
     },
     WrongNode(usize),
-    MissingRecipe,
     UnsupportedRelation(ConnectorReadRelationKind),
     NegativeNode {
         node: i32,
@@ -209,7 +208,6 @@ impl fmt::Display for ScanBindingContractFailure {
             }
             Self::DisplayRange { node, .. } => write!(f, "compiled scan node {node} exceeds i32"),
             Self::WrongNode(node) => write!(f, "local node {node} is not a Scan"),
-            Self::MissingRecipe => f.write_str("the Scan carries no compiled provider read"),
             Self::UnsupportedRelation(kind) => write!(
                 f,
                 "provider relation {kind:?} is not read by a compiled scan"
@@ -259,7 +257,6 @@ impl novarocks_execution_types::failure::FailureProjection for ScanBindingContra
             Self::MissingNode(_) => 9700,
             Self::DisplayRange { .. } => 9701,
             Self::WrongNode(_) => 9702,
-            Self::MissingRecipe => 9703,
             Self::UnsupportedRelation(_) => 9704,
             Self::NegativeNode { .. } => 9706,
             Self::LayoutArity { .. } => 9707,
@@ -316,15 +313,9 @@ pub(crate) fn bind_compiled_scans(
                 ScanBindingContractFailure::WrongNode(id.index()),
             ));
         };
-        let recipe = source.compiled().ok_or_else(|| {
-            CompiledScanBindingError::at_domain(
-                scan_node,
-                ScanBindingContractFailure::MissingRecipe,
-            )
-        })?;
         let bound = bind_compiled_scan(
             scan_node,
-            recipe,
+            source,
             runtime_filters,
             node.output_layout(),
             task,

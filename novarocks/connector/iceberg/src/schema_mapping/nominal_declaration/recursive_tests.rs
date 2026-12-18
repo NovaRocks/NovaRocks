@@ -34,12 +34,9 @@ pub(crate) fn columns() -> Vec<ConnectorColumnDefinition> {
     vec![ConnectorColumnDefinition {
         name: "payload".into(),
         data_type: D::Struct(vec![
-            child("items", D::Array(Box::new(D::LargeInt))),
+            child("items", D::Array(Box::new(D::Hll))),
             child("state", D::Hll),
-            child(
-                "mapping",
-                D::Map(Box::new(D::LargeInt), Box::new(D::Bitmap)),
-            ),
+            child("mapping", D::Map(Box::new(D::Hll), Box::new(D::Bitmap))),
             child("ordinary", D::Binary),
         ]),
         nullable: true,
@@ -106,7 +103,7 @@ fn recursive_declarations_survive_sdk_create_and_author_complete_values() {
             .child_at(0)
             .unwrap()
             .logical_type(),
-        ValueLogicalType::LargeInt
+        ValueLogicalType::Hll
     );
     assert_eq!(
         root.child_at(1).unwrap().logical_type(),
@@ -115,7 +112,7 @@ fn recursive_declarations_survive_sdk_create_and_author_complete_values() {
     let map = root.child_at(2).unwrap();
     assert_eq!(
         map.child_at(0).unwrap().logical_type(),
-        ValueLogicalType::LargeInt
+        ValueLogicalType::Hll
     );
     assert_eq!(
         map.child_at(1).unwrap().logical_type(),
@@ -135,7 +132,7 @@ fn recursive_declarations_survive_sdk_create_and_author_complete_values() {
     };
     assert_eq!(
         novarocks_scalar_types::field_logical_type(item).unwrap(),
-        ValueLogicalType::LargeInt
+        ValueLogicalType::Hll
     );
     assert_eq!(
         novarocks_scalar_types::field_logical_type(&fields[3]).unwrap(),
@@ -147,11 +144,11 @@ fn recursive_declarations_survive_sdk_create_and_author_complete_values() {
 fn nominal_documents_reject_corruption_and_unknown_versions() {
     for raw in [
         r#"{"version":2,"fields":[]}"#,
-        r#"{"version":1,"fields":[{"id":1,"domain":"largeint"},{"id":1,"domain":"largeint"}]}"#,
-        r#"{"version":1,"fields":[{"id":0,"domain":"largeint"}]}"#,
+        r#"{"version":1,"fields":[{"id":1,"domain":"hll"},{"id":1,"domain":"hll"}]}"#,
+        r#"{"version":1,"fields":[{"id":0,"domain":"hll"}]}"#,
         r#"{"version":1,"fields":[{"id":1,"domain":"uuid"}]}"#,
         r#"{"version":1,"fields":[],"extra":true}"#,
-        r#"{"version":1,"fields":[{"id":1,"domain":"largeint","extra":true}]}"#,
+        r#"{"version":1,"fields":[{"id":1,"domain":"hll","extra":true}]}"#,
     ] {
         assert!(decode(raw).is_err(), "{raw}");
     }
@@ -187,14 +184,14 @@ fn nominal_metadata_refuses_unknown_ids_and_nested_storage_conflicts() {
     let declarations = from_metadata(&metadata).unwrap();
     let id = *declarations
         .iter()
-        .find(|(_, domain)| **domain == NominalSourceDomain::LargeInt)
+        .find(|(_, domain)| **domain == NominalSourceDomain::Hll)
         .unwrap()
         .0;
     let invalid = Schema::builder()
         .with_fields([Arc::new(NestedField::optional(
             id,
             "wrong",
-            Type::Primitive(PrimitiveType::Binary),
+            Type::Primitive(PrimitiveType::Fixed(16)),
         ))])
         .build()
         .unwrap();
@@ -249,7 +246,7 @@ fn recursive_arrow_projection_rejects_undeclared_and_conflicting_nominal_annotat
         .with_fields([plain.clone()])
         .build()
         .unwrap();
-    for logical in ["largeint", "invalid"] {
+    for logical in ["hll", "invalid"] {
         let arrow = Arc::new(ArrowSchema::new(vec![foreign(
             Field::new("plain", DataType::FixedSizeBinary(16), true),
             logical,
@@ -266,7 +263,7 @@ fn recursive_arrow_projection_rejects_undeclared_and_conflicting_nominal_annotat
         .unwrap();
     let child = Arc::new(foreign(
         Field::new("plain", DataType::FixedSizeBinary(16), true),
-        "largeint",
+        "hll",
     ));
     let arrow = Arc::new(ArrowSchema::new(vec![Field::new(
         "outer",

@@ -210,25 +210,6 @@ mod tests {
     }
 
     #[test]
-    fn retired_variant_options_are_unknown() {
-        for flag in [
-            "--fixture-budget-secs",
-            "--compatible-binary",
-            "--other-island-binary",
-            "--list-compatibility",
-            "--list-binary-requirements",
-        ] {
-            let error =
-                Cli::parse([flag.to_string()]).expect_err("retired options must be refused");
-            assert!(
-                error
-                    .to_string()
-                    .starts_with(&format!("unknown option {flag}"))
-            );
-        }
-    }
-
-    #[test]
     fn parses_clean_launch_profile() {
         let cli = Cli::parse(vec![
             "--launch-profile".to_string(),
@@ -236,16 +217,6 @@ mod tests {
         ])
         .expect("parse clean launch profile");
         assert_eq!(cli.launch_profile, LaunchProfile::Performance);
-    }
-
-    #[test]
-    fn retired_workload_manifest_is_an_unknown_option() {
-        let error = Cli::parse(vec![
-            "--uea1-workload-manifest".to_string(),
-            "/tmp/workloads.json".to_string(),
-        ])
-        .expect_err("retired manifest option must be refused");
-        assert!(error.to_string().contains("unknown option"));
     }
 }
 

@@ -318,17 +318,14 @@ fn read_declarations_detect_only_observed_read_changes() {
             )),
             Arc::new(NestedField::optional(
                 3,
-                "retired",
+                "raw",
                 Type::Primitive(PrimitiveType::Fixed(16)),
             )),
         ];
-        let mut domains = vec![
+        let domains = vec![
             serde_json::json!({"id":1, "domain":integer}),
             serde_json::json!({"id":2, "domain":nominal}),
         ];
-        if nominal == "hll" {
-            domains.push(serde_json::json!({"id":3, "domain":"largeint"}));
-        }
         metadata(
             fields,
             HashMap::from([
@@ -347,7 +344,7 @@ fn read_declarations_detect_only_observed_read_changes() {
     let paths = [
         path(&[(0, "id")], false),
         path(&[(1, "payload")], false),
-        path(&[(2, "retired")], false),
+        path(&[(2, "raw")], false),
     ];
     let original = observe(&build(4, 5, "tinyint", "hll", map), &paths).expect("declarations");
     let write_only = observe(

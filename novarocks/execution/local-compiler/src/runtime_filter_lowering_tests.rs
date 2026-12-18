@@ -1186,12 +1186,7 @@ fn assert_consumer_activation(
     assert_eq!(consumer.consumer.contract(), &membership(null_semantics));
     // The frozen dynamic filter stays with the compiled seal: it names the
     // consumer's channel over the column its key reads.
-    let dynamic = source
-        .compiled()
-        .expect("compiled provider seal")
-        .frozen()
-        .scan()
-        .dynamic_filters();
+    let dynamic = source.frozen().scan().dynamic_filters();
     assert_eq!(dynamic.len(), 1);
     assert_eq!(dynamic[0].filter_id(), consumer.consumer.channel_id());
     assert_eq!(dynamic[0].variable(), "v0");

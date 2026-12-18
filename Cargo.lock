@@ -3048,7 +3048,6 @@ dependencies = [
 name = "novarocks-catalog"
 version = "0.1.0"
 dependencies = [
- "arrow",
  "bytes",
  "futures",
  "hex",
@@ -3059,7 +3058,6 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-fs",
  "novarocks-iceberg",
- "novarocks-starrocks",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -4087,7 +4085,6 @@ name = "novarocks-server"
 version = "0.1.0"
 dependencies = [
  "libc",
- "novarocks-dev-controls",
  "novarocks-observation-markers",
  "novarocks-server-application",
  "novarocks-test-support",
@@ -4149,6 +4146,7 @@ dependencies = [
  "novarocks-trino-http",
  "novarocks-worker",
  "novarocks-workload-control",
+ "parquet",
  "prost 0.13.5",
  "serde",
  "serde_json",
@@ -4156,6 +4154,7 @@ dependencies = [
  "socket2 0.6.5",
  "tempfile",
  "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
  "tikv-jemallocator",
  "tokio",
  "toml",

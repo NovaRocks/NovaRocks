@@ -21,7 +21,7 @@ under the License.
 
 分布式部署将 NovaRocks 的协调节点和计算节点拆分为不同进程。coordinator 角色提供 Trino HTTP 客户端入口、SQL 解析、优化和 fragment 调度；worker 角色通过独立的 Data 与 Control gRPC listener 执行 fragment 和处理控制请求。
 
-该模式不依赖 StarRocks coordinator。当前 Server 的封闭 provider manifest 保留 Iceberg 与 Paimon；Iceberg 保留现有读写能力。Paimon 保留注册、catalog 配置与投影，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复须等待 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138 的授权读取边界，见 [ADR-0204](../../adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md)。StarRocks 已废弃，没有 active read capability，旧 `[connector.starrocks]` 配置会在启动解析阶段明确失败。
+该模式不依赖 StarRocks coordinator。当前 Server 的封闭 provider manifest 保留 Iceberg 与 Paimon；Iceberg 保留现有读写能力。Paimon 保留注册、catalog 配置与投影，目录和读取操作返回 `Unsupported`，不进入 pure catalogue。恢复须等待 paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138 的授权读取边界，见 [ADR-0204](../../adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md)。StarRocks 源码仅供参考，Server 未注册该连接器。
 
 ## 部署拓扑
 
@@ -133,7 +133,7 @@ handler 前拒绝错误域，不转发到另一条 listener：
 | Data | `ApplyTaskOperations`、`SubscribeTaskStatus`、`FetchRootResult`、`FetchTaskDynamicFilters`、`GetFinalTaskInfo`、`PruneCatalogs`、`DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`、`TransmitRuntimeFilterEnvelope` |
 | Control | `ApplyTaskControlOperations`、`Heartbeat` |
 
-`TaskStatus.split_progress` 从 Installed 所在版本起报告全部已绑定扫描节点。每个节点分别给出接收和出队水位、在队项数、描述留存字节、窗口与关闭状态。关闭时丢弃的项不计出队。FE 按已采纳的快照和未覆盖项控制后续发送，重连读取更新的完整版本。操作 ACK 只结算原投递。48 MiB 组批目标和队列软窗口都不决定单项能否传输，完整请求仍须满足两端有效的方法上限。详见 [ADR-0345](../../adr/ADR-0345-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md)。
+`TaskStatus.split_progress` 从 Installed 所在版本起报告全部已绑定扫描节点。每个节点分别给出接收和出队水位、在队项数、描述留存字节、窗口与关闭状态。关闭时丢弃的项不计出队。FE 按已采纳的快照和未覆盖项控制后续发送，重连读取更新的完整版本。操作 ACK 只结算原投递。48 MiB 组批目标和队列软窗口都不决定单项能否传输，完整请求仍须满足两端有效的方法上限。详见 [ADR-0347](../../adr/ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md)。
 
 同一 Data 连接上，`DeliverExchangeUnit` 使用普通入口资源，`RegisterExchangeDemand` 与
 `SubscribeExchangeGrants` 的建立使用 Exchange 控制入口资源。空流的 End 通过
@@ -145,7 +145,7 @@ worker 在 coordinator 主 HTTP 公告 Control 地址。coordinator 每个已准
 控制与 Root 请求各自使用原方法期限和报文限制。
 四个 `*_request_max_bytes` / `*_response_max_bytes` 按具体 RPC 方法生效；示例中的 64 MiB 是默认值，
 不是配置天花板。coordinator 客户端与 worker 入口应部署相同的消息上限；提高上限时同步调整两侧，并核对原请求
-排队窗口能容纳最大请求与必要控制载体。旧的 Task 描述符额度配置不再使用，48 MiB 只作组批目标，
+排队窗口能容纳最大请求与必要控制载体。48 MiB 只作组批目标，
 不能替代具体方法的有效线长限制。gRPC 的 32 位长度表示范围与 checked arithmetic 仍保留。
 
 队列只控制排队的操作与请求字节。各类响应的在途引用独立跟踪，
@@ -241,25 +241,15 @@ task.termination-timeout=1m
 
 `query.max-run-time` 仍决定语句的执行期限，默认 `100d`。`query.client.timeout` 仍限制客户端空闲时间。缩短本地终止期限不会让正常查询更早超时，也不会强制停止线程或撤回已交接的外部操作。出现分离时按[指标与原查询日志](metrics-migration.md#按查询定位)核对实际影响。
 
-### 从旧配置升级
+### 验证角色配置
 
-以下后缀来自 `novarocks.properties` 的 `novarocks.runtime.coordinator-workload.`
-或 `novarocks.runtime.frontend-workload.`。先移除旧键。即使同时设置了新值，保留旧键也会导致启动失败。
-
-| 旧后缀 | 操作 |
-|---|---|
-| `concurrency-limit` | 在 coordinator 的 `config.properties` 改用 `query.max-concurrent-queries` |
-| `waiting-limit` | 改用 `query.max-queued-queries`，按真实排队语句数重新选值 |
-| `capacity-wait-timeout-ms` | 删除，核对语句和物理请求的原期限 |
-| `client-result-all-objects-bytes`、`internal-result-positions`、`internal-result-all-objects-bytes` | 删除，核对消费速度与实际保留数据 |
-| `control-inflight-limit`、`control-ready-limit` | 删除，观察实际活动工作和控制推进 |
-| `unknown-creates-limit`、`obligation-records-limit`、`scope-records-limit` | 删除，继续核对原操作与清理结果 |
-| `joint-progress-turn-budget`、`retired-backing-recheck-ms` | 删除，使用实际进度和退出通知 |
-
-最后三行的七项均无替代键。worker 在 `novarocks.runtime.` 下删除 `task-preparation-max-tasks`、
-`task-preparation-max-tasks-per-participation`、`task-preparation-max-bytes`、
-`internal-communication-ingress.control-running` 和 `internal-communication-ingress.control-waiting`。
-保留 `task-preparation-max-workers` 和 `internal-communication-ingress.control-worker-threads`。
+在 coordinator 的 `config.properties` 中用 `query.max-concurrent-queries` 和
+`query.max-queued-queries` 分别设置并发与排队上限。worker 的 `novarocks.properties`
+使用 `novarocks.runtime.task-preparation-max-workers` 和
+`novarocks.runtime.internal-communication-ingress.control-worker-threads` 设置准备及控制线程数。
+未声明的 NovaRocks 角色属性按未知键报告。按来源文件和行号核对
+[配置支持矩阵](config-support.md)，也可用部署版本的 `--config-support` 查看声明。
+Trino 属性按外部版本、别名及支持分类诊断，见 [ADR-0346](../../adr/ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md)。
 
 保留 coordinator 的 `novarocks.runtime.task-dispatch-{create,update,lifecycle}-permits`。
 部署窗口沿用 Create 许可。`task-dispatch-control-permits` 默认 4，仍供宿主和报告存储使用，
@@ -276,7 +266,7 @@ task.termination-timeout=1m
 
 客户端沿初始 SQL 响应的 `infoUri` 读取原语句详情。在 SQL listener 上携带同一身份头请求。记录存在且当前身份有权查看时返回 200，已认证但无权时返回 403，记录缺失时返回 410。`?pruned=true` 只缩减本次响应的字段。查询详情和 `system.runtime.queries` 使用同一索引。
 
-在 coordinator 的 `config.properties` 使用 `query.max-history` 和 `query.min-expire-age`，缺省分别为 `100` 和 `15m`。后台检查超过条数的已结束语句，可先裁剪已定稿阶段的重明细，等最早的超数记录达到最小年龄后再移除。未超出条数时，记录可以超过该年龄。删除旧 sidecar 的 `novarocks.runtime.coordinator-workload.query-history.max-age-ms` 和 `max-bytes`（以及早期 `frontend-workload` 前缀的对应键）。旧年龄阈值和字节设置没有直接换算。
+在 coordinator 的 `config.properties` 使用 `query.max-history` 和 `query.min-expire-age`，缺省分别为 `100` 和 `15m`。后台检查超过条数的已结束语句，可先裁剪已定稿阶段的重明细，等最早的超数记录达到最小年龄后再移除。未超出条数时，记录可以超过该年龄。
 
 结算时从 FE 服务内存账户尽力保存历史。最小记录仍可查时，详情标记 `storageUnavailable`。完整记录未能保留和显式收缩移除记录分别记入 FE 计数。MEM-1 M08b 在统一的 FE 内存压力轮次中接入原申请续办和回收联动。见 [ADR-0312](../../adr/ADR-0312-observe-query-details-from-the-original-statement.md)。
 
@@ -583,21 +573,13 @@ discovery.uri=https://coordinator-gateway.example/analytics
 
 中断公告满 30 秒后，既有 worker RPC 即使仍健康也会失去新放置资格。确保代理随 coordinator 同步启动和恢复。多入口均可登记，部署者负责将 SQL 调度流量交给唯一的 active coordinator。
 
-升级时用目标版本的 `--print-config` 检查每份目录。将旧 `novarocks.internal-communication.frontend-endpoint` 迁到 worker 的 `discovery.uri`，删除旧 `novarocks.cluster.backend-announce-*` 键和 coordinator 的 RPC 监听键。成组替换所有角色二进制、目录、fixture 与管理读取器。
+用目标版本的 `--print-config` 检查每份目录，核对 worker 的 `discovery.uri` 和实际公告地址。成组部署所有角色二进制、目录、fixture 与管理读取器。
 
 ### 单次执行与重提
 
-升级前检查每份 `novarocks.properties` 及其生成模板。从 `novarocks.runtime.coordinator-workload.` 和旧的 `novarocks.runtime.frontend-workload.` 两套前缀下删除以下四个后缀。保留其中任一键都会导致启动失败，设为零也会失败。
-
-- `restarts-per-work`
-- `old-attempts-per-work`
-- `old-attempts-limit`
-- `logical-replacement-reservation-ms`
-
 读取 `/novarocks/v1/cluster` 时核对 schema 7。`workload.governance.admitted_queries`
 是已授予许可的语句数，`queued_queries` 和 `peak_queued_queries` 是真实排队数及峰值。
-删除对 `old_attempts`、`unknown_creates`、`control_ready`、`control_inflight`、
-`waiting_records`、`waiting_bytes` 及其旧峰值的依赖。分别观察 `obligations`、
+分别观察 `obligations`、
 `obligations_settled_with_evidence` 与 `obligations_tracking_ended_remote_unknown`。
 `result_bytes` 和 `peak_result_bytes` 依次记录缓冲、快照、内部数据、重放和响应。
 也可读取 `novarocks_coordinator_result_bytes{kind,stat}`。重放和响应可能引用同一载荷。
@@ -651,20 +633,42 @@ coordinator 在 `novarocks.properties` 中分别使用 `novarocks.server.coordin
 | 接受连接时出现 `EMFILE` 或 `ENFILE` | 分别检查进程和系统的打开文件数，区分长流、换代重叠和泄漏。释放描述符后验证新连接。 |
 | `/metrics` 在 gRPC port 不可用 | 改访问对应 role 的 `http-server.http.port`；metrics 使用 role-local registry，不会跨 coordinator/worker 混合。 |
 
-### Worker 内存配置迁移
+### Worker 内存配置
 
 Worker 用进程内存上界 P 解释 `memory.heap-headroom-per-node` 与
 `query.max-memory-per-node` 的百分比。两项默认各为 P 的 30%，节点池默认容量为
 P 的 70%。两项也支持固定字节数。配置文件缓存后，节点池容量为 P 减去 headroom 和缓存预算。单查询上限须为正且不能超过节点池容量。
 coordinator 保留进程内存观测，并以条数和最小寿命约束查询历史。节点查询限制由 Worker 执行。
 
-在升级前移除 `novarocks.runtime.memory.capacity-bytes` 与
-`novarocks.runtime.memory.control-bytes`。旧版本的四分之一治理容量默认值改为 P 的 30%。
 内存监控改用池容量、已计、残留和 Query 汇总指标，旧 Work 与结清指标的对照见
 [指标迁移](metrics-migration.md#worker-池指标迁移)。会话属性 `query_max_memory_per_node` 可降低本条语句在每个 Worker 上的上限。
 同一节点内，属于同一 QueryId 的 Task 共用这个上限。越限返回
 `EXCEEDED_LOCAL_MEMORY_LIMIT`，客户端可从错误的 `Top Consumers` 和查询详情中核对 stage。
 见 [ADR-0318](../../adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md)。
+
+### Worker 压力与进程保护
+
+FE、BE 按配对版本整体切换。上面的池容量是布局预算 B。
+`novarocks_memory_layout_bytes{component="pool"}` 报 B，
+`novarocks_memory_pool_capacity_bytes` 报有效容量 E。每份 Worker 报告按本份的已计与 E 判满。
+E 可降至零。池满时仍在增长且已用完小额保证的 Task 可以停放，已接数据和收尾仍能推进。
+原查询上限不随 E 改写。
+
+Worker 每 100 ms 检查一次。jemalloc 活跃页扣除估算查询实占和预算内缓存标记量后，
+超出 headroom 的部分等量缩池。相邻两次都恢复才扩池。驻留量达到 P 的 90% 时先回收，
+回收成功后新驻留量仍达到 P 时可中止本机估算实占最大的合格查询。连续提交至少相隔 500 ms。
+`EXCEEDED_LOCAL_MEMORY_LIMIT`（131079）也可能来自进程保护，查看
+`Worker process reached its memory limit`、进程上界与回收后驻留量。
+进程保护与 FE 仲裁可能分别选中不同查询。等待、发起、首因获准和真实释放分开计数。
+
+Linux 默认构建让同一 jemalloc 接管可绑定的普通 C 分配。升级前分别保存 FE、BE 的
+`_RJEM_MALLOC_CONF` 和 `MALLOC_CONF` 原值与未设置状态，检查服务管理器、容器及启动脚本是否已设置后者。
+先处理冲突，将原前缀键中需要保留的配置迁移到 `MALLOC_CONF`，逐角色重启并核对
+`process allocator configured` 日志里的实际衰减参数、后台线程及统计。回退时恢复两端原程序和两键原状，
+重新核对日志。macOS 仍用 `_RJEM_MALLOC_CONF`。System 诊断构建不提供 jemalloc 校正、回收或进程保护。
+
+绑定到同一堆的 C 分配进入进程统计，未必有 Rust 查询归属。RSS、cgroup 匿名页另作诊断。
+独立堆、直接映射和采样间突增仍可能引起系统 OOM。参见 [ADR-0347](../../adr/ADR-0347-park-growing-tasks-and-protect-the-worker-process.md)。
 
 ### 集群查询内存
 
@@ -678,11 +682,11 @@ coordinator 保留进程内存观测，并以条数和最小寿命约束查询�
 
 两项上限使用绝对 DataSize。隐藏会话属性 `query_max_memory` 与 `query_max_total_memory` 可以独立降低限制。每项按语句取部署值与会话值中的较小者，RESET 恢复部署基线。越限返回 `EXCEEDED_GLOBAL_MEMORY_LIMIT`（131073），先检查用户上限。新越限请求获准的这一轮跳过压力选择。新报告的满池有可终止的正占用时，协调者才按策略选一个查询，压力失败为 `CLUSTER_OUT_OF_MEMORY`（131076）。
 
-协调者每秒汇总当前活跃及排空中 Worker 的完整池报告，单次 Control 读取从建连到最终状态共用 10 秒。双方的 `novarocks.properties` 使用 `novarocks.runtime.internal-communication-ingress.control-response-max-bytes`，默认 64 MiB。2048 B 仍然合法，但高并发时完整报告可能超出双方上限中的较小值。按峰值并发实测核心报告编码长度，检查两端限制和 `novarocks_cluster_memory_missing_members`。超限会记录实际和允许字节数。后续可选的节点兜底诊断放不下时可整组省略。
+协调者每秒汇总当前活跃及排空中 Worker 的完整池报告，单次 Control 读取从建连到最终状态共用 10 秒。双方的 `novarocks.properties` 使用 `novarocks.runtime.internal-communication-ingress.control-response-max-bytes`，默认 64 MiB。2048 B 仍然合法，但高并发时完整报告可能超出双方上限中的较小值。按峰值并发实测核心报告编码长度，检查两端限制和 `novarocks_cluster_memory_missing_members`。超限会记录实际和允许字节数。进程保护诊断只在本机保留，完整报告超限时整份缺测。
 
 持续缺测会低估全局占用。最近失败的节点不参与越限和排名，最后成功读数仍可用于等待上一压力目标释放。业务压力失败后仍有正占用，超过 60 秒记疑似泄漏。该诊断不会退款，也不会自行触发下一次终止。详见 [ADR-0341](../../adr/ADR-0341-arbitrate-cluster-memory-on-the-original-query.md)。
 
-### Worker 文件缓存迁移
+### Worker 文件缓存
 
 在每个需要复用文件范围的 Worker 的 `novarocks.properties` 中填写非负整数字节数。下例为本节点预留 64 MiB。
 
@@ -691,14 +695,6 @@ novarocks.runtime.cache.page-cache-capacity=67108864
 ```
 
 未配置或填 `0` 时关闭。原有正数直接按字节解释。若 P 为 10 GiB，headroom 为 3 GiB，缓存预算为 1 GiB，则节点池可用 6 GiB。单查询上限为 6 GiB 时可启动，超过 6 GiB 时拒绝。正容量还要求启动时取得独立的分配观察。重启后缓存为空。
-
-升级前从每台 Worker 及配置模板删除下面五个旧键。表内均省略 `novarocks.runtime.cache.`。旧键即使填 `false` 或与容量并存也会被拒绝。
-
-| 旧键 | 迁移动作 |
-| --- | --- |
-| `page-cache-enable`、`parquet-page-cache-enable` | 如果以前已有正容量但依靠任一开关关闭，请同时移除容量或设为 `0`。保留正容量会启用缓存。 |
-| `page-cache-evict-probability` | 删除。按条目的实际字节权重进行 LRU 逐出。 |
-| `parquet-meta-cache-enable`、`parquet-meta-cache-ttl-seconds` | 删除。Parquet 检查结果仅在扫描内复用。 |
 
 仅设置 SQL 属性的部署若要继续缓存，先按上述方式为 Worker 配置正容量。两项会话权限默认开启，只能在已有读取路径允许的范围内生效。下面的设置保留缓存命中并禁止填充新条目。
 

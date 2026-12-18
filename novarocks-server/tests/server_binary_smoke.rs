@@ -36,7 +36,7 @@ use support::*;
 
 const LIFECYCLE_DEBUG_PATH: &str = "/debug/query-lifecycle/latest";
 
-fn spawn_all_in_one(pair: &ConfigPair, debug_env: &[(&str, &Path)]) -> ManagedProcess {
+fn spawn_all_in_one(pair: &ConfigPair) -> ManagedProcess {
     let mut command = ManagedCommand::new(env!("CARGO_BIN_EXE_novarocks"));
     command
         .arg("all-in-one")
@@ -45,9 +45,6 @@ fn spawn_all_in_one(pair: &ConfigPair, debug_env: &[(&str, &Path)]) -> ManagedPr
         .arg("--worker-etc-dir")
         .arg(pair.be_config.path())
         .env("NO_PROXY", "127.0.0.1,localhost");
-    for (name, value) in debug_env {
-        command.env(name, value);
-    }
     ManagedProcess::spawn(
         format!(
             "novarocks role=all-in-one fe={} be={}",
@@ -269,25 +266,12 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
     assert!(binary.is_file(), "Cargo-built Server binary must exist");
     let _lock = lock_server_binary_smoke();
     let mut pair = ConfigPair::new();
-    let lifecycle_fault_dir = pair.lifecycle_fault_dir.clone();
-    // Legacy environment input must not activate diagnostics without authorization.
-    let coordinator_debug_env = [(
-        novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
-        lifecycle_fault_dir.as_path(),
-    )];
 
     pair.release_be();
-    let mut backend = spawn_novarocks("be", pair.be_config.path(), &[]);
+    let mut backend = spawn_novarocks("be", pair.be_config.path());
     pair.release_fe();
-    let mut coordinator = spawn_novarocks("fe", pair.fe_config.path(), &coordinator_debug_env);
+    let mut coordinator = spawn_novarocks("fe", pair.fe_config.path());
     assert_role_scoped_surfaces(&pair);
-    assert!(
-        !pair
-            .runtime
-            .path()
-            .join("data/fe/novarocks/coordinator-state.sqlite")
-            .exists()
-    );
     coordinator
         .interrupt_and_wait(Duration::from_secs(10))
         .expect("shut down FE cleanly");
@@ -297,15 +281,8 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
     assert_grantless_role_output(&coordinator, "FE");
     assert_grantless_role_output(&backend, "BE");
 
-    let mut all_in_one = spawn_all_in_one(&pair, &[]);
+    let mut all_in_one = spawn_all_in_one(&pair);
     assert_role_scoped_surfaces(&pair);
-    assert!(
-        !pair
-            .runtime
-            .path()
-            .join("data/fe/novarocks/coordinator-state.sqlite")
-            .exists()
-    );
     all_in_one
         .request_termination()
         .expect("send SIGTERM to all-in-one roles");
@@ -336,16 +313,13 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
         .expect("release successful supervisor smoke output");
 }
 
-/// CLI shape is a binary contract, not merely a parser unit. These cases reject
-/// the removed aliases and every incomplete or mismatched launch group before a
-/// role runtime is started.
+/// Reject incomplete or mismatched launch groups before starting a role.
 #[test]
-fn binary_rejects_removed_and_ambiguous_launch_shapes() {
+fn binary_rejects_invalid_launch_shapes() {
     let binary = Path::new(env!("CARGO_BIN_EXE_novarocks"));
     assert!(binary.is_file(), "Cargo-built Server binary must exist");
     let _lock = lock_server_binary_smoke();
     let pair = ConfigPair::new();
-    assert_rejected(&["standalone", "--role", "fe"], "was retired");
     if !cfg!(debug_assertions) {
         assert_rejected(
             &["run", "--test-session", "unread-declaration.json"],
@@ -397,13 +371,7 @@ fn binary_rejects_removed_and_ambiguous_launch_shapes() {
         "UnreadableFile(NotADirectory)",
     );
     assert!(!pair.runtime.path().join("logs").exists());
-    assert!(
-        !pair
-            .runtime
-            .path()
-            .join("data/fe/novarocks/coordinator-state.sqlite")
-            .exists()
-    );
+    assert!(!pair.runtime.path().join("data").exists());
 }
 
 /// Cross-role bind overlap must fail in launch preflight, before logging,
@@ -521,7 +489,7 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
         "",
         "",
     );
-    let mut coordinator = spawn_novarocks("fe", configured.path(), &[]);
+    let mut coordinator = spawn_novarocks("fe", configured.path());
     let ready = coordinator
         .live_log_line(&|line| line.starts_with(&format!("{READY} role=coordinator ")))
         .unwrap()
@@ -560,7 +528,7 @@ fn ephemeral_http_ports_are_observed_and_failed_second_bind_releases_primary() {
         "http-server.https.enabled=true\nhttp-server.https.port=0\ninternal-communication.https.required=true\n",
         "",
     );
-    let mut coordinator = spawn_novarocks("fe", configured.path(), &[]);
+    let mut coordinator = spawn_novarocks("fe", configured.path());
     let ready = coordinator
         .live_log_line(&|line| line.starts_with(&format!("{READY} role=coordinator ")))
         .unwrap()
@@ -674,32 +642,13 @@ exec "$@""#,
 }
 
 #[test]
-fn retired_task_count_keys_and_excessive_batches_fail_coordinator_startup() {
+fn excessive_batches_fail_coordinator_startup() {
     let _lock = lock_server_binary_smoke();
     let pair = ConfigPair::new();
     let config = pair.fe_config.path();
     let sidecar = config.join("novarocks.properties");
     let original = std::fs::read_to_string(&sidecar).unwrap();
     let base = ["run", "--etc-dir", config.to_str().unwrap()];
-    for key in [
-        "novarocks.runtime.task-max-active-tasks-per-backend",
-        "novarocks.runtime.task-max-active-tasks-per-worker",
-        "novarocks.runtime.task-max-tasks-per-participation",
-    ] {
-        std::fs::write(&sidecar, format!("{original}\n{key}=1\n")).unwrap();
-        let mut inspection = base.to_vec();
-        inspection.extend(["--print-config", "--format", "json"]);
-        let rejected = run_binary(&inspection);
-        assert!(!rejected.status.success(), "{key}: {rejected:?}");
-        let rejected: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
-        let changes = rejected["roles"][0]["required_changes"].as_array().unwrap();
-        assert!(
-            changes
-                .iter()
-                .any(|change| change["action"] == "delete-key" && change["key"] == key)
-        );
-        assert_rejected(&base, key);
-    }
     std::fs::write(
         &sidecar,
         format!("{original}\nnovarocks.runtime.task-operation-max-batch-items=33\n"),
@@ -744,8 +693,6 @@ fn preview_reports_configured_role_and_path_sources_without_startup() {
     ]);
     assert!(preview.status.success(), "{preview:?}");
     let report: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
-    assert!(!report.to_string().contains("state-store"));
-    assert!(!report.to_string().contains("coordinator-state.sqlite"));
     let role = &report["roles"][0];
     assert_eq!(role["role"], "worker");
     assert_eq!(role["node"], "from-cli");
@@ -812,21 +759,25 @@ fn preview_reports_configured_role_and_path_sources_without_startup() {
         assert_eq!(report["diagnostics"][0]["key"], "coordinator");
         assert_eq!(report["diagnostics"][0]["line"], 1);
     }
-    std::fs::remove_file(worker.join("novarocks.properties")).unwrap();
     std::fs::write(&config, properties.replace("coordinator=false\n", "")).unwrap();
+    let sidecar = worker.join("novarocks.properties");
+    let key = "novarocks.runtime.unknown";
     std::fs::write(
-        worker.join("novarocks.properties"),
-        "novarocks.local-client.port=0\n",
+        &sidecar,
+        format!("{key}=${{ENV:UNRESOLVED_PRIVATE_VALUE}}\n"),
     )
     .unwrap();
-    let retired = invoke(&[]);
-    assert_eq!(retired.status.code(), Some(1));
-    let report: serde_json::Value = serde_json::from_slice(&retired.stdout).unwrap();
-    assert_eq!(
-        report["diagnostics"][0]["key"],
-        "novarocks.local-client.port"
-    );
-    std::fs::remove_file(worker.join("novarocks.properties")).unwrap();
+    let invalid = invoke(&[]);
+    assert_eq!(invalid.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&invalid.stdout).unwrap();
+    assert_eq!(report["diagnostics"][0]["key"], key);
+    assert_eq!(report["diagnostics"][0]["kind"], "unknown-key");
+    assert!(!report.to_string().contains("UNRESOLVED_PRIVATE_VALUE"));
+    let changes = report["roles"][0]["required_changes"].as_array().unwrap();
+    assert!(changes.iter().any(|change| {
+        change["action"] == "delete-key" && change["key"] == key && change["line"] == 1
+    }));
+    std::fs::remove_file(sidecar).unwrap();
     let warning = invoke(&[]);
     assert!(warning.status.success(), "{warning:?}");
     assert!(

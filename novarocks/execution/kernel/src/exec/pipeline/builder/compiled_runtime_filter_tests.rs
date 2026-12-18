@@ -378,8 +378,7 @@ fn with_kind(program: &LocalProgram, id: ProgramNodeId, kind: ProgramNodeKind) -
                 node.kind().clone()
             };
             ProgramNode::new_local(
-                node.local_id()
-                    .expect("a compiled node has a local identity"),
+                node.local_id(),
                 node.physical_sources().to_vec(),
                 kind,
                 node.output_layout().clone(),

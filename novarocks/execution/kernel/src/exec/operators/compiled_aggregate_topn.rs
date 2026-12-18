@@ -145,6 +145,44 @@ pub(crate) struct CompiledAggregateTopN {
 }
 
 impl CompiledAggregateTopN {
+    #[cfg(test)]
+    pub(crate) fn observe_parked_groups(
+        node: ProgramNodeId,
+        control: RuntimeKernelControl,
+        read: &OwnedKeyReadBatch<'_>,
+        ids: &[KeyId],
+    ) -> (Self, impl Fn() -> (usize, usize) + use<>) {
+        let host = OrderedTopNAllocationHost::new(LayoutProbe::new("parked aggregate TopN"));
+        let (factory, events) =
+            super::aggregate::rpc_runtime_filter::tests::recording_topn_factory(&host, &control);
+        let mut boundaries = AggregateVec::new_in(host.vector_allocator());
+        let mut boundary = OwnedAggregateTopNBoundaryState::try_new_owned(
+            std::num::NonZeroU32::MIN,
+            factory.order_contract(0).unwrap().clone(),
+            &host,
+        )
+        .unwrap();
+        let mut session = factory.create_for_driver_owned(1, 0, &control).unwrap();
+        session.bind_owned(&control).unwrap();
+        observe_key_column(&read.columns()[0], ids, &mut boundary, &host, &control).unwrap();
+        boundaries.push(boundary);
+        (
+            Self {
+                node,
+                host,
+                control,
+                session,
+                boundaries,
+                rows_since_publish: 0,
+            },
+            events,
+        )
+    }
+    #[cfg(test)]
+    pub(crate) fn pending_rows(&self) -> usize {
+        self.rows_since_publish
+    }
+
     pub(crate) fn bind(&mut self) -> ExecutionResult<()> {
         self.session.bind_owned(&self.control)
     }

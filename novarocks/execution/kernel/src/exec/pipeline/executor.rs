@@ -1196,7 +1196,7 @@ mod tests {
                 let ProgramNodeKind::Project { exprs, .. } = node.kind() else {
                     return None;
                 };
-                exprs.first().map(|site| (node.local_id().unwrap(), *site))
+                exprs.first().map(|site| (node.local_id(), *site))
             })
             .expect("the actual fixture contains a Project root");
         let error = RowDataError::new(1, "required row error is not a successful SQL NULL");

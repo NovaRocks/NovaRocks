@@ -41,12 +41,8 @@ pub mod target_binding;
 #[cfg(all(unix, novarocks_dev_controls))]
 pub mod testkit;
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const QUERY_LIFECYCLE_FAULT_DIR_ENV: &str = "NOVAROCKS_SQL_TEST_QUERY_LIFECYCLE_FAULT_DIR";
-pub const CLEANUP_FAULT_DIR_ENV: &str = "NOVAROCKS_SQL_TEST_CLEANUP_FAULT_DIR";
 /// Runner-owned, debug-only MV publication barrier. Its name describes the
 /// durable MV boundary rather than a distributed query-lifecycle phase.
 pub const MV_KNOWN_COMMITTED_TRIGGER: &str = "mv-known-committed.trigger";
@@ -54,8 +50,6 @@ pub const MV_KNOWN_COMMITTED_MARKER: &str = "mv-known-committed.marker";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum QueryLifecycleFaultKind {
-    TerminalAckDrop,
-    TerminalSnapshotConflict,
     RuntimeFilterContributionAckDrop,
     /// Drops an accepted Runtime Filter contribution response and asks the
     /// receiver to hold only until that exact retry reaches its ordinary
@@ -212,9 +206,7 @@ pub enum QueryLifecycleFaultKind {
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 40] = [
-        Self::TerminalAckDrop,
-        Self::TerminalSnapshotConflict,
+    pub const ALL: [Self; 38] = [
         Self::RuntimeFilterContributionAckDrop,
         Self::RuntimeFilterContributionAckDropRendezvous,
         Self::RuntimeFilterFeedbackContractDigestCorrupt,
@@ -257,8 +249,6 @@ impl QueryLifecycleFaultKind {
 
     pub const fn file_stem(self) -> &'static str {
         match self {
-            Self::TerminalAckDrop => "terminal-ack-drop",
-            Self::TerminalSnapshotConflict => "terminal-snapshot-conflict",
             Self::RuntimeFilterContributionAckDrop => "runtime-filter-contribution-ack-drop",
             Self::RuntimeFilterContributionAckDropRendezvous => {
                 "runtime-filter-contribution-ack-drop-rendezvous"
@@ -509,97 +499,17 @@ pub fn registry_hold_socket_path(token: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum CleanupFaultKind {
-    DeleteFailed,
-    DropDeleteResponse,
-    ReceiptWriteFailed,
-    CheckpointFailed,
-    KillFeAfterDelete,
-}
-
-impl CleanupFaultKind {
-    pub const ALL: [Self; 5] = [
-        Self::DeleteFailed,
-        Self::DropDeleteResponse,
-        Self::ReceiptWriteFailed,
-        Self::CheckpointFailed,
-        Self::KillFeAfterDelete,
-    ];
-
-    pub const fn directive_name(self) -> &'static str {
-        match self {
-            Self::DeleteFailed => "delete_failed",
-            Self::DropDeleteResponse => "drop_delete_response",
-            Self::ReceiptWriteFailed => "receipt_write_failed",
-            Self::CheckpointFailed => "checkpoint_failed",
-            Self::KillFeAfterDelete => "kill_fe_after_delete",
-        }
-    }
-
-    pub const fn file_stem(self) -> &'static str {
-        match self {
-            Self::DeleteFailed => "delete-failed",
-            Self::DropDeleteResponse => "drop-delete-response",
-            Self::ReceiptWriteFailed => "receipt-write-failed",
-            Self::CheckpointFailed => "checkpoint-failed",
-            Self::KillFeAfterDelete => "kill-fe-after-delete",
-        }
-    }
-}
-
-pub fn parse_cleanup_fault_directive(value: &str) -> Option<CleanupFaultKind> {
-    CleanupFaultKind::ALL
-        .into_iter()
-        .find(|kind| kind.directive_name() == value)
-}
-
-pub fn cleanup_fault_directive_names() -> impl Iterator<Item = &'static str> {
-    CleanupFaultKind::ALL
-        .into_iter()
-        .map(CleanupFaultKind::directive_name)
-}
-
-pub fn cleanup_trigger_path(root: &Path, kind: CleanupFaultKind) -> PathBuf {
-    root.join(format!("{}.trigger", kind.file_stem()))
-}
-
-pub fn claim_cleanup_fault(root: &Path, kind: CleanupFaultKind) -> Result<bool, String> {
-    let trigger = cleanup_trigger_path(root, kind);
-    let sequence = NEXT_CLAIM.fetch_add(1, Ordering::Relaxed);
-    let claimed = root.join(format!(
-        ".{}.claimed-{}-{}",
-        kind.file_stem(),
-        std::process::id(),
-        sequence
-    ));
-    match fs::rename(&trigger, &claimed) {
-        Ok(()) => {
-            fs::remove_file(&claimed).map_err(|error| {
-                format!(
-                    "remove claimed cleanup fault {}: {error}",
-                    claimed.display()
-                )
-            })?;
-            Ok(true)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!(
-            "claim cleanup fault {}: {error}",
-            trigger.display()
-        )),
-    }
-}
-
-static NEXT_CLAIM: AtomicU64 = AtomicU64::new(1);
-
 #[cfg(feature = "typed")]
 mod typed {
     use super::*;
     use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId};
     use std::collections::BTreeMap;
+    use std::fs;
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_CLAIM: AtomicU64 = AtomicU64::new(1);
 
     #[derive(Clone, Debug, Eq, PartialEq)]
     pub struct QueryLifecycleFaultScope {
