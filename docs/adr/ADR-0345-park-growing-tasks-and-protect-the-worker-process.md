@@ -1,5 +1,5 @@
 ---
-id: ADR-0344
+id: ADR-0345
 title: "Park growing Tasks and protect the Worker process using allocator samples"
 domain: [memory-governance]
 status: active

@@ -479,7 +479,7 @@ impl<'a> DriverStep<'a> {
         }
     }
 
-    // Design: ADR-0344 (docs/adr/ADR-0344-park-growing-tasks-and-protect-the-worker-process.md)
+    // Design: ADR-0345 (docs/adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md)
     /// Re-entry checks the original restriction even on a zero-growth step.
     pub(crate) fn wait_for_growth(
         &mut self,

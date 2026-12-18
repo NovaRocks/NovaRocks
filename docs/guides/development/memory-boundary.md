@@ -47,7 +47,7 @@ Task 子树达到 1 MiB 的 driver 停止新摄取。登记后复查余量、保
 `pressure::decide` 从进程布局和同阶段样本推导有效容量。仅校正和本地保护扣除未兑现余额。
 Worker 抓取读取最近完成周期的分配器样本及原时间，实时池和缓存指标各自取样。
 系统分配器下保留池等待和 FE 仲裁，缺少 jemalloc 物理校正、回收及进程兜底。
-见 [ADR-0344](../../adr/ADR-0344-park-growing-tasks-and-protect-the-worker-process.md)。
+见 [ADR-0345](../../adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md)。
 
 ## 稳定归属与残留
 

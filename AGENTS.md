@@ -668,7 +668,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   allocator sampling and reclamation. `novarocks/resource/memory/src/pressure.rs`
   derives effective capacity and protection eligibility. Worker submits
   through the original Task. FE uses each report's capacity and full balances.
-  See [ADR-0344](docs/adr/ADR-0344-park-growing-tasks-and-protect-the-worker-process.md).
+  See [ADR-0345](docs/adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md).
 - See [ADR-0318](docs/adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md),
   [ADR-0167](docs/adr/ADR-0167-size-banded-allocation-attribution.md) and
   [memory boundary](docs/guides/development/memory-boundary.md). Use
