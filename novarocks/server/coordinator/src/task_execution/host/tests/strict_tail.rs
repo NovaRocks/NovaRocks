@@ -593,7 +593,10 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
         );
         let observation = |status: TaskStatus| {
             let status = if status.installed() {
-                let queues = crate::task_execution::host::chain_queues(&scans[&status.identity()], status.is_terminal());
+                let queues = crate::task_execution::host::chain_queues(
+                    &scans[&status.identity()],
+                    status.is_terminal(),
+                );
                 status.with_split_progress(queues)
             } else {
                 status

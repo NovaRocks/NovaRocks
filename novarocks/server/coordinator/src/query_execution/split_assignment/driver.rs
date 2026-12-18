@@ -1089,6 +1089,7 @@ impl SplitAssignmentDriver {
                 progress.task,
                 plan_node_id,
                 progress.operation_limit,
+                progress.update_wait,
                 candidates,
                 delivery.no_more_splits && count == splits.len(),
             )

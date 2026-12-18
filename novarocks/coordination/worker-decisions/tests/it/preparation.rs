@@ -620,7 +620,7 @@ mod sequences {
                         ParticipationInput::InstalledTask {
                             task: task(1),
                             initial_queued: vec![None],
-split_progress: Default::default(),
+                            split_progress: Default::default(),
                         },
                         &mut port,
                     )

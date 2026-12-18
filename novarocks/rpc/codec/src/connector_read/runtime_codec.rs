@@ -112,6 +112,7 @@ pub fn quote_target(
     identity: TaskIdentity,
     node: PlanNodeId,
     operation_limit: usize,
+    update_wait: novarocks_execution_types::MaxWait,
     candidates: impl ExactSizeIterator<Item = Result<dto::ScheduledSplit, ConnectorReadCodecError>>,
     terminal: bool,
 ) -> Result<QuotedSplitAssignment, ConnectorReadCodecError> {
@@ -133,7 +134,7 @@ pub fn quote_target(
         let next = prefix
             .append(scheduled.encoded_len())
             .map_err(size_failure)?;
-        let required = next.price(false).map_err(size_failure)?;
+        let required = next.price(false, update_wait).map_err(size_failure)?;
         if required > operation_limit {
             if assignment.splits.is_empty() {
                 return Err(split_capacity(format!(
@@ -146,7 +147,7 @@ pub fn quote_target(
         assignment.splits.push(scheduled);
     }
     if terminal && assignment.splits.len() == offered {
-        let required = prefix.price(true).map_err(size_failure)?;
+        let required = prefix.price(true, update_wait).map_err(size_failure)?;
         if required <= operation_limit {
             assignment.no_more_splits = true;
         } else if assignment.splits.is_empty() {
@@ -175,7 +176,7 @@ pub fn quote_target(
     }
     Ok(QuotedSplitAssignment {
         assignment,
-        operation_bytes: prefix.price(sealed).map_err(size_failure)?,
+        operation_bytes: prefix.price(sealed, update_wait).map_err(size_failure)?,
     })
 }
 

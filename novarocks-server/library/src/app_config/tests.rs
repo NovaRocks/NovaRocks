@@ -16,10 +16,9 @@
 // under the License.
 
 use super::{
-    ClusterConfig, ClusterRole,  DEFAULT_MEM_LIMIT_SPEC,
-    CoordinationBudgets, MaxWait, RpcIngressRuntimeConfig,
-    RuntimeConfig, validate_query_control_config, validate_result_retained_config,
-    validate_root_producer_config, validate_task_execution_config,
+    ClusterConfig, ClusterRole, CoordinationBudgets, DEFAULT_MEM_LIMIT_SPEC, MaxWait,
+    RpcIngressRuntimeConfig, RuntimeConfig, validate_query_control_config,
+    validate_result_retained_config, validate_root_producer_config, validate_task_execution_config,
 };
 
 #[test]
@@ -48,8 +47,7 @@ fn exchange_flow_defaults_resolve_to_the_execution_limits() {
     let envelope = novarocks_native_adapter::max_delivery_non_payload_bytes();
     assert_eq!(
         resolved.max_unit_payload_bytes(),
-        novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
-            - envelope
+        novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES - envelope
     );
     assert_ne!(
         resolved.max_unit_payload_bytes(),
@@ -383,8 +381,8 @@ fn query_control_config_rejects_invalid_task_update_retry_relationships() {
         query_control_task_update_retry_initial_backoff_ms: 1_001,
         ..RuntimeConfig::default()
     };
-    let error = validate_query_control_config(&runtime)
-        .expect_err("initial backoff above max must fail");
+    let error =
+        validate_query_control_config(&runtime).expect_err("initial backoff above max must fail");
     assert!(
         error
             .to_string()

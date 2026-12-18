@@ -778,7 +778,7 @@ pub(crate) mod terminal {
             normal_close_validated: false,
             output_released,
             final_memory: None,
-final_split_progress: Default::default(),
+            final_split_progress: Default::default(),
             final_statistics: Some(TerminalStatistics {
                 statistics: statistics(7),
                 truncated: false,
@@ -793,7 +793,7 @@ final_split_progress: Default::default(),
             normal_close_validated: false,
             output_released,
             final_memory: None,
-final_split_progress: Default::default(),
+            final_split_progress: Default::default(),
             final_statistics: Some(TerminalStatistics {
                 statistics: statistics(7),
                 truncated: true,

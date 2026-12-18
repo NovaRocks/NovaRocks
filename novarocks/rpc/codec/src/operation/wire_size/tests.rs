@@ -1013,6 +1013,7 @@ fn create_replay_and_cancel_pay_for_the_status_backing_before_decode() {
             Ack::CancelTask(status.clone()),
         ] {
             let wire = novarocks::ApplyTaskOperationsResponse {
+                header_receipt: None,
                 receipts: vec![novarocks::TaskOperationReceipt {
                     result: Some(novarocks::task_operation_receipt::Result::Verdict(
                         novarocks::TaskOperationVerdict {

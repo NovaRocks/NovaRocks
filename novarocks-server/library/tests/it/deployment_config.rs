@@ -275,14 +275,13 @@ fn unknown_role_properties_keep_their_source_without_resolving_references() {
 }
 
 #[test]
-fn coordinator_prepares_heartbeat_and_queue_settings() {
+fn coordinator_prepares_heartbeat_settings() {
     let fixture = Directory::role("fe");
     fixture.write(
         "novarocks.properties",
         concat!(
             "novarocks.cluster.heartbeat-interval-ms=2000\n",
             "novarocks.cluster.heartbeat-timeout-retries=5\n",
-            "novarocks.runtime.task-worker-max-queued-bytes=268435456\n",
         ),
     );
     let ResolvedServerLaunch::Fe(fe) = fixture.prepare("fe").unwrap() else {
@@ -290,10 +289,6 @@ fn coordinator_prepares_heartbeat_and_queue_settings() {
     };
     assert_eq!(fe.config.cluster.heartbeat_interval_ms(), 2000);
     assert_eq!(fe.config.cluster.heartbeat_timeout_retries(), 5);
-    assert_eq!(
-        fe.config.runtime.task_backend_max_queued_bytes,
-        256 * 1024 * 1024
-    );
 }
 
 #[test]

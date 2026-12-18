@@ -331,11 +331,9 @@ fn reconnect_catches_up_the_latest_complete_queue_set_after_skipping_versions() 
         );
         latest = Some(CoveredObservationFact::Status(snapshot));
         source.publish(latest.clone().unwrap(), 200).unwrap();
-        assert!(source.continue_publication(1).complete);
     }
     let id = SubscriptionId(2);
     source.begin_covered_subscription(id, 2, 1).unwrap();
-    while !source.continue_subscribe(id, 1).unwrap().complete {}
     let delivery = source.select_next(id).unwrap().unwrap();
     assert_eq!(
         delivery.frame,

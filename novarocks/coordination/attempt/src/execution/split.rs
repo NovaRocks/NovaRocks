@@ -17,7 +17,7 @@
 
 //! Correlate the original split delivery with the Task's immutable Update.
 
-use super::QueryTaskExecution;
+use super::{QueryTaskExecution, RemoteTask};
 use crate::{
     effect::{EffectBody, PumpKind, TaskDomainIntent},
     error::TaskExecutionError,
@@ -144,6 +144,7 @@ impl QueryTaskExecution {
             queues: status.split_progress().clone(),
             terminal: status.is_terminal(),
             operation_limit: self.split_operation_limit,
+            update_wait: self.split_update_wait,
         };
         self.split.progress.insert(task, notice);
     }

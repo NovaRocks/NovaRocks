@@ -354,7 +354,10 @@ impl ControlRpc {
             let Some((first, last)) = split.offer().range() else {
                 continue;
             };
-            let Ok(operation_bytes) = intent.encoded_protobuf_bytes() else {
+            use novarocks_rpc_codec::operation::wire_size;
+            let Ok(operation_bytes) =
+                wire_size::update(update, false).and_then(wire_size::batch_item)
+            else {
                 continue;
             };
             eprintln!(

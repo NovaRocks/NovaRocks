@@ -283,6 +283,18 @@ pub(crate) fn apply_response_limit(
         .expect("validated gRPC response limit is nonzero")
 }
 
+pub(crate) fn apply_operations_max_bytes(
+    limits: novarocks_rpc_codec::TransportMessageLimits,
+    method: RpcMethod,
+) -> Option<usize> {
+    let (request_max, _) = method_message_limits(limits, method);
+    request_max.checked_sub(
+        novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(apply_response_limit(
+            limits, method,
+        )),
+    )
+}
+
 impl Client {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn observation_probe(&self) -> Self {

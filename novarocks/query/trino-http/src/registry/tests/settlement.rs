@@ -25,6 +25,7 @@ use novarocks_query::query_control::{
     CounterObservation, StatementExecutionWriter, StatementStagePlan, StatementTaskAcceptance,
     StatementTaskObservation,
 };
+use novarocks_query::session_error::QueryServiceError;
 use novarocks_workload_control::ResultWindowAlias;
 
 fn capture_observation_window(

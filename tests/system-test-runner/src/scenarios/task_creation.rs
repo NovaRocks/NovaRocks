@@ -1306,7 +1306,8 @@ impl RawBackendSession {
         expected_backend: Option<WorkerProcessId>,
         catalog: Option<&novarocks_connector_types::CatalogHandle>,
     ) -> Result<Self> {
-        let session = Self::connect_with_catalog(context, index, shared, expected_backend, catalog)?;
+        let session =
+            Self::connect_with_catalog(context, index, shared, expected_backend, catalog)?;
         let header = session
             .creation_header
             .clone()
@@ -1335,7 +1336,7 @@ impl RawBackendSession {
         shared: Option<(common::UniqueId, CoordinatorProcessId)>,
         expected_backend: Option<WorkerProcessId>,
     ) -> Result<Self> {
-        Self::connect_with_catalog(context,index,shared,expected_backend,None)
+        Self::connect_with_catalog(context, index, shared, expected_backend, None)
     }
     fn connect_with_catalog(
         context: &mut ScenarioContext,

@@ -247,6 +247,7 @@ pub enum EffectBody {
         queues: novarocks_execution_types::SplitProgressSnapshot,
         terminal: bool,
         operation_limit: usize,
+        update_wait: novarocks_execution_types::MaxWait,
     },
     /// Local admission is reported even when no remote operation was released.
     PumpUpdateAdmitted {

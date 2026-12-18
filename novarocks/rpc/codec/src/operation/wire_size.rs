@@ -436,10 +436,10 @@ impl SplitPrefix {
         })
     }
 
-    pub(crate) fn price(self, terminal: bool) -> SizeResult {
+    pub(crate) fn price(self, terminal: bool, wait: MaxWait) -> SizeResult {
         let len = self.assignment_len(terminal)?;
         let body = update_fields(self.identity, [split_domain(len)])?;
-        pending_update_item(body, false)
+        pending_update_item(body, false, wait)
     }
 
     pub(crate) fn assignment_len(self, terminal: bool) -> SizeResult {
@@ -533,10 +533,10 @@ pub fn pending_update(
 ) -> SizeResult {
     let control = matches!(domain, TaskDomainUpdate::CloseExchangeDestination { .. });
     let body = update_body(identity, std::slice::from_ref(domain), control)?;
-    pending_update_item(body, control)
+    pending_update_item(body, control, wait)
 }
 
-fn pending_update_item(body: usize, control: bool) -> SizeResult {
+fn pending_update_item(body: usize, control: bool, wait: MaxWait) -> SizeResult {
     let operation = add(
         message(1, envelope_wait(wait)?)?,
         message(if control { 7 } else { 3 }, body)?,

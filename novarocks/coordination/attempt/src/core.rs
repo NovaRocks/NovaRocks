@@ -267,7 +267,10 @@ impl Core {
             OperationIds::new(ids),
             wait_caps,
             split_source,
-            transport.ordinary_request_max_bytes,
+            transport
+                .ordinary_request_max_bytes
+                .checked_sub(transport.ordinary_response_limit_field_bytes)
+                .ok_or_else(|| schedule("ordinary Apply limit cannot hold its response limit"))?,
         )?;
         if require_all_task_terminals {
             execution.require_all_task_terminals();

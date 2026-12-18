@@ -676,18 +676,16 @@ impl Core {
         if running || self.closed_business {
             self.drive_dirty()?;
         }
+        // Send the initial queue snapshot with StartPump, and settle outstanding
+        // deliveries before stopping the pump.
+        if running && let Some(body) = self.execution.split_pump_lifecycle(true) {
+            self.emit(EffectClass::Settlement, body)?;
+        }
         while let Some(body) = self.execution.take_split_notice() {
             self.emit(EffectClass::Settlement, body)?;
         }
-        if let Some(body) = self.execution.split_pump_lifecycle(running) {
-            self.emit(
-                if running {
-                    EffectClass::Settlement
-                } else {
-                    EffectClass::Cleanup
-                },
-                body,
-            )?;
+        if !running && let Some(body) = self.execution.split_pump_lifecycle(false) {
+            self.emit(EffectClass::Cleanup, body)?;
         }
         while self.execution.has_dynamic_feedback_work(running) {
             let (id, token) = self.issue()?;

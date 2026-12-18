@@ -278,55 +278,55 @@ fn subscription_probe_is_granted_once_per_role_without_repeating_statement_fault
 
 #[test]
 fn large_read_scan_hold_is_granted_only_to_the_selected_statement_and_worker() {
-        let mut first = spec("SELECT * FROM a");
-        first.observations = (0..3)
-            .map(|i| {
-                (
-                    i,
-                    novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
-                    None,
-                )
-            })
-            .collect();
-        let mut second = spec("SELECT * FROM b");
-        second.observations = first.observations.clone();
-        let hold = novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
-        assert!(novarocks_dev_controls::parse_runner_rfo_kind(hold).is_none());
-        second.faults = vec![(0, hold)];
-        let owner = SqlIntentOwner::for_large_reads();
-        let plan = owner
-            .freeze(vec![first, second], &[], 3, deadline())
-            .unwrap();
-        let all = plan.planned_launch_summaries();
-        let launches = all.as_array().unwrap();
-        assert_eq!(launches.len(), 4);
-        for launch in launches {
-            let grants = launch["grants"].as_array().unwrap();
+    let mut first = spec("SELECT * FROM a");
+    first.observations = (0..3)
+        .map(|i| {
+            (
+                i,
+                novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
+                None,
+            )
+        })
+        .collect();
+    let mut second = spec("SELECT * FROM b");
+    second.observations = first.observations.clone();
+    let hold = novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
+    assert!(novarocks_dev_controls::parse_runner_rfo_kind(hold).is_none());
+    second.faults = vec![(0, hold)];
+    let owner = SqlIntentOwner::for_large_reads();
+    let plan = owner
+        .freeze(vec![first, second], &[], 3, deadline())
+        .unwrap();
+    let all = plan.planned_launch_summaries();
+    let launches = all.as_array().unwrap();
+    assert_eq!(launches.len(), 4);
+    for launch in launches {
+        let grants = launch["grants"].as_array().unwrap();
+        assert_eq!(
+            grants.iter().filter(|g| g["action"] == hold).count(),
+            usize::from(launch["role"] == "be-0")
+        );
+        if launch["role"].as_str().unwrap().starts_with("be-") {
             assert_eq!(
-                grants.iter().filter(|g| g["action"] == hold).count(),
-                usize::from(launch["role"] == "be-0")
+                grants
+                    .iter()
+                    .filter(|g| g["action"] == "reader-statement-marker")
+                    .count(),
+                2
             );
-            if launch["role"].as_str().unwrap().starts_with("be-") {
-                assert_eq!(
-                    grants
-                        .iter()
-                        .filter(|g| g["action"] == "reader-statement-marker")
-                        .count(),
-                    2
-                );
-            } else {
-                assert_eq!(
-                    grants
-                        .iter()
-                        .filter(|g| g["domain"] == "control-rpc")
-                        .count(),
-                    2
-                );
-            }
+        } else {
+            assert_eq!(
+                grants
+                    .iter()
+                    .filter(|g| g["domain"] == "control-rpc")
+                    .count(),
+                2
+            );
         }
-        let single = owner.take(0).unwrap();
-        let pressure = owner.take(1).unwrap();
-        assert_ne!(single.token, pressure.token);
-        assert!(single.faults.is_empty());
-        assert_eq!(pressure.faults, [(0, hold)]);
     }
+    let single = owner.take(0).unwrap();
+    let pressure = owner.take(1).unwrap();
+    assert_ne!(single.token, pressure.token);
+    assert!(single.faults.is_empty());
+    assert_eq!(pressure.faults, [(0, hold)]);
+}

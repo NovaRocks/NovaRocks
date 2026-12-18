@@ -285,7 +285,38 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
         execution.bind_split_pump(Some(pump));
         execution.require_split_completion();
         assert!(execution.split_pump_lifecycle(true).is_some());
-        apply(&mut execution, task, 2, TaskState::Running);
+        let publish = |execution: &mut QueryTaskExecution, terminal: bool| {
+            let mut queues = crate::test_support::installed_queue(node, terminal);
+            if terminal {
+                let queue = &mut std::sync::Arc::make_mut(&mut queues)[0];
+                queue.received_through = Some(1);
+                queue.dequeued_through = Some(1);
+            }
+            let status = TaskStatus::try_new(
+                task,
+                TaskStatusVersion::new(if terminal { 3 } else { 2 }).unwrap(),
+                if terminal {
+                    TaskState::Finished
+                } else {
+                    TaskState::Running
+                },
+                None,
+                TaskOutputFacts::new(terminal),
+            )
+            .unwrap()
+            .with_split_progress(queues);
+            execution
+                .apply_published(&status, &mut StatusReport::default())
+                .unwrap();
+        };
+        publish(&mut execution, false);
+        assert!(matches!(
+            execution.take_split_notice(),
+            Some(EffectBody::PumpSplitProgress {
+                terminal: false,
+                ..
+            })
+        ));
         let first = SplitSequence::new(1).unwrap();
         execution
             .accept_split_delivery(
@@ -315,7 +346,11 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
             Some(EffectBody::PumpOperationReleased { .. })
         ));
         if terminal_first {
-            finish(&mut execution, task);
+            publish(&mut execution, true);
+            assert!(matches!(
+                execution.take_split_notice(),
+                Some(EffectBody::PumpSplitProgress { terminal: true, .. })
+            ));
             assert!(execution.take_split_notice().is_none());
         }
         let watermark = SplitWatermark::empty().apply_batch(first, true);
@@ -356,7 +391,7 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
         }
         result.unwrap();
         if !terminal_first {
-            finish(&mut execution, task);
+            publish(&mut execution, true);
         }
         let Some(EffectBody::PumpOperationSettled {
             delivery: observed,
@@ -380,6 +415,12 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
                 }
             ]))
         );
+        if !terminal_first {
+            assert!(matches!(
+                execution.take_split_notice(),
+                Some(EffectBody::PumpSplitProgress { terminal: true, .. })
+            ));
+        }
         assert!(execution.take_split_notice().is_none());
     }
 }
