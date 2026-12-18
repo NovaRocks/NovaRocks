@@ -39,6 +39,8 @@ under the License.
 
 ## 查 SQL 和配置
 
+[SQL 语言](sql-language/README.md) · [按语句查用法](sql-statements/README.md) · [从 Trino 迁移](migration/README.md)
+
 NovaRocks 使用 Trino SQL 语法。语句是否可执行还取决于引擎、Connector、表格式版本和具体选项。
 
 | 要解决的问题 | 参考 |
