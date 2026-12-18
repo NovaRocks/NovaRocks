@@ -974,6 +974,15 @@
       "keep": [
         "\"provider\""
       ]
+    },
+    {
+      "reason": "The failing fixture provides a page source. Its caller checks the original error verbatim.",
+      "paths": [
+        "novarocks/native-adapter/src/worker_task_execution/execution_host.rs"
+      ],
+      "keep": [
+        "fixture page provider is never read"
+      ]
     }
   ],
   "moves": {
