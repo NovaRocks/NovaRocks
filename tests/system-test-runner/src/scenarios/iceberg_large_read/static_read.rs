@@ -30,7 +30,7 @@ use novarocks_cluster_harness::{
     RoleFile, RoleTarget, isolated_iceberg_rest::IsolatedIcebergRestFixture,
 };
 use novarocks_connector_api::{
-    ConnectorReadRelationRecipeCompiler,
+    ConnectorReadProgramRecipe,
     connector::read_stack::{SchemaTableName, SplitWeight, adapter::ReadRuntimeAdapter},
 };
 use novarocks_connector_types::{
@@ -280,20 +280,17 @@ fn build(case: &Value, catalog: &CatalogHandle) -> Result<ScanInput> {
         fields.push(json!({"id":id,"name":name,"bytes":bytes.len(),"sha256":digest(&bytes)}));
         columns.push(payload(ConnectorCodecCategory::ReadColumn, bytes));
     }
-    let draft =
-        ConnectorReadRelationRecipeDraft::try_new(adapter.binding().clone(), relation, columns)?;
     let recipe =
-        ConnectorReadRelationRecipeCompiler::compile_private(&IcebergReadRecipeCompiler, &draft)?;
+        ConnectorReadRelationRecipeDraft::try_new(adapter.binding().clone(), relation, columns)?;
     ensure!(
-        recipe == draft && fields[0]["sha256"] != fields[1]["sha256"],
-        "read canonicalization changed ordered fields"
+        fields[0]["sha256"] != fields[1]["sha256"],
+        "distinct fields have identical encoded payloads"
     );
     let distinct = recipe.payload_bytes();
     ensure!(
         distinct > DEFAULT_LIMIT,
         "static input did not exceed 64 MiB"
     );
-    drop(draft);
     let scan = FrozenConnectorScan::try_new(
         recipe,
         NAMES
@@ -304,7 +301,18 @@ fn build(case: &Value, catalog: &CatalogHandle) -> Result<ScanInput> {
         None,
         vec![],
     )?;
-    let fragment = package(freeze(scan, version, selection)?)?;
+    let frozen = freeze(scan, version, selection)?;
+    let compiled = ConnectorReadProgramRecipe::try_compile_with_provider(
+        &frozen,
+        &IcebergReadRecipeCompiler,
+        &Control,
+    )?;
+    ensure!(
+        compiled.frozen() == &frozen,
+        "provider compilation changed the frozen read"
+    );
+    drop(compiled);
+    let fragment = package(frozen)?;
     let size = number("data_size")?;
     let split = IcebergSplit::try_new(IcebergSplitParams {
         path: text("data_path")?.into(),

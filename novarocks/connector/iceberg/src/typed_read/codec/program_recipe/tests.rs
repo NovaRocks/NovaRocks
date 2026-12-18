@@ -1894,7 +1894,6 @@ fn recursive_nominal_table_window_and_projected_struct_field_keep_exact_frozen_d
 // after canonicalization and compare them to its own pinned input identity.
 #[test]
 fn large_ordered_read_payloads_preserve_the_frozen_table_and_repeated_fields() {
-    use novarocks_connector_api::ConnectorReadRelationRecipeCompiler;
     let mut fixture = Fixture::table();
     let schema = partitioned_schema();
     let mut params = table_handle_params(&schema, None);
@@ -1926,10 +1925,6 @@ fn large_ordered_read_payloads_preserve_the_frozen_table_and_repeated_fields() {
     let ordered = distinct + columns[2].payload().len();
     eprintln!("Iceberg private read bytes table={table} ordered={ordered} distinct={distinct}");
     assert!(table > 16 << 20 && ordered > distinct && distinct > 64 << 20);
-    let normalized =
-        ConnectorReadRelationRecipeCompiler::compile_private(&IcebergReadRecipeCompiler, recipe)
-            .unwrap();
-    assert_eq!(&normalized, recipe);
     let compiled = ConnectorReadProgramRecipe::try_compile_with_provider(
         &frozen,
         &IcebergReadRecipeCompiler,
@@ -1937,6 +1932,29 @@ fn large_ordered_read_payloads_preserve_the_frozen_table_and_repeated_fields() {
     )
     .unwrap();
     let read = compiled.frozen();
+    assert_eq!(read.scan().recipe(), recipe);
+    let codecs = IcebergReadTypes::wire_codecs();
+    let table = recipe.relation().table();
+    let mut ledger = ConnectorDecodeLedger::new(
+        crate::wire::read::decode_limits(table.payload().len()).unwrap(),
+    );
+    let (decoded, execution) = codecs
+        .decode_table(
+            table.payload(),
+            &mut ConnectorDecodeContext::new(table.header(), &mut ledger),
+        )
+        .unwrap();
+    assert!(codecs.encode_table(&decoded, execution).unwrap() == table.payload());
+    let view = recipe.relation().view();
+    let mut ledger =
+        ConnectorDecodeLedger::new(crate::wire::read::decode_limits(view.payload().len()).unwrap());
+    let decoded = codecs
+        .decode_read_view(
+            view.payload(),
+            &mut ConnectorDecodeContext::new(view.header(), &mut ledger),
+        )
+        .unwrap();
+    assert!(codecs.encode_read_view(&decoded).unwrap() == view.payload());
     assert_eq!(
         read.public_facts().source().input_version(),
         fixture.source.input_version()
@@ -1962,6 +1980,7 @@ fn large_ordered_read_payloads_preserve_the_frozen_table_and_repeated_fields() {
                 &mut ConnectorDecodeContext::new(payload.header(), &mut ledger),
             )
             .unwrap();
+        assert!(codecs.encode_column(&decoded).unwrap() == payload.payload());
         assert_eq!(decoded.base_field_id(), expected.base_field_id());
         assert_eq!(decoded.comment(), expected.comment());
         assert_eq!(

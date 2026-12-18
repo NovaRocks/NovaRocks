@@ -668,7 +668,7 @@ Linux 默认构建让同一 jemalloc 接管可绑定的普通 C 分配。升级�
 重新核对日志。macOS 仍用 `_RJEM_MALLOC_CONF`。System 诊断构建不提供 jemalloc 校正、回收或进程保护。
 
 绑定到同一堆的 C 分配进入进程统计，未必有 Rust 查询归属。RSS、cgroup 匿名页另作诊断。
-独立堆、直接映射和采样间突增仍可能引起系统 OOM。参见 [ADR-0347](../../adr/ADR-0347-park-growing-tasks-and-protect-the-worker-process.md)。
+独立堆、直接映射和采样间突增仍可能引起系统 OOM。参见 [ADR-0345](../../adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md)。
 
 ### 集群查询内存
 

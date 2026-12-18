@@ -26,9 +26,7 @@ use novarocks_connector_api::connector::read_stack::adapter::ReadRuntimeAdapter;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorTableHandle, SchemaTableName, SplitWeight,
 };
-use novarocks_connector_api::{
-    ConnectorReadRelationRecipeCompiler, PureProviderManifestEntry, PureProviderProgramDefinition,
-};
+use novarocks_connector_api::{PureProviderManifestEntry, PureProviderProgramDefinition};
 use novarocks_connector_types::{
     CatalogVersion, ConnectorCodecCategory, ConnectorCodecError, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
@@ -209,15 +207,8 @@ impl Source {
             .collect();
         let draft =
             ConnectorReadRelationRecipeDraft::try_new(binding.clone(), relation, columns).unwrap();
-        let canonical = ConnectorReadRelationRecipeCompiler::compile_private(
-            &IcebergReadRecipeCompiler,
-            &draft,
-        )
-        .unwrap();
-        assert!(canonical == draft);
-        drop(draft);
         let scan = FrozenConnectorScan::try_new(
-            canonical,
+            draft,
             ["v0", "v1"]
                 .into_iter()
                 .map(|name| StaticScanAssignment::new(Arc::from(name), ConnectorValueType::BigInt))
@@ -255,7 +246,6 @@ impl Source {
         ConnectorExecutionReadBinding::new(
             Arc::new(factory),
             Arc::new(IcebergConnectorReadWireAdapter::new(self.adapter.clone())),
-            Arc::new(IcebergReadRecipeCompiler),
         )
     }
 
