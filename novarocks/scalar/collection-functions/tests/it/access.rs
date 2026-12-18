@@ -563,7 +563,7 @@ fn independent_probe_preserves_empty_map_domain_and_strict_missing_key_errors() 
 }
 
 #[test]
-fn json_probe_and_return_value_neither_disable_broadcast_nor_admit_json_keys() {
+fn only_json_key_comparison_disables_broadcast() {
     let json = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
         true,
@@ -585,15 +585,13 @@ fn json_probe_and_return_value_neither_disable_broadcast_nor_admit_json_keys() {
     let keys: ArrayRef = Arc::new(Int32Array::from(vec![1, 2]));
     let occupied = map(keys.clone(), payload.clone(), vec![0, 1, 2], None);
     let other = map(payload.clone(), keys.clone(), vec![0, 1, 2], None);
-    let unsupported = typed_map(&other, &json.with_nullable(false).unwrap(), &ty(&keys));
-    let args = [unsupported, json.clone()].map(argument);
-    let call = CallCase::scalar(
-        "element_at",
-        catalogue(),
-        CallBinding::User("element_at"),
-        &args,
-    );
-    assert!(call.bind(&CompileRecorder::new(None)).is_err());
+    let typed = typed_map(&other, &json.with_nullable(false).unwrap(), &ty(&keys));
+    let lookup = prepare("element_at", &[typed, json.clone()]);
+    for kernel in kernels(&lookup) {
+        assert!(!kernel.permits_selected_row_reuse());
+        assert!(!kernel.supports_scalar_broadcast(0));
+        assert!(!kernel.supports_scalar_broadcast(1));
+    }
     for (source, key, probe, probe_type, matches) in [
         (&empty, &unknown, &payload, json.clone(), false),
         (&occupied, &integer, &keys, ty(&keys), true),

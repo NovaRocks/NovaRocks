@@ -1407,6 +1407,27 @@ fn negation_compares_decimal_carriers_and_their_full_types() {
 }
 
 #[test]
+fn shuffle_cannot_reuse_selected_input_rows() {
+    use arrow::{array::ListArray, datatypes::Int32Type};
+    let functions = installed(&[&Collection]);
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let values = ListArray::from_iter_primitive::<Int32Type, _, _>([
+        Some(vec![Some(1), Some(2)]),
+        Some(vec![Some(1), Some(2)]),
+    ]);
+    let columns = [column("a", 0, values.data_type().clone(), false)];
+    let typed = compile("shuffle(a)", &columns, &context);
+    let result = evaluate(&typed, &batch(&columns, vec![Arc::new(values)]));
+    assert!(matches!(
+        result.consistency,
+        Consistency::NotApplicable(Inapplicability::Call { function, reason: CallInapplicability::Volatile })
+        if function.as_str() == "builtin.scalar/shuffle/v1"
+    ));
+    assert!(result.batch.errors.is_empty());
+}
+
+#[test]
 fn compiled_rand_effect_makes_an_input_expression_inapplicable() {
     let functions = installed(&[&Numeric]);
     let parameters = parameters();

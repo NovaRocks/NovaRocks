@@ -25,8 +25,8 @@ use novarocks_functions::{
         TypeStep,
         row::{
             ArgumentValues, Array, ArrayView, KeyColumn, KeyComparison, Map, MapView, Nested,
-            NestedArguments, NestedWriter, RowBuffer, RowFailure, RowFunction, RowInputs, RowKeys,
-            RowResult, RowWork, kernel_reason::INVALID_FUNCTION_ARGUMENT,
+            NestedArguments, NestedWriter, Row, RowBuffer, RowFailure, RowFunction, RowInputs,
+            RowKeys, RowResult, RowWork, kernel_reason::INVALID_FUNCTION_ARGUMENT,
         },
     },
 };
@@ -70,6 +70,34 @@ pub(super) fn register(
     );
     empty.result_type = Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: false }));
     map.install(builder, Public, vec![pairs, empty])?;
+
+    for (name, operation) in [
+        ("map_from_entries", Entries::Single),
+        ("multimap_from_entries", Entries::Multi),
+    ] {
+        let profile = Profile::new(name)?;
+        let k = TypeSpec::Any("K");
+        let v = TypeSpec::Any("V");
+        let entries = TypeSpec::List(Box::new(TypeSpec::Row(vec![k.clone(), v.clone()])));
+        let values = match operation {
+            Entries::Single => v,
+            Entries::Multi => TypeSpec::List(Box::new(v)),
+        };
+        let signature = Signature::new(vec![entries], TypeSpec::Map(Box::new(k), Box::new(values)))
+            .with_direct_array_input(0)
+            .with_operation(ENTRY_KEY, NestedOperation::CollectionIndex);
+        let mut overload = profile.row(signature, MayRaise, operation);
+        if matches!(operation, Entries::Single) {
+            overload.result_type = Some(|args, _, _| {
+                Ok(ScalarResultType::Map {
+                    key: ENTRY_KEY,
+                    value: TypePath::new(0, &[TypeStep::Element, TypeStep::Field(1)]),
+                    nullable: args[0].nullable(),
+                })
+            });
+        }
+        profile.install(builder, Public, vec![overload])?;
+    }
 
     let concat = Profile::new("map_concat")?;
     let mut merge = concat.row(indexed(Signature::common_maps(), KEY), NoRowError, Concat);
@@ -285,4 +313,147 @@ fn merge(
         })?;
     }
     Ok(())
+}
+
+const ENTRY_KEY: TypePath = TypePath::new(0, &[TypeStep::Element, TypeStep::Field(0)]);
+
+#[derive(Clone, Copy)]
+enum Entries {
+    Single,
+    Multi,
+}
+
+impl RowFunction for Entries {
+    type Inputs = Array<Row>;
+    type Output = Output;
+    type State = ();
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        input: Option<ArrayView<'row, 'control, Row>>,
+        out: &mut NestedWriter<'row, 'control, Output>,
+        work: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        let Some(input) = input else {
+            return Ok(RowResult::Null);
+        };
+        let entry = |i| {
+            input
+                .get(i)?
+                .ok_or_else(|| argument_error("map entry cannot be null"))
+        };
+        // Check NULL entries and top-level keys before duplicate validation.
+        // A non-null composite key may contain null fields.
+        for i in 0..input.len() {
+            if entry(i)?.field(0)?.is_null() {
+                return Err(argument_error("map key cannot be null"));
+            }
+        }
+        work.with_keys(|keys| {
+            let column = keys.array_field(ENTRY_KEY, &input)?;
+            match self {
+                Self::Single => {
+                    work.with_index(|index| {
+                        for i in 0..input.len() {
+                            let hash = keys.hash(&column, i)?;
+                            if index
+                                .find(hash, |j| identical(keys.compare(&column, j, &column, i)?))?
+                                .is_some()
+                            {
+                                return Err(argument_error("Duplicate map keys are not allowed"));
+                            }
+                            index.insert(hash, i)?;
+                        }
+                        Ok(())
+                    })?;
+                    out.check_append(input.len())?;
+                    for i in 0..input.len() {
+                        let row = entry(i)?;
+                        out.entry(|k, v| {
+                            k.copy_layout_from(row.field(0)?)?;
+                            v.copy_layout_from(row.field(1)?)
+                        })?;
+                    }
+                    Ok(())
+                }
+                Self::Multi => write_groups(&input, keys, &column, out, work),
+            }
+        })?;
+        Ok(RowResult::Value(()))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Group {
+    first: usize,
+    last: usize,
+}
+
+fn write_groups(
+    input: &ArrayView<'_, '_, Row>,
+    keys: &mut RowKeys<'_, '_>,
+    column: &KeyColumn<'_>,
+    out: &mut NestedWriter<'_, '_, Output>,
+    work: &RowWork<'_>,
+) -> Result<(), RowFailure> {
+    // Forward links keep values in input order without a separate allocation per key.
+    let row = |i| {
+        input
+            .get(i)?
+            .ok_or_else(|| invalid("missing validated map entry"))
+    };
+    work.with_scratch(
+        input.len(),
+        |_| input.len(),
+        |next| {
+            work.with_buffer(|groups: &mut RowBuffer<'_, '_, Group>| {
+                work.with_index(|index| {
+                    for i in 0..input.len() {
+                        let hash = keys.hash(column, i)?;
+                        if let Some(j) = index.find(hash, |j: usize| {
+                            identical(keys.compare(
+                                column,
+                                groups.as_slice()[j].first,
+                                column,
+                                i,
+                            )?)
+                        })? {
+                            let group = &mut groups.as_mut_slice()[j];
+                            next[group.last] = i;
+                            group.last = i;
+                        } else {
+                            index.insert(hash, groups.as_slice().len())?;
+                            groups.push(Group { first: i, last: i })?;
+                        }
+                    }
+                    Ok(())
+                })?;
+                out.check_append(groups.as_slice().len())?;
+                for group in groups.as_slice() {
+                    out.entry(|k, v| {
+                        k.copy_layout_from(row(group.first)?.field(0)?)?;
+                        v.typed::<Array<Nested>>(|array| {
+                            let mut i = group.first;
+                            while i < input.len() {
+                                array.element(|slot| slot.copy_layout_from(row(i)?.field(1)?))?;
+                                i = next[i];
+                            }
+                            Ok(())
+                        })
+                    })?;
+                }
+                Ok(())
+            })
+        },
+    )
 }

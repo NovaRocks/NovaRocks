@@ -989,6 +989,17 @@ fn value_signature_decision_with_creation<'a, H>(
         work.flush()?;
         let spec = signature_spec_at(signature, index, arguments.len());
         let target = match spec {
+            // A direct ROW pattern has distinct, unshared field variables.
+            // Unification checked their positions. Keep the actual names and
+            // layouts, realizing an anonymous ROW only for untyped inputs.
+            TypeSpec::List(item)
+                if signature.nested_rule == Some(NestedRule::DirectArray(index))
+                    && matches!(item.as_ref(), TypeSpec::Row(_))
+                    && matches!(actual.data_type(), DataType::List(field) | DataType::LargeList(field)
+                        if matches!(field.data_type(), DataType::Struct(_))) =>
+            {
+                actual.clone()
+            }
             TypeSpec::Comparison(_) if preserve_arrays => actual.clone(),
             TypeSpec::AnyType
             | TypeSpec::JsonText

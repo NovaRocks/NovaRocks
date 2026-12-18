@@ -113,6 +113,15 @@ impl Profile {
         own_row_error: FunctionIntrinsicRowError,
         body: impl RowFunction,
     ) -> ScalarOverload {
+        self.overload(signature, own_row_error, RowKernelFactory::new(body))
+    }
+
+    fn overload(
+        &self,
+        signature: Signature,
+        own_row_error: FunctionIntrinsicRowError,
+        kernel: RowKernelFactory,
+    ) -> ScalarOverload {
         ScalarOverload {
             dependencies: Vec::new(),
             may_raise_invocation_data: false,
@@ -131,7 +140,7 @@ impl Profile {
             result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),
             static_row_error: None,
             refine_effects: None,
-            implementation: ScalarImplementation::Row(RowKernelFactory::new(body)),
+            implementation: ScalarImplementation::Row(kernel),
         }
     }
 

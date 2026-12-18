@@ -3163,6 +3163,7 @@ dependencies = [
  "novarocks-functions",
  "novarocks-scalar-types",
  "novarocks-value-arrays",
+ "rand 0.8.8",
 ]
 
 [[package]]

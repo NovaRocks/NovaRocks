@@ -1666,6 +1666,16 @@ fn collection_signatures_expose_user_helpers_and_keep_strict_subscripts_hidden()
             assert!(sequence.contains(&(format!("{first}, {first}, {step}").as_str(), expected)));
         }
     }
+    assert_eq!(signatures("array_first"), [("array(E)", "E")]);
+    assert_eq!(signatures("array_sort").len(), 2);
+    assert_eq!(
+        signatures("map_from_entries"),
+        [("array(row(K,V))", "map(K,V)")]
+    );
+    assert_eq!(
+        signatures("multimap_from_entries"),
+        [("array(row(K,V))", "map(K,array(V))")]
+    );
     let zip = signatures("zip");
     assert_eq!(zip.len(), 4);
     for arity in 2..=5 {
@@ -1866,11 +1876,19 @@ fn array_relations_and_order_replay_on_selected_rows() {
         ("array_remove", three.clone(), numbered_rows(&[1, 2])),
         ("contains_sequence", two.clone(), yes.clone()),
         ("arrays_overlap", two.clone(), yes),
+        ("array_union", two.clone(), numbered_rows(&[3, 1, 2])),
+        ("array_except", two.clone(), numbered_rows(&[2])),
+        ("trim_array", one.clone(), numbered_rows(&[3, 1, 3])),
         ("array_intersect", two, numbered_rows(&[3, 1])),
     ] {
         check_collection_rows(name, &[input.clone(), right], expected, true);
     }
     for (name, expected) in [
+        ("array_first", three.clone()),
+        (
+            "array_last",
+            Arc::new(Int64Array::from(vec![2; 4])) as ArrayRef,
+        ),
         ("array_min", one),
         ("array_max", three),
         ("array_distinct", numbered_rows(&[3, 1, 2])),
@@ -1918,6 +1936,17 @@ fn array_generation_and_structure_replay_on_selected_rows() {
         inner.clone(),
         None,
     ));
+    for name in ["combinations", "ngrams"] {
+        check_collection_rows(
+            name,
+            &[
+                inner.clone(),
+                Arc::new(arrow_array::Int32Array::from(vec![2; 4])),
+            ],
+            outer.clone(),
+            true,
+        );
+    }
     check_collection_rows("flatten", &[outer], inner.clone(), true);
     check_collection_rows("element_at", &[inner, int(-1)], int(4), true);
 }
@@ -2113,7 +2142,37 @@ fn map_lookup_merge_and_projection_replay_on_selected_rows() {
         ))
     };
     let ints = |items: &[i64]| Arc::new(Int64Array::from(items.repeat(4))) as ArrayRef;
+    check_collection_rows(
+        "array_histogram",
+        &[numbered_rows(&[2, 1, 2])],
+        maps(ints(&[2, 1]), ints(&[2, 1]), 2),
+        true,
+    );
+    let rows = |keys: &[i64]| {
+        let pairs = StructArray::new(
+            vec![
+                Field::new("id", DataType::Int64, true),
+                Field::new("payload", DataType::Int64, true),
+            ]
+            .into(),
+            vec![ints(keys), ints(&[8, 9])],
+            None,
+        );
+        Arc::new(ListArray::new(
+            Arc::new(Field::new_list_field(pairs.data_type().clone(), true)),
+            OffsetBuffer::from_lengths([2; 4]),
+            Arc::new(pairs),
+            None,
+        )) as ArrayRef
+    };
+    check_collection_rows(
+        "multimap_from_entries",
+        &[rows(&[2, 2])],
+        maps(ints(&[2]), numbered_rows(&[8, 9]), 1),
+        true,
+    );
     let input = maps(ints(&[2, 1]), ints(&[8, 9]), 2);
+    check_collection_rows("map_from_entries", &[rows(&[2, 1])], input.clone(), true);
     check_collection_rows(
         "map",
         &[numbered_rows(&[2, 1]), numbered_rows(&[8, 9])],

@@ -40,6 +40,7 @@ arrow-schema.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-functions.workspace = true
 novarocks-scalar-types.workspace = true
+rand.workspace = true
 
 [dev-dependencies]
 arrow-cast.workspace = true

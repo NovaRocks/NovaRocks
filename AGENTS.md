@@ -445,6 +445,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   跨族选择和冻结重验见 `novarocks/scalar/builtin-functions/tests/it/mixed_catalogue.rs`。
 
 - `novarocks/scalar/collection-functions/src/**` 登记数组和 MAP 的逐行计算。
+  `relation.rs` 与 `map.rs` 按重载使用类型化索引。条目按位置读字段，并集由原宿主准入，
+  见 [ADR-0347](docs/adr/ADR-0347-use-typed-collection-keys-and-host-admission.md)。
   `order.rs` 同时接入自然排序和原高阶比较器，后者保留独立的 lambda 绑定和请求。
   `functions/src/authoring/row/nested/operations.rs` 准备元素比较、排序和文本转换。
   可选常量折叠须核对实际宿主需求。递归共同转换与时间写入位于

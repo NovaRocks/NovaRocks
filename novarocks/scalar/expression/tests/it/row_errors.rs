@@ -476,3 +476,70 @@ fn vector_errors_are_local_to_selected_rows_and_reused_instances() {
         }
     }
 }
+
+#[test]
+fn try_keeps_array_union_host_refusal_outside_the_row_scope() {
+    use super::expression_text::{batch, column, compile, context};
+    use arrow::{array::ListArray, datatypes::Int64Type};
+    use novarocks_expression::{
+        CompiledExpressionInstance, ExprEvaluationFailure, ScopeLayouts,
+        testkit::{CountingAllocator, HarnessControl, compile_fixture_unit},
+    };
+    use novarocks_expression_types::RootOrdinal;
+    use novarocks_functions::KernelFailure;
+    use std::sync::Arc;
+
+    let functions = installed(&[&Collection, &Value, &Conversion]);
+    let parameters = novarocks_scalar_types::SemanticParameters::default();
+    let ctx = context(&functions, &parameters);
+    let arrays = ListArray::from_iter_primitive::<Int64Type, _, _>([
+        Some(vec![Some(1)]),
+        Some((0..8192).map(Some).collect()),
+    ]);
+    let columns = [column("a", 0, arrays.data_type().clone(), false)];
+    let input = batch(&columns, vec![Arc::new(arrays)]);
+    let typed = compile("TRY(array_union(a,a))", &columns, &ctx);
+    let program = compile_fixture_unit(
+        typed.unit(),
+        typed.environment(),
+        ScopeLayouts {
+            ports: std::slice::from_ref(typed.layout().unwrap()),
+            all_ports: None,
+        },
+        ctx.constant_policy,
+        &functions,
+    );
+    let host = Arc::new(CountingAllocator::new(16384));
+    let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
+        program,
+        RootOrdinal::new(0),
+        &HarnessControl,
+        Some(host.clone()),
+    )
+    .unwrap();
+    for rows in [&[0][..], &[1][..]] {
+        let selected = Selection::try_sparse(2, rows).unwrap();
+        let result = evaluator.evaluate(
+            EvaluationInput::Batch {
+                batch: &input,
+                source: None,
+            },
+            ScalarInvocationScope::new(selected, selected),
+            ScalarInvocationActivation::Activated,
+            &HarnessControl,
+            &mut PassThroughCallHost,
+        );
+        if rows[0] == 0 {
+            assert!(result.unwrap().errors().is_empty())
+        } else {
+            assert!(matches!(
+                result,
+                Err(ExprEvaluationFailure::Kernel(
+                    KernelFailure::ResourceExhausted
+                ))
+            ))
+        }
+    }
+    drop(evaluator);
+    assert_eq!(host.outstanding(), 0);
+}

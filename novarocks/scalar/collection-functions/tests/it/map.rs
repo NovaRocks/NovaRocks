@@ -334,3 +334,91 @@ fn map_concat_direct_nullable_roots_in_both_positions_still_validate_all_argumen
         }
     }
 }
+
+#[test]
+fn entries_group_by_position_and_distinguish_null_entries_keys_and_values() {
+    use super::structure::invalid;
+    use ExpectedRow::{SqlNull, Value};
+    let keys = Int32Array::from(vec![
+        Some(3),
+        Some(1),
+        Some(3),
+        Some(4),
+        Some(4),
+        None,
+        Some(7),
+        Some(8),
+        Some(9),
+    ]);
+    let values = arrow_array::Int64Array::from(vec![
+        Some(30),
+        Some(10),
+        None,
+        Some(40),
+        Some(41),
+        None,
+        None,
+        Some(80),
+        Some(90),
+    ]);
+    let rows = StructArray::new(
+        vec![
+            Field::new("id", DataType::Int32, true),
+            Field::new("value", DataType::Int64, true),
+        ]
+        .into(),
+        vec![Arc::new(keys), Arc::new(values)],
+        Some(NullBuffer::from(vec![
+            true, true, true, true, true, false, true, true, true,
+        ])),
+    );
+    let input = list(
+        Arc::new(rows),
+        &[0, 3, 6, 7, 7, 7, 9],
+        Some(vec![true, true, true, true, false, true]),
+    );
+    let ints = |v: Vec<i32>| -> ArrayRef { Arc::new(Int32Array::from(v)) };
+    let longs = |v: Vec<Option<i64>>| -> ArrayRef { Arc::new(arrow_array::Int64Array::from(v)) };
+    check(
+        "map_from_entries",
+        std::slice::from_ref(&input),
+        maps(
+            ints(vec![7, 8, 9]),
+            longs(vec![None, Some(80), Some(90)]),
+            &[0, 0, 0, 1, 1, 1, 3],
+            Some(vec![false, false, true, true, false, true]),
+            false,
+        ),
+        &[
+            invalid("Duplicate map keys are not allowed"),
+            invalid("map entry cannot be null"),
+            Value,
+            Value,
+            SqlNull,
+            Value,
+        ],
+    );
+    check(
+        "multimap_from_entries",
+        &[input],
+        maps(
+            ints(vec![3, 1, 7, 8, 9]),
+            list(
+                longs(vec![Some(30), None, Some(10), None, Some(80), Some(90)]),
+                &[0, 2, 3, 4, 5, 6],
+                None,
+            ),
+            &[0, 2, 2, 3, 3, 3, 5],
+            Some(vec![true, false, true, true, false, true]),
+            false,
+        ),
+        &[
+            Value,
+            invalid("map entry cannot be null"),
+            Value,
+            Value,
+            SqlNull,
+            Value,
+        ],
+    );
+}

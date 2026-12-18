@@ -318,6 +318,7 @@ fn forced_candidate_collision_verifies_the_actual_typed_key() {
         allocator: &Global,
         json: None,
         compare_variant: &mut unsupported_variant_comparison,
+        hash_variant: &mut unsupported_variant_hash,
     };
     assert_eq!(
         compare.lookup(probe, &map, &index).unwrap(),
@@ -422,6 +423,96 @@ fn json_leaf_comparison_and_hash_use_prepared_keys_in_the_actual_scope() {
         fn prepared(&self, value: JsonKeyInput<'_>) -> Option<&[u8]> {
             self.prepared.get(&value.location()).copied()
         }
+    }
+
+    // A collision at the VARIANT leaf must not make two ROWs identical.
+    let storage = ValueTypeStorageLifetime::pure();
+    let fields = [
+        ("j", ValueLogicalType::Json),
+        ("v", ValueLogicalType::Variant),
+    ]
+    .map(|(name, logical)| {
+        novarocks_scalar_types::ValueField::new(
+            name,
+            ValueTypeRef::try_new(ValueKind::Nominal(logical), true, storage.clone()).unwrap(),
+            storage.clone(),
+        )
+    });
+    let a = [4, 0, 0, 0, 1, 0, 0, 0];
+    let b = [4, 0, 0, 0, 1, 0, 0, 4];
+    let mixed: ArrayRef = Arc::new(StructArray::new(
+        vec![
+            Field::new("j", DataType::LargeBinary, true),
+            Field::new("v", DataType::LargeBinary, true),
+        ]
+        .into(),
+        vec![
+            Arc::new(LargeBinaryArray::from(vec![
+                b"1".as_slice(),
+                b"1.00",
+                b"1",
+                b"2",
+            ])),
+            Arc::new(LargeBinaryArray::from(vec![a.as_slice(), &a, &b, &a])),
+        ],
+        None,
+    ));
+    let ty = FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(ValueKind::Struct(Box::new(fields)), true, storage.clone()).unwrap(),
+        ValueLayout::try_new(mixed.data_type(), storage).unwrap(),
+    )
+    .unwrap();
+    let ops = PreparedKeyOperations::prepare_collection_key_observed(
+        &ty,
+        KeyRelation::Identical,
+        &mut work,
+    )
+    .unwrap();
+    let column = ops.bind_observed(&mixed, KeyRows::All, &mut work).unwrap();
+    let mut keys = Keys::default();
+    let mut hash = |_: VariantRef<'_>, _: &mut Work<'_, Infallible>| {
+        Ok(KeyHash {
+            hash: 11,
+            matchable: true,
+        })
+    };
+    let is_null = |v: VariantRef<'_>| {
+        matches!(
+            v.value().kind(),
+            crate::variant::ValueKind::Primitive(crate::variant::Primitive::Null)
+        )
+    };
+    let mut equal = |a: VariantRef<'_>, b: VariantRef<'_>, _: &mut Work<'_, Infallible>| {
+        Ok(is_null(a) == is_null(b))
+    };
+    let hashes = [0, 1, 2, 3].map(|i| {
+        ops.hash_collection_key(&column, i, Some(&mut keys), &mut work, &mut hash)
+            .unwrap()
+    });
+    assert_eq!(hashes[0], hashes[1]);
+    assert_eq!(hashes[0], hashes[2]);
+    assert_ne!(hashes[0], hashes[3]);
+    for i in 1..4 {
+        let actual = ops
+            .compare_collection_keys(
+                &column,
+                &column,
+                (0, i),
+                &Global,
+                Some(&mut keys),
+                &mut work,
+                &mut equal,
+                &mut hash,
+            )
+            .unwrap();
+        assert_eq!(
+            actual,
+            if i == 1 {
+                KeyComparison::True
+            } else {
+                KeyComparison::False
+            }
+        );
     }
 
     let list = |items: &[Option<&[u8]>]| -> ArrayRef {
