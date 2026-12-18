@@ -23,7 +23,9 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
-use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_api::connector::{
+    ConnectorRequestContext, DiscoveryTableColumnsStage, DiscoveryTableColumnsUnavailable,
+};
 use novarocks_connector_types::{
     ConnectorError, ConnectorTableColumnVisibility, ConnectorTableDefinitionColumn,
     ConnectorTableDefinitionFacts, ConnectorTableDefinitionStructField,
@@ -82,6 +84,10 @@ pub fn table_definition_facts(
     )
 }
 
+pub(crate) fn column_definition_error(original: ConnectorError) -> ConnectorError {
+    DiscoveryTableColumnsUnavailable::report(DiscoveryTableColumnsStage::Columns, original)
+}
+
 pub(crate) fn discover_columns(
     metadata: &crate::iceberg::spec::TableMetadata,
     projection: novarocks_connector_api::connector::DiscoveryColumnProjection,
@@ -90,35 +96,35 @@ pub(crate) fn discover_columns(
     Vec<novarocks_connector_api::connector::DiscoveredColumn>,
     novarocks_connector_types::PureProviderCompileError<ConnectorError>,
 > {
+    use crate::schema_mapping::{nominal_declaration::TableNominalDocument, typed_value};
     use novarocks_connector_api::connector::DiscoveredColumn;
+    use novarocks_connector_types::PureProviderCompileError;
 
     let schema = metadata.current_schema();
     let fields = schema.as_struct().fields();
     let mut columns = creation.reserve(fields.len())?;
-    let typed = if projection.data_type {
-        let document =
-            crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(
-                metadata,
-            )?;
-        let integers = crate::scalar_integer_domain::of_schema(schema, &document.integers)?;
-        Some((document, integers))
-    } else {
-        None
+    let document = {
+        // Only the declaration validator authors provider errors here. Keep
+        // caller interruptions distinct even inside the Serde visitor.
+        let work = std::cell::RefCell::new(creation.observers().1);
+        TableNominalDocument::from_metadata_checked(metadata, &|_| {
+            work.borrow_mut()(1).map_err(PureProviderCompileError::<ConnectorError>::Control)
+        })
+        .map_err(|error| match error {
+            PureProviderCompileError::Provider(error) => column_definition_error(error).into(),
+            control => control,
+        })?
     };
     for field in fields {
         creation.work(1)?;
-        let data_type = typed
-            .as_ref()
-            .map(|(document, integers)| {
-                crate::schema_mapping::typed_value::from_storage_field(
-                    field,
-                    &document.nominals,
-                    integers.get(&field.id).copied(),
-                    creation,
-                )
-                .map(|value| value.binding)
-            })
-            .transpose()?;
+        let data_type = typed_value::from_storage_field(
+            field,
+            &document.nominals,
+            document.integers.get(&field.id).copied(),
+            typed_value::StoragePurpose::Discovery,
+            creation,
+        )?
+        .binding;
         let comment = if projection.comment {
             field
                 .doc
@@ -128,14 +134,14 @@ pub(crate) fn discover_columns(
         } else {
             None
         };
-        let default_expression = if projection.default_expression {
-            crate::default_value::discover_column_default(field, creation)?
-        } else {
-            None
-        };
+        let default_expression = crate::default_value::discover_column_default(
+            field,
+            projection.default_expression,
+            creation,
+        )?;
         columns.push(DiscoveredColumn {
             name: DiscoveredColumn::copy_text(&field.name, creation)?,
-            data_type,
+            data_type: projection.data_type.then_some(data_type),
             nullable: !field.required,
             comment,
             default_expression,
@@ -210,157 +216,4 @@ fn definition_type(data_type: &Type) -> ConnectorTableDefinitionType {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::time::{Duration, Instant};
-
-    use arrow::datatypes::{DataType, Field as ArrowField, Schema as ArrowSchema};
-    use novarocks_connector_types::{
-        ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
-        ConnectorTableColumnSemanticKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
-
-    use crate::iceberg::spec::{NestedField, StructType};
-
-    use super::*;
-
-    fn context() -> ConnectorRequestContext {
-        ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(10),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .expect("context")
-    }
-
-    #[test]
-    fn projects_fixed_nested_uuid_and_timestamp_types() {
-        let nested = Type::Struct(StructType::new(vec![
-            Arc::new(NestedField::optional(
-                1,
-                "fixed_value",
-                Type::Primitive(PrimitiveType::Fixed(16)),
-            )),
-            Arc::new(NestedField::optional(
-                2,
-                "uuid_value",
-                Type::Primitive(PrimitiveType::Uuid),
-            )),
-            Arc::new(NestedField::optional(
-                3,
-                "timestamp_value",
-                Type::Primitive(PrimitiveType::TimestamptzNs),
-            )),
-            Arc::new(NestedField::optional(
-                4,
-                "decimal_value",
-                Type::Primitive(PrimitiveType::Decimal {
-                    precision: 18,
-                    scale: 4,
-                }),
-            )),
-        ]));
-
-        assert_eq!(
-            definition_type(&nested),
-            ConnectorTableDefinitionType::Struct(vec![
-                ConnectorTableDefinitionStructField::new(
-                    "fixed_value",
-                    ConnectorTableDefinitionType::Binary {
-                        fixed_length: Some(16),
-                    },
-                ),
-                ConnectorTableDefinitionStructField::new(
-                    "uuid_value",
-                    ConnectorTableDefinitionType::Uuid,
-                ),
-                ConnectorTableDefinitionStructField::new(
-                    "timestamp_value",
-                    ConnectorTableDefinitionType::Timestamp {
-                        precision: 9,
-                        with_time_zone: true,
-                    },
-                ),
-                ConnectorTableDefinitionStructField::new(
-                    "decimal_value",
-                    ConnectorTableDefinitionType::Decimal {
-                        precision: 18,
-                        scale: 4,
-                    },
-                ),
-            ])
-        );
-    }
-
-    #[test]
-    fn definition_facts_exclude_hidden_system_columns() {
-        let iceberg_schema = Schema::builder()
-            .with_fields(vec![
-                Arc::new(NestedField::required(
-                    1,
-                    "id",
-                    Type::Primitive(PrimitiveType::Long),
-                )),
-                Arc::new(NestedField::optional(
-                    2,
-                    "name",
-                    Type::Primitive(PrimitiveType::String),
-                )),
-                Arc::new(NestedField::required(
-                    3,
-                    "_row_id",
-                    Type::Primitive(PrimitiveType::Long),
-                )),
-            ])
-            .build()
-            .expect("schema");
-        let arrow_schema = Arc::new(ArrowSchema::new(vec![
-            ArrowField::new("id", DataType::Int64, false),
-            ArrowField::new("name", DataType::Utf8, true),
-            ArrowField::new("_row_id", DataType::Int64, false),
-        ]));
-        let planning_facts = ConnectorTablePlanningFacts::try_new(
-            &arrow_schema,
-            vec![
-                ConnectorTableColumnPlanningFact::new(
-                    0,
-                    ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::None,
-                    ConnectorTableColumnRole::Ordinary,
-                ),
-                ConnectorTableColumnPlanningFact::new(
-                    1,
-                    ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::None,
-                    ConnectorTableColumnRole::Ordinary,
-                ),
-                ConnectorTableColumnPlanningFact::new(
-                    2,
-                    ConnectorTableColumnVisibility::Hidden,
-                    ConnectorTableColumnSemanticKind::None,
-                    ConnectorTableColumnRole::RowLineageSystem,
-                ),
-            ],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            context().max_total_payload_bytes(),
-        )
-        .expect("planning facts");
-
-        let facts = table_definition_facts(
-            &iceberg_schema,
-            &arrow_schema,
-            &planning_facts,
-            None,
-            &context(),
-        )
-        .expect("definition facts");
-
-        assert_eq!(facts.columns().len(), 2);
-        assert_eq!(facts.columns()[0].field_ordinal(), 0);
-        assert_eq!(facts.columns()[1].field_ordinal(), 1);
-    }
-}
+mod tests;

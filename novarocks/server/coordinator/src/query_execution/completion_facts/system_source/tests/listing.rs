@@ -509,3 +509,121 @@ async fn original_listing_port_keeps_each_connector_error_fact_and_detail() {
         fixture.finish(false).await;
     }
 }
+
+#[tokio::test]
+async fn show_columns_restores_the_original_table_failure_before_sql_projection() {
+    use crate::query::compiler::CoordinatorQueryCompilerError;
+    use novarocks_connector_api::connector::{
+        DiscoveryTableColumnsStage as Stage, DiscoveryTableColumnsUnavailable as Unavailable,
+    };
+    use novarocks_connector_types::ConnectorTableFormatVersionUnsupported;
+    use novarocks_query::session_error::QueryServiceError;
+    use novarocks_scalar_types::CompileControlError;
+
+    let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
+    let fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
+    let source = fixture.source();
+    let version = ConnectorTableFormatVersionUnsupported(12);
+    let load = ConnectorError::from_domain(ConnectorErrorKind::Unavailable, version);
+    for (stage, original) in [
+        (Stage::Load, load),
+        (
+            Stage::Columns,
+            ConnectorError::new(ConnectorErrorKind::ResourceExhausted, "declaration limit"),
+        ),
+        (
+            Stage::Columns,
+            ConnectorError::new(ConnectorErrorKind::CorruptData, "invalid declaration"),
+        ),
+    ] {
+        let original = original
+            .with_public_failure_detail()
+            .map_message(|detail| format!("private observation: {detail}"))
+            .with_cleanup_context("private cleanup");
+        provider.set_table_observation(Err(Unavailable::report(stage, original.clone())));
+        let failure = source
+            .discover_show_columns("catalog", "a", "existing_table")
+            .await
+            .unwrap_err();
+        let CoordinatorQueryCompilerError::Source(cause) = failure else {
+            panic!("expected original table metadata error")
+        };
+        assert_eq!(cause.failure_fact(), original.failure_fact());
+        if stage == Stage::Load {
+            assert_eq!(
+                cause.downcast_ref::<ConnectorTableFormatVersionUnsupported>(),
+                Some(&version)
+            );
+        } else {
+            let restored = cause.downcast_ref::<ConnectorError>().unwrap();
+            assert_eq!(restored, &original);
+            assert!(restored.public_failure_detail().is_some());
+        }
+        let service = QueryServiceError::from_compile_control(CompileControlError::Source(cause));
+        assert_eq!(
+            service.execution_failure().unwrap().fact(),
+            original.failure_fact()
+        );
+        assert!(!service.message().contains("private"));
+        assert!(service.user_error().is_some());
+    }
+    assert_eq!(provider.calls(), ["columns:existing_table"; 3]);
+    drop(source);
+    fixture.finish(false).await;
+}
+
+#[tokio::test]
+async fn original_table_discovery_separates_missing_identity_mismatch_and_credential_failure() {
+    use novarocks_connector_api::connector::DiscoveryTableColumnsUnavailable;
+    let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
+    let fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
+    let source = fixture.source();
+    let observe = || {
+        source.discover_relation(
+            "catalog",
+            "a",
+            "existing_table",
+            Some(DiscoveryRelationKind::Table),
+            DiscoveryProjection {
+                columns: Some(Default::default()),
+                view_definition: false,
+            },
+        )
+    };
+    provider.set_table_observation(Err(ConnectorError::new(
+        ConnectorErrorKind::NotFound,
+        "missing table",
+    )));
+    assert!(observe().await.unwrap().is_none());
+
+    provider.set_table_observation(Ok(DiscoveredRelation {
+        identity: ConnectorTableIdentity {
+            instance_id: ConnectorInstanceId::try_from_canonical("catalog").unwrap(),
+            namespace: "a".into(),
+            table: "other_table".into(),
+        },
+        kind: DiscoveryRelationKind::Table,
+        columns: vec![],
+        view_definition: None,
+        version: None,
+        retention: novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+    }));
+    let SystemTableError::Provider(error) = observe().await.unwrap_err() else {
+        panic!("expected identity mismatch")
+    };
+    assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
+    assert_eq!(DiscoveryTableColumnsUnavailable::stage(&error), None);
+
+    let credential = ConnectorError::new(
+        ConnectorErrorKind::InvalidRequest,
+        "missing delegated credentials",
+    );
+    provider.set_table_observation(Err(credential.clone()));
+    assert_eq!(
+        observe().await.unwrap_err(),
+        SystemTableError::Provider(credential)
+    );
+    assert_eq!(provider.calls(), ["columns:existing_table"; 3]);
+    drop(source);
+    fixture.finish(false).await;
+}

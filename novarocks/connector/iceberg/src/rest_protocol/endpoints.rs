@@ -37,14 +37,15 @@ use reqwest::Method;
 use reqwest::header::HeaderValue;
 use serde::de::DeserializeOwned;
 
+use crate::catalog::TableLoadError;
 use crate::iceberg::io::StorageFactory;
 use crate::iceberg::{NamespaceIdent, Runtime, TableIdent};
 use crate::rest_protocol::attempt::{AttemptFailure, SessionGate, ensure_session};
 use crate::rest_protocol::auth::RestAuthOwner;
 use crate::rest_protocol::binding::SessionBinding;
 use crate::rest_protocol::deferred::{FrozenLoadTable, RestDelegation};
-use crate::rest_protocol::evidence::RestSendStage;
-use crate::rest_protocol::http::{RequestContext, ResponseBody, RestRequest};
+use crate::rest_protocol::evidence::{NoStatusCause, NotWrittenCause, RestSendStage};
+use crate::rest_protocol::http::{BodyReadError, RequestContext, ResponseBody, RestRequest};
 use crate::rest_protocol::json::{JsonScanner, ViewSink};
 use crate::rest_protocol::minimal_view::{BackendAcquisitionSink, CredentialsSink};
 use crate::rest_protocol::view_metadata::{self, ViewMetadata, ViewObjectKind};
@@ -399,7 +400,7 @@ impl RestEndpoints {
         let binding = self.binding().await?;
         let url = page_url(binding.namespaces_url(), page_token, page_size, OPERATION)?;
         match self.get(OPERATION, &binding, url, None, &[200]).await? {
-            Answer::Success { body, .. } => decode_document(OPERATION, body, false).await,
+            Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(code) => Err(status_error(OPERATION, code)),
         }
     }
@@ -425,7 +426,7 @@ impl RestEndpoints {
             .get_in(OPERATION, &binding, url, None, &[200], context)
             .await?
         {
-            Answer::Success { body, .. } => decode_document(OPERATION, body, false).await,
+            Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(404) => Err(not_found(OPERATION)),
             Answer::Status(code) => Err(view_status_error(OPERATION, code)),
         }
@@ -447,7 +448,7 @@ impl RestEndpoints {
             OPERATION,
         )?;
         match self.get(OPERATION, &binding, url, None, &[200]).await? {
-            Answer::Success { body, .. } => decode_document(OPERATION, body, false).await,
+            Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(code) => Err(status_error(OPERATION, code)),
         }
     }
@@ -469,7 +470,7 @@ impl RestEndpoints {
             OPERATION,
         )?;
         match self.get(OPERATION, &binding, url, None, &[200]).await? {
-            Answer::Success { body, .. } => decode_document(OPERATION, body, false).await,
+            Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(404) => Err(not_found(OPERATION)),
             Answer::Status(code) => Err(view_status_error(OPERATION, code)),
         }
@@ -587,7 +588,7 @@ impl RestEndpoints {
             .get_in(operation, &binding, url, None, &[200], context)
             .await?
         {
-            Answer::Success { body, .. } => decode_document(operation, body, false).await,
+            Answer::Success { body, .. } => decode_document(operation, body).await,
             Answer::Status(404) => Err(not_found(operation)),
             Answer::Status(code) => Err(view_status_error(operation, code)),
         }
@@ -611,6 +612,7 @@ impl RestEndpoints {
             &RequestContext::for_read(),
         )
         .await
+        .map_err(Into::into)
     }
 
     async fn load_table_conditional_request(
@@ -621,7 +623,7 @@ impl RestEndpoints {
         binding: &SessionBinding,
         url: String,
         context: &RequestContext,
-    ) -> Result<ConditionalTableLoad, ConnectorError> {
+    ) -> Result<ConditionalTableLoad, TableLoadError> {
         const OPERATION: &str = "load table";
         if delegated {
             self.authorize_credential_destination(&url)?;
@@ -650,7 +652,9 @@ impl RestEndpoints {
         match (stage, body) {
             (RestSendStage::Status { code: 200, .. }, Some(body)) => {
                 let etag = body.header(reqwest::header::ETAG).cloned();
-                let response: LoadTableResult = decode_document(OPERATION, body, true).await?;
+                let bytes = body.read_to_end().await.map_err(table_body_failure)?;
+                let response: LoadTableResult = decode_document_bytes(OPERATION, &bytes, true)
+                    .map_err(TableLoadError::Target)?;
                 let (table, delegation) =
                     FrozenLoadTable::from_response(table.clone(), response, self.runtime.clone());
                 Ok(ConditionalTableLoad::Complete {
@@ -662,18 +666,7 @@ impl RestEndpoints {
             (RestSendStage::Status { code: 304, .. }, _) if etag.is_some() => {
                 Ok(ConditionalTableLoad::NotModified)
             }
-            (RestSendStage::Status { code: 304, .. }, _) => Err(unavailable(
-                "Iceberg REST load table returned 304 without a conditional request".into(),
-            )),
-            (RestSendStage::Status { code: 403, .. }, _) => Err(ConnectorError::new(
-                ConnectorErrorKind::PermissionDenied,
-                "Iceberg REST load table was denied with HTTP 403",
-            )),
-            (RestSendStage::Status { code: 404, .. }, _) => Err(not_found(OPERATION)),
-            (RestSendStage::Status { code, .. }, _) => Err(status_error(OPERATION, code)),
-            _ => Err(unavailable(
-                "Iceberg REST load table failed without a complete response".into(),
-            )),
+            (stage, _) => Err(table_request_failure(stage)),
         }
     }
 
@@ -770,6 +763,7 @@ impl RestEndpoints {
     ) -> Result<(FrozenLoadTable, RestDelegation), ConnectorError> {
         self.load_table_with_snapshots_in(table, delegated, snapshots, &RequestContext::for_read())
             .await
+            .map_err(Into::into)
     }
 
     pub(crate) async fn load_table_with_snapshots_in(
@@ -778,7 +772,7 @@ impl RestEndpoints {
         delegated: bool,
         snapshots: crate::catalog::SnapshotLoading,
         context: &RequestContext,
-    ) -> Result<(FrozenLoadTable, RestDelegation), ConnectorError> {
+    ) -> Result<(FrozenLoadTable, RestDelegation), TableLoadError> {
         let binding = self.binding_in(context).await?;
         match self
             .load_table_conditional_request(
@@ -855,7 +849,7 @@ impl RestEndpoints {
         };
         match answer {
             Answer::Success { body, .. } if !head => {
-                decode_document::<NamespaceResponse>(OPERATION, body, false).await?;
+                decode_document::<NamespaceResponse>(OPERATION, body).await?;
                 Ok(true)
             }
             Answer::Success { .. } | Answer::Status(200 | 204) if head => Ok(true),
@@ -881,11 +875,9 @@ impl RestEndpoints {
             )
             .await?
         {
-            Answer::Success { body, .. } => {
-                decode_document::<NamespaceResponse>(OPERATION, body, false)
-                    .await
-                    .map(Into::into)
-            }
+            Answer::Success { body, .. } => decode_document::<NamespaceResponse>(OPERATION, body)
+                .await
+                .map(Into::into),
             Answer::Status(404) => Err(not_found(OPERATION)),
             Answer::Status(code) => Err(status_error(OPERATION, code)),
         }
@@ -1363,15 +1355,54 @@ fn page_url(
     Ok(url.into())
 }
 
+fn table_request_failure(stage: RestSendStage) -> TableLoadError {
+    const OPERATION: &str = "load table";
+    let incomplete =
+        || unavailable("Iceberg REST load table failed without a complete response".into());
+    match stage {
+        RestSendStage::Status { code: 404, .. } => not_found(OPERATION).into(),
+        RestSendStage::Status { code: 403, .. } => TableLoadError::Target(ConnectorError::new(
+            ConnectorErrorKind::PermissionDenied,
+            "Iceberg REST load table was denied with HTTP 403",
+        )),
+        RestSendStage::Status { code: 304, .. } => TableLoadError::Target(unavailable(
+            "Iceberg REST load table returned 304 without a conditional request".into(),
+        )),
+        RestSendStage::Status { code: 200, .. } => status_error(OPERATION, 200).into(),
+        RestSendStage::Status { code, .. } => TableLoadError::Target(status_error(OPERATION, code)),
+        RestSendStage::NotWritten(NotWrittenCause::Connect)
+        | RestSendStage::WrittenNoStatus(
+            NoStatusCause::ReadTimeout | NoStatusCause::Closed | NoStatusCause::Other,
+        ) => TableLoadError::Target(incomplete()),
+        RestSendStage::NotWritten(_)
+        | RestSendStage::WrittenNoStatus(NoStatusCause::DeadlineExceeded) => incomplete().into(),
+    }
+}
+
+fn table_body_failure(error: BodyReadError) -> TableLoadError {
+    let original = document_read_failure("load table", error);
+    match error {
+        BodyReadError::Transport => TableLoadError::Target(original),
+        BodyReadError::DeadlineExceeded => original.into(),
+    }
+}
+
 /// Read a complete document and decode it once (L8). The decoder's error is
 /// withheld: it can quote response values.
 async fn decode_document<T: DeserializeOwned>(
     operation: &'static str,
     body: ResponseBody,
-    table_response: bool,
 ) -> Result<T, ConnectorError> {
     let bytes = read_document_bytes(operation, body).await?;
-    crate::metadata_json::from_slice_document(&bytes, crate::metadata_json::Document::TableResponse)
+    decode_document_bytes(operation, &bytes, false)
+}
+
+fn decode_document_bytes<T: DeserializeOwned>(
+    operation: &'static str,
+    bytes: &[u8],
+    table_response: bool,
+) -> Result<T, ConnectorError> {
+    crate::metadata_json::from_slice_document(bytes, crate::metadata_json::Document::TableResponse)
         .map_err(|error| {
             if table_response && matches!(error, crate::metadata_json::Error::MissingNextRowId) {
                 return ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string());
@@ -1379,7 +1410,7 @@ async fn decode_document<T: DeserializeOwned>(
             if table_response
                 && let Some(source) = crate::metadata_json::future_table_format_error(
                     &error,
-                    &bytes,
+                    bytes,
                     crate::metadata_json::Document::TableResponse,
                 )
             {
@@ -1398,11 +1429,15 @@ async fn read_document_bytes(
     operation: &'static str,
     body: ResponseBody,
 ) -> Result<Vec<u8>, ConnectorError> {
-    body.read_to_end().await.map_err(|error| {
-        unavailable(format!(
-            "Iceberg REST {operation} failed while reading the response ({error:?})"
-        ))
-    })
+    body.read_to_end()
+        .await
+        .map_err(|error| document_read_failure(operation, error))
+}
+
+fn document_read_failure(operation: &'static str, error: BodyReadError) -> ConnectorError {
+    unavailable(format!(
+        "Iceberg REST {operation} failed while reading the response ({error:?})"
+    ))
 }
 
 /// Scan a body chunk by chunk into a minimal view, never holding the raw
@@ -1506,6 +1541,61 @@ mod tests {
 
     fn table(name: &str) -> TableIdent {
         TableIdent::new(NamespaceIdent::new("db".to_string()), name.to_string())
+    }
+
+    #[test]
+    fn table_load_distinguishes_transport_failure_from_request_control() {
+        use super::{
+            BodyReadError, NoStatusCause, NotWrittenCause, RestSendStage, TableLoadError,
+            table_body_failure, table_request_failure,
+        };
+        for stage in [
+            RestSendStage::NotWritten(NotWrittenCause::Connect),
+            RestSendStage::WrittenNoStatus(NoStatusCause::ReadTimeout),
+            RestSendStage::WrittenNoStatus(NoStatusCause::Closed),
+        ] {
+            assert!(matches!(
+                table_request_failure(stage),
+                TableLoadError::Target(_)
+            ));
+        }
+        for stage in [
+            RestSendStage::NotWritten(NotWrittenCause::Build),
+            RestSendStage::NotWritten(NotWrittenCause::Url),
+            RestSendStage::WrittenNoStatus(NoStatusCause::DeadlineExceeded),
+        ] {
+            assert!(matches!(
+                table_request_failure(stage),
+                TableLoadError::Other(_)
+            ));
+        }
+        assert!(matches!(
+            table_body_failure(BodyReadError::Transport),
+            TableLoadError::Target(_)
+        ));
+        assert!(matches!(
+            table_body_failure(BodyReadError::DeadlineExceeded),
+            TableLoadError::Other(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn table_load_rejected_token_precedes_the_target_request() {
+        let server =
+            TestServer::start(Script::new().on("POST", "/v1/oauth/tokens", Reply::status(403)));
+        let endpoints =
+            generation(&server, &[], Some(oauth2_identity("fe-control", "secret"))).await;
+        let result = endpoints
+            .load_table_with_snapshots_in(
+                &table("t"),
+                false,
+                crate::catalog::SnapshotLoading::Refs,
+                &super::RequestContext::for_read(),
+            )
+            .await;
+        assert!(matches!(result, Err(super::TableLoadError::Other(_))));
+        assert_eq!(server.count("POST", "/v1/oauth/tokens"), 1);
+        assert_eq!(server.count("GET", "/v1/namespaces/db/tables/t"), 0);
     }
 
     fn table_metadata_json(properties: &[(&str, &str)]) -> serde_json::Value {

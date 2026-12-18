@@ -228,6 +228,10 @@ pub(crate) struct RuntimeMetadataObservation<'a> {
 /// or cancelling a provider future does not retire those original resources.
 #[async_trait]
 pub(crate) trait StatementSystemTableSource: Send + Sync {
+    fn query_id(&self) -> Option<&str> {
+        None
+    }
+
     fn runtime_metadata(&self) -> Option<RuntimeMetadataObservation<'_>> {
         None
     }

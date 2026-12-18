@@ -287,6 +287,16 @@ impl CoordinatorSystemTableFacts {
             )
         })
     }
+    /// INSERT and CTAS can first pin an external catalog while materializing
+    /// a system table. This is their final observation before writer lowering.
+    pub(super) async fn resolve_write_snapshots(
+        &self,
+        needs: &[SystemTableSnapshotNeed],
+    ) -> Result<Vec<SystemTableSnapshotFact>, SqlCompileError> {
+        let snapshots = self.resolve_system_tables(needs).await;
+        self.scope.bindings.seal_catalog_observations().await;
+        snapshots
+    }
     fn pin(&self, catalog: &str) -> Result<Arc<PinnedCatalogListing>, SystemTableError> {
         {
             let state = self.io.lock().unwrap_or_else(|p| p.into_inner());
@@ -1199,6 +1209,11 @@ impl CurrentSourceCapture for CurrentSources {
 }
 #[async_trait]
 impl StatementSystemTableSource for CoordinatorSystemTableFacts {
+    fn query_id(&self) -> Option<&str> {
+        let planning = self.scope.planning.as_ref()?;
+        Some(planning.cancellation.decision()?.query_id().as_ref())
+    }
+
     fn runtime_metadata(&self) -> Option<crate::system_tables::RuntimeMetadataObservation<'_>> {
         self.owners.runtime_metadata.as_deref().map(|metadata| {
             crate::system_tables::RuntimeMetadataObservation {

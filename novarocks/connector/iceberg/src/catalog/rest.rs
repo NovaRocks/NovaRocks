@@ -942,6 +942,17 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         binding: crate::access_binding::IcebergReadBinding,
         snapshots: super::SnapshotLoading,
     ) -> Result<IcebergLoadedTable, ConnectorError> {
+        self.observe_table_for_read(table, binding, snapshots)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn observe_table_for_read(
+        &self,
+        table: CatalogTableName,
+        binding: crate::access_binding::IcebergReadBinding,
+        snapshots: super::SnapshotLoading,
+    ) -> Result<IcebergLoadedTable, super::TableLoadError> {
         let ident = super::delegate::table_ident(&table)?;
         let context =
             crate::rest_protocol::http::RequestContext::for_binding(binding.request_context());

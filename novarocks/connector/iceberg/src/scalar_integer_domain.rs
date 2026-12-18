@@ -25,9 +25,9 @@ use novarocks_connector_types::{
     Bound, ConnectorValue, ConnectorValueType, Domain, Range, ValueSet,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use std::collections::BTreeMap;
 #[cfg(test)]
 use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const MAX_FIELDS: usize = 16384;
@@ -230,57 +230,47 @@ pub(crate) fn validate_schema_checked<E: From<ConnectorError>>(
             return Err(corrupt("invalid Iceberg scalar integer field-ID declaration").into());
         }
     }
+    let mut top_level = BTreeSet::new();
     for field in schema.as_struct().fields() {
         check(CheckPoint::ValidationField)?;
-        if let Some(domain) = domains.get(&field.id)
-            && field.field_type.as_ref() == &Type::Primitive(PrimitiveType::Int)
-        {
-            for default in [field.initial_default.as_ref(), field.write_default.as_ref()]
-                .into_iter()
-                .flatten()
-            {
-                check(CheckPoint::ValidationDefault)?;
-                match default {
-                    crate::iceberg::spec::Literal::Primitive(
-                        crate::iceberg::spec::PrimitiveLiteral::Int(value),
-                    ) => {
-                        domain.value(*value)?;
-                    }
-                    _ => {
-                        return Err(corrupt(
-                            "Iceberg declared scalar integer default is not an INT32 value",
-                        )
-                        .into());
-                    }
-                }
-            }
-        }
-        if domains.contains_key(&field.id)
-            && !matches!(
-                field.field_type.as_ref(),
-                Type::Primitive(PrimitiveType::Int)
-            )
-        {
+        let Some(domain) = domains.get(&field.id) else {
+            continue;
+        };
+        if field.field_type.as_ref() != &Type::Primitive(PrimitiveType::Int) {
             return Err(corrupt(format!(
                 "Iceberg scalar integer declaration field ID {} requires top-level INT storage",
                 field.id
             ))
             .into());
         }
+        for default in [field.initial_default.as_ref(), field.write_default.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            check(CheckPoint::ValidationDefault)?;
+            match default {
+                crate::iceberg::spec::Literal::Primitive(
+                    crate::iceberg::spec::PrimitiveLiteral::Int(value),
+                ) => {
+                    domain.value(*value)?;
+                }
+                _ => {
+                    return Err(corrupt(
+                        "Iceberg declared scalar integer default is not an INT32 value",
+                    )
+                    .into());
+                }
+            }
+        }
+        top_level.insert(field.id);
     }
-    // Preserve field_by_id first and original any() short-circuit order.
+    // A retained schema may predate a field or follow its removal. Only
+    // present IDs must have been seen in this schema's top-level walk.
     for id in domains.keys() {
         check(CheckPoint::ValidationId)?;
         if schema.field_by_id(*id).is_some() {
-            let mut top_level = false;
-            for field in schema.as_struct().fields() {
-                check(CheckPoint::ValidationTopLevel)?;
-                if field.id == *id {
-                    top_level = true;
-                    break;
-                }
-            }
-            if !top_level {
+            check(CheckPoint::ValidationTopLevel)?;
+            if !top_level.contains(id) {
                 return Err(corrupt(format!(
                     "Iceberg scalar integer declaration field ID {id} is not top-level"
                 ))
