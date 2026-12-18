@@ -19,9 +19,9 @@
 -- Test Objective:
 -- The aggregate storage contract against the product topology.
 -- CREATE records the bound source, first refresh publishes a visible result,
--- and a cheap base query rewrites onto it. After a normal restart the
--- frontend reads and manages the same view from the lake. An ordinary full
--- refresh publishes again.
+-- and a cheap base query rewrites onto it. After restart, before the first
+-- scan, the frontend reads and manages the same view from the lake.
+-- An ordinary full refresh publishes again.
 -- The external-refresh-and-cold-recovery and concurrent-external-refresh System
 -- scenarios exercise dispatch faults, original request evidence, and T/S continuation.
 
@@ -98,6 +98,7 @@ SELECT region, channel, SUM(amount) AS total FROM orders GROUP BY region, channe
 SELECT 1;
 
 -- query 13
+-- @tags=test-capability:mv-index-first-scan-hold
 -- @retry_count=40
 -- @retry_interval_ms=250
 SELECT region, channel, total, rows_in
@@ -289,6 +290,7 @@ DROP MATERIALIZED VIEW orders_rollup_renamed;
 EXPLAIN ANALYZE SELECT region, channel, SUM(amount) AS total FROM orders GROUP BY region, channel;
 
 -- query 48
+-- @tags=test-capability:mv-index-first-scan-hold
 -- @order_sensitive=false
 -- @explain_not_contains=rewritten with mv:
 SELECT region, channel, SUM(amount) AS total FROM orders GROUP BY region, channel;

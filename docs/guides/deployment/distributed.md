@@ -247,7 +247,7 @@ task.termination-timeout=1m
 `novarocks.runtime.internal-communication-ingress.control-worker-threads` 设置准备及控制线程数。
 未声明的 NovaRocks 角色属性按未知键报告。按来源文件和行号核对
 [配置支持矩阵](config-support.md)，也可用部署版本的 `--config-support` 查看声明。
-Trino 属性按外部版本、别名及支持分类诊断，见 [ADR-0344](../../adr/ADR-0344-retire-pre-release-inputs-at-their-owning-boundaries.md)。
+Trino 属性按外部版本、别名及支持分类诊断，见 [ADR-0345](../../adr/ADR-0345-retire-pre-release-inputs-at-their-owning-boundaries.md)。
 
 保留 coordinator 的 `novarocks.runtime.task-dispatch-{create,update,lifecycle}-permits`。
 部署窗口沿用 Create 许可。`task-dispatch-control-permits` 默认 4，仍供宿主和报告存储使用，

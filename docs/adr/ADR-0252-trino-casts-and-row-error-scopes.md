@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0344
+  - id: ADR-0345
     scope: "Replace only rule 5's recognition of retired numeric identities on Iceberg reads. Preserve conversions, error scopes and standard Fixed projection."
-    link: "ADR-0344-retire-pre-release-inputs-at-their-owning-boundaries.md"
+    link: "ADR-0345-retire-pre-release-inputs-at-their-owning-boundaries.md"
 date: 2026-11-22
 provenance:
   - "TRC-6b spec and plan v2, approved 2026-11-21"

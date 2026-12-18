@@ -350,6 +350,14 @@ fn decode_component(component: &str) -> Option<Cow<'_, str>> {
     }) {
         return None;
     }
+    // Iceberg REST path components use form encoding. Decode raw plus
+    // signs before percent escapes so %2B remains a literal plus.
+    if component.contains('+') {
+        return percent_encoding::percent_decode_str(&component.replace('+', " "))
+            .decode_utf8()
+            .ok()
+            .map(|value| Cow::Owned(value.into_owned()));
+    }
     percent_encoding::percent_decode_str(component)
         .decode_utf8()
         .ok()
@@ -419,6 +427,18 @@ mod tests {
             &path.parse().unwrap(),
             &serde_json::to_vec(&body).unwrap(),
         )
+    }
+
+    #[test]
+    fn form_encoded_resource_names_keep_spaces_distinct_from_literal_plus_signs() {
+        let request = classify(
+            Method::GET,
+            "/v1/namespaces/a+b%1Fa%2Bb/tables/a+b%2Bc",
+            Value::Null,
+        )
+        .unwrap();
+        assert_eq!(request.target.namespace, ["a b", "a+b"]);
+        assert_eq!(request.target.name.as_deref(), Some("a b+c"));
     }
 
     #[test]

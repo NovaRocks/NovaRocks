@@ -344,3 +344,229 @@ fn retired_runtime_cannot_mutate_or_make_its_partition_visible() {
     assert!(current[0].is_visible(Some(R2)));
     assert_eq!(hits[0].candidate.public_name, x);
 }
+
+use novarocks_mv::rewrite_index::{CatalogStatus, Coverage, RewriteRound};
+
+fn prepare(round: &mut RewriteRound, runtime: Runtime, candidates: Vec<Candidate>) {
+    round
+        .prepare(
+            ConnectorInstanceId::parse("mart").unwrap(),
+            runtime,
+            Coverage {
+                candidates,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+fn publish(round: RewriteRound, runtime: Runtime) {
+    let catalog = ConnectorInstanceId::parse("mart").unwrap();
+    assert!(
+        round
+            .publish(&[(catalog.clone(), CatalogStatus::Admitted(runtime))].into())
+            .changes[&catalog]
+            .adopted
+    );
+}
+
+#[test]
+fn full_namespace_and_view_failures_keep_only_their_original_entries() {
+    let index = RewriteIndex::default();
+    let [a, b, c, d] = ["a", "b", "c", "d"].map(|v| {
+        let mut id = view("mart", v);
+        id.namespace = if v == "c" { "finance" } else { "sales" }.into();
+        id
+    });
+    for id in [&a, &b, &c] {
+        put(&index, candidate(id, "old"));
+    }
+    let old = matches(&index, "old");
+    let witness = index.begin_install();
+    let mut round = index.begin_round();
+    round
+        .prepare(
+            a.instance_id.clone(),
+            R1,
+            Coverage {
+                candidates: vec![candidate(&d, "new")],
+                failed_namespaces: ["finance".into()].into(),
+                failed_views: [b.clone()].into(),
+            },
+        )
+        .unwrap();
+    publish(round, R1);
+    let kept = matches(&index, "old");
+    assert_eq!(kept.len(), 2);
+    assert!(Arc::ptr_eq(&kept[0], &old[0]) && Arc::ptr_eq(&kept[1], &old[2]));
+    assert_eq!(matches(&index, "new")[0].public_name, d);
+    assert!(witness.changed_since(&a) && witness.changed_since(&d));
+    assert!(!witness.changed_since(&b) && !witness.changed_since(&c));
+    assert_eq!(index.partition_counts(), [(a.instance_id, R1, 3)]);
+    assert!(index.remove_if_same(Some(R1), &old[2]));
+    let mut empty = index.begin_round();
+    prepare(&mut empty, R1, vec![]);
+    publish(empty, R1);
+    assert!(matches(&index, "old").is_empty() && matches(&index, "new").is_empty());
+}
+
+#[test]
+fn query_removal_and_recreation_win_over_success_and_failure() {
+    let x = view("mart", "x");
+    for scan in [None, Some(UUID), Some([2; 16])] {
+        for rebuild in [false, true] {
+            let index = RewriteIndex::default();
+            put(&index, candidate(&x, "initial"));
+            let stale = &matches(&index, "initial")[0];
+            let mut round = index.begin_round();
+            let mut coverage = Coverage::default();
+            if let Some(view_uuid) = scan {
+                coverage.candidates.push(Candidate {
+                    view_uuid,
+                    ..candidate(&x, "scan")
+                });
+            } else {
+                coverage.failed_views.insert(x.clone());
+            }
+            round.prepare(x.instance_id.clone(), R1, coverage).unwrap();
+            assert!(index.remove_if_same(Some(R1), stale));
+            if rebuild {
+                put(&index, candidate(&x, "rebuilt"));
+            }
+            publish(round, R1);
+            assert_eq!(matches(&index, "rebuilt").len(), usize::from(rebuild));
+            assert!(matches(&index, "initial").is_empty() && matches(&index, "scan").is_empty());
+            let entry = Candidate {
+                view_uuid: [2; 16],
+                ..candidate(&x, "scan")
+            };
+            for _ in 0..2 {
+                let previous = matches(&index, "scan");
+                let mut stable = index.begin_round();
+                prepare(&mut stable, R1, vec![entry.clone()]);
+                publish(stable, R1);
+                assert_eq!(*matches(&index, "scan")[0], entry);
+                for old in previous {
+                    assert!(!index.remove_if_same(Some(R1), &old));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn confirmed_drop_and_rename_invalidate_even_vacant_names_during_a_round() {
+    let x = view("mart", "x");
+    let y = view("mart", "y");
+    for cold in [true, false] {
+        let index = RewriteIndex::default();
+        if !cold {
+            put(&index, candidate(&x, "old"));
+        }
+        let mut round = index.begin_round();
+        prepare(&mut round, R1, vec![candidate(&x, "scan")]);
+        index.clear_if_view(Some(R1), R1, &x, UUID).unwrap();
+        publish(round, R1);
+        assert!(matches(&index, "scan").is_empty() && matches(&index, "old").is_empty());
+        let mut second = index.begin_round();
+        prepare(&mut second, R1, vec![candidate(&x, "scan")]);
+        publish(second, R1);
+        index.clear_if_view(Some(R1), R1, &x, [9; 16]).unwrap();
+        let mut third = index.begin_round();
+        prepare(
+            &mut third,
+            R1,
+            vec![Candidate {
+                view_uuid: [3; 16],
+                ..candidate(&x, "stale")
+            }],
+        );
+        assert!(index.remove_if_same(Some(R1), &matches(&index, "scan")[0]));
+        let rename = index.begin_rename(Some(R1), R1, &x, UUID, &y).unwrap();
+        if cold {
+            put(&index, candidate(&y, "replacement"));
+        }
+        assert_eq!(
+            rename.install_if_unchanged(Some(R1), R1, candidate(&y, "rename")),
+            !cold
+        );
+        publish(third, R1);
+        assert!(matches(&index, "stale").is_empty());
+        assert_eq!(
+            matches(&index, if cold { "replacement" } else { "rename" })[0].public_name,
+            y
+        );
+    }
+}
+
+#[test]
+fn replacement_during_publication_never_inherits_an_older_scan_or_retirement() {
+    use CatalogStatus::*;
+    let x = view("mart", "x");
+    let y = view("mart", "y");
+    let z = view("healthy", "z");
+    for cold in [true, false] {
+        for status in [Deleted, Admitted(R1), Unavailable] {
+            let index = RewriteIndex::default();
+            if !cold {
+                put(&index, candidate(&x, "old"));
+            }
+            let mut round = index.begin_round();
+            if status != Deleted {
+                prepare(&mut round, R1, vec![candidate(&x, "stale")]);
+            }
+            round
+                .prepare(
+                    z.instance_id.clone(),
+                    R1,
+                    Coverage {
+                        candidates: vec![candidate(&z, "healthy")],
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let checks = [
+                (x.instance_id.clone(), status),
+                (z.instance_id.clone(), Admitted(R1)),
+            ]
+            .into();
+            index.write(Some(R2), R2, candidate(&y, "new")).unwrap();
+            let receipt = round.publish(&checks);
+            assert_eq!(receipt.changes[&x.instance_id].discarded, status != Deleted);
+            assert!(!receipt.changes[&x.instance_id].retired);
+            assert_eq!(matches(&index, "new")[0].public_name, y);
+            assert!(
+                index
+                    .partition_counts()
+                    .contains(&(x.instance_id.clone(), R2, 1))
+            );
+            assert!(matches(&index, "stale").is_empty() && matches(&index, "old").is_empty());
+            assert_eq!(matches(&index, "healthy")[0].public_name, z);
+        }
+    }
+    let index = RewriteIndex::default();
+    let mut first = index.begin_round();
+    prepare(&mut first, R1, vec![candidate(&x, "scan")]);
+    put(&index, candidate(&y, "local"));
+    publish(first, R1);
+    assert_eq!(
+        matches(&index, "scan").len() + matches(&index, "local").len(),
+        2
+    );
+    for status in [Unavailable, Deleted, Admitted(R2)] {
+        put(&index, candidate(&x, "old"));
+        let held = &matches(&index, "old")[0];
+        let witness = index.begin_install();
+        let mut round = index.begin_round();
+        prepare(&mut round, R2, vec![candidate(&x, "new")]);
+        let change = round
+            .publish(&[(x.instance_id.clone(), status)].into())
+            .changes[&x.instance_id];
+        assert!(change.discarded);
+        assert_eq!(change.retired, status != Unavailable);
+        assert_eq!(witness.changed_since(&x), change.retired);
+        assert_eq!(matches(&index, "old").is_empty(), change.retired);
+        assert!(matches(&index, "new").is_empty());
+        assert_eq!(held.public_name, x);
+    }
+}

@@ -35,23 +35,25 @@ use bytes::Bytes;
 use novarocks_connector_api::connector::read_stack::ConnectorReadRegistrationPin;
 use novarocks_connector_api::connector::{
     ConnectorBeginScanRequest, ConnectorListNamespacesRequest, ConnectorListTablesRequest,
-    ConnectorMetadata, ConnectorNamespaceRequest, ConnectorOperationControl, ConnectorReadPurpose,
-    ConnectorReadReferenceFactsRequest, ConnectorScan, ConnectorScanPlanning,
-    ConnectorSplitPlanningMetrics, ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult,
-    ConnectorTableMetadata, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
+    ConnectorMetadata, ConnectorNamespacePageRequest, ConnectorNamespaceRequest,
+    ConnectorOperationControl, ConnectorReadPurpose, ConnectorReadReferenceFactsRequest,
+    ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningMetrics,
+    ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult, ConnectorTableMetadata,
+    ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
     ConnectorTableObjectRebindRequest, ConnectorTableRequest, ConnectorTableResolution,
 };
 use novarocks_connector_types::ConnectorProviderBindingKey;
 use novarocks_connector_types::{
     ConnectorCanonicalReadPoint, ConnectorError, ConnectorErrorKind,
     ConnectorExactSemanticRevision, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorMutationOperationId, ConnectorNamespaceIdentity, ConnectorPredicateDisposition,
-    ConnectorPredicateDispositionKind, ConnectorReadSelector, ConnectorScalarType,
-    ConnectorScalarValue, ConnectorScanHandle, ConnectorScanSelection, ConnectorSplit,
-    ConnectorStaticComparisonOp, ConnectorStaticPredicate, ConnectorStaticPredicateKind,
-    ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity,
-    ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ConnectorTableObjectSelector,
-    ConnectorTablePlanningFacts, ProviderBindingEpoch, validate_static_predicates,
+    ConnectorMutationOperationId, ConnectorNamespaceIdentity, ConnectorNamespaceListPage,
+    ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorReadSelector,
+    ConnectorScalarType, ConnectorScalarValue, ConnectorScanHandle, ConnectorScanSelection,
+    ConnectorSplit, ConnectorStaticComparisonOp, ConnectorStaticPredicate,
+    ConnectorStaticPredicateKind, ConnectorTableDefinitionFacts, ConnectorTableHandle,
+    ConnectorTableIdentity, ConnectorTableObjectBindingFailure, ConnectorTableObjectId,
+    ConnectorTableObjectSelector, ConnectorTablePlanningFacts, ProviderBindingEpoch,
+    validate_static_predicates,
 };
 use novarocks_connector_types::{
     ConnectorReadNamedReference, ConnectorReadReferenceFacts, ConnectorReadReferenceKind,
@@ -668,6 +670,72 @@ impl ConnectorMetadata for IcebergMetadata {
                 })
             })
             .collect()
+    }
+
+    fn list_namespace_page(
+        &self,
+        request: ConnectorNamespacePageRequest,
+    ) -> futures::future::BoxFuture<'_, Result<ConnectorNamespaceListPage, ConnectorError>> {
+        Box::pin(async move {
+            let listing = request.listing;
+            listing.context.check_active()?;
+            self.ensure_owner(&listing.instance_id)?;
+            let catalog = self.runtime.novarocks_catalog();
+            let rest = catalog.rest_view_endpoints().ok_or_else(|| {
+                ConnectorError::new(
+                    ConnectorErrorKind::Unsupported,
+                    "catalog cannot enumerate Iceberg namespaces for view discovery",
+                )
+            })?;
+            let mode =
+                novarocks_connector_api::connector::ConnectorListingMode::Page(request.page_token);
+            let context =
+                crate::rest_protocol::http::RequestContext::from_connector(&listing.context);
+            let page = catalog
+                .listing_admission()
+                .run(
+                    &listing.context,
+                    rest.list_inventory_namespaces_page_in(
+                        None,
+                        &mode,
+                        listing.page_size.get(),
+                        &context,
+                    ),
+                )
+                .await?;
+            crate::catalog::rest::check_inventory_response(
+                &mode,
+                listing.page_size,
+                page.namespaces.len(),
+                page.next_page_token.as_deref(),
+            )?;
+            let mut seen = std::collections::HashSet::new();
+            let mut namespaces = Vec::with_capacity(page.namespaces.len());
+            for namespace in &page.namespaces {
+                listing.context.check_active()?;
+                let [name] = namespace.as_ref().as_slice() else {
+                    return Err(corrupt(
+                        "Iceberg root namespace listing returned a non-root namespace",
+                    ));
+                };
+                if name.is_empty() || name.contains('\u{1f}') || !seen.insert(name) {
+                    return Err(corrupt(
+                        "Iceberg returned an invalid or repeated root namespace",
+                    ));
+                }
+                if !name.starts_with('.') {
+                    namespaces.push(ConnectorNamespaceIdentity {
+                        instance_id: listing.instance_id.clone(),
+                        namespace: Arc::from(name.as_str()),
+                    });
+                }
+            }
+            listing.context.check_active()?;
+            Ok(ConnectorNamespaceListPage {
+                namespaces,
+                next_page_token: page.next_page_token.map(Arc::from),
+            })
+        })
     }
 
     fn list_namespaces_async(

@@ -1028,7 +1028,7 @@ impl RoleDirectory {
         self.report.properties.push(row);
     }
 
-    // Design: ADR-0344 (docs/adr/ADR-0344-retire-pre-release-inputs-at-their-owning-boundaries.md)
+    // Design: ADR-0345 (docs/adr/ADR-0345-retire-pre-release-inputs-at-their-owning-boundaries.md)
     pub(crate) fn finish(mut self) -> Result<EffectiveReport, Diagnostic> {
         if let Some(entry) = self.sidecar.values().next() {
             return Err(self.error(

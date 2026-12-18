@@ -1,5 +1,5 @@
 ---
-id: ADR-0344
+id: ADR-0345
 title: "Retire pre-release inputs at their owning boundaries"
 domain: [architecture-vocabulary, provider-spi, sql-compiler]
 status: active

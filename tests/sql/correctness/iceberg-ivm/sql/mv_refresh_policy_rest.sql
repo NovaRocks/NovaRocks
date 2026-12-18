@@ -72,6 +72,7 @@ REFRESH MATERIALIZED VIEW ice_rest.${case_db}.policy_mv;
 INSERT INTO ice_rest.${case_db}.policy_source VALUES BIGINT '6';
 
 -- query 12
+-- @tags=test-capability:mv-index-first-scan-hold
 -- The first named read after the FE restart uses zero/FAIL.
 -- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
 SELECT amount FROM ice_rest.${case_db}.policy_mv;
@@ -94,7 +95,8 @@ REFRESH MATERIALIZED VIEW ice_rest.${case_db}.policy_mv;
 SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
 -- query 17
--- Reading and refreshing by name must leave the candidate index cold.
+-- @tags=test-capability:mv-index-first-scan-hold
+-- Before the first scan, reading and refreshing by name leave the candidate index cold.
 -- @explain_not_contains=rewritten with mv:
 SELECT SUM(amount) AS total FROM ice_rest.${case_db}.policy_source WHERE amount > 0;
 

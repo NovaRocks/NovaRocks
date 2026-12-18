@@ -194,6 +194,7 @@ impl ContentTargetEnumerationClose {
 
 pub struct MvTestControls {
     process: ProcessBinding,
+    pub(crate) index: Option<std::sync::Arc<super::reconciliation::test_controls::Controls>>,
     actions: Vec<AuthorizedAction>,
 }
 
@@ -210,6 +211,7 @@ impl MvTestControls {
         let session_id = grants[0].cancellation().session_id().to_string();
         let launch_id = grants[0].cancellation().launch_id().to_string();
         let mut actions: Vec<AuthorizedAction> = Vec::new();
+        let mut index_grants = Vec::new();
         for grant in grants {
             if grant.domain() != DOMAIN
                 || grant.cancellation().process() != process
@@ -217,6 +219,13 @@ impl MvTestControls {
                 || grant.cancellation().launch_id() != launch_id
             {
                 return Err("MV controls cannot combine FE launches".into());
+            }
+            if grant.parameters()["action"]
+                .as_str()
+                .is_some_and(|a| a.starts_with("index-"))
+            {
+                index_grants.push(grant);
+                continue;
             }
             let action = parse_action(grant.parameters())?;
             if actions.iter().any(|old| {
@@ -231,7 +240,12 @@ impl MvTestControls {
                 frozen_nomination: Mutex::new(None),
             });
         }
-        Ok(Self { process, actions })
+        let index = super::reconciliation::test_controls::Controls::parse(process, index_grants)?;
+        Ok(Self {
+            process,
+            actions,
+            index,
+        })
     }
 
     /// Pin only predeclared Rewrite inputs. Journal reuse cannot replace the

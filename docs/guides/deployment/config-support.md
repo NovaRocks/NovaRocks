@@ -1353,6 +1353,7 @@
 | `novarocks.runtime.local-exchange-buffer-mem-limit-per-driver` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.local-exchange-max-buffered-rows` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.mem-limit` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Process memory bound |
+| `novarocks.runtime.mv-rewrite-index-reconciliation-interval-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.operator-buffer-chunks` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.optimizer-query-mem-limit-bytes` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Bytes |
 | `novarocks.runtime.participation-lease-max-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |

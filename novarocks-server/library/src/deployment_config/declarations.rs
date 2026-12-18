@@ -656,6 +656,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Milliseconds";
     Sidecar, "novarocks.runtime.catalog-materialization-retry-max-backoff-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
+    Sidecar, "novarocks.runtime.mv-rewrite-index-reconciliation-interval-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
+        "Milliseconds";
     Sidecar, "novarocks.runtime.catalog-prune-interval-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.catalog-prune-max-inflight", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),

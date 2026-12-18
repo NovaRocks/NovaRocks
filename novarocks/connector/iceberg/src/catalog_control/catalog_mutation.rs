@@ -11312,7 +11312,7 @@ mod tests {
                 context: context(),
                 page_size: ConnectorListingPageSize::new(2).unwrap(),
             },
-            page_token,
+            mode: novarocks_connector_api::connector::ConnectorListingMode::Page(page_token),
         };
         let names = executor
             .block_on(provider.list_view_page(page(None)))

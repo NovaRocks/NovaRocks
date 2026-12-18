@@ -623,9 +623,10 @@ async fn drop_table(
             async {
                 ensure_owner(provider, &table.instance_id)?;
                 request.context.check_active()?;
-                let namespace = normalize_identifier(&table.namespace).map_err(invalid)?;
-                let name = normalize_identifier(&table.table).map_err(invalid)?;
-                let target = CatalogTableName::new(namespace.clone(), name.clone());
+                // SQL names have already been resolved by the caller. CASCADE
+                // also supplies raw inventory names, which must never be folded.
+                let target =
+                    CatalogTableName::discovery(table.namespace.clone(), table.table.clone());
                 let canonical = target.canonical();
                 let catalog = Arc::clone(provider.runtime().novarocks_catalog());
                 let binding = provider
@@ -680,8 +681,8 @@ async fn drop_table(
                     request.operation_id,
                     request.operation.kind(),
                     IcebergMutationEvidenceTarget::Table {
-                        namespace,
-                        table: name,
+                        namespace: table.namespace.to_string(),
+                        table: table.table.to_string(),
                         should_exist: false,
                         before_uuid: captured.table_uuid.as_ref().map(ToString::to_string),
                     },

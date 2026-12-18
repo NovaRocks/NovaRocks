@@ -993,30 +993,12 @@ fn load_keyed_table(
     request: &novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     mode: crate::catalog::SnapshotLoading,
 ) -> Result<crate::iceberg::table::Table, ConnectorError> {
-    request.validate()?;
-    if request.owner.instance_id != storage.descriptor().instance_id
-        || request.owner.incarnation != storage.incarnation()
-    {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::InvalidRequest,
-            "keyed observation belongs to a different provider generation",
-        ));
-    }
-    super::context::check_context(&request.context)?;
-    // Both scopes are fresh observations. A cached All load cannot adjudicate
-    // an unknown commit, and a partial load must never enter that cache.
-    let table = storage
+    storage
         .runtime()
-        .observe_table_classified_for_request_with_snapshots(
-            &request.target.namespace,
-            &request.target.table,
-            &request.context,
-            mode,
-        )
-        .map_err(|(kind, message)| ConnectorError::new(kind, message))?
-        .into_table();
-    validate_expected_object(&request.object_id, table.metadata())?;
-    Ok(table)
+        .resources()
+        .catalog_runtime()
+        .block_on(load_keyed_table_async(storage, request, mode))
+        .map_err(|message| ConnectorError::new(ConnectorErrorKind::Unavailable, message))?
 }
 
 async fn load_keyed_table_async(
@@ -1038,7 +1020,7 @@ async fn load_keyed_table_async(
     // an unknown commit, and a partial load must never enter that cache.
     let table = storage
         .runtime()
-        .observe_table_original_for_request_with_snapshots_async(
+        .observe_discovery_table_with_snapshots(
             &request.target.namespace,
             &request.target.table,
             &request.context,

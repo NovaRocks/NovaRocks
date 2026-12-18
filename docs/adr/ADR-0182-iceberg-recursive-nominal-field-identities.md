@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0344
+  - id: ADR-0345
     scope: "Remove LARGEINT from the private Iceberg declaration. Keep recursive field IDs, history checks and the other four domains."
-    link: "ADR-0344-retire-pre-release-inputs-at-their-owning-boundaries.md"
+    link: "ADR-0345-retire-pre-release-inputs-at-their-owning-boundaries.md"
 date: 2026-10-17
 provenance:
   - "discussion: 2026-10 accepted Provider-owned recursive nominal declarations, stable field identity and exact historical validation"

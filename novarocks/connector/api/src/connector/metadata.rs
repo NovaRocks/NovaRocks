@@ -355,6 +355,13 @@ pub struct ConnectorListNamespacesRequest {
     pub context: ConnectorRequestContext,
 }
 
+/// One discovery page. Each request carries its own operation deadline.
+#[derive(Clone)]
+pub struct ConnectorNamespacePageRequest {
+    pub listing: ConnectorListNamespacesRequest,
+    pub page_token: Option<Arc<str>>,
+}
+
 #[derive(Clone)]
 pub struct ConnectorReadReferenceFactsRequest {
     pub table: ConnectorTableIdentity,
@@ -741,6 +748,19 @@ pub trait ConnectorMetadata: Send + Sync {
             super::ConnectorErrorKind::Unsupported,
             "connector metadata does not support namespace enumeration",
         ))
+    }
+
+    fn list_namespace_page(
+        &self,
+        _request: ConnectorNamespacePageRequest,
+    ) -> futures::future::BoxFuture<'_, Result<super::ConnectorNamespaceListPage, ConnectorError>>
+    {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                super::ConnectorErrorKind::Unsupported,
+                "connector metadata does not support individual namespace pages",
+            ))
+        })
     }
 
     fn list_namespaces_async(

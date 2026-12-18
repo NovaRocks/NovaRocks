@@ -18,6 +18,7 @@
 pub(crate) mod activity;
 pub mod command;
 pub mod domain;
+pub(crate) mod reconciliation;
 // Installed by the composition root so the coordinator owns startup ordering.
 mod refresh;
 pub(crate) use refresh::bind_publication_documents;

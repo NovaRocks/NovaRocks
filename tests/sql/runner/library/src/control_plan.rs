@@ -16,6 +16,7 @@
 // under the License.
 
 //! Frozen runner intent, derived once from selected parsed metadata.
+mod reconciliation;
 use crate::PreparedSqlInputs;
 use crate::case_schedule::{CaseKey, CaseSchedule};
 use crate::statement_controls::{self, MvDocumentDemand, PlannedSubmission};
@@ -41,6 +42,7 @@ pub(crate) struct StepControl {
 #[derive(Debug)]
 pub(crate) struct SqlControlExecution {
     pub deadline: Instant,
+    pub index_windows: reconciliation::Windows,
     pub has_restarts: bool,
     pub steps: BTreeMap<(String, String, usize), StepControl>,
     pub step_role_launches: BTreeMap<(String, String, usize), Vec<(RoleSlot, RoleLaunchReference)>>,
@@ -396,10 +398,10 @@ pub(crate) fn requires_meta(meta: &QueryMeta) -> bool {
         || meta.execution_observation_attempts.is_some()
         || meta.task_update_replay_barrier == Some(true)
         || meta.imv_stateless_rebuild.is_some()
-        || meta
-            .tags
-            .iter()
-            .any(|tag| tag == crate::parser::MV_DOCUMENT_OBSERVATION_TAG)
+        || meta.tags.iter().any(|tag| {
+            tag == crate::parser::MV_DOCUMENT_OBSERVATION_TAG
+                || tag == crate::parser::MV_INDEX_FIRST_SCAN_HOLD_TAG
+        })
         || !marker_actions(meta).is_ok_and(|actions| actions.is_empty())
 }
 
@@ -476,6 +478,7 @@ pub(crate) fn build(
     }
     let mut execution = SqlControlExecution {
         deadline,
+        index_windows: Default::default(),
         has_restarts: inputs
             .iter()
             .flat_map(|input| &input.cases)
@@ -508,6 +511,7 @@ pub(crate) fn build(
     let mut sequence = 0usize;
     for key in schedule.keys() {
         let (input, case) = by_case[&(key.suite.as_str(), key.stem.as_str())];
+        let initial_fe = generation[&RoleSlot::Coordinator];
         let defaults = input.case_defaults.get(&case.case_id);
         let catalog = defaults.map_or_else(
             || input.suite_catalog_override.clone(),
@@ -568,6 +572,20 @@ pub(crate) fn build(
                 );
             }
             let fe_key = (RoleSlot::Coordinator, generation[&RoleSlot::Coordinator]);
+            if meta
+                .tags
+                .iter()
+                .any(|tag| tag == crate::parser::MV_INDEX_FIRST_SCAN_HOLD_TAG)
+            {
+                execution.index_windows.reserve(
+                    (&input.suite_name, &case.case_id),
+                    fe_key.1,
+                    initial_fe,
+                    step.query_number,
+                    &transport,
+                    refs.get_mut(&fe_key).unwrap(),
+                )?;
+            }
             let mut step_context = context.clone();
             if let Some(db) = &meta.db {
                 match db.split_once('.') {
@@ -840,7 +858,7 @@ mod tests {
         )
     }
 
-    fn inputs(steps: Vec<SqlStep>) -> Vec<PreparedSqlInputs> {
+    pub(super) fn inputs(steps: Vec<SqlStep>) -> Vec<PreparedSqlInputs> {
         vec![PreparedSqlInputs {
             suite_name: "selected".into(),
             sql_dir: PathBuf::from("/unused"),
@@ -866,14 +884,16 @@ mod tests {
             suite_cleanup_hook: None,
         }]
     }
-    fn step(number: usize, sql: &str, meta: QueryMeta) -> SqlStep {
+    pub(super) fn step(number: usize, sql: &str, meta: QueryMeta) -> SqlStep {
         SqlStep {
             query_number: number,
             sql: sql.into(),
             meta,
         }
     }
-    fn plan(inputs: &[PreparedSqlInputs]) -> Result<(ClusterTestSessionPlan, SqlControlExecution)> {
+    pub(super) fn plan(
+        inputs: &[PreparedSqlInputs],
+    ) -> Result<(ClusterTestSessionPlan, SqlControlExecution)> {
         build(
             inputs,
             3,
