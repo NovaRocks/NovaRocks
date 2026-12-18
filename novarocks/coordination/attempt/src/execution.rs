@@ -611,6 +611,12 @@ impl QueryTaskExecution {
         prior_create: bool,
     ) -> Result<(), TaskExecutionError> {
         let result = self.acknowledge_task_inner(stage_id, task_id, ack, prior_create);
+        if ack.kind() == OperationKind::UpdateTask {
+            // A terminal can overtake its final split reply. The checked
+            // reply consumes the released update, so settle its delivery
+            // before drain treats the empty update slot as withdrawn demand.
+            self.note_split_reply(ack, result.as_ref().err());
+        }
         // Local FailedClosed can become terminal without a TaskStatus or Task
         // failure latch. Count it even on Err before the outer failure policy
         // selects its original cause or a sealed result's residual cleanup.

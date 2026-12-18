@@ -270,3 +270,116 @@ fn late_split_after_pump_close_preserves_the_first_cut() {
         assert_eq!(execution.task(task.task_id()).unwrap().pending_updates(), 0);
     }
 }
+
+#[test]
+fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
+    use crate::{
+        effect::EffectBody, input::SplitDeliveryRef, split_delivery::SplitDeliverySettlement,
+    };
+    for (terminal_first, reply_node) in [(true, 7), (false, 7), (true, 8)] {
+        let node = PlanNodeId::new(7).unwrap();
+        let mut execution = many_tasks_with_split_node(1, Some(node));
+        let task = identity(&execution, 1);
+        let pump = PayloadRef(NonZeroU64::MIN);
+        let delivery = SplitDeliveryRef(NonZeroU64::MIN);
+        execution.bind_split_pump(Some(pump));
+        execution.require_split_completion();
+        assert!(execution.split_pump_lifecycle(true).is_some());
+        apply(&mut execution, task, 2, TaskState::Running);
+        let first = SplitSequence::new(1).unwrap();
+        execution
+            .accept_split_delivery(
+                pump,
+                delivery,
+                task,
+                Box::new([TaskDomainIntent::SplitAssignment {
+                    node,
+                    offer: SplitOffer::batch(first, first, true).unwrap(),
+                    payload: PayloadRef(NonZeroU64::new(2).unwrap()),
+                    queued_bytes: 16,
+                }]),
+            )
+            .unwrap();
+        assert!(matches!(
+            execution.take_split_notice(),
+            Some(EffectBody::PumpUpdateAdmitted {
+                settlement: None,
+                ..
+            })
+        ));
+        let intents = execution.next_intents(task).unwrap();
+        let operation = intents[0].operation_id();
+        execution.note_split_released(operation);
+        assert!(matches!(
+            execution.take_split_notice(),
+            Some(EffectBody::PumpOperationReleased { .. })
+        ));
+        if terminal_first {
+            finish(&mut execution, task);
+            assert!(execution.take_split_notice().is_none());
+        }
+        let watermark = SplitWatermark::empty().apply_batch(first, true);
+        let reply = OperationAcknowledgement {
+            operation_id: operation,
+            kind: OperationKind::UpdateTask,
+            result: OperationReplyResult::Worker(OperationResult::Verdict {
+                outcome: novarocks_execution_types::OperationOutcome::Accepted,
+                detail: None,
+                acknowledgement: Some(AckPayload::Update(UpdateTaskReceipt::new(
+                    task,
+                    vec![TaskDomainReceipt::SplitAssignment {
+                        nodes: vec![
+                            PlanNodeSplitReceipt::new(
+                                PlanNodeId::new(reply_node).unwrap(),
+                                watermark,
+                            )
+                            .with_queued_splits(0),
+                        ],
+                        progression: DomainProgression::Apply,
+                    }],
+                ))),
+            }),
+        };
+        let result =
+            execution.acknowledge_task_reply(task.stage_id(), task.task_id(), &reply, false);
+        if reply_node != 7 {
+            assert!(matches!(result, Err(TaskExecutionError::DomainReceipt(_))));
+            assert!(matches!(
+                execution.take_split_notice(),
+                Some(EffectBody::PumpOperationSettled {
+                    settlement: SplitDeliverySettlement::Local(_),
+                    ..
+                })
+            ));
+            assert!(execution.take_split_notice().is_none());
+            continue;
+        }
+        result.unwrap();
+        if !terminal_first {
+            finish(&mut execution, task);
+        }
+        let Some(EffectBody::PumpOperationSettled {
+            delivery: observed,
+            operation: settled,
+            settlement,
+            ..
+        }) = execution.take_split_notice()
+        else {
+            panic!("missing original EOF settlement")
+        };
+        assert_eq!(observed, delivery);
+        assert_eq!(settled, operation);
+        assert_eq!(
+            settlement,
+            SplitDeliverySettlement::Accepted(Box::new([
+                crate::split_delivery::AcceptedPlanNode {
+                    plan_node_id: 7,
+                    accepted_through_sequence: 1,
+                    no_more_splits: true,
+                    queued_splits: 0,
+                }
+            ]))
+        );
+        assert!(execution.take_split_notice().is_none());
+    }
+}

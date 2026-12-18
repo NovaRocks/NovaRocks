@@ -640,9 +640,6 @@ impl Core {
                         r,
                         false,
                     );
-                    if r.kind == Kind::UpdateTask {
-                        self.execution.note_split_reply(r);
-                    }
                     if r.kind == Kind::CreateTask {
                         self.reconcile_contributor(task, p)?;
                     }
@@ -842,7 +839,6 @@ impl Core {
                 reply,
                 active.is_none(),
             )?;
-            self.execution.note_split_reply(reply);
             self.retries.remove(&id);
             self.dispatch.finish(id);
             if let Some(send) = active {

@@ -338,13 +338,23 @@ impl QueryTaskExecution {
         }
     }
 
-    pub(crate) fn note_split_reply(&mut self, reply: &OperationReply) {
+    pub(super) fn note_split_reply(
+        &mut self,
+        reply: &OperationReply,
+        error: Option<&TaskExecutionError>,
+    ) {
         let operation = reply.operation_id();
         let Some(row) = self.split.active.get(&operation).filter(|row| row.released) else {
             return;
         };
         use crate::operation::{CoordinatorAction, OperationDispatchResult, coordinator_action};
-        if coordinator_action(reply.dispatch_result()) == CoordinatorAction::RetryExactRequest
+        if let Some(error) = error
+            && reply.is_applied()
+        {
+            // An applied verdict without a valid domain receipt proves no coverage.
+            self.settle_split(operation, SplitDeliverySettlement::Local(error.to_string()));
+        } else if coordinator_action(reply.dispatch_result())
+            == CoordinatorAction::RetryExactRequest
             && self.task_by_identity_ref(row.task).is_some_and(|task| {
                 !task.update_request_matches(operation)
                     && task.normally_stood_down()
