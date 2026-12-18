@@ -1098,8 +1098,18 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
             )
             .await?;
             let execution = participation.query_execution_id();
+            use proto::get_final_participation_info_response::Result as Reply;
+            let event = match response.result.as_ref() {
+                Some(Reply::Unavailable(reason))
+                    if *reason == proto::TaskOperationOutcome::OperationTimedOut as i32
+                        && response.encoded_len() <= limit =>
+                {
+                    "wait_timeout"
+                }
+                _ => "reply",
+            };
             eprintln!(
-                "{} backend={} execution_id={}:{}:{} event=reply",
+                "{} backend={} execution_id={}:{}:{} event={event}",
                 novarocks_observation_markers::PARTICIPATION_FINAL_READ,
                 participation.worker_process_id(),
                 execution.query_id().high(),

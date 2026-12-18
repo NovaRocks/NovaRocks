@@ -92,6 +92,17 @@ impl Phase {
         )
     }
 
+    fn matches_unavailable_reads(self, reads: &[&str]) -> bool {
+        match self {
+            Self::NoClosure | Self::MissingCounters => reads.is_empty(),
+            // Both ends use the remaining request budget. The FE can drop
+            // the call first, or the BE can report OperationTimedOut first.
+            Self::SealTimeout => matches!(reads, ["started"] | ["started", "wait_timeout"]),
+            Self::ReadTimeout => reads == ["started"],
+            _ => false,
+        }
+    }
+
     fn spec(self) -> StatementSpec {
         let query = runtime_filter_count_query(&runtime_filter_tables("terminal"));
         StatementSpec {
@@ -413,23 +424,24 @@ fn run_phase(
                 reason:novarocks_cluster_harness::RuntimeFilterTerminalRollupUnavailable::TerminalOutcomesIncomplete
             }),"partial RF rollup published as complete: {snapshot:?}");
             let log = context.handle().be_log_contents(TARGET)?;
-            let starts = events(
-                &log,
-                execution(&snapshot)?,
-                markers::PARTICIPATION_FINAL_READ,
-                "started",
-            );
-            let expected = usize::from(matches!(phase, Phase::SealTimeout | Phase::ReadTimeout));
+            let id = execution(&snapshot)?;
+            let reads = scoped(&log, markers::PARTICIPATION_FINAL_READ, id)
+                .into_iter()
+                .map(|line| marker_value(line, "event="))
+                .collect::<Result<Vec<_>>>()?;
             ensure!(
-                starts == expected
-                    && events(
-                        &log,
-                        execution(&snapshot)?,
-                        markers::PARTICIPATION_FINAL_READ,
-                        "reply"
-                    ) == 0,
-                "unexpected short-read progress during {phase:?}: {starts}"
+                phase.matches_unavailable_reads(&reads),
+                "unexpected short-read progress during {phase:?}: {reads:?}"
             );
+            if phase == Phase::SealTimeout {
+                ensure!(
+                    scoped(&log, markers::PARTICIPATION_RUNTIME_FILTERS_SEALED, id).is_empty(),
+                    "RF telemetry was sealed while the original seal was held"
+                );
+            }
+            context.action(format!(
+                "{phase:?} short-read events on BE[{TARGET}]: {reads:?}"
+            ));
         } else if phase == Phase::NoFilter {
             for index in 0..REQUIRED_BACKENDS {
                 let log = context.handle().be_log_contents(index)?;
@@ -514,6 +526,7 @@ pub(super) fn verify_reads(
         );
         ensure!(
             starts == 1
+                && scoped(&log, markers::PARTICIPATION_FINAL_READ, id).len() == 2
                 && replies == 1
                 && contributions == 1
                 && sealed.len() == 1
@@ -527,4 +540,19 @@ pub(super) fn verify_reads(
         "RF fixture did not place multiple Tasks on any participant"
     );
     Ok(())
+}
+
+#[test]
+fn held_rf_seal_allows_either_deadline_but_no_payload_or_retry() {
+    let phase = Phase::SealTimeout;
+    assert!(phase.matches_unavailable_reads(&["started"]));
+    assert!(phase.matches_unavailable_reads(&["started", "wait_timeout"]));
+    assert!(!phase.matches_unavailable_reads(&[]));
+    assert!(!phase.matches_unavailable_reads(&["started", "reply"]));
+    assert!(!phase.matches_unavailable_reads(&["started", "wait_timeout", "started"]));
+    assert!(!Phase::ReadTimeout.matches_unavailable_reads(&["started", "wait_timeout"]));
+    for blocked in [Phase::NoClosure, Phase::MissingCounters] {
+        assert!(blocked.matches_unavailable_reads(&[]));
+        assert!(!blocked.matches_unavailable_reads(&["started"]));
+    }
 }
