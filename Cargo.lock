@@ -3841,6 +3841,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "novarocks-aggregate-functions",
  "novarocks-arrow-batch-codec",
  "novarocks-cluster-types",
  "novarocks-connector-api",

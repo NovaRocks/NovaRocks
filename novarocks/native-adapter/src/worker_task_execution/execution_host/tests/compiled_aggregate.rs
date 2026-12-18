@@ -74,14 +74,14 @@ const RECEIVER: u32 = 10;
 const GROUP: u32 = 11;
 
 fn count_catalog() -> Arc<novarocks_functions::PureEngineFunctionCatalog> {
+    use novarocks_aggregate_functions::AggregateFunctions;
     use novarocks_functions::{
         FunctionKind,
-        builtin::catalogue::LegacyBuiltinFunctions,
         testkit::{bundle_metadata, installed_functions},
     };
     static CATALOG: std::sync::LazyLock<Arc<novarocks_functions::PureEngineFunctionCatalog>> =
         std::sync::LazyLock::new(|| {
-            let metadata = bundle_metadata(&[&LegacyBuiltinFunctions]);
+            let metadata = bundle_metadata(&[&AggregateFunctions]);
             Arc::new(installed_functions(|builder| {
                 builder.register(
                     metadata
