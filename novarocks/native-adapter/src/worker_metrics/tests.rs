@@ -171,7 +171,7 @@ impl novarocks_worker::ParticipationHost for UnusedPreparationHost {
     fn release(
         &self,
         _: novarocks_execution_types::ParticipationRef,
-    ) -> novarocks_worker::ReleasedParticipationEvidence {
+    ) -> novarocks_worker::FinalParticipationEvidence {
         panic!("metrics fixture must not release a participation")
     }
     fn advance_shared_domain(
@@ -337,7 +337,7 @@ fn preparation_without_owner_is_unavailable_in_both_formats() {
         .set(123);
     let text = render_metrics(&backend).unwrap();
     assert!(!text.contains("novarocks_protocol_retention{"));
-    for owner in ["participation", "ticket", "control", "inbound"] {
+    for owner in ["participation", "control", "inbound"] {
         assert!(text.contains(&format!(
             "novarocks_protocol_retention_snapshot_available{{owner=\"{owner}\"}} 0"
         )));
@@ -467,7 +467,6 @@ fn worker_projection_and_unavailable_exchange_are_rendered_in_both_formats() {
     for (owner, resource) in [
         ("participation", "compact_participations"),
         ("participation", "failed_custodians"),
-        ("ticket", "ticket_records"),
         ("control", "directory_records"),
         ("inbound", "records"),
     ] {
@@ -513,8 +512,8 @@ fn worker_projection_and_unavailable_exchange_are_rendered_in_both_formats() {
     })));
     assert!(rows.as_array().is_some_and(|rows| rows.iter().any(|row| {
         row["tags"]["metric"] == "novarocks_protocol_retention"
-            && row["tags"]["owner"] == "ticket"
-            && row["tags"]["resource"] == "ticket_records"
+            && row["tags"]["owner"] == "control"
+            && row["tags"]["resource"] == "directory_records"
             && row["value"].as_f64() == Some(0.0)
     })));
     assert!(rows.as_array().is_some_and(|rows| rows.iter().any(|row| {

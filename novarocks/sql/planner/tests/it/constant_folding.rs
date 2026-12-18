@@ -699,3 +699,63 @@ fn nested_operations_on_constant_arrays_require_the_original_evaluation_host() {
         );
     }
 }
+
+#[test]
+fn strict_null_in_a_zip_collection_removes_the_callback_and_failing_sibling() {
+    for (sql, array) in [
+        (
+            "SELECT zip_with(ARRAY[1/0], CAST(NULL AS ARRAY(INTEGER)), (x,y) -> x+y)",
+            true,
+        ),
+        (
+            "SELECT zip_with(CAST(NULL AS ARRAY(INTEGER)), ARRAY[1/0], (x,y) -> x+y)",
+            true,
+        ),
+        (
+            "SELECT map_zip_with(map(ARRAY[1],ARRAY[1/0]), CAST(NULL AS MAP(INTEGER,INTEGER)), (k,l,r) -> l+r)",
+            false,
+        ),
+        (
+            "SELECT map_zip_with(CAST(NULL AS MAP(INTEGER,INTEGER)), map(ARRAY[1],ARRAY[1/0]), (k,l,r) -> l+r)",
+            false,
+        ),
+    ] {
+        let owner = compile(
+            installed![Collection, Numeric, Value],
+            sql,
+            &Arc::new(FoldProbe::default()),
+        );
+        assert!(
+            !expression_sources(&owner).any(|(_, _, node)| matches!(
+                &node.kind,
+                ExprKind::Lambda { .. } | ExprKind::FunctionCall { .. }
+            )),
+            "{sql}"
+        );
+        assert!(
+            expression_sources(&owner).any(|(_, _, node)| {
+                matches!(node.kind, ExprKind::Constant(_))
+                    && node.ty.nullable()
+                    && matches!(
+                        (array, node.ty.data_type()),
+                        (true, DataType::List(_)) | (false, DataType::Map(_, _))
+                    )
+            }),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn map_lookup_after_map_zip_with_keeps_the_required_value_field_and_nominal_key() {
+    let probe = Arc::new(FoldProbe::default());
+    let owner = compile(
+        installed![Collection, Numeric, Value, Json],
+        "SELECT element_at(map_zip_with(map_from_entries(ARRAY[ROW(JSON '1',2)]), map_from_entries(ARRAY[ROW(JSON '2',3)]), (k,l,r) -> coalesce(l,0)+coalesce(r,0)), JSON '1')",
+        &probe,
+    );
+    assert!(expression_sources(&owner).any(|(_,_,node)|{
+        matches!(&node.kind, ExprKind::FunctionCall{function,..} if function.function_id.as_str()=="builtin.scalar/map_zip_with/v1")
+        && matches!(node.ty.data_type(),DataType::Map(entries,_) if matches!(entries.data_type(),DataType::Struct(fields) if !fields[1].is_nullable()))
+    }));
+}

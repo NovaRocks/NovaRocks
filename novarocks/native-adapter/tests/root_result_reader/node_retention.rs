@@ -25,32 +25,10 @@ fn retire_empty_participation(fixture: &Fixture, ordinal: i64) {
         fixture.participation.coordinator_process_id(),
         fixture.participation.worker_process_id(),
     );
-    let ticket = AdmissionTicketId::try_from_bytes(
-        novarocks_execution_types::testkit::task_operation_id().to_bytes(),
-    )
-    .unwrap();
-    let lease = LeaseValidFor::new(Duration::from_secs(10)).unwrap();
-    let acquired = await_original(fixture.control.acquire(
-        AcquireParticipationAdmissionTicket::new(
-            novarocks_execution_types::testkit::task_operation_id(),
-            participation,
-            lease,
-            fixture.control.admission_epoch_capability(),
-        ),
-        ticket,
-        deadline(&fixture.control),
-    ))
-    .unwrap();
-    assert!(matches!(
-        acquired.body(),
-        WorkerControlReplyBody::Admission(Ok(_))
-    ));
-    drop(acquired);
     let established = await_original(fixture.control.establish(
-        EstablishParticipation::new(
+        ParticipationCreationHeader::new(
             novarocks_execution_types::testkit::task_operation_id(),
             participation,
-            ticket,
             Arc::new(Content),
             Arc::new(Content),
             Arc::new(Content),
@@ -59,7 +37,6 @@ fn retire_empty_participation(fixture: &Fixture, ordinal: i64) {
                 CredentialEpoch::FIRST,
                 Arc::new(Secret),
             ),
-            lease,
             novarocks_execution_types::OperationIdentity::Background,
         ),
         deadline(&fixture.control),
@@ -74,22 +51,6 @@ fn retire_empty_participation(fixture: &Fixture, ordinal: i64) {
 }
 
 fn release_empty_participation(fixture: &Fixture, participation: ParticipationRef) {
-    let quiesced = await_original(fixture.control.quiesce(
-        QuiesceParticipation::new(
-            novarocks_execution_types::testkit::task_operation_id(),
-            participation,
-        ),
-        deadline(&fixture.control),
-    ))
-    .unwrap();
-    assert!(matches!(
-        quiesced.body(),
-        WorkerParticipationReplyBody::Quiesce {
-            outcome: OperationOutcome::Accepted,
-            ..
-        }
-    ));
-    drop(quiesced);
     let released = await_original(fixture.control.release(
         ReleaseParticipation::new(
             novarocks_execution_types::testkit::task_operation_id(),
@@ -101,7 +62,7 @@ fn release_empty_participation(fixture: &Fixture, participation: ParticipationRe
     assert!(matches!(
         released.body(),
         WorkerParticipationReplyBody::Release {
-            state: ParticipationState::TerminalRetained,
+            state: ParticipationState::Releasing,
             ..
         }
     ));
@@ -143,7 +104,7 @@ fn three_thousand_compact_participations_expire_and_cold_shutdown_does_not_wait_
     assert_eq!(fixture.control.metrics_snapshot().preparing_tasks, 0);
     fixture
         .clock
-        .advance(RequestHorizon::DEFAULT.total() + Duration::from_millis(1));
+        .advance(INFO_MAX_AGE + Duration::from_millis(1));
     fixture
         .node
         .lock()
@@ -158,7 +119,7 @@ fn three_thousand_compact_participations_expire_and_cold_shutdown_does_not_wait_
             .try_protocol_retention_snapshot()
             .is_some_and(|snapshot| {
                 snapshot.participations.compact_participations == 0
-                    && snapshot.admission.ticket_records == 0
+                    && snapshot.control.directory_records == 0
             })
     });
     // A fresh cold population must drain without advancing this same clock.
@@ -184,7 +145,7 @@ fn retained_owner_panic_forgets_the_original_participation_at_its_original_horiz
     let fixture = Fixture::uninstalled(false, None);
     let participation = fixture.participation;
     let t0 = fixture.control.now();
-    let horizon = RequestHorizon::DEFAULT.total();
+    let horizon = INFO_MAX_AGE;
 
     let quiescent_census = |records| {
         let mut census = None;
@@ -232,16 +193,12 @@ fn retained_owner_panic_forgets_the_original_participation_at_its_original_horiz
     advance(halfway);
     assert_eq!(fixture.control.now(), t0.saturating_add(halfway));
     let operation = novarocks_execution_types::testkit::task_operation_id();
-    let failed = await_original(fixture.control.renew_with_participation_owner_panic(
-        RenewParticipationLease::new(
-            operation,
-            participation,
-            LeaseSequence::new(1),
-            LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-        ),
+    let failed = await_original(fixture.control.release_selected(
+        ReleaseParticipation::new(operation, participation),
         deadline(&fixture.control),
+        true,
     ))
-    .expect("original Renew returns a reply");
+    .expect("the retained owner accepts the real release replay");
     assert_eq!(failed.operation(), operation);
     assert!(matches!(
         failed.body(),
@@ -250,14 +207,14 @@ fn retained_owner_panic_forgets_the_original_participation_at_its_original_horiz
         ))
     ));
     assert_eq!(fixture.control.now(), t0.saturating_add(halfway));
-    eprintln!("{participation:?} Renew {operation:?} delivered OwnerFailed at T0 + {halfway:?}");
+    eprintln!("{participation:?} Release {operation:?} delivered OwnerFailed at T0 + {halfway:?}");
     drop(failed);
     // The already-cold owner uses process Cleanup. Execution quiescence
     // observes both the original request and the active failure owner.
-    let retired_renew = quiescent_census(1);
+    let retired_release = quiescent_census(1);
     assert_eq!(fixture.control.now(), t0.saturating_add(halfway));
     eprintln!(
-        "{participation:?} Renew {operation:?} retired at T0 + {halfway:?}: {retired_renew:?}"
+        "{participation:?} Release {operation:?} retired at T0 + {halfway:?}: {retired_release:?}"
     );
 
     let tick = Duration::from_nanos(1);

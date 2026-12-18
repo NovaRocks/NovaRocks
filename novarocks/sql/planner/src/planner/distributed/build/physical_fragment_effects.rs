@@ -602,8 +602,7 @@ pub(super) fn aggregate_source(
 }
 
 #[cfg(test)]
-#[path = "physical_fragment_sql_aggregate_tests.rs"]
-mod sql_aggregate_tests;
+mod tests;
 
 /// Writer calls loan actual Value channels and cannot be converted to ordinary
 /// aggregate calls or expression-based argument roots.
@@ -628,11 +627,3 @@ pub(super) fn writer_source(
         "Writer site has no original ordered call",
     ))
 }
-
-#[cfg(test)]
-#[path = "physical_fragment_sql_writer_tests.rs"]
-mod sql_writer_tests;
-
-#[cfg(test)]
-#[path = "physical_fragment_sql_call_tests.rs"]
-mod sql_call_tests;

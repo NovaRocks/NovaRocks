@@ -1396,16 +1396,16 @@ fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecyc
                 use novarocks_execution_types::operation::OperationKind as K;
                 ensure!(
                     [
-                        K::AcquireParticipationAdmissionTicket,
+                        K::CreationHeader,
                         K::CreateTask,
                         K::UpdateTask,
                         K::UpdateParticipation,
                         K::CancelTask,
                         K::AbortParticipation,
-                        K::QuiesceParticipation,
                         K::ReleaseParticipation,
                         K::FetchTaskDynamicFilters,
-                        K::GetFinalTaskInfo
+                        K::GetFinalTaskInfo,
+                        K::GetFinalParticipationInfo,
                     ]
                     .iter()
                     .any(|k| k.as_str() == kind),
@@ -8013,6 +8013,9 @@ mod tests {
                     Err(error) => panic!("accept management request: {error}"),
                 }
             };
+            // Accepted sockets can inherit the listener's nonblocking mode
+            // on macOS. The request reader relies on the socket timeouts.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();

@@ -36,13 +36,12 @@ use novarocks_rpc_codec::catalog::CatalogSet;
 use novarocks_rpc_codec::domain::{WireCredential, stored_credential, stored_message};
 use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use novarocks_worker::{
-    FrozenCodecContent, HostRejection, ReleasedParticipationEvidence,
-    RuntimeFilterReleaseObservation,
+    FinalParticipationEvidence, FrozenCodecContent, HostRejection, RuntimeFilterSealObservation,
 };
 
 use crate::query_options::decode_query_options;
 
-const RELEASE_RUNTIME_FILTER_EVIDENCE_DOMAIN_TAG: &[u8] =
+const FINAL_RUNTIME_FILTER_EVIDENCE_DOMAIN_TAG: &[u8] =
     b"novarocks.task_execution.release.runtime_filter_evidence.v1";
 
 #[cfg(test)]
@@ -65,24 +64,24 @@ pub fn runtime_filter_install(
 
 pub fn sealed_runtime_filter_evidence(
     telemetry: QueryTerminalProfileContributionTelemetry,
-) -> ReleasedParticipationEvidence {
+) -> FinalParticipationEvidence {
     let observation = if telemetry.available().is_some() {
-        RuntimeFilterReleaseObservation::Available
+        RuntimeFilterSealObservation::Available
     } else {
-        RuntimeFilterReleaseObservation::Unavailable
+        RuntimeFilterSealObservation::Unavailable
     };
     // The validated original is encoded once while its host-owned backing is
     // still supervised. Cold retention keeps no generated value or alias hook.
     let bytes = telemetry.as_proto().encode_to_vec();
     let mut hasher = Sha256::new();
-    hasher.update(RELEASE_RUNTIME_FILTER_EVIDENCE_DOMAIN_TAG);
+    hasher.update(FINAL_RUNTIME_FILTER_EVIDENCE_DOMAIN_TAG);
     hasher.update(&bytes);
     let digest = hasher.finalize();
     let mut fingerprint = [0u8; 16];
     fingerprint.copy_from_slice(&digest[..16]);
-    ReleasedParticipationEvidence::with_runtime_filter(
+    FinalParticipationEvidence::with_runtime_filter(
         FrozenCodecContent::new(
-            RELEASE_RUNTIME_FILTER_EVIDENCE_DOMAIN_TAG,
+            FINAL_RUNTIME_FILTER_EVIDENCE_DOMAIN_TAG,
             ContentFingerprint::from_bytes(fingerprint),
             bytes.into(),
         ),
@@ -90,13 +89,13 @@ pub fn sealed_runtime_filter_evidence(
     )
 }
 
-pub fn release_runtime_filter_telemetry(
-    evidence: &ReleasedParticipationEvidence,
+pub fn final_runtime_filter_telemetry(
+    evidence: &FinalParticipationEvidence,
 ) -> Result<Option<QueryTerminalProfileContributionTelemetry>, HostRejection> {
     evidence
         .runtime_filter()
         .map(|payload| {
-            if payload.domain_tag() != RELEASE_RUNTIME_FILTER_EVIDENCE_DOMAIN_TAG {
+            if payload.domain_tag() != FINAL_RUNTIME_FILTER_EVIDENCE_DOMAIN_TAG {
                 return Err(carrier_mismatch(SharedFactCarrier::Terminal));
             }
             let raw = proto::QueryTerminalProfileContributionTelemetry::decode(payload.bytes())
@@ -135,7 +134,7 @@ impl std::fmt::Display for SharedFactCarrier {
             #[cfg(test)]
             Self::Catalog => "catalog binding payload is not a catalog set",
             Self::RuntimeFilter => "runtime filter payload is not a participant contribution",
-            Self::Terminal => "release runtime-filter evidence is not terminal telemetry",
+            Self::Terminal => "sealed runtime-filter evidence is not terminal telemetry",
             Self::QueryOptions => "query options payload is not a query options message",
             Self::Credential => "credential payload is not a decoded credential rotation",
         })
@@ -167,7 +166,7 @@ fn carrier_mismatch(source: SharedFactCarrier) -> HostRejection {
 #[cfg(test)]
 mod tests {
     use super::{
-        catalog_bindings, credential_material, release_runtime_filter_telemetry,
+        catalog_bindings, credential_material, final_runtime_filter_telemetry,
         runtime_filter_install,
     };
     use novarocks_execution_types::task_execution::domain::{
@@ -178,7 +177,7 @@ mod tests {
     use novarocks_rpc_codec::FieldPath;
     use novarocks_rpc_codec::domain::{WireContent, WireCredential};
     use novarocks_worker::{
-        FrozenCodecContent, ReleasedParticipationEvidence, RuntimeFilterReleaseObservation,
+        FinalParticipationEvidence, FrozenCodecContent, RuntimeFilterSealObservation,
     };
     use prost::Message;
     use std::sync::Arc;
@@ -232,17 +231,17 @@ mod tests {
     #[test]
     fn foreign_release_evidence_is_refused_rather_than_encoded_as_absent() {
         let foreign = WireContent::new(b"catalog", catalog::CatalogSet::default());
-        let evidence = ReleasedParticipationEvidence::with_runtime_filter(
+        let evidence = FinalParticipationEvidence::with_runtime_filter(
             FrozenCodecContent::new(
                 b"catalog",
                 foreign.fingerprint(),
                 foreign.wire().encode_to_vec().into(),
             ),
-            RuntimeFilterReleaseObservation::Unavailable,
+            RuntimeFilterSealObservation::Unavailable,
         );
         assert_eq!(evidence.runtime_filter().unwrap().domain_tag(), b"catalog");
-        let rejection = release_runtime_filter_telemetry(&evidence)
-            .expect_err("only terminal telemetry may be encoded on release");
+        let rejection = final_runtime_filter_telemetry(&evidence)
+            .expect_err("only terminal telemetry may be encoded on a final participation read");
         assert_eq!(
             rejection.category(),
             novarocks_execution_types::task_execution::status::TaskFailureCategory::Internal

@@ -6565,7 +6565,7 @@ fn selected_meta_requires_lifecycle(meta: &QueryMeta) -> bool {
     };
     meta.kill_fe_after_mv_known_committed
         || meta
-            .restart_be_after_establish_participation_index
+            .restart_be_after_participation_creation_header_index
             .is_some()
         || meta.cancel_query_after_be_log_contains.is_some()
         || meta.kill_fe_after_be_log_contains.is_some()

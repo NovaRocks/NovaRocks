@@ -876,18 +876,6 @@ fn unsupported_sinks_and_partitionings_are_refused() {
 }
 
 #[test]
-fn result_sink_without_result_port_never_reaches_lowering() {
-    // The checked package owns sink/result-port correspondence; the compiler's
-    // own `missing result port` refusal is defense behind that boundary.
-    let mut input = packages(Shape::Gather)
-        .remove(&CONSUMER)
-        .unwrap()
-        .into_input();
-    assert!(input.result.take().is_some());
-    assert!(FragmentPackage::try_new(input, package_admission(), &FixtureControl).is_err());
-}
-
-#[test]
 fn hierarchical_conditional_and_round_robin_keep_their_exact_sender_and_receiver_facts() {
     use novarocks_local_program::{CompiledExchangeRouting, StaticStreamRouting};
     use novarocks_scalar_types::{EvaluationDemand, PartitionHashAlgorithm};

@@ -225,13 +225,12 @@ pub(super) fn await_refused_attempt_tasks(
     execution: &str,
 ) -> Result<Vec<TaskEvidence>> {
     use crate::scenarios::task_evidence::{
-        PARTICIPATION_ESTABLISH_APPLIED, RELEASE_APPLIED, backends_with_marker,
+        PARTICIPATION_HEADER_APPLIED, RELEASE_APPLIED, backends_with_marker,
     };
 
     let action = ObservationAction::TaskProtocol.as_str();
     loop {
-        let established =
-            backends_with_marker(context, PARTICIPATION_ESTABLISH_APPLIED, execution)?;
+        let established = backends_with_marker(context, PARTICIPATION_HEADER_APPLIED, execution)?;
         let released = backends_with_marker(context, RELEASE_APPLIED, execution)?;
         let aborted = backends_with_marker(context, PARTICIPATION_ABORT_APPLIED, execution)?;
         let mut tasks = Vec::new();

@@ -34,8 +34,7 @@ use novarocks_execution_types::{
 use novarocks_memory::LocalMemoryManager;
 use novarocks_proto::novarocks as proto;
 use novarocks_worker::{
-    ParticipationHost, ReleasedParticipationEvidence, SharedFactsRequest,
-    WorkerResultRetainedLimits,
+    FinalParticipationEvidence, ParticipationHost, SharedFactsRequest, WorkerResultRetainedLimits,
 };
 use prost::Message;
 use std::num::NonZeroUsize;
@@ -172,8 +171,8 @@ impl ParticipationHost for ClosedPreparationFacts {
         Ok(())
     }
 
-    fn release(&self, _: ParticipationRef) -> ReleasedParticipationEvidence {
-        ReleasedParticipationEvidence::none()
+    fn release(&self, _: ParticipationRef) -> FinalParticipationEvidence {
+        FinalParticipationEvidence::none()
     }
 
     fn advance_shared_domain(

@@ -182,6 +182,10 @@ mod tests {
             ("filter", FunctionIntrinsicRowError::NoRowError),
             ("any_match", FunctionIntrinsicRowError::NoRowError),
             ("all_match", FunctionIntrinsicRowError::NoRowError),
+            ("none_match", FunctionIntrinsicRowError::NoRowError),
+            ("array_first", FunctionIntrinsicRowError::NoRowError),
+            ("zip_with", FunctionIntrinsicRowError::NoRowError),
+            ("map_zip_with", FunctionIntrinsicRowError::MayRaise),
             ("array_sort", FunctionIntrinsicRowError::MayRaise),
             ("map_filter", FunctionIntrinsicRowError::NoRowError),
             ("transform_keys", FunctionIntrinsicRowError::MayRaise),
@@ -218,7 +222,11 @@ mod tests {
             assert_eq!(
                 installed.effects().argument_control,
                 ArgumentControl::HigherOrder {
-                    body_ordinal: 1,
+                    body_ordinal: if matches!(name, "zip_with" | "map_zip_with") {
+                        2
+                    } else {
+                        1
+                    },
                     body_demand: EvaluationDemand::Value,
                 }
             );
@@ -227,12 +235,12 @@ mod tests {
                     && entry.function_id == declaration.function_id()
                     && entry.overload_id == &comparator_or_lambda
             }));
-            if name == "array_sort" {
+            if matches!(name, "array_sort" | "array_first") {
                 let natural = seal
                     .catalog
                     .public_function_overloads()
                     .find(|entry| entry.name == name && entry.overload_id != &comparator_or_lambda)
-                    .expect("natural and comparator sort use one public definition");
+                    .expect("scalar and lambda overloads share a public definition");
                 assert_eq!(natural.function_id, declaration.function_id());
                 let installed = catalog
                     .pure_overload_declaration_observed(

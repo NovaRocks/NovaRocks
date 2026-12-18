@@ -88,14 +88,20 @@ impl From<Status> for IngressFailure {
     }
 }
 
+/// Listener-local diagnostic identity. It does not authorize the caller,
+/// lane, stream admission, or any Participation operation.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ListenerConnectionId(pub u64);
+
 /// A request's original arrival and its locally bounded header deadline.
 /// The permit follows every clone held by a handler, closure, or response.
 pub struct RpcIngressOwnership {
+    pub(crate) listener_connection: Option<ListenerConnectionId>,
     _permit: RunningPermit,
     arrival: Instant,
     deadline: Instant,
-    control_response_max_bytes: Option<usize>,
-    response_max_bytes: usize,
+    control: bool,
+    message_limits: crate::TransportMessageLimits,
 }
 
 impl novarocks_worker::WorkerIngressBacking for RpcIngressOwnership {}
@@ -110,11 +116,21 @@ impl RpcIngressOwnership {
     }
 
     pub(crate) const fn response_max_bytes(&self) -> usize {
-        self.response_max_bytes
+        self.message_limits.response_max_bytes(self.control)
     }
 
     pub(crate) const fn control_response_max_bytes(&self) -> Option<usize> {
-        self.control_response_max_bytes
+        if self.control {
+            Some(self.response_max_bytes())
+        } else {
+            None
+        }
+    }
+
+    /// Both Apply decoders use the same role-local limits as the listener.
+    pub(crate) fn apply_budget(&self) -> Result<novarocks_rpc_codec::TransportBudget, Status> {
+        novarocks_rpc_codec::TransportBudget::new(self.message_limits)
+            .ok_or_else(|| Status::internal("invalid Apply ingress message limits"))
     }
 }
 
@@ -481,15 +497,11 @@ where
             };
             let ownership = Arc::new(RpcIngressOwnership {
                 _permit: permit,
+                listener_connection: request.extensions().get::<ListenerConnectionId>().copied(),
                 arrival,
                 deadline,
-                // The generated control listener uses this same ceiling.
-                control_response_max_bytes: class
-                    .is_control()
-                    .then_some(config.control_response_max_bytes),
-                response_max_bytes: config
-                    .message_limits()
-                    .response_max_bytes(class.is_control()),
+                control: class.is_control(),
+                message_limits: config.message_limits(),
             });
             let body_limit = match class {
                 MethodClass::Control | MethodClass::ControlStream => {
@@ -964,6 +976,13 @@ mod tests {
         let holders = Arc::new(Mutex::new(Vec::new()));
         let observed = holders.clone();
         let service = tower::service_fn(move |request: Request<Body>| {
+            if request.uri().path() == RpcMethod::SubscribeTaskStatus.contract().path {
+                let owner = request
+                    .extensions()
+                    .get::<Arc<RpcIngressOwnership>>()
+                    .unwrap();
+                assert_eq!(owner.listener_connection.map(|id| id.0), Some(17));
+            }
             if request.uri().path() == RpcMethod::FetchRootResult.contract().path {
                 let owner = request
                     .extensions()
@@ -993,6 +1012,7 @@ mod tests {
         let request = |method: RpcMethod| {
             Request::builder()
                 .uri(method.contract().path)
+                .extension(ListenerConnectionId(17))
                 .body(Body::empty())
                 .unwrap()
         };
@@ -1006,6 +1026,7 @@ mod tests {
             RpcMethod::SubscribeTaskStatus,
             RpcMethod::FetchTaskDynamicFilters,
             RpcMethod::GetFinalTaskInfo,
+            RpcMethod::GetFinalParticipationInfo,
         ] {
             let response = data.clone().oneshot(request(method)).await.unwrap();
             assert!(response.headers().get("grpc-status").is_none());
@@ -1212,10 +1233,11 @@ mod tests {
             .unwrap();
         let ownership = Arc::new(RpcIngressOwnership {
             _permit: permit,
+            listener_connection: None,
             arrival: Instant::now(),
             deadline: Instant::now() + Duration::from_secs(1),
-            control_response_max_bytes: None,
-            response_max_bytes: 1024,
+            control: false,
+            message_limits: RpcIngressConfig::default().message_limits(),
         });
         let mut body = OwnedResponseBody::new(
             tonic::body::boxed(OneDataFrame(Some(Bytes::from_static(b"payload")))),

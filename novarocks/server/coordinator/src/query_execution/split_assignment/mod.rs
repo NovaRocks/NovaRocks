@@ -61,6 +61,9 @@ pub(crate) fn installed_test_progress(node: i32) -> Option<TargetProgress> {
         version: TaskStatusVersion::FIRST,
         terminal: false,
         operation_limit: 64 << 20,
+        update_wait: novarocks_execution_types::MaxWait::default_for(
+            novarocks_execution_types::OperationKind::UpdateTask,
+        ),
         queues: std::sync::Arc::from([SplitProgress {
             plan_node_id: PlanNodeId::new(node).unwrap(),
             received_through: None,

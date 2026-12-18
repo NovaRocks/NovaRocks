@@ -54,12 +54,17 @@ deployment secret。
 
 每个 worker 提供独立的 Data 和 Control RPC。两者的配置键分别为 `novarocks.internal-communication.port` 和 `novarocks.internal-communication.control-port`，缺省分别为 9080 和 9081。公布地址共用规范的 `node.internal-address`。NAT 映射可通过 `advertise-port` 和 `advertise-control-port` 独立覆盖，缺省取相应有效监听端口。
 
-`ApplyTaskControlOperations`、`Heartbeat` 和 catalog manifest 分页使用 Control。Task 下发、状态和结果、catalog prune、worker 间 exchange 和 runtime filter 使用 Data。入口先认证再按 method manifest 检查域，错误域在读取正文前拒绝。各端口应分别映射到原监听。coordinator 只发起 RPC。
+`ApplyTaskControlOperations`、`Heartbeat`、`GetMemoryInfo` 和 catalog manifest 分页使用 Control。Task 下发、状态和结果、catalog prune、worker 间 exchange 和 runtime filter 使用 Data。入口先认证再按 method manifest 检查域，错误域在读取正文前拒绝。各端口应分别映射到原监听。coordinator 只发起 RPC。
 
 coordinator 向登记地址发起 Heartbeat。应答只能核实返回的 Control 地址和部署一致的进程。描述符在同一进程内固定，catalog 分页及其余精确进程 RPC 继续由请求围栏验证。
 
 Data 和 Control 使用各自的监听与运行时。连接绑定到准确的进程、端点、方向和通信类别。
 握手和首个认证请求受原期限保护。长订阅与短观察分开拨号，同代并发拨号共享结果。
+每个实际参与的 worker 进程使用独立的状态订阅。coordinator 在同一目标的基础连接流位
+已满时按需扩展长订阅连接，已有流保持原位，额外连接空闲后回收。请按峰值流数和换代重叠
+估算文件描述符及认证开销。读取最终 Task 信息和参与的运行时过滤器信息走短观察连接。
+HTTP/2 保活间隔和超时默认各 60 秒。断网检测结束后才开始计算无订阅时间。
+同一连接的其他查询、连接 PING 和已替换订阅的迟到退出都不能刷新这次参与的活性。
 连接、流和实际响应数据各自保留到退出。部署同版角色即可获得 Root 支持，放置仍核对身份、
 版本和目录清单。准备线程数、Root 存储及消息设置由实际使用方管理。
 

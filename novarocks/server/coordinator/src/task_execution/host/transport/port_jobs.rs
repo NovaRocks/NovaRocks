@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original call custody for the two passive AP-to-LP fact families.
+//! Original call custody for the ordered AP-to-LP fact stream.
 
 use super::{ActorTransportExecutor, AttemptCallSource};
 use crate::task_execution::host::RetirementScan;
@@ -40,10 +40,7 @@ use novarocks_control_runtime::{
     actor_turn::{ActorFailureProof, ActorRuntime, ActorTurnError, EffectTicket},
     causal_input::CausalInputObligation,
 };
-use novarocks_coordination_types::{
-    AttemptRequestToken,
-    logical_port::{AttemptToLogical, AttemptToLogicalBody},
-};
+use novarocks_coordination_types::logical_port::{AttemptToLogical, AttemptToLogicalBody};
 use novarocks_execution_types::ParticipationRef;
 use std::sync::{Arc, Weak};
 
@@ -161,7 +158,6 @@ fn publish_failed(
 #[must_use = "Retain the original job and unlaunched retirement until handoff"]
 struct OriginalPortJobObligation {
     effect: Arc<AttemptEffectEnvelope>,
-    request: Option<AttemptRequestToken>,
     job: Option<PreparedEffectJob>,
     transport: Option<Box<crate::task_execution::host::custody::TransportRetirement>>,
 }
@@ -170,8 +166,6 @@ enum AbortInputRetirement {
     Retiring(super::super::port::abort::AbortIngressRetirement),
     Closed,
 }
-/// A fixed row per original call role. A request row holds only its token;
-/// the complete original job lives solely in the same endpoint request table.
 pub(super) struct OriginalPortJobs {
     pub(super) endpoints: Arc<AttemptPortEndpoints>,
     establish: Option<Arc<super::AttemptEstablishMaterial>>,
@@ -239,24 +233,10 @@ impl OriginalPortJobs {
         )
             -> Option<novarocks_query::execution_error::ExecutionFailureInput>,
     ) -> Result<AttemptToLogical, Box<dyn std::any::Any + Send>> {
+        #[cfg(test)]
         use novarocks_attempt::port_output::AttemptToLogicalBody as Body;
         use novarocks_attempt::{effect::EffectBody, port_projection::project_attempt_message};
         let original = match &effect.protocol.body {
-            EffectBody::EstablishAuthorization { operation, request } => {
-                let Body::AuthorizationRequest {
-                    request: authorization,
-                    ..
-                } = request.body
-                else {
-                    unreachable!("original Establish authorization")
-                };
-                self.establish
-                    .as_ref()
-                    .expect("original live Establish material")
-                    .for_authorization(operation, authorization)
-                    .map_err(|original| Box::new(original) as Box<dyn std::any::Any + Send>)?;
-                request
-            }
             EffectBody::Port(original) => original,
             _ => unreachable!("same passive AP effect"),
         };
@@ -276,12 +256,6 @@ impl OriginalPortJobs {
         project_attempt_message(
             original,
             &mut resolve,
-            &mut |participation, operation_id| {
-                self.establish
-                    .as_ref()
-                    .expect("original live Establish material")
-                    .authorization_facts(participation, operation_id)
-            },
             &mut |participation, operation, generation| {
                 self.receipts.resolve(participation, operation, generation)
             },
@@ -292,7 +266,6 @@ impl OriginalPortJobs {
         &self,
         runtime: &ActorRuntime<CoordinatorActor>,
         role: FactRole,
-        request: bool,
     ) -> Option<PortFactLoanObligation> {
         if let Some(row) = &self.rows[role.index()] {
             tracing::debug!(
@@ -301,21 +274,10 @@ impl OriginalPortJobs {
                 activation = ?self.endpoints.activation(),
                 role = ?role,
                 held_action = ?row.effect.protocol.id,
-                request = ?row.request,
                 job = row.job.is_some(),
                 transport = row.transport.is_some(),
                 remaining = self.remaining,
                 "attempt original port prepay refused at retained row"
-            );
-            return None;
-        }
-        if request && !self.endpoints.requests.has_capacity() {
-            tracing::debug!(
-                target: "novarocks_original_wait",
-                actor = ?self.endpoints.attempt().actor(),
-                activation = ?self.endpoints.activation(),
-                role = ?role,
-                "attempt original port prepay refused at request capacity"
             );
             return None;
         }
@@ -351,7 +313,6 @@ impl OriginalPortJobs {
         message: AttemptToLogical,
     ) -> Result<PreparedEffectBinding, EffectBindRefusal> {
         let role = super::super::port::facts::role_for(&message.body);
-        let request = request_token(&message);
         let root = matches!(
             message.body,
             AttemptToLogicalBody::RootStatus(_)
@@ -398,20 +359,9 @@ impl OriginalPortJobs {
         assert!(slot.is_none(), "one original job per paid call role");
         *slot = Some(OriginalPortJobObligation {
             effect: effect.clone(),
-            request,
-            job: None,
+            job: Some(job),
             transport,
         });
-        if request.is_some() {
-            // Original reply can reenter during the following fact commit.
-            // Its complete paid job must already be in the exact request row.
-            self.endpoints
-                .requests
-                .insert(&message, job)
-                .unwrap_or_else(|original| std::panic::resume_unwind(Box::new(original)));
-        } else {
-            slot.as_mut().unwrap().job = Some(job);
-        }
         if let Err(original) = loan.publish(runtime, ticket, message, &self.endpoints) {
             return Err(refused(original));
         }
@@ -631,7 +581,6 @@ impl OriginalPortJobs {
             && !self.endpoints.producer_exited()
         {
             self.endpoints.original_producer_exited();
-            self.endpoints.requests.close_admission();
             return true;
         }
         false
@@ -669,7 +618,7 @@ impl OriginalPortJobs {
     }
     pub(super) fn progress(
         &mut self,
-        runtime: &ActorRuntime<CoordinatorActor>,
+        _runtime: &ActorRuntime<CoordinatorActor>,
         executor: &ActorTransportExecutor,
         budget: usize,
     ) -> SourceProgress {
@@ -687,44 +636,6 @@ impl OriginalPortJobs {
                 row.transport.is_none(),
                 "original Join tracked before retained job progress"
             );
-            if let Some(token) = row.request {
-                if runtime
-                    .snapshot(self.endpoints.attempt().actor())
-                    .expect("original attempt")
-                    .failed
-                {
-                    let proof = runtime
-                        .failure_proof_for(self.endpoints.attempt())
-                        .expect("same failed attempt proof");
-                    if let Some(original) = self
-                        .endpoints
-                        .requests
-                        .take_one_after_attempt_failure(&proof)
-                        .expect("same failed request owner")
-                    {
-                        // The table may return any original row, including a
-                        // reply already committed before the AP failure fence.
-                        let destination = self
-                            .rows
-                            .iter_mut()
-                            .flatten()
-                            .find(|row| row.request == Some(original.token))
-                            .expect("same original failed request index");
-                        assert!(destination.job.is_none());
-                        destination.request = None;
-                        destination.job = Some(original.job);
-                        self.remaining = FactRole::ALL.len();
-                        progressed = true;
-                    }
-                } else if let Some(original) = self.endpoints.requests.take_replied(token) {
-                    row.request = None;
-                    row.job = Some(original.job);
-                    progressed = true;
-                }
-            }
-            let Some(row) = &mut self.rows[index] else {
-                continue;
-            };
             if let Some(job) = row.job.take() {
                 match executor.handoff(job) {
                     Ok(()) => {
@@ -752,13 +663,6 @@ impl OriginalPortJobs {
             more: self.remaining != 0,
             retired: self.is_empty(),
         }
-    }
-}
-pub(super) fn request_token(message: &AttemptToLogical) -> Option<AttemptRequestToken> {
-    match message.body {
-        AttemptToLogicalBody::AuthorizationRequest { token, .. }
-        | AttemptToLogicalBody::EstablishSettlement { token, .. } => Some(token),
-        _ => None,
     }
 }
 fn refused(original: FactPublishRefusal) -> EffectBindRefusal {

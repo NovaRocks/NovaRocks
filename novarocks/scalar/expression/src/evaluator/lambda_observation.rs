@@ -34,6 +34,10 @@ use novarocks_scalar_types::{
 use std::cell::RefCell;
 
 pub(super) enum Event {
+    Collection {
+        ordinal: usize,
+        rows: Vec<usize>,
+    },
     Body {
         parents: Vec<usize>,
     },
@@ -885,5 +889,89 @@ fn split_selected_addresses_and_parent_groups_preserve_child_errors() {
                 assert!(groups.is_empty());
             }
         }
+    }
+}
+
+#[test]
+fn zip_with_visits_only_demanded_right_parents_and_keeps_original_error_ordinals() {
+    let inputs = [
+        (
+            "a",
+            lists([
+                None,
+                Some(vec![Some(1)]),
+                None,
+                Some(vec![]),
+                Some(vec![Some(3)]),
+            ]),
+            true,
+        ),
+        (
+            "d",
+            Arc::new(arrow::array::Int32Array::from(vec![0, 1, 0, 0, 2])),
+            false,
+        ),
+    ];
+    // Row four has one array position, but two distinct map keys (3 and 1).
+    for (text, expected_calls) in [
+        ("zip_with(a,repeat(2 / d,1),(x,y)->x+y+d)", 1),
+        (
+            "map_zip_with(map(a,a),map(repeat(1,1),repeat(2/d,1)),(k,x,y)->x+y+d)",
+            2,
+        ),
+    ] {
+        let (compiled, batch) = program(text, &inputs);
+        let allocator = Arc::new(CountingAllocator::new(usize::MAX));
+        let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
+            compiled,
+            RootOrdinal::new(0),
+            &HarnessControl,
+            Some(allocator.clone()),
+        )
+        .unwrap();
+        for selected in [&[0, 2][..], &[0, 2, 3, 4][..]] {
+            let selection = Selection::try_sparse(5, selected).unwrap();
+            let (result, events) = observe(|| {
+                evaluator
+                    .evaluate(
+                        EvaluationInput::Batch {
+                            batch: &batch,
+                            source: None,
+                        },
+                        ScalarInvocationScope::new(selection, selection),
+                        novarocks_functions::ScalarInvocationActivation::Activated,
+                        &HarnessControl,
+                        &mut PassThroughCallHost,
+                    )
+                    .unwrap()
+            });
+            let right = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Collection { ordinal: 1, rows } => Some(rows.as_slice()),
+                    _ => None,
+                })
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>();
+            let callbacks = events
+                .iter()
+                .map(|event| match event {
+                    Event::Body { parents } => parents.len(),
+                    _ => 0,
+                })
+                .sum::<usize>();
+            if selected.len() == 2 {
+                assert!(right.is_empty() && result.errors().is_empty());
+                assert_eq!(callbacks, 0);
+            } else {
+                assert_eq!(right, [3, 4]);
+                assert_eq!(callbacks, expected_calls, "{text}");
+                assert_eq!(result.errors().len(), 1);
+                assert_eq!(result.errors()[0].selected_ordinal(), 2);
+            }
+        }
+        drop(evaluator);
+        assert_eq!(allocator.outstanding(), 0);
     }
 }

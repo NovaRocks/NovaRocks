@@ -28,7 +28,6 @@ use novarocks_cluster_types::UniqueId;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_types::CatalogHandle;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-use novarocks_execution::task_execution::AdmissionEpochCapability;
 use novarocks_execution_types::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
 use novarocks_execution_types::{QueryExecutionId, StageId};
 use novarocks_query::api::{BackendScanWork, PlanScanIdentity};
@@ -42,15 +41,13 @@ use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
 use super::{PreparedDistributedTemplate, RequestBoundTemplate, derive_task_key};
 
 /// Exact process-local facts frozen with one backend in the dormant attempt.
-/// Acquire/establish code consumes this value without consulting live
-/// membership.
+/// Header creation uses these facts without consulting live membership.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct BoundManifestBackend {
     target: LiveWorkerTarget,
     backend_idx: usize,
     process_id: WorkerProcessId,
     endpoint: RuntimeEndpoint,
-    admission_epoch_capability: AdmissionEpochCapability,
 }
 
 impl BoundManifestBackend {
@@ -68,10 +65,6 @@ impl BoundManifestBackend {
 
     pub(crate) const fn endpoint(&self) -> &RuntimeEndpoint {
         &self.endpoint
-    }
-
-    pub(crate) const fn admission_epoch_capability(&self) -> AdmissionEpochCapability {
-        self.admission_epoch_capability
     }
 }
 
@@ -305,7 +298,7 @@ impl BoundManifestEdge {
 ///
 /// Query Application obtains its eligible process identities from the dormant
 /// owner that retains this value. Activation then consumes the same value to
-/// bind endpoint and admission epoch into the Task
+/// bind the original process and endpoint into the Task
 /// manifest. There is no API that accepts a later live snapshot at activation.
 pub(crate) struct FrozenAttemptTopology {
     snapshot: WorkerTopologySnapshot,
@@ -1382,7 +1375,6 @@ fn validate_backend_snapshot(
             backend_idx: target.backend_idx(),
             process_id: process,
             endpoint: endpoint.clone(),
-            admission_epoch_capability: target.admission_epoch_capability(),
         };
         if by_process.insert(process, backend).is_some() {
             return Err(contract_error(format!(
@@ -1946,12 +1938,7 @@ fn protocol_fixture_material(
                 )
                 .map_err(|error| contract_error(error.to_string()))?
             };
-            Ok(LiveWorkerTarget::new(
-                index,
-                descriptor,
-                AdmissionEpochCapability::try_from_bytes([0x61; 16])
-                    .expect("original protocol epoch"),
-            ))
+            Ok(LiveWorkerTarget::new(index, descriptor))
         })
         .collect::<Result<Vec<_>, DistributedQueryError>>()?;
     let topology = FrozenAttemptTopology::capture(
@@ -1969,7 +1956,6 @@ mod tests {
 
     use novarocks_cluster_types::UniqueId;
     use novarocks_cluster_types::WorkerProcessId;
-    use novarocks_execution::task_execution::AdmissionEpochCapability;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
     use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
@@ -2075,15 +2061,6 @@ mod tests {
     }
 
     fn live_target(ordinal: usize, process: WorkerProcessId, port: u16) -> LiveWorkerTarget {
-        live_target_with_epoch(ordinal, process, port, 0x61)
-    }
-
-    fn live_target_with_epoch(
-        ordinal: usize,
-        process: WorkerProcessId,
-        port: u16,
-        epoch: u8,
-    ) -> LiveWorkerTarget {
         let descriptor = WorkerProcessDescriptor::try_new(
             process,
             RuntimeEndpoint::new("127.0.0.1", i32::from(port)).expect("valid endpoint"),
@@ -2095,11 +2072,7 @@ mod tests {
             Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .expect("valid descriptor");
-        LiveWorkerTarget::new(
-            ordinal,
-            descriptor,
-            AdmissionEpochCapability::try_from_bytes([epoch; 16]).expect("nonzero admission epoch"),
-        )
+        LiveWorkerTarget::new(ordinal, descriptor)
     }
 
     // This fixture exercises the production bind_facts call, never the support
@@ -2632,18 +2605,12 @@ mod tests {
     }
 
     #[test]
-    fn frozen_attempt_topology_retains_the_exact_admission_epoch_snapshot() {
+    fn frozen_attempt_topology_retains_the_exact_process_and_revision_snapshot() {
         let process = novarocks_cluster_types::testkit::worker_process_id();
-        let first = WorkerTopologySnapshot::try_new(
-            41,
-            vec![live_target_with_epoch(0, process, 19010, 0x61)],
-        )
-        .expect("valid first snapshot");
-        let replacement = WorkerTopologySnapshot::try_new(
-            42,
-            vec![live_target_with_epoch(0, process, 19010, 0x62)],
-        )
-        .expect("valid replacement snapshot");
+        let first = WorkerTopologySnapshot::try_new(41, vec![live_target(0, process, 19010)])
+            .expect("valid first snapshot");
+        let replacement = WorkerTopologySnapshot::try_new(42, vec![live_target(0, process, 19010)])
+            .expect("valid replacement snapshot");
 
         let frozen = FrozenAttemptTopology::capture(first).expect("capture first snapshot");
         let later = FrozenAttemptTopology::capture(replacement).expect("capture later snapshot");
@@ -2652,17 +2619,10 @@ mod tests {
         assert_eq!(later.revision(), 42);
 
         let (_, exact, _) = frozen.into_parts();
-        assert_eq!(
-            exact[&process].admission_epoch_capability().to_bytes(),
-            [0x61; 16]
-        );
         let (_, replacement, _) = later.into_parts();
-        assert_eq!(
-            replacement[&process]
-                .admission_epoch_capability()
-                .to_bytes(),
-            [0x62; 16]
-        );
+        assert_eq!(exact[&process].process_id(), process);
+        assert_eq!(exact[&process].endpoint().port(), 19010);
+        assert_eq!(exact, replacement);
     }
 
     #[test]
@@ -2769,7 +2729,6 @@ mod tests {
         assert_eq!(retained.process_id(), retained_process);
         assert_eq!(retained.endpoint().host(), "127.0.0.1");
         assert_eq!(retained.endpoint().port(), 18999);
-        assert_eq!(retained.admission_epoch_capability().to_bytes(), [0x61; 16]);
 
         let process = novarocks_cluster_types::testkit::worker_process_id();
         let duplicate_process = [
@@ -3247,11 +3206,7 @@ mod tests {
             Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
         )
         .unwrap();
-        let selected = LiveWorkerTarget::new(
-            0,
-            descriptor,
-            AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
-        );
+        let selected = LiveWorkerTarget::new(0, descriptor);
         let unplaced = live_target(
             1,
             novarocks_cluster_types::testkit::worker_process_id(),

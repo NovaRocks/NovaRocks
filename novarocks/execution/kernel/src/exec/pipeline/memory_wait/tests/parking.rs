@@ -438,12 +438,14 @@ fn a_recovered_pool_that_fills_again_keeps_the_original_intake_closed() {
     let polls = source.polls.clone();
     let mut driver = fixture.driver(1, source);
     let (endpoint, generation, _) = memory_park(&mut driver);
+    driver.begin_memory_park();
     pool.publish_capacity_bytes(MIB + 1);
     fixture.pump.dispatch();
     assert_ne!(endpoint.generation(), generation);
     pool.publish_capacity_bytes(MIB);
     driver.set_ready();
     let (endpoint, generation, _) = memory_park(&mut driver);
+    driver.begin_memory_park();
     assert_eq!(polls.load(Ordering::Acquire), 1);
     pool.publish_capacity_bytes(MIB + 1);
     fixture.pump.dispatch();
@@ -451,6 +453,11 @@ fn a_recovered_pool_that_fills_again_keeps_the_original_intake_closed() {
     driver.set_ready();
     assert_eq!(driver.process(TURN), DriverState::Finished);
     assert_eq!(polls.load(Ordering::Acquire), 2);
+    let stats = fixture.runtime.node_memory().parking_stats();
+    assert_eq!(
+        (stats.count, stats.active, stats.capacity, stats.control),
+        (2, 0, 2, 0)
+    );
     drop(driver);
     assert!(fixture.runtime.node_memory().waits().is_empty());
     fixture.runtime.shutdown_driver_execution().unwrap();
@@ -493,4 +500,93 @@ fn input_publication_while_restricted_rechecks_then_parks_until_control_stops_th
     assert!(fixture.runtime.node_memory().waits().is_empty());
     assert_eq!(pool.accounted_bytes(), 0);
     fixture.runtime.shutdown_driver_execution().unwrap();
+}
+
+#[test]
+fn memory_park_attributes_the_original_task_publication_once() {
+    // Refund one byte. At the lower capacity the pool remains exactly full,
+    // but this Task has recovered its guarantee. At the higher one both
+    // signals are present in the same dispatch.
+    for still_full in [true, false] {
+        let fixture = PressureTask::new(8 * MIB);
+        let pool = fixture.task.query().pool();
+        pool.publish_capacity_bytes(MIB - u64::from(still_full));
+        let mut last = fixture.task.growth();
+        last.set_bytes(1).unwrap();
+        let mut driver = fixture.driver(1, PostingSource::new(&fixture.task, MIB - 1));
+        let (endpoint, generation, _) = memory_park(&mut driver);
+        driver.begin_memory_park();
+        let node = fixture.runtime.node_memory();
+        assert_eq!(node.parking_stats().active, 1);
+        drop(last);
+        fixture.pump.dispatch();
+        assert_ne!(endpoint.generation(), generation);
+        assert_eq!(pool.is_full(), still_full);
+        driver.set_ready();
+        driver.set_ready();
+        let stats = node.parking_stats();
+        assert_eq!(
+            (stats.active, stats.count, stats.control, stats.capacity),
+            (0, 1, 0, 0)
+        );
+        assert_eq!(stats.guarantee, u64::from(still_full));
+        assert_eq!(stats.other, u64::from(!still_full));
+        assert_eq!(driver.process(TURN), DriverState::Finished);
+        drop(driver);
+        fixture.runtime.shutdown_driver_execution().unwrap();
+    }
+}
+
+#[test]
+fn memory_park_does_not_infer_control_from_a_shared_endpoint() {
+    #[derive(Clone, Copy)]
+    enum Signal {
+        Control,
+        Shared,
+        Data,
+        Both,
+        Missing,
+        Retire,
+    }
+    use Signal::*;
+    for signal in [Control, Shared, Data, Both, Missing, Retire] {
+        let fixture = PressureTask::new(8 * MIB);
+        let pool = fixture.task.query().pool();
+        pool.publish_capacity_bytes(MIB);
+        let control = fixture.state.error_state().stop_observable();
+        let mut input = WaitSource::new(false);
+        if matches!(signal, Shared) {
+            Arc::get_mut(&mut input).unwrap().event = control.clone();
+        }
+        let mut source = PostingSource::new(&fixture.task, MIB);
+        source.input = Some(input.clone());
+        let mut driver = fixture.driver(1, source);
+        let (endpoint, generation, _) = memory_park(&mut driver);
+        driver.begin_memory_park();
+        match signal {
+            Control | Shared => control.notify_observers(),
+            Data => input.release(),
+            Both => {
+                control.notify_observers();
+                pool.publish_capacity_bytes(MIB + 1);
+                fixture.pump.dispatch();
+            }
+            Missing => endpoint.notify_observers(),
+            Retire => {}
+        }
+        if !matches!(signal, Retire) {
+            assert_ne!(endpoint.generation(), generation);
+            driver.set_ready();
+        }
+        drop(driver);
+        let stats = fixture.runtime.node_memory().parking_stats();
+        assert_eq!(
+            (stats.count, stats.active, stats.capacity, stats.guarantee),
+            (1, 0, 0, 0)
+        );
+        assert_eq!(stats.control, u64::from(matches!(signal, Control)));
+        assert_eq!(stats.abandoned, u64::from(matches!(signal, Retire)));
+        assert_eq!(stats.other, u64::from(!matches!(signal, Control | Retire)));
+        fixture.runtime.shutdown_driver_execution().unwrap();
+    }
 }

@@ -43,7 +43,7 @@ mod observation;
 pub use observation::TrinoProtocolObservation;
 
 #[cfg(test)]
-mod registry_tests;
+mod fixtures;
 
 mod diagnostics;
 

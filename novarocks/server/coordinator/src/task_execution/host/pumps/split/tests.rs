@@ -295,6 +295,9 @@ fn split_queue_dequeue_catches_up_and_wakes_runner_without_an_rpc() {
                 queues: status.split_progress().clone(),
                 terminal: status.is_terminal(),
                 operation_limit: 64 << 20,
+                update_wait: novarocks_execution_types::MaxWait::default_for(
+                    novarocks_execution_types::OperationKind::UpdateTask,
+                ),
             })
             .unwrap()
     };
@@ -349,6 +352,9 @@ fn split_progress_uses_the_original_pump_handoff() {
             queues: Arc::from([]),
             terminal: false,
             operation_limit: 1 << 20,
+            update_wait: novarocks_execution_types::MaxWait::default_for(
+                novarocks_execution_types::OperationKind::UpdateTask,
+            ),
         },
     });
     assert!(notice.is_pump_call());

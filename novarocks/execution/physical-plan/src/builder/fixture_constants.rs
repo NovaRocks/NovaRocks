@@ -17,7 +17,7 @@
 
 //! Assemble a test plan's actual pool closure before its normal observed gate.
 use super::*;
-use crate::tests::constant_fixture::ConstantFixture;
+use crate::testkit::constant_fixture::ConstantFixture;
 
 pub(crate) fn finish(
     mut builder: PlanBuilder,

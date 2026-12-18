@@ -975,7 +975,7 @@ mod tests {
         let expired = ParticipationLifecycleEvent {
             participation: ParticipationRef::new(execution(1), coordinator, session.process()),
             close_epoch: 2,
-            fact: ParticipationLifecycleFact::LocalLeaseExpired,
+            fact: ParticipationLifecycleFact::LocalAbandoned,
         };
         observer.try_observe(ParticipationLifecycleEvent {
             participation: ParticipationRef::new(execution(2), coordinator, session.process()),
@@ -985,7 +985,7 @@ mod tests {
         let binding = binding_path(&session.root, action, 2, "statement-run");
         let limit = session.role.scope().deadline();
         let expiry = loop {
-            match ParticipationObservationRecord::LeaseExpired.read_private(&binding) {
+            match ParticipationObservationRecord::Abandoned.read_private(&binding) {
                 Ok(line) => break line,
                 Err(error)
                     if error.kind() == std::io::ErrorKind::NotFound
@@ -1005,7 +1005,7 @@ mod tests {
         );
         observer.try_observe(ParticipationLifecycleEvent {
             fact: ParticipationLifecycleFact::AbortConverged(
-                ParticipationAbortOrigin::LocalLeaseExpiry,
+                ParticipationAbortOrigin::LocalAbandonment,
             ),
             ..expired
         });
@@ -1014,7 +1014,7 @@ mod tests {
             .read_private(&binding)
             .unwrap();
         assert!(convergence.contains("execution_id=7:9:1 "));
-        assert!(convergence.ends_with("close_epoch=2 cause=LEASE_EXPIRED\n"));
+        assert!(convergence.ends_with("close_epoch=2 cause=ABANDONED\n"));
         assert_eq!(
             session
                 .role
@@ -1053,14 +1053,14 @@ mod tests {
             close_epoch: 2,
             fact: ParticipationLifecycleFact::AbortConverged(
                 ParticipationAbortOrigin::RequestOrPolicy {
-                    cause: AbortCause::LeaseExpired,
+                    cause: AbortCause::Abandoned,
                 },
             ),
         });
         output.join().unwrap();
         let binding = binding_path(&session.root, action, 2, "statement-run");
         assert!(
-            ParticipationObservationRecord::LeaseExpired
+            ParticipationObservationRecord::Abandoned
                 .read_private(&binding)
                 .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
         );
@@ -1068,7 +1068,7 @@ mod tests {
             ParticipationObservationRecord::TerminationCompleted
                 .read_private(&binding)
                 .unwrap()
-                .ends_with("close_epoch=2 cause=LEASE_EXPIRED\n")
+                .ends_with("close_epoch=2 cause=ABANDONED\n")
         );
         let ordinary = Session::new(
             vec![grant(ObservationAction::TaskProtocol.as_str())],
@@ -1093,9 +1093,9 @@ mod tests {
         let binding = binding_path(&session.root, action, 2, "statement-run");
         let initial = format!(
             "{} example=immutable\n",
-            ParticipationObservationRecord::LeaseExpired.marker()
+            ParticipationObservationRecord::Abandoned.marker()
         );
-        ParticipationObservationRecord::LeaseExpired
+        ParticipationObservationRecord::Abandoned
             .write_private(&binding, &initial)
             .unwrap();
         let mut output =
@@ -1109,7 +1109,7 @@ mod tests {
                 session.process(),
             ),
             close_epoch: 2,
-            fact: ParticipationLifecycleFact::LocalLeaseExpired,
+            fact: ParticipationLifecycleFact::LocalAbandoned,
         });
         assert!(
             output
@@ -1118,7 +1118,7 @@ mod tests {
                 .contains("publish Participation observation")
         );
         assert_eq!(
-            ParticipationObservationRecord::LeaseExpired
+            ParticipationObservationRecord::Abandoned
                 .read_private(&binding)
                 .unwrap(),
             initial

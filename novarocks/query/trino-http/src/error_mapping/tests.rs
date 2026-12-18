@@ -732,10 +732,7 @@ fn execution_facts_retain_their_class_before_dependency_refinement() {
             QueryFailureReason::TransportCapacity,
             "GENERIC_INSUFFICIENT_RESOURCES",
         ),
-        (
-            QueryFailureReason::TaskLeaseExpired,
-            "GENERIC_INTERNAL_ERROR",
-        ),
+        (QueryFailureReason::TaskAbandoned, "GENERIC_INTERNAL_ERROR"),
         (QueryFailureReason::Cancelled, "USER_CANCELED"),
         (QueryFailureReason::DeadlineExceeded, "EXCEEDED_TIME_LIMIT"),
         (QueryFailureReason::CommitUnknown, "GENERIC_INTERNAL_ERROR"),

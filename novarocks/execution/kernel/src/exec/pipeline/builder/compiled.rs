@@ -1936,10 +1936,7 @@ mod values_source;
 mod writer_pipelines;
 
 #[cfg(test)]
-#[path = "compiled_writer_tests.rs"]
-mod writer_tests;
-#[cfg(test)]
-pub(crate) use writer_tests::{
+pub(crate) use tests::writer::{
     compiled_statistics_finish_fixture, compiled_statistics_writer_fixture,
 };
 

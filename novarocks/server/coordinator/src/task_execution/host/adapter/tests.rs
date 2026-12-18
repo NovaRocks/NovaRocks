@@ -22,39 +22,38 @@ use crate::task_execution::host::observations::{
 };
 use crate::task_execution::host::port::root_control::RootControlRequests;
 use crate::task_execution::intent::OperationAcknowledgement;
+use novarocks_attempt::start::OperationSize;
 use novarocks_attempt::{
-    capacity::QueueStage,
     config::{CoordinationBudgets, FrozenTransportLimits},
     effect::Publication,
     ids::IdSeed,
-    input::{PublicationApplied, SendGeneration},
+    input::PublicationApplied,
     start::{
-        AttemptSources, FrozenAttemptPlan, FrozenCreation, FrozenEstablish, FrozenTask,
+        AttemptSources, FrozenAttemptPlan, FrozenCreation, FrozenHeader, FrozenTask,
         FrozenTaskGraph, PayloadRef,
     },
 };
 use novarocks_control_runtime::{causal_input::CausalInputObligation, transaction::RuntimeLedger};
+use novarocks_control_runtime_core::scope::WorkKind;
 use novarocks_control_runtime_core::{
     capacity::{ReservationResources, ResourceVector},
     owned_storage::{OwnedSlotKind, OwnedSlotNeed},
     scope::WorkAdmission,
 };
 use novarocks_coordination_types::{
-    AttemptActionId, AttemptActivation, AttemptActivationIdentity, AttemptAuthorizationLimits,
-    AttemptCompletionPolicy, AttemptLifecyclePolicy, LogicalToAttemptBody,
+    AttemptActionId, AttemptActivation, AttemptActivationIdentity, AttemptCompletionPolicy,
+    AttemptLifecyclePolicy,
 };
-use novarocks_execution_types::{AdmissionEpochCapability, OperationKind};
+use novarocks_execution_types::OperationKind;
 use std::num::NonZeroUsize;
 
 pub(crate) fn start() -> AttemptStart {
-    let graph = crate::task_execution::graph_manifest_tests::unstarted_chain_graph();
+    let graph = crate::task_execution::tests::unstarted_chain_graph();
     let root = graph.root_identity();
     let original = graph.task(root.task_id()).unwrap();
     let participation = original.participation();
-    let backend = participation.worker_process_id();
     let activation = AttemptActivationIdentity::from_parts(92, root.query_execution_id(), 1);
     let coordination = CoordinationBudgets::DEFAULT;
-    let deployment_window = NonZeroUsize::new(coordination.dispatch.create_permits()).unwrap();
     let source = |id| AttemptSourceId(positive(id));
     AttemptStart {
         activation: AttemptActivation {
@@ -79,7 +78,10 @@ pub(crate) fn start() -> AttemptStart {
                         split_plan_nodes: Box::new([]),
                         creation: FrozenCreation {
                             resource: PayloadRef(positive(1)),
-                            queued_bytes: 256,
+                            size: OperationSize {
+                                request: 256,
+                                reply: 256,
+                            },
                         },
                     },
                 )]
@@ -87,45 +89,45 @@ pub(crate) fn start() -> AttemptStart {
                 stages: [(root.stage_id(), Box::<[_]>::from([root]))].into(),
                 edges: Default::default(),
             },
-            authorization_limits: AttemptAuthorizationLimits {
-                activation,
-                establish_per_participation: NonZeroUsize::MIN,
-                abort_per_participation: NonZeroUsize::MIN,
-            },
             writers: Default::default(),
             summary_sources: Default::default(),
-            admission_epochs: [(
-                backend,
-                AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
-            )]
-            .into(),
-            deployment_window,
-            establish_material: [(
+            wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
+            max_error_duration: Duration::from_secs(20),
+            statement_deadline: None,
+            headers: [(
                 participation,
-                FrozenEstablish {
+                FrozenHeader {
                     material: PayloadRef(positive(2)),
-                    queued_bytes: 256,
+                    size: OperationSize {
+                        request: 256,
+                        reply: 256,
+                    },
+                    has_runtime_filter: false,
                 },
             )]
             .into(),
             coordination,
-            transport: FrozenTransportLimits {
-                max_batch_items: 4,
-                batch_target_encoded_bytes: 4096,
-                ordinary_request_max_bytes: 4096,
-                control_request_max_bytes: 4096,
-                ordinary_queued_max_bytes: 4096,
-                max_query_backend_queued_operations: 1024,
-                max_query_backend_queued_bytes: 1_048_576,
-                max_backend_queued_operations: 4096,
-                max_backend_queued_bytes: 4_194_304,
-                coordinator_queue_residence: Duration::from_secs(5),
+            transport: {
+                let limits = novarocks_rpc_codec::TransportBudget::DEFAULT.message_limits();
+                let field = |control| {
+                    let method = crate::rpc::task_transport::wire::apply_method(control);
+                    novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(
+                        crate::rpc::transport::apply_response_limit(limits, method),
+                    )
+                };
+                FrozenTransportLimits {
+                    ordinary_request_max_bytes: limits.request_max_bytes(false),
+                    ordinary_response_max_bytes: limits.response_max_bytes(false),
+                    control_request_max_bytes: limits.request_max_bytes(true),
+                    control_response_max_bytes: limits.response_max_bytes(true),
+                    ordinary_response_limit_field_bytes: field(false),
+                    control_response_limit_field_bytes: field(true),
+                }
             },
             retry: Default::default(),
             pumps: Box::new([]),
             require_split_completion: false,
-            initial_lease: Duration::from_secs(30),
-            steady_lease: Duration::from_secs(5),
+            require_all_task_terminals: false,
         },
         ids: IdSeed::new(1, 100),
         initial_now: MonotonicInstant::from_origin(Duration::ZERO),
@@ -133,11 +135,9 @@ pub(crate) fn start() -> AttemptStart {
             actor: source(1),
             owner: source(1),
             publication: source(2),
-            qa: source(3),
             process: source(4),
             backend_source: source(5),
             observation: source(6),
-            capacity: source(7),
             membership: source(8),
             subscription: source(9),
             transport: source(10),
@@ -148,24 +148,166 @@ pub(crate) fn start() -> AttemptStart {
     }
 }
 
-#[test]
-fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
-    let runtime = ActorRuntime::<CoordinatorActor>::new();
-    let transport = novarocks_rpc_codec::TransportBudget::new(
-        1,
-        128,
-        novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
-        2,
-        novarocks_rpc_codec::TransportBudget::DEFAULT.max_query_backend_queued_bytes(),
-        4,
-        novarocks_rpc_codec::TransportBudget::DEFAULT.max_backend_queued_bytes(),
-        Duration::from_secs(1),
-    )
-    .unwrap();
-    let layout = RpcTransportCapacity::from_transport(transport).unwrap();
-    let ledger =
-        RuntimeLedger::with_keyed_families(layout.process_limits(), layout.keyed_families())
+/// Start the real protocol, acknowledging only the emitted original requests.
+/// The returned subscriptions are selected by Core after header acceptance.
+pub(crate) fn confirmed_streams(
+    core: &mut novarocks_attempt::Core,
+    sources: AttemptSources,
+    now: MonotonicInstant,
+) -> std::collections::BTreeMap<novarocks_execution_types::ParticipationRef, NonZeroU64> {
+    installed_streams(core, sources, now, None)
+}
+pub(crate) fn installed_streams(
+    core: &mut novarocks_attempt::Core,
+    sources: AttemptSources,
+    now: MonotonicInstant,
+    mut record: Option<&mut crate::task_execution::host::publication::PublicationRecord>,
+) -> std::collections::BTreeMap<novarocks_execution_types::ParticipationRef, NonZeroU64> {
+    use novarocks_attempt::{
+        AttemptCore,
+        effect::{OperationIntent, Publication, TaskDomainIntent},
+        input::{
+            AckPayload, AttemptInputClaim, AttemptInputId, OperationObservation, OperationReply,
+            OperationReplyResult,
+        },
+        port_output::AttemptToLogicalBody,
+    };
+    use novarocks_execution_types::{
+        CreateTaskReceipt, DomainProgression, OperationOutcome, ParticipationReceipt,
+        ParticipationState, TaskDomainReceipt, TaskStatus, UpdateTaskReceipt,
+        operation::OperationResult,
+    };
+    let mut streams = std::collections::BTreeMap::new();
+    let mut queue =
+        std::collections::VecDeque::from([(sources.actor, AttemptInput::StartProtocol)]);
+    let mut sequence = 1_000_000u64;
+    while let Some((source, input)) = queue.pop_front() {
+        sequence += 1;
+        let step = core
+            .handle(
+                now,
+                AttemptInputClaim {
+                    source,
+                    input: AttemptInputId(positive(sequence)),
+                    backend_cut: None,
+                    selected_cut: None,
+                },
+                input,
+            )
             .unwrap();
+        assert!(!step.stop_producing, "{step:?}");
+        assert!(
+            step.round_result.as_ref().is_none_or(Result::is_ok),
+            "{step:?}"
+        );
+        for effect in step.effects {
+            let applied = match effect.body {
+                EffectBody::SendBatch { batch } => {
+                    queue.push_back((
+                        sources.transport,
+                        AttemptInput::Executor(ExecutorFact::SendStarted {
+                            effect: effect.id,
+                            started_at: now,
+                        }),
+                    ));
+                    for op in batch.operations.iter() {
+                        let acknowledgement = match op {
+                            OperationIntent::CreationHeader { participation, .. } => {
+                                AckPayload::Participation(ParticipationReceipt::new(
+                                    *participation,
+                                    ParticipationState::Active,
+                                ))
+                            }
+                            OperationIntent::CreateTask { identity, .. } => {
+                                AckPayload::Create(Box::new(CreateTaskReceipt::new(
+                                    *identity,
+                                    vec![],
+                                    TaskStatus::created(*identity),
+                                )))
+                            }
+                            OperationIntent::UpdateTask {
+                                identity, domains, ..
+                            } => {
+                                let receipts=domains.iter().map(|domain|match domain {
+                                TaskDomainIntent::OpenExchangeEdges {version,edges}=>TaskDomainReceipt::OpenExchangeEdges {
+                                    accepted_version:*version,opened:edges.clone(),progression:DomainProgression::Apply},
+                                TaskDomainIntent::CloseExchangeDestination {version,..}=>TaskDomainReceipt::CloseExchangeDestination {
+                                    accepted_version:*version,progression:DomainProgression::Apply},
+                                other=>panic!("no split or dynamic input exists in the frozen preinstalled prefix: {other:?}"),
+                            }).collect();
+                                AckPayload::Update(UpdateTaskReceipt::new(*identity, receipts))
+                            }
+                            other => panic!(
+                                "unexpected operation during initial subscriptions: {other:?}"
+                            ),
+                        };
+                        let reply = OperationReply {
+                            operation_id: op.operation_id(),
+                            kind: op.kind(),
+                            result: OperationReplyResult::Worker(OperationResult::Verdict {
+                                outcome: OperationOutcome::Accepted,
+                                detail: None,
+                                acknowledgement: Some(acknowledgement),
+                            }),
+                        };
+                        queue.push_back((
+                            sources.backend_source,
+                            AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
+                                generation: effect.id,
+                                reply_contract_violation: false,
+                                reply,
+                            })),
+                        ));
+                    }
+                    continue;
+                }
+                EffectBody::OpenSubscription(request) => {
+                    assert!(
+                        streams
+                            .insert(request.participation, request.generation)
+                            .is_none()
+                    );
+                    continue;
+                }
+                EffectBody::Publish(publication) if record.is_some() => record
+                    .as_deref_mut()
+                    .unwrap()
+                    .publish(&publication, None)
+                    .unwrap(),
+                EffectBody::Publish(Publication::ProtocolBatch(_)) => {
+                    PublicationApplied::ProtocolBatch { published: true }
+                }
+                EffectBody::Port(port)
+                    if matches!(port.body, AttemptToLogicalBody::RootStatus(_)) =>
+                {
+                    PublicationApplied::RootStatus
+                }
+                EffectBody::Publish(Publication::Counter(_)) => PublicationApplied::Counter,
+                EffectBody::Port(port)
+                    if matches!(port.body, AttemptToLogicalBody::HeaderDispatch { .. }) =>
+                {
+                    continue;
+                }
+                EffectBody::ReleaseCreationPayload { .. } => continue,
+                other => panic!("unexpected initial subscription effect: {other:?}"),
+            };
+            queue.push_front((
+                sources.publication,
+                AttemptInput::Executor(ExecutorFact::PublicationApplied {
+                    effect: effect.id,
+                    result: Ok(applied),
+                }),
+            ));
+        }
+    }
+    assert!(!streams.is_empty());
+    streams
+}
+
+#[test]
+fn original_runtime_commits_complete_batch_and_projects_isolated_failure() {
+    let runtime = ActorRuntime::<CoordinatorActor>::new();
+    let ledger = RuntimeLedger::new(ResourceVector::default());
     let generation = Generation::new(1).unwrap();
     let scope = ledger.open_scope_next(None, generation).unwrap();
     let reserve = |kind| {
@@ -206,7 +348,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
                 mailbox: [8; 4],
                 max_batches: 1,
                 max_effects_per_step: 1,
-                max_dependencies_per_effect: 0,
+                max_dependencies_per_effect: 1,
                 turn_budget: 8,
                 max_step_work: 1,
             },
@@ -214,10 +356,9 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         .unwrap_or_else(|_| panic!("original distinct LP registration"));
     let mut start = start();
     start.sources.owner = AttemptSourceId(NonZeroU64::new(logical_actor.get()).unwrap());
-    start.sources.qa = start.sources.owner;
     let members: Arc<[FrozenMember]> = start
         .plan
-        .establish_material
+        .headers
         .keys()
         .map(|participation| FrozenMember {
             participation: *participation,
@@ -227,20 +368,18 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         .collect();
     let activation = start.activation.identity;
     let root = start.plan.graph.root;
-    let target = start.plan.graph.root.worker_process_id();
     let sources = start.sources;
-    let max_step_work = start.minimum_core_step_units().unwrap() + OUTPUT_UNITS;
+    let max_step_work = 1;
     let mut registered = AttemptActor::register(
         &runtime,
         start,
         &members,
         scope.clone(),
-        layout.clone(),
         ActorConfig {
             mailbox: sources.mailbox,
             max_batches: 8,
-            max_effects_per_step: OUTPUT_UNITS,
-            max_dependencies_per_effect: 0,
+            max_effects_per_step: 1,
+            max_dependencies_per_effect: 1,
             turn_budget: 4 * (max_step_work + 1),
             max_step_work,
         },
@@ -277,19 +416,14 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
     )
     .unwrap();
     let author = original.event_author().unwrap();
-    let capacity_source = registered
-        .bind(
-            &runtime,
-            AttemptEffectAuthors {
-                business: author.clone(),
-                publication: author.clone(),
-                reply: author.clone(),
-                cleanup: author.clone(),
-                settlement: author,
-            },
-            &original_capacity,
-            &original_work,
-        )
+    registered
+        .bind(AttemptEffectAuthors {
+            business: author.clone(),
+            publication: author.clone(),
+            reply: author.clone(),
+            cleanup: author.clone(),
+            settlement: author,
+        })
         .unwrap();
 
     let budget = ObservationBudget {
@@ -469,80 +603,28 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         runtime.retire_input(actor, input).unwrap();
     }
 
-    let other = novarocks_cluster_types::testkit::worker_process_id();
-    let occupy = |backend, items| {
-        scope
-            .reserve_next(
-                generation,
-                layout.queue_resources(backend, items, 32).unwrap(),
-                WorkKind::Business,
-                WorkAdmission::External,
-            )
-            .unwrap()
-    };
-    let binding = registered.binding.get().unwrap();
-    let target_blocker = occupy(target, 2);
-    assert!(
-        matches!(binding.reserve_queue(&scope, &layout, false, target, 1, 32),
-        Err(QueueStage::TargetFull(denied)) if denied == target)
-    );
-    assert!(capacity_source.input.in_flight().unwrap().is_none());
-    drop(target_blocker);
-    let first_wake = capacity_source
-        .input
-        .in_flight()
-        .unwrap()
-        .expect("actual target release wakes the actor");
-
-    let process_target = occupy(target, 2);
-    let process_other = occupy(other, 1);
-    let third = occupy(novarocks_cluster_types::testkit::worker_process_id(), 1);
-    assert!(matches!(
-        binding.reserve_queue(&scope, &layout, false, other, 1, 32),
-        Err(QueueStage::ProcessFull)
-    ));
-    drop(third);
-    drop(process_other);
-    drop(process_target);
-    assert_eq!(capacity_source.input.in_flight().unwrap(), Some(first_wake));
-    assert!(
-        binding
-            .reserve_queue(&scope, &layout, false, other, 1, 32)
-            .is_ok()
-    );
-    assert!(!capacity_source.retire_ready().unwrap());
+    let initial = startup
+        .fill(CoordinatorInput::AttemptStartup(
+            StartupInput::StartProtocol,
+        ))
+        .unwrap();
     assert!(runtime.poll_one(Tick(1)).unwrap());
-    assert!(capacity_source.retire_ready().unwrap());
-    let second_wake = capacity_source
-        .input
-        .in_flight()
-        .unwrap()
-        .expect("actual process release was coalesced");
-    assert_ne!(first_wake, second_wake);
-
-    let publication = (0..8)
-        .find_map(|_| {
-            assert_eq!(runtime.advance_time(Tick(1), 1).unwrap(), 1);
-            assert!(
-                runtime.poll_one(Tick(1)).unwrap(),
-                "the owned continuation must wake"
-            );
-            let batches = runtime.committed_batches(actor, None, 8).unwrap();
-            let mut publication = None;
-            for (_, input) in batches {
-                let inventory = runtime
-                    .effect_inventory(actor, input, None, OUTPUT_UNITS)
-                    .unwrap();
-                if let Some((descriptor, _)) = inventory.first() {
-                    assert!(publication.is_none());
-                    publication = Some(runtime.take_effect(actor, input, descriptor.id).unwrap());
-                } else {
-                    runtime.retire_input(actor, input).unwrap();
-                }
-            }
-            publication
-        })
-        .expect("initial protocol publication within the original round");
+    let initial_batch = runtime.committed_effects(actor, initial).unwrap();
+    assert_eq!(
+        initial_batch.len(),
+        2,
+        "the publication and its processing notice must both fit"
+    );
+    let mut publication = None;
+    for (descriptor, _) in initial_batch {
+        let ticket = runtime.take_effect(actor, initial, descriptor.id).unwrap();
+        if matches!(ticket.effect, CoordinatorEffect::AttemptNotice(_)) {
+            runtime.effect_completed(ticket).unwrap();
+        } else {
+            assert!(publication.replace(ticket).is_none());
+        }
+    }
+    let publication = publication.expect("initial protocol publication");
     let CoordinatorEffect::Attempt(effect) = &publication.effect else {
         panic!("expected the original Core publication");
     };
@@ -561,10 +643,6 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         "handoff does not complete the original publisher"
     );
 
-    assert!(
-        !capacity_source.retire_ready().unwrap(),
-        "capacity cannot cross the selected publication"
-    );
     let applied = runtime
         .reserve_admitted_input(
             actor,
@@ -581,15 +659,36 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         )))
         .unwrap();
     assert!(runtime.poll_one(Tick(1)).unwrap());
+    let batch = runtime.committed_effects(actor, applied).unwrap();
+    assert!(batch.len() >= 3);
+    let mut dispatch = None;
+    let mut header_send = false;
+    for (descriptor, _) in batch {
+        let effect = runtime.take_effect(actor, applied, descriptor.id).unwrap();
+        if let CoordinatorEffect::Attempt(original) = &effect.effect {
+            match &original.protocol.body {
+                EffectBody::Port(port)
+                    if matches!(
+                        port.body,
+                        novarocks_attempt::port_output::AttemptToLogicalBody::HeaderDispatch { .. }
+                    ) =>
+                {
+                    dispatch = Some(descriptor.id)
+                }
+                EffectBody::SendBatch { batch } if batch.header().is_some() => {
+                    assert_eq!(descriptor.dependencies, vec![dispatch.unwrap()]);
+                    header_send = true;
+                }
+                _ => {}
+            }
+        }
+        let receipt = runtime.effect_completed_with_receipt(effect).unwrap();
+        runtime.acknowledge_completed_effect(&receipt).unwrap();
+    }
+    assert!(header_send);
     runtime.retire_input(actor, applied).unwrap();
-    assert!(
-        capacity_source.retire_ready().unwrap(),
-        "actual publication allows the deferred wake"
-    );
-    assert!(capacity_source.input.in_flight().unwrap().is_none());
 
     let wrong = runtime
-        // A first StartProtocol from AP.actor is now the legitimate Run.
         // This exact registered LP source is wrong for StartProtocol and
         // therefore still exercises actual isolated Core failure.
         .reserve_admitted_input(actor, logical.actor(), InputClass::Control, &original_work)
@@ -598,7 +697,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         .unwrap();
     let key = SendKey {
         operation: novarocks_execution_types::testkit::task_operation_id(),
-        generation: SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
+        generation: AttemptActionId::new(NonZeroU64::MIN),
     };
     let mut receipt = registered
         .reserve_backend_receipt(&runtime, &original_work, key, OperationKind::CreateTask)
@@ -606,7 +705,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
     let original_ack =
         OperationAcknowledgement::transport_unknown(key.operation, OperationKind::CreateTask);
     receipt
-        .record(key, original_ack.clone(), None, None)
+        .record(key, original_ack.clone(), false, None)
         .unwrap();
     assert!(
         runtime
@@ -630,7 +729,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         .into_iter()
         .flat_map(|(_, input)| {
             runtime
-                .effect_inventory(actor, input, None, OUTPUT_UNITS)
+                .committed_effects(actor, input)
                 .unwrap()
                 .into_iter()
                 .map(move |(effect, _)| (input, effect))
@@ -715,7 +814,6 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
     runtime.remove_actor(logical.actor()).unwrap();
     ledger.remove_scope(control_scope.id()).unwrap();
     pool.retire_positions();
-    capacity_source.close_after_exit().unwrap();
     original.close_after_exit().unwrap();
     failure_work.body_exited().unwrap();
     failure_work.captures_exited().unwrap();
@@ -739,9 +837,6 @@ fn bound_observation_backing_waits_for_actual_strong_weak_and_progress_aliases()
     };
 
     let runtime = ActorRuntime::<CoordinatorActor>::new();
-    let layout =
-        RpcTransportCapacity::from_transport(novarocks_rpc_codec::TransportBudget::DEFAULT)
-            .unwrap();
     let budget = ObservationBudget::for_task_attempt();
     let quota = budget
         .byte_window()
@@ -764,7 +859,7 @@ fn bound_observation_backing_waits_for_actual_strong_weak_and_progress_aliases()
     let start = start();
     let participants = start
         .plan
-        .establish_material
+        .headers
         .keys()
         .map(|participation| FrozenMember {
             participation: *participation,
@@ -772,12 +867,12 @@ fn bound_observation_backing_waits_for_actual_strong_weak_and_progress_aliases()
             observation: None,
         })
         .collect();
-    let max_step_work = start.minimum_core_step_units().unwrap() + OUTPUT_UNITS;
+    let max_step_work = 1;
     let config = ActorConfig {
         mailbox: start.sources.mailbox,
         max_batches: 8,
-        max_effects_per_step: OUTPUT_UNITS,
-        max_dependencies_per_effect: 0,
+        max_effects_per_step: 1,
+        max_dependencies_per_effect: 1,
         turn_budget: 4 * (max_step_work + 1),
         max_step_work,
     };
@@ -786,7 +881,6 @@ fn bound_observation_backing_waits_for_actual_strong_weak_and_progress_aliases()
         start,
         &participants,
         scope.clone(),
-        layout,
         config,
         &failure,
     )
@@ -867,3 +961,208 @@ fn bound_observation_backing_waits_for_actual_strong_weak_and_progress_aliases()
 }
 
 mod owner_control;
+
+#[test]
+fn original_creation_and_response_limits_precede_freezing_the_input() {
+    use crate::task_execution::{
+        creation::tests::metadata_freezes_on_this_thread, tests::unstarted_chain_graph,
+    };
+    use novarocks_attempt::error::{CapacityBound, TaskExecutionError};
+    let before = metadata_freezes_on_this_thread();
+    let mut start = start();
+    let mut next = NonZeroU64::new(10).unwrap();
+    let (graph, creations) = unstarted_chain_graph()
+        .into_attempt_graph(
+            &mut next,
+            start.plan.wait_caps.for_kind(OperationKind::CreateTask),
+        )
+        .unwrap();
+    assert_eq!(graph.tasks.len(), creations.len());
+
+    let original = *start.plan.headers.values().next().unwrap();
+    let participation = graph.tasks[&graph.root.task_id()].participation;
+    start.activation.identity =
+        AttemptActivationIdentity::from_parts(92, graph.root.query_execution_id(), 1);
+    start.plan.headers = [(participation, original)].into();
+    start.plan.graph = graph;
+    let transport = &mut start.plan.transport;
+    let request = start
+        .plan
+        .graph
+        .tasks
+        .values()
+        .map(|task| task.creation.size.request)
+        .max()
+        .unwrap()
+        .max(original.size.request)
+        + transport.ordinary_response_limit_field_bytes;
+    let reply = start
+        .plan
+        .graph
+        .tasks
+        .values()
+        .map(|task| task.creation.size.reply)
+        .max()
+        .unwrap()
+        .max(original.size.reply);
+    transport.ordinary_request_max_bytes = request;
+    transport.ordinary_response_max_bytes = reply;
+    let first_dispatch = |start: AttemptStart| {
+        let sources = start.sources;
+        let mut core = <Core as AttemptCore>::new(start).unwrap();
+        let mut step = |source, sequence, input| {
+            core.handle(
+                MonotonicInstant::from_origin(Duration::ZERO),
+                AttemptInputClaim {
+                    source,
+                    input: AttemptInputId(positive(sequence)),
+                    backend_cut: None,
+                    selected_cut: None,
+                },
+                input,
+            )
+            .unwrap()
+        };
+        let initial = step(sources.actor, 1, AttemptInput::StartProtocol);
+        assert!(
+            !initial
+                .effects
+                .iter()
+                .any(|e| matches!(e.body, EffectBody::SendBatch { .. }))
+        );
+        let effect = initial
+            .effects
+            .iter()
+            .find(|e| matches!(e.body, EffectBody::Publish(Publication::ProtocolBatch(_))))
+            .unwrap()
+            .id;
+        step(
+            sources.publication,
+            2,
+            AttemptInput::Executor(ExecutorFact::PublicationApplied {
+                effect,
+                result: Ok(PublicationApplied::ProtocolBatch { published: true }),
+            }),
+        )
+    };
+    for (actual, is_reply) in [(request, false), (reply, true)] {
+        let mut invalid = crate::task_execution::host::adapter::tests::start();
+        invalid.activation.identity = start.activation.identity;
+        invalid.plan = start.plan.clone();
+        if is_reply {
+            invalid.plan.transport.ordinary_response_max_bytes -= 1;
+        } else {
+            invalid.plan.transport.ordinary_request_max_bytes -= 1;
+        }
+        let refused = first_dispatch(invalid);
+        assert!(refused.stop_producing);
+        assert!(
+            !refused
+                .effects
+                .iter()
+                .any(|e| matches!(e.body, EffectBody::SendBatch { .. }))
+        );
+        let Some(Err(AttemptFailure::TaskProtocol(failure))) = refused.round_result else {
+            panic!("the indivisible original method must fail before dispatch")
+        };
+        assert_eq!(
+            *failure,
+            TaskExecutionError::Capacity(CapacityBound::OperationBytes {
+                actual,
+                limit: actual - 1
+            })
+        );
+    }
+    let accepted = first_dispatch(start);
+    assert!(
+        accepted
+            .effects
+            .iter()
+            .any(|e| matches!(e.body, EffectBody::SendBatch { .. }))
+    );
+    assert_eq!(before, metadata_freezes_on_this_thread());
+    drop(creations);
+}
+
+#[test]
+fn ordered_root_receipt_and_original_deadline_failure_have_independent_actions() {
+    use novarocks_coordination_types::{AttemptRequestToken, LogicalToAttempt};
+    let start = start();
+    let activation = start.activation.identity;
+    let sources = start.sources;
+    let deadline = start.plan.max_error_duration;
+    let mut core = <Core as AttemptCore>::new(start).unwrap();
+    let mut input = |at, source, sequence, value| {
+        core.handle(
+            MonotonicInstant::from_origin(at),
+            AttemptInputClaim {
+                source,
+                input: AttemptInputId(positive(sequence)),
+                backend_cut: None,
+                selected_cut: None,
+            },
+            value,
+        )
+        .unwrap()
+    };
+    let initial = input(
+        Duration::ZERO,
+        sources.actor,
+        1,
+        AttemptInput::StartProtocol,
+    );
+    let effect = initial
+        .effects
+        .iter()
+        .find(|item| {
+            matches!(
+                item.body,
+                EffectBody::Publish(Publication::ProtocolBatch(_))
+            )
+        })
+        .unwrap()
+        .id;
+    let sent = input(
+        Duration::ZERO,
+        sources.publication,
+        2,
+        AttemptInput::Executor(ExecutorFact::PublicationApplied {
+            effect,
+            result: Ok(PublicationApplied::ProtocolBatch { published: true }),
+        }),
+    );
+    assert!(
+        sent.effects.iter().any(
+            |item| matches!(&item.body,EffectBody::SendBatch{batch} if batch.header().is_some())
+        )
+    );
+    let mut expired = input(
+        deadline,
+        sources.observation,
+        3,
+        AttemptInput::Port(LogicalToAttempt {
+            activation,
+            body: LogicalToAttemptBody::SealRequest {
+                token: AttemptRequestToken::new(positive(92)),
+            },
+        }),
+    );
+    let expected = expired
+        .round_result
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap_err()
+        .clone();
+    let [
+        Some((root, CoordinatorEffect::AttemptRootControlProcessed(processed))),
+        Some((failure, CoordinatorEffect::AttemptNotice(notice))),
+    ] = step_notices(&mut expired)
+    else {
+        panic!("the ordered barrier and the simultaneous operation expiry each need a report");
+    };
+    assert_eq!(processed.get(), 3);
+    assert_ne!(root, failure);
+    assert_eq!(notice.round_failure.as_ref(), Some(&expected));
+    assert!(notice.requires_reporting());
+}

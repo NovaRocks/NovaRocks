@@ -4664,7 +4664,6 @@ name = "novarocks-worker-decisions"
 version = "0.1.0"
 dependencies = [
  "novarocks-cluster-types",
- "novarocks-control-runtime-core",
  "novarocks-execution-types",
 ]
 

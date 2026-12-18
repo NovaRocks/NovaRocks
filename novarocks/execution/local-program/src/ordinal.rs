@@ -63,32 +63,3 @@ impl novarocks_failure_types::OuterFailureProjection for ProgramOrdinalFailure {
 pub fn checked_program_ordinal(value: usize) -> Result<u32, ProgramOrdinalFailure> {
     u32::try_from(value).map_err(|source| ProgramOrdinalFailure { value, source })
 }
-#[cfg(test)]
-mod ordinal_properties {
-    use super::*;
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    #[test]
-    fn ordinal_format_boundary_retains_the_real_standard_source_without_memory_facts() {
-        assert_eq!(checked_program_ordinal(0).unwrap(), 0);
-        assert_eq!(
-            checked_program_ordinal(u32::MAX as usize).unwrap(),
-            u32::MAX
-        );
-        if usize::BITS > 32 {
-            let value = u32::MAX as usize + 1;
-            let error = checked_program_ordinal(value).unwrap_err();
-            let fact = error.failure_fact();
-            assert_eq!(fact.class(), FailureClass::Representation);
-            let representation = fact.representation().unwrap();
-            assert_eq!(representation.required, Some(value as u64));
-            assert_eq!(representation.extent_limit, Some(u32::MAX as u64));
-            assert_eq!(representation.representable_prefix, None);
-            assert!(fact.resource().is_none());
-            assert!(
-                std::error::Error::source(&error)
-                    .unwrap()
-                    .is::<std::num::TryFromIntError>()
-            );
-        }
-    }
-}

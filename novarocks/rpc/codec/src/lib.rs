@@ -60,9 +60,7 @@ pub mod domain;
 pub mod exchange_flow_codec;
 pub mod exchange_unit_codec;
 pub mod identity;
-pub mod lease;
 pub mod operation;
-pub mod participation_convergence;
 pub mod resource_preflight;
 pub mod status;
 
@@ -91,6 +89,3 @@ pub(crate) fn inconsistent(path: FieldPath, detail: impl Into<String>) -> Protoc
 pub(crate) fn duplicate(path: FieldPath, detail: impl Into<String>) -> ProtocolError {
     ProtocolError::new(path, ProtocolErrorKind::DuplicateField, detail)
 }
-
-#[cfg(test)]
-mod task_tests;

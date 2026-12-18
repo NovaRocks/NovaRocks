@@ -41,9 +41,9 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::identity::{ActorId, Generation, ReservationId, Tick};
 use novarocks_execution_types::{ParticipationRef, ParticipationState, TaskOperationId};
 use novarocks_worker_decisions::{
-    control::{ControlCore, ControlEffect, ControlInput},
-    lease::MonotonicInstant,
+    control::{ControlEffect, ControlInput},
     participation::{ParticipationConfig, ParticipationCore},
+    retention::MonotonicInstant,
 };
 use std::{
     any::Any,
@@ -192,10 +192,12 @@ impl NodeHostRefusal {
         use novarocks_control_runtime_core::{capacity::CapacityError, scope::ScopeError};
 
         self.original
-            .downcast_ref::<(ControlRequestAdmissionRefusal, ControlInput)>()
-            .is_some_and(|(admission, command)| {
-                matches!(command, ControlInput::Acquire { .. })
-                    && admission.partial.is_none()
+            .downcast_ref::<(
+                ControlRequestAdmissionRefusal,
+                novarocks_execution_types::ParticipationCreationHeader,
+            )>()
+            .is_some_and(|(admission, _)| {
+                admission.partial.is_none()
                     && matches!(
                         &admission.error,
                         ControlRequestError::Runtime(
@@ -295,13 +297,13 @@ impl WorkerNodeHost {
     }
 
     #[cfg(test)]
-    pub(crate) fn status_and_fence_waiting_for_test(
+    pub(crate) fn status_publication_for_test(
         &self,
         participation: ParticipationRef,
-    ) -> Option<(bool, bool, Option<u64>)> {
+    ) -> Option<(bool, Option<u64>)> {
         let address = self.directory.participation(participation)?;
         let host = address.lock()?;
-        Some(host.status_and_fence_waiting_for_test())
+        Some(host.status_publication_for_test())
     }
     #[cfg(test)]
     pub(crate) fn hold_normal_retire_handoff_for_test(
@@ -563,7 +565,7 @@ impl WorkerNodeHost {
         participation: ParticipationRef,
         work: novarocks_control_runtime_core::identity::ScopedWorkRef,
     ) -> Option<(
-        novarocks_worker_decisions::creation::RequestReplyTag,
+        crate::control_runtime::request_endpoint::RequestBinding,
         novarocks_execution_types::TaskIdentity,
         bool,
         bool,
@@ -582,52 +584,25 @@ impl WorkerNodeHost {
         novarocks_worker_decisions::creation::PayloadId(self.actor_ids.next().get())
     }
 
-    pub(crate) fn admission_epoch_capability(
-        &self,
-    ) -> novarocks_execution_types::AdmissionEpochCapability {
-        self.control
-            .lock()
-            .resources()
-            .admission_snapshot
-            .borrow()
-            .epoch
-    }
-
     pub(crate) fn task_participation(
         &self,
         task: novarocks_execution_types::TaskIdentity,
     ) -> Option<ParticipationRef> {
         self.directory.task_participation(task)
     }
-    pub(crate) fn release_filter_declaration_frozen(
+
+    pub(crate) fn final_participation_read(
         &self,
         participation: ParticipationRef,
-    ) -> bool {
-        let Some(address) = self.directory.participation(participation) else {
-            return false;
-        };
-        let Some(host) = address.lock() else {
-            return false;
-        };
-        host.release_filter_declaration_frozen()
+    ) -> Option<(
+        super::lifecycle_read::FinalParticipationRead,
+        super::lifecycle_read::FinalInfoExpiry,
+    )> {
+        let address = self.directory.participation(participation)?;
+        let host = address.lock()?;
+        Some((host.final_info.subscribe(), host.final_info_expiry.clone()))
     }
 
-    pub(crate) fn released_evidence(
-        &self,
-        participation: ParticipationRef,
-    ) -> Result<crate::ReleasedParticipationEvidence, NodeHostRefusal> {
-        let address = self.directory.participation(participation).ok_or_else(|| {
-            NodeHostRefusal::new("Release evidence Participation address", participation)
-        })?;
-        let host = address.lock().ok_or_else(|| {
-            NodeHostRefusal::new("Release evidence original Participation", participation)
-        })?;
-        host.host_jobs()
-            .and_then(|jobs| jobs.released_evidence())
-            .ok_or_else(|| {
-                NodeHostRefusal::new("Release evidence original host result", participation)
-            })
-    }
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn live_task_execution_control_for_test(
         &self,
@@ -1040,6 +1015,7 @@ impl WorkerNodeHost {
         original: novarocks_execution_types::AdvanceParticipationDomain,
         deadline: MonotonicInstant,
         ingress: super::node_api::WorkerIngressResponsibility,
+        #[cfg(novarocks_dev_controls)] panic_on_advance: bool,
     ) -> Result<super::participation_host::ParticipationRequestHandle, NodeRequestRefusal> {
         use super::participation_host::requests::ParticipationRequestError;
         use super::process_control::rejected_ingress::RejectedIngressPayload;
@@ -1128,7 +1104,13 @@ impl WorkerNodeHost {
             }
         };
         match host.capture_participation_domain(work, original, self.next_payload()) {
-            Ok(()) => Ok(handle),
+            Ok(()) => {
+                #[cfg(novarocks_dev_controls)]
+                if panic_on_advance {
+                    host.mark_owner_panic_on_advance(work);
+                }
+                Ok(handle)
+            }
             Err((error, original)) => {
                 match host.capture_refused_participation_domain(work, original, ingress) {
                     Ok(()) => Ok(handle),
@@ -1338,8 +1320,7 @@ impl WorkerNodeHost {
         clock: Arc<dyn Clock>,
         initial_serving: WorkerServingState,
     ) -> Result<Self, NodeHostRefusal> {
-        if config.core.step_budget != ParticipationCore::MAX_STEP_WORK
-            || tasks.lifecycle.is_none()
+        if tasks.lifecycle.is_none()
             || tasks.capacity.is_none()
             || tasks.observation.is_none()
             || tasks.protocol_events.is_none()
@@ -1483,27 +1464,6 @@ impl WorkerNodeHost {
             .map_err(|original| NodeHostRefusal::new("Root physical ingress closure", original))
     }
     /// An already admitted neutral request moves directly to the same Root.
-    pub(crate) fn observe_ticket(
-        &self,
-        operation: TaskOperationId,
-        deadline: MonotonicInstant,
-        ticket: novarocks_execution_types::AdmissionTicketId,
-        participation: ParticipationRef,
-        preflight: bool,
-    ) -> Result<ControlRequestHandle, NodeHostRefusal> {
-        let mut root = self.control.lock();
-        let (input, handle) = root
-            .admit_request(self.next_source(), operation, deadline)
-            .map_err(|original| NodeHostRefusal::new("ticket observation admission", original))?;
-        match root.submit_ticket_observation(input, ticket, participation, preflight) {
-            Ok(()) => Ok(handle),
-            Err(original) => Err(NodeHostRefusal::new(
-                "ticket observation original handoff",
-                (original, handle),
-            )),
-        }
-    }
-
     pub(crate) fn submit_control(
         &self,
         source: ActorId,
@@ -1573,51 +1533,6 @@ impl WorkerNodeHost {
         )
     }
 
-    pub(crate) fn submit_participation(
-        &self,
-        participation: ParticipationRef,
-        source: ActorId,
-        operation: TaskOperationId,
-        deadline: MonotonicInstant,
-        command: novarocks_worker_decisions::participation::ParticipationCommand,
-    ) -> Result<super::participation_host::ParticipationRequestHandle, NodeRequestRefusal> {
-        self.submit_participation_selected(
-            participation,
-            source,
-            operation,
-            deadline,
-            command,
-            false,
-        )
-    }
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) fn submit_participation_owner_panic(
-        &self,
-        participation: ParticipationRef,
-        source: ActorId,
-        operation: TaskOperationId,
-        deadline: MonotonicInstant,
-        command: novarocks_worker_decisions::participation::ParticipationCommand,
-    ) -> Result<super::participation_host::ParticipationRequestHandle, NodeRequestRefusal> {
-        if !matches!(
-            &command,
-            novarocks_worker_decisions::participation::ParticipationCommand::Renew { .. }
-        ) {
-            return Err(NodeHostRefusal::new(
-                "declared owner panic requires its original Renew",
-                command,
-            )
-            .into());
-        }
-        self.submit_participation_selected(
-            participation,
-            source,
-            operation,
-            deadline,
-            command,
-            true,
-        )
-    }
     #[cfg(novarocks_dev_controls)]
     pub(super) fn report_selected_work_failure(
         &self,
@@ -1633,22 +1548,38 @@ impl WorkerNodeHost {
         notice.work_failed();
         Ok(())
     }
-    fn submit_participation_selected(
+    #[cfg(test)]
+    pub(crate) fn submit_participation(
         &self,
         participation: ParticipationRef,
         source: ActorId,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
         command: novarocks_worker_decisions::participation::ParticipationCommand,
-        _panic_on_renew: bool,
+    ) -> Result<super::participation_host::ParticipationRequestHandle, NodeRequestRefusal> {
+        self.submit_participation_control(
+            participation,
+            source,
+            operation,
+            deadline,
+            command,
+            #[cfg(novarocks_dev_controls)]
+            false,
+        )
+    }
+    pub(crate) fn submit_participation_control(
+        &self,
+        participation: ParticipationRef,
+        source: ActorId,
+        operation: TaskOperationId,
+        deadline: MonotonicInstant,
+        command: novarocks_worker_decisions::participation::ParticipationCommand,
+        #[cfg(novarocks_dev_controls)] panic_on_release: bool,
     ) -> Result<super::participation_host::ParticipationRequestHandle, NodeRequestRefusal> {
         use novarocks_worker_decisions::participation::ParticipationCommand;
         if !matches!(
             &command,
-            ParticipationCommand::Renew { .. }
-                | ParticipationCommand::Quiesce
-                | ParticipationCommand::Abort { .. }
-                | ParticipationCommand::Release
+            ParticipationCommand::Abort { .. } | ParticipationCommand::Release
         ) {
             // Task-causal commands and rich updates enter through their
             // original paid source/cut owners, not this neutral control port.
@@ -1678,7 +1609,7 @@ impl WorkerNodeHost {
                     super::participation_host::ParticipationRequestError::OwnerFailed
                 ) && error.partial.is_none()
                 {
-                    // Only these four plain control commands enter this port.
+                    // Only these plain control commands enter this port.
                     // No R, rich input or partial was admitted on this branch.
                     drop(host);
                     drop(command);
@@ -1692,7 +1623,7 @@ impl WorkerNodeHost {
             }
         };
         #[cfg(novarocks_dev_controls)]
-        let submitted = if _panic_on_renew {
+        let submitted = if panic_on_release {
             host.submit_request_owner_panic(work, command)
         } else {
             host.submit_request(work, command)
@@ -1986,7 +1917,7 @@ impl WorkerNodeHost {
         source: ActorId,
         operation: TaskOperationId,
         deadline: MonotonicInstant,
-        raw: novarocks_execution_types::EstablishParticipation,
+        raw: novarocks_execution_types::ParticipationCreationHeader,
         payload: novarocks_worker_decisions::creation::PayloadId,
     ) -> Result<ControlRequestHandle, NodeHostRefusal> {
         let mut root = self.control.lock();
@@ -2132,7 +2063,7 @@ impl WorkerNodeHost {
         let indexed = self
             .control
             .lock()
-            .index_control_effects((ControlCore::MAX_STEP_WORK + 1).saturating_mul(budget))
+            .index_control_effects(budget)
             .map_err(|original| NodeHostRefusal::new("Root effect index", original))?;
         // Only the original Common Root turn updates this scan. The count is
         // routing metadata, never an action/Work/exit authority. A bounded
@@ -2143,7 +2074,7 @@ impl WorkerNodeHost {
         }
         for _ in 0..budget {
             let positions = self.control.lock().resources().dispatch.ready_positions();
-            let allowance = remaining.min(positions).min(ControlCore::MAX_STEP_WORK);
+            let allowance = remaining.min(positions).min(budget);
             if allowance == 0 {
                 remaining = 0;
                 break;
@@ -2248,41 +2179,29 @@ impl WorkerNodeHost {
     ) -> Result<(), NodeHostRefusal> {
         // Only frozen neutral facts are cloned; no rich source enters this switch.
         match ticket.effect.clone() {
-            WorkerAction::AdmissionEpoch(epoch) => {
-                let projection = self.control.lock().resources().admission_snapshot.clone();
+            WorkerAction::ControlRetention(retention) => {
+                let projection = self.control.lock().resources().directory_snapshot.clone();
                 if let Err((error, original)) =
                     self.runtime
-                        .commit_snapshot(&ticket, &projection, Arc::new(epoch))
+                        .commit_snapshot(&ticket, &projection, Arc::new(retention))
                 {
                     return Err(NodeHostRefusal::new(
-                        "admission epoch publication",
+                        "directory retention publication",
                         (error, original, ticket),
                     ));
                 }
                 self.complete_root(ticket)
             }
-            WorkerAction::ControlReply(_) => self
+            WorkerAction::ControlReply(_) | WorkerAction::ForwardAbort(_) => self
                 .control
                 .lock()
                 .publish_request_reply(ticket)
                 .map_err(|original| NodeHostRefusal::new("Root reply publication", original)),
             WorkerAction::Control {
                 effect:
-                    ControlEffect::AdmissionReply { .. }
-                    | ControlEffect::DomainFailureReply { .. }
-                    | ControlEffect::Reply { .. },
-                admitted: None,
-            } => {
-                // The Core owns ticket metadata. This marker borrows its
-                // original neutral receipt; the following ControlReply owns
-                // delivery, without another ticket Work or holder inventory.
-                self.complete_root(ticket)
-            }
-            WorkerAction::Control {
-                effect:
                     ControlEffect::Materialize {
                         participation,
-                        establishment,
+                        header: establishment,
                         generation,
                         reservation,
                     },
@@ -2306,13 +2225,15 @@ impl WorkerNodeHost {
                     &self.control.lock().resources().scope,
                     Arc::new(ParticipationRoute {
                         state: ParticipationState::Establishing,
-                        generation,
+                        generation: runtime_generation(generation),
                     }),
                 );
                 {
                     let mut rows = self.rows.lock().expect("original Participation route rows");
                     if rows.participations.contains_key(&participation)
-                        || rows.reservations.contains_key(&reservation)
+                        || rows
+                            .reservations
+                            .contains_key(&runtime_reservation(reservation))
                     {
                         return Err(NodeHostRefusal::new("Participation row geometry", ticket));
                     }
@@ -2321,17 +2242,19 @@ impl WorkerNodeHost {
                     rows.participations.insert(
                         participation,
                         ParticipationRow {
-                            reservation,
+                            reservation: runtime_reservation(reservation),
                             removed: None,
                             retire_requested: false,
                             route: initial_route,
                         },
                     );
-                    rows.reservations.insert(reservation, participation);
+                    rows.reservations
+                        .insert(runtime_reservation(reservation), participation);
                 }
                 if let Err(error) = self.control.lock().adopt_participation(
                     &ticket,
                     ParticipationHostBinding {
+                        info_max_age: self.config.core.info_max_age,
                         actor: self.actor_ids.next(),
                         health: self
                             .tasks
@@ -2379,7 +2302,10 @@ impl WorkerNodeHost {
                 if let Err(original) = self.runtime.commit_snapshot(
                     &ticket,
                     &route,
-                    Arc::new(ParticipationRoute { state, generation }),
+                    Arc::new(ParticipationRoute {
+                        state,
+                        generation: runtime_generation(generation),
+                    }),
                 ) {
                     return Err(NodeHostRefusal::new(
                         "Participation route publication",
@@ -2395,7 +2321,7 @@ impl WorkerNodeHost {
                 self.complete_root(ticket)
             }
             WorkerAction::Control {
-                effect: ControlEffect::RouteEstablish { .. },
+                effect: ControlEffect::RouteHeader { .. },
                 ..
             } => self
                 .control
@@ -2403,21 +2329,13 @@ impl WorkerNodeHost {
                 .handoff_establish_route(ticket)
                 .map_err(|original| NodeHostRefusal::new("Establish route handoff", original)),
             WorkerAction::Control {
-                effect: ControlEffect::CancelEstablishRoute { .. },
+                effect: ControlEffect::CancelHeaderRoute { .. },
                 ..
             } => self
                 .control
                 .lock()
                 .handoff_establish_route_cancel(ticket)
                 .map_err(|original| NodeHostRefusal::new("Establish route cancellation", original)),
-            WorkerAction::Control {
-                effect: ControlEffect::WakeInternal,
-                ..
-            } => self
-                .control
-                .lock()
-                .handoff_internal_wake(ticket)
-                .map_err(|original| NodeHostRefusal::new("Root continuation handoff", original)),
             WorkerAction::Control {
                 effect: ControlEffect::AbortParticipation { .. },
                 ..
@@ -2506,7 +2424,7 @@ impl WorkerNodeHost {
                     .lock()
                     .expect("original Participation route rows")
                     .reservations
-                    .get(&reservation)
+                    .get(&runtime_reservation(reservation))
                     .copied();
                 if let Some(participation) = participation {
                     // Never wait for a Participation while holding the route rows.
@@ -2911,20 +2829,7 @@ impl WorkerNodeHost {
 
 impl WorkerNodeHost {
     /// Read only original neutral metadata. Busy, poison or missing samples
-    /// are unavailable, never a default zero or an inferred ticket closure.
-    pub(crate) fn try_admission_snapshot(
-        &self,
-    ) -> Option<super::node_metrics::WorkerAdmissionSnapshot> {
-        let logical_live_grants = {
-            let root = self.control.try_lock()?;
-            let admission = root.resources().admission_snapshot.try_borrow()?;
-            admission.logical_live_grants
-        };
-        Some(super::node_metrics::WorkerAdmissionSnapshot {
-            logical_live_grants: u64::try_from(logical_live_grants).ok()?,
-        })
-    }
-
+    /// are unavailable, never a default zero or evidence of retirement.
     pub(crate) fn try_execution_quiescence_snapshot(
         &self,
     ) -> Option<super::node_metrics::WorkerExecutionQuiescenceSnapshot> {
@@ -3073,7 +2978,7 @@ impl WorkerNodeHost {
     ) -> Option<super::node_metrics::WorkerProtocolRetentionSnapshot> {
         let projection = {
             let root = self.control.try_lock()?;
-            let snapshot = root.resources().admission_snapshot.try_borrow()?;
+            let snapshot = root.resources().directory_snapshot.try_borrow()?;
             *snapshot
         };
         let addresses = self.directory.try_census_addresses()?;
@@ -3085,7 +2990,6 @@ impl WorkerNodeHost {
             .census_addresses_unchanged(&addresses)
             .then_some(super::node_metrics::WorkerProtocolRetentionSnapshot {
                 participations,
-                admission: projection.admission_retention,
                 control: projection.control_retention,
             })
     }
@@ -3352,3 +3256,4 @@ mod process_memory {
         }
     }
 }
+use crate::control_runtime::request_endpoint::{runtime_generation, runtime_reservation};

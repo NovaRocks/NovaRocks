@@ -23,7 +23,7 @@ use novarocks_coordination_types::{
 use novarocks_execution_types::ParticipationRef;
 use novarocks_execution_types::QueryId;
 use novarocks_result_types::{ClientRowProfile, RootOutputKind};
-use std::{collections::BTreeSet, num::NonZeroUsize, time::Duration};
+use std::{collections::BTreeSet, time::Duration};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogicalConclusion {
@@ -85,10 +85,7 @@ pub struct ObservationBudgets {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LogicalBudgets {
     pub remote_cleanup_timeout: Duration,
-    /// Admission replay and Establish authorization have independent owners' limits.
-    pub admission_issues_per_participation: NonZeroUsize,
-    pub establish_per_participation: NonZeroUsize,
-    pub abort_per_participation: NonZeroUsize,
+    pub operation_wait_caps: novarocks_execution_types::OperationWaitCaps,
     pub observation: ObservationBudgets,
 }
 

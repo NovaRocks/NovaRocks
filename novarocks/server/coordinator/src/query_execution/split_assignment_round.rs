@@ -1207,12 +1207,9 @@ impl SplitAssignmentPump {
                 .lock()
                 .unwrap_or_else(|lock| lock.into_inner())
                 .clone();
-            if let Some(input) = failure
-                .as_ref()
-                .and_then(SplitAssignmentDriverError::execution_failure)
-            {
+            if let Some(original) = failure.filter(|error| error.execution_failure().is_some()) {
                 self.cleanup_failure_reported = true;
-                return Err(TaskExecutionError::Execution(input));
+                return Err(TaskExecutionError::SplitAssignment(original));
             }
         }
         Ok(moved)
@@ -3060,7 +3057,7 @@ mod tests {
                 supervisor.clone(),
             ));
         }
-        let graph = crate::task_execution::graph_manifest_tests::split_component_chain_graph();
+        let graph = crate::task_execution::tests::split_component_chain_graph();
         let identity = graph.root_identity();
         let mut component = None;
         let transport = Arc::new(AcknowledgedSplitUpdates::default());
@@ -3327,8 +3324,7 @@ mod tests {
             responsibility,
             supervisor.clone(),
         );
-        let identity = crate::task_execution::graph_manifest_tests::split_component_chain_graph()
-            .root_identity();
+        let identity = crate::task_execution::tests::split_component_chain_graph().root_identity();
         let mut component = None;
         let plan = RoundSplitAssignmentPlan::new(
             BTreeMap::new(),
@@ -3380,6 +3376,7 @@ mod tests {
         drop(component);
         // Fixture teardown is explicit protected retirement of its known
         // static payload, not production permission to finish an unknown T.
+        drop(close_errors);
         drop(captured);
         until(|| control.snapshot().scopes.is_empty());
         control.close_admission();
@@ -3493,8 +3490,7 @@ mod tests {
             Duration::ZERO,
             supervisor,
         );
-        let identity = crate::task_execution::graph_manifest_tests::split_component_chain_graph()
-            .root_identity();
+        let identity = crate::task_execution::tests::split_component_chain_graph().root_identity();
         let mut component = None;
         let guard = SplitAssignmentSourceGuard::install(
             &mut component,
@@ -3576,8 +3572,7 @@ mod tests {
         );
         source.initial_wait_initialized = true;
         let scan = source.scan;
-        let identity = crate::task_execution::graph_manifest_tests::split_component_chain_graph()
-            .root_identity();
+        let identity = crate::task_execution::tests::split_component_chain_graph().root_identity();
         let mut component = None;
         let tasks = BTreeMap::from([(
             scan,

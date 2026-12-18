@@ -219,6 +219,39 @@ impl ScalarValueSignatureDecision<'_> {
                 }
                 continue;
             }
+            // An equality lookup reads the original MAP. A missing key can
+            // make its result NULL without widening the stored value field.
+            // The probe still undergoes the selected key conversion.
+            if let TypeSpec::Map(key, value) =
+                signature_spec_at(self.signature, index, actuals.len())
+                && matches!(
+                    (key.as_ref(), value.as_ref()),
+                    (TypeSpec::Any(_), TypeSpec::Any(_))
+                )
+                && self.signature.operations.iter().any(|(path, op)| {
+                    path.argument == index
+                        && path.steps == [crate::signature::TypeStep::Key]
+                        && *op == crate::signature::NestedOperation::MapEqual
+                })
+                && let (DataType::Map(_, a), DataType::Map(_, b)) =
+                    (actual.data_type(), bound.data_type())
+                && a == b
+                && let (Some(key), Some(value), Some(bound_key), Some(bound_value)) = (
+                    actual.typed_binding().borrowed().child_at(0),
+                    actual.typed_binding().borrowed().child_at(1),
+                    bound.typed_binding().borrowed().child_at(0),
+                    bound.typed_binding().borrowed().child_at(1),
+                )
+                && key.exactly_equals_observed(bound_key, || work.step())?
+                && !value.value_type().nullable()
+                && bound_value.value_type().nullable()
+                && value
+                    .same_physical_binding_ignoring_root_nullability_observed(bound_value, || {
+                        work.step()
+                    })?
+            {
+                *bound = actual.clone();
+            }
             if let Some(NestedRule::MapProjection(step)) = self.signature.nested_rule
                 && matches!(actual.data_type(), DataType::Map(..))
             {

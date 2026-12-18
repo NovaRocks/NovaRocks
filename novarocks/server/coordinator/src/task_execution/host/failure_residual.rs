@@ -488,7 +488,7 @@ mod tests {
     use crate::control_runtime::host::EffectSource;
     use crate::task_execution::host::{
         auxiliary::{AttemptAuxiliarySource, AttemptInfrastructureHealth},
-        port::requests::test_support::{Fixture, activation},
+        port::test_support::{Fixture, activation},
         transport::SingleSendError,
     };
     use futures::FutureExt;

@@ -16,11 +16,11 @@
 // under the License.
 
 //! Neutral admission intents. The embedding actor executes the port inline.
-use novarocks_control_runtime_core::identity::{Generation, ReservationId};
 use novarocks_execution_types::operation::DomainFailureOutcome;
 use novarocks_execution_types::{
     OperationDomainFailure, OperationOutcome, ParticipationRef, TaskIdentity,
 };
+use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PayloadId(pub u64);
@@ -42,12 +42,12 @@ pub enum AdmissionNeed {
     Preparation {
         participation: ParticipationRef,
         task: TaskIdentity,
-        generation: Generation,
+        generation: NonZeroU64,
         bytes: u64,
     },
     Participation {
         participation: ParticipationRef,
-        generation: Generation,
+        generation: NonZeroU64,
     },
 }
 /// The exact pre-Accepted refusal. Typed domain provenance remains intact
@@ -75,24 +75,14 @@ impl From<OperationOutcome> for AdmissionRefusal {
 /// step batch is transferred. This port must never bind a queue, run a callback,
 /// take a host lock, or wait for another actor. Unwind keeps guard custody.
 pub trait AdmissionPort {
-    fn try_reserve(&mut self, need: AdmissionNeed) -> Result<ReservationId, AdmissionRefusal>;
+    fn try_reserve(&mut self, need: AdmissionNeed) -> Result<NonZeroU64, AdmissionRefusal>;
 }
 
-/// One admitted RPC reply role. The adapter copies the token from this
-/// request's actual Runtime InputEnvelope in the destination actor, never from
-/// a wire value or a separate protocol counter. Runtime issuance is unique and
-/// never reuses an ID after retirement. Fair scheduling may consume independent
-/// sources/classes in a different numeric order, so the core checks only that
-/// a token is not currently owned; it keeps no unbounded retired-token history.
-/// The operation identity may replay; each real waiter has its own token and
-/// frozen absolute deadline. Immediate replies retain the same runtime no-reuse
-/// obligation even though they need no pending entry in the pure core.
+/// The host correlates this local request ordinal to the original runtime work.
+/// Distinct callers of the same operation keep independent reply deadlines.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RequestReplyTag {
-    /// The same original admitted R work, qualified by its actual scope.
-    /// This neutral identity grants no runtime permission or capacity.
-    pub author: novarocks_control_runtime_core::identity::ScopedWorkRef,
-    pub token: novarocks_control_runtime_core::identity::InputId,
+    pub token: NonZeroU64,
     pub operation: novarocks_execution_types::TaskOperationId,
-    pub deadline: crate::lease::MonotonicInstant,
+    pub deadline: crate::retention::MonotonicInstant,
 }

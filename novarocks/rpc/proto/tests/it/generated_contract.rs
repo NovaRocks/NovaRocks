@@ -185,7 +185,7 @@ fn the_catalog_contribution_is_carried_only_by_a_participation() {
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
 
     for (message_name, field_number) in [
-        ("novarocks.EstablishParticipationRequest", 9u32),
+        ("novarocks.ParticipationCreationHeader", 9u32),
         ("novarocks.ParticipationCatalogDomain", 3),
     ] {
         let message = pool
@@ -241,8 +241,7 @@ fn node_version_is_optional_on_the_wire_and_retired_identity_tags_are_reserved()
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
     for (message_name, retired_tag) in [
         ("novarocks.WorkerProcessDescriptor", 5),
-        ("novarocks.AcquireParticipationAdmissionTicketRequest", 3),
-        ("novarocks.EstablishParticipationRequest", 7),
+        ("novarocks.ParticipationCreationHeader", 7),
     ] {
         let message = pool.get_message_by_name(message_name).unwrap();
         assert!(
@@ -976,7 +975,7 @@ fn frozen_fragment_and_creation_metadata_keep_their_exact_fact_owners() {
     }
     // A complete per-instance parameter copy no longer travels: identity,
     // parallelism and topology have one owner in the descriptor, and query-wide
-    // options one owner in the established context.
+    // options one owner in the headered context.
     assert!(metadata.get_field_by_name("instance_params").is_none());
     assert!(metadata.reserved_ranges().any(|range| range.contains(&3)));
     assert!(
@@ -1135,7 +1134,6 @@ fn small_control_method_has_a_closed_input_schema() {
         .get_message_by_name("novarocks.TaskControlOperation")
         .expect("closed control item");
     for (name, tag) in [
-        ("renew_lease", 2),
         ("cancel_task", 3),
         ("abort_participation", 4),
         ("release_participation", 5),
@@ -1184,8 +1182,7 @@ fn the_task_protocol_separates_create_from_update_on_the_descriptor() {
     for message_name in [
         "novarocks.UpdateTaskRequest",
         "novarocks.AdvanceParticipationDomainRequest",
-        "novarocks.RenewParticipationLeaseRequest",
-        "novarocks.EstablishParticipationRequest",
+        "novarocks.ParticipationCreationHeader",
         "novarocks.CancelTaskRequest",
         "novarocks.AbortParticipationRequest",
         "novarocks.ReleaseParticipationRequest",
@@ -1211,7 +1208,7 @@ fn the_task_protocol_separates_create_from_update_on_the_descriptor() {
     }
 }
 
-/// Only an establish may create a query context, and the command set that can
+/// Only a creation header may create a query context, and the command set that can
 /// reach a context is closed.
 #[test]
 fn the_task_operation_and_participation_command_sets_are_closed() {
@@ -1229,19 +1226,15 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
                 "cancel_task",
                 "abort_participation",
                 "release_participation",
-                "acquire_participation_admission_ticket",
-                "quiesce_participation",
             ][..],
         ),
         (
             "novarocks.TaskControlOperation",
             "control",
             &[
-                "renew_lease",
                 "cancel_task",
                 "abort_participation",
                 "release_participation",
-                "quiesce_participation",
                 "close_exchange_destinations",
             ][..],
         ),
@@ -1259,14 +1252,7 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
                 "participation",
                 "release_participation",
                 "cancel_task",
-                "participation_admission_ticket",
-                "quiesce_participation",
             ][..],
-        ),
-        (
-            "novarocks.UpdateParticipationRequest",
-            "command",
-            &["establish", "advance_domain", "renew_lease"][..],
         ),
         (
             "novarocks.TaskDomainUpdate",
@@ -1293,9 +1279,7 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
             "event",
             &[
                 "task_status",
-                "participation_convergence",
-                "task_convergence",
-                "quiesce",
+                "final_counters",
                 "catch_up_complete",
                 "bookmark",
             ][..],
@@ -1392,21 +1376,18 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
         assert!(event.reserved_ranges().any(|range| range.contains(&tag)));
         assert!(event.reserved_names().any(|reserved| reserved == name));
     }
-    for message_name in [
-        "novarocks.QuiesceParticipationAck",
-        "novarocks.QuiesceParticipationObservation",
+    for (tag, name) in [
+        (3, "participation_convergence"),
+        (4, "task_convergence"),
+        (5, "quiesce"),
     ] {
-        let quiesce = pool.get_message_by_name(message_name).unwrap();
-        for (name, tag) in [("fence_revision", 5), ("accepted_count", 6)] {
-            let field = quiesce.get_field_by_name(name).unwrap();
-            assert_eq!(field.number(), tag);
-            assert_eq!(field.kind(), prost_reflect::Kind::Uint64);
-        }
-        for (tag, name) in [(2, "fence_version"), (3, "accepted_tasks")] {
-            assert!(quiesce.reserved_ranges().any(|range| range.contains(&tag)));
-            assert!(quiesce.reserved_names().any(|reserved| reserved == name));
-        }
+        assert!(event.reserved_ranges().any(|range| range.contains(&tag)));
+        assert!(event.reserved_names().any(|reserved| reserved == name));
     }
+    assert_eq!(
+        event.get_field_by_name("final_counters").unwrap().number(),
+        12
+    );
 }
 
 /// A frozen exchange endpoint carries both addresses. The task identity is the
@@ -1736,6 +1717,14 @@ fn the_operation_outcome_enum_reserves_the_client_only_category() {
             .reserved_names()
             .any(|name| name == "TASK_OPERATION_OUTCOME_COMPATIBILITY_MISMATCH")
     );
+    for (tag, name) in [
+        (9, "TASK_OPERATION_OUTCOME_LEASE_EXPIRED"),
+        (10, "TASK_OPERATION_OUTCOME_RELEASE_NOT_READY"),
+        (18, "TASK_OPERATION_OUTCOME_ADMISSION_TICKET_STILL_ACTIVE"),
+    ] {
+        assert!(outcome.reserved_ranges().any(|range| range.contains(&tag)));
+        assert!(outcome.reserved_names().any(|value| value == name));
+    }
     // Every remaining value is a real category a backend can report.
     for expected in [
         "TASK_OPERATION_OUTCOME_ACCEPTED",
@@ -1743,11 +1732,9 @@ fn the_operation_outcome_enum_reserves_the_client_only_category() {
         "TASK_OPERATION_OUTCOME_OPERATION_TIMED_OUT",
         "TASK_OPERATION_OUTCOME_IDENTITY_MISMATCH",
         "TASK_OPERATION_OUTCOME_DOMAIN_CONFLICT",
-        "TASK_OPERATION_OUTCOME_LEASE_EXPIRED",
-        "TASK_OPERATION_OUTCOME_RELEASE_NOT_READY",
         "TASK_OPERATION_OUTCOME_GONE",
+        "TASK_OPERATION_OUTCOME_NOT_READY",
         "TASK_OPERATION_OUTCOME_RESOURCE_EXHAUSTED",
-        "TASK_OPERATION_OUTCOME_ADMISSION_TICKET_STILL_ACTIVE",
     ] {
         assert!(
             outcome.values().any(|value| value.name() == expected),
@@ -1790,7 +1777,10 @@ fn an_operation_batch_has_no_batch_global_outcome() {
         .fields()
         .map(|field| field.name().to_owned())
         .collect::<Vec<_>>();
-    assert_eq!(request_fields, ["operations", "response_max_bytes"]);
+    assert_eq!(
+        request_fields,
+        ["operations", "response_max_bytes", "creation_header"]
+    );
     let limit = request.get_field_by_name("response_max_bytes").unwrap();
     assert_eq!(limit.number(), 2);
     assert_eq!(limit.kind(), prost_reflect::Kind::Uint64);
@@ -1804,7 +1794,7 @@ fn an_operation_batch_has_no_batch_global_outcome() {
         .collect::<Vec<_>>();
     assert_eq!(
         response_fields,
-        vec!["receipts".to_owned()],
+        vec!["receipts".to_owned(), "header_receipt".to_owned()],
         "a batch response has no shared outcome, revision, or digest"
     );
 
@@ -1825,15 +1815,15 @@ fn an_operation_batch_has_no_batch_global_outcome() {
     );
 }
 
-/// Establish installs the shared facts and the initial lease together, and it
+/// The creation header installs the shared facts together, and it
 /// deliberately does not carry an expected task manifest or a task set digest.
 #[test]
-fn establish_installs_shared_facts_without_a_task_manifest_or_digest() {
+fn creation_header_installs_shared_facts_without_a_task_manifest_or_digest() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
     let establish = pool
-        .get_message_by_name("novarocks.EstablishParticipationRequest")
-        .expect("EstablishParticipationRequest descriptor");
+        .get_message_by_name("novarocks.ParticipationCreationHeader")
+        .expect("ParticipationCreationHeader descriptor");
     for required in [
         "participation",
         "statement",
@@ -1841,12 +1831,12 @@ fn establish_installs_shared_facts_without_a_task_manifest_or_digest() {
         "catalog_assignment",
         "initial_runtime_filter",
         "initial_credential",
-        "initial_lease",
-        "admission_ticket_id",
+        "envelope",
+        "query_options",
     ] {
         assert!(
             establish.get_field_by_name(required).is_some(),
-            "establish must install {required} atomically"
+            "header must install {required} atomically"
         );
     }
     for forbidden in [
@@ -1880,76 +1870,37 @@ fn establish_installs_shared_facts_without_a_task_manifest_or_digest() {
 }
 
 #[test]
-fn admission_ticket_contract_is_exact_and_append_only() {
-    let pool =
-        DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
-
-    let ticket_id = pool
-        .get_message_by_name("novarocks.AdmissionTicketId")
-        .expect("admission ticket identity descriptor");
-    assert_eq!(ticket_id.fields().count(), 1);
-    let nonce = ticket_id.get_field_by_name("value").expect("nonce bytes");
-    assert_eq!(nonce.number(), 1);
-    assert!(matches!(nonce.kind(), prost_reflect::Kind::Bytes));
-
-    let request = pool
-        .get_message_by_name("novarocks.AcquireParticipationAdmissionTicketRequest")
-        .expect("admission ticket request descriptor");
-    assert_eq!(request.fields().count(), 3);
+fn retired_operation_fields_stay_reserved_and_receipts_remain_correlated() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    for (message, tag, name) in [
+        ("ParticipationCreationHeader", 5, "initial_lease"),
+        ("ParticipationCreationHeader", 8, "admission_ticket_id"),
+        ("UpdateParticipationRequest", 1, "establish"),
+        ("UpdateParticipationRequest", 3, "renew_lease"),
+        ("TaskOperation", 8, "acquire_participation_admission_ticket"),
+        ("TaskOperation", 9, "quiesce_participation"),
+        ("TaskControlOperation", 2, "renew_lease"),
+        ("TaskControlOperation", 6, "quiesce_participation"),
+        ("ReleaseParticipationAck", 5, "runtime_filter"),
+        ("TaskOperationVerdict", 10, "participation_admission_ticket"),
+        ("TaskOperationVerdict", 11, "quiesce_participation"),
+    ] {
+        let message = pool
+            .get_message_by_name(&format!("novarocks.{message}"))
+            .unwrap();
+        assert!(message.reserved_ranges().any(|range| range.contains(&tag)));
+        assert!(message.reserved_names().any(|reserved| reserved == name));
+    }
+    let advance = pool
+        .get_message_by_name("novarocks.UpdateParticipationRequest")
+        .unwrap();
+    assert_eq!(advance.fields().count(), 1);
     assert_eq!(
-        request
-            .get_field_by_name("participation")
-            .expect("query context")
-            .number(),
-        1
-    );
-    assert_eq!(
-        request
-            .get_field_by_name("valid_for_millis")
-            .expect("validity")
+        advance
+            .get_field_by_name("advance_domain")
+            .unwrap()
             .number(),
         2
-    );
-    let admission_epoch = request
-        .get_field_by_name("admission_epoch_capability")
-        .expect("admission epoch capability");
-    assert_eq!(admission_epoch.number(), 4);
-    assert!(matches!(
-        admission_epoch.kind(),
-        prost_reflect::Kind::Message(_)
-    ));
-
-    let ack = pool
-        .get_message_by_name("novarocks.ParticipationAdmissionTicketAck")
-        .expect("admission ticket acknowledgement descriptor");
-    for (name, number) in [
-        ("ticket_id", 1),
-        ("participation", 2),
-        ("valid_for_millis", 3),
-    ] {
-        assert_eq!(ack.get_field_by_name(name).expect(name).number(), number);
-    }
-
-    let establish = pool
-        .get_message_by_name("novarocks.EstablishParticipationRequest")
-        .expect("establish descriptor");
-    assert_eq!(
-        establish
-            .get_field_by_name("admission_ticket_id")
-            .expect("establish admission ticket")
-            .number(),
-        8
-    );
-
-    let operation = pool
-        .get_message_by_name("novarocks.TaskOperation")
-        .expect("task operation descriptor");
-    assert_eq!(
-        operation
-            .get_field_by_name("acquire_participation_admission_ticket")
-            .expect("admission ticket operation")
-            .number(),
-        8
     );
     let receipt = pool
         .get_message_by_name("novarocks.TaskOperationReceipt")
@@ -1973,16 +1924,6 @@ fn admission_ticket_contract_is_exact_and_append_only() {
             "result"
         );
     }
-    let verdict = pool
-        .get_message_by_name("novarocks.TaskOperationVerdict")
-        .expect("task operation verdict descriptor");
-    assert_eq!(
-        verdict
-            .get_field_by_name("participation_admission_ticket")
-            .expect("admission ticket receipt")
-            .number(),
-        10
-    );
 }
 
 #[test]
@@ -2101,4 +2042,36 @@ fn split_progress_is_per_node_and_independent_of_the_delivery_receipt() {
             .get_field_by_name("queued_splits")
             .is_some()
     );
+}
+
+#[test]
+fn shared_runtime_filter_diagnostics_do_not_travel_on_release_or_subscription() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    let service = pool.get_service_by_name("novarocks.NovaRocksGrpc").unwrap();
+    let read = service
+        .methods()
+        .find(|method| method.name() == "GetFinalParticipationInfo")
+        .unwrap();
+    assert!(!read.is_client_streaming());
+    assert!(!read.is_server_streaming());
+    assert_eq!(
+        read.input().full_name(),
+        "novarocks.GetFinalParticipationInfoRequest"
+    );
+    assert_eq!(
+        read.output().full_name(),
+        "novarocks.GetFinalParticipationInfoResponse"
+    );
+    for name in ["ReleaseParticipationAck", "TaskStatusStreamEvent"] {
+        let message = pool
+            .get_message_by_name(&format!("novarocks.{name}"))
+            .unwrap();
+        assert!(
+            message.fields().all(|field| field
+                .kind()
+                .as_message()
+                .is_none_or(|value| value.full_name()
+                    != "novarocks.QueryTerminalProfileContributionTelemetry"))
+        );
+    }
 }

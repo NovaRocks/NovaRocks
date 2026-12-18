@@ -76,7 +76,7 @@ impl CancelObserver {
     }
 }
 
-fn project_reason(reason: CancellationReason) -> LogicalCancellationReason {
+pub(super) fn project_reason(reason: CancellationReason) -> LogicalCancellationReason {
     use CancellationReason as R;
     match reason {
         R::ClusterMemory(reason) => LogicalCancellationReason::ClusterMemory(reason),

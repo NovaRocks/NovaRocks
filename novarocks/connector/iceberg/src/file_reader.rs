@@ -26,14 +26,8 @@ use bytes::Bytes;
 use novarocks_connector_types::ConnectorError;
 use novarocks_fs::{
     BoundFile, FileBatch, FileFormat, FileIdentity, FileProjection, FileReadContext, FileReadRange,
-    FileReadRequest, FileResult, FsAccessHandle, MinMaxPredicateOp, MinMaxPredicateValue,
-    PhysicalPruning, ReaderSizing, ScanPredicate, ScanPredicateDomain, ScanPredicateSource,
+    FileReadRequest, FileResult, FsAccessHandle, PhysicalPruning, ReaderSizing, ScanPredicate,
     open_file_reader, open_file_reader_async,
-};
-
-use crate::scan_model::{
-    IcebergPhysicalPredicate, IcebergPhysicalPredicateDomain, IcebergPhysicalPredicateOp,
-    IcebergPhysicalPredicateValue,
 };
 
 #[path = "equality_delete.rs"]
@@ -162,61 +156,6 @@ fn rebuild_iceberg_array_data(
     builder.build().map_err(|error| {
         format!("rebuild Iceberg Arrow metadata from {source:?} to {target:?}: {error}")
     })
-}
-
-/// Lower provider-owned Iceberg predicates into connector-neutral physical
-/// file predicates.  Field IDs remain authoritative across Iceberg renames.
-pub fn physical_predicates_to_file_predicates(
-    predicates: &[IcebergPhysicalPredicate],
-) -> Vec<ScanPredicate> {
-    predicates
-        .iter()
-        .filter_map(|predicate| {
-            let value = |value: &IcebergPhysicalPredicateValue| match value {
-                IcebergPhysicalPredicateValue::Boolean(value) => {
-                    MinMaxPredicateValue::Boolean(*value)
-                }
-                IcebergPhysicalPredicateValue::Int32(value) => MinMaxPredicateValue::Int32(*value),
-                IcebergPhysicalPredicateValue::Int64(value) => MinMaxPredicateValue::Int64(*value),
-                IcebergPhysicalPredicateValue::Temporal(value) => {
-                    MinMaxPredicateValue::Int64(*value)
-                }
-                // Parquet exposes DATE statistics as INT32 day counts.
-                IcebergPhysicalPredicateValue::Date32(value) => MinMaxPredicateValue::Int32(*value),
-            };
-            let domain = match &predicate.domain {
-                IcebergPhysicalPredicateDomain::Range { op, value: literal } => {
-                    ScanPredicateDomain::Range {
-                        op: match op {
-                            IcebergPhysicalPredicateOp::Eq => MinMaxPredicateOp::Eq,
-                            IcebergPhysicalPredicateOp::Lt => MinMaxPredicateOp::Lt,
-                            IcebergPhysicalPredicateOp::Le => MinMaxPredicateOp::Le,
-                            IcebergPhysicalPredicateOp::Gt => MinMaxPredicateOp::Gt,
-                            IcebergPhysicalPredicateOp::Ge => MinMaxPredicateOp::Ge,
-                        },
-                        value: value(literal),
-                    }
-                }
-                IcebergPhysicalPredicateDomain::DiscreteSet { values } => {
-                    let values = values.iter().map(value).collect::<Vec<_>>();
-                    if values.is_empty() {
-                        return None;
-                    }
-                    let min = values.first()?.clone();
-                    let max = values.last()?.clone();
-                    ScanPredicateDomain::DiscreteSet { values, min, max }
-                }
-            };
-            Some(
-                ScanPredicate::new(
-                    predicate.column.clone(),
-                    domain,
-                    ScanPredicateSource::Static,
-                )
-                .with_physical_field_id(predicate.field_id),
-            )
-        })
-        .collect()
 }
 
 /// Preserve the connector-neutral error taxonomy at the provider's physical

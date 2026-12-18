@@ -299,3 +299,25 @@ fn cleanup_inventory_preserves_original_activation_and_unknown_remote_exit() {
     finish(&executor);
     assert_eq!(executor.owner_state(), GovernanceOwnerState::Completed);
 }
+
+#[test]
+fn original_deadline_before_registration_creates_no_obligation() {
+    use novarocks_logical_execution::cancel::LogicalCancellationReason;
+    let control = control();
+    let executor = executor(&control);
+    executor
+        .cancellation
+        .request(CancellationReason::DeadlineExceeded)
+        .unwrap();
+    let fact = executor
+        .apply(GovernanceEffect::RegisterObligation {
+            activation: activation(),
+        })
+        .unwrap();
+    assert!(matches!(fact, GovernanceFact::RegistrationCancelled {
+        activation: original,
+        reason: LogicalCancellationReason::DeadlineExceeded,
+    } if original == activation()));
+    assert!(executor.cleanup_inventory().is_none());
+    finish(&executor);
+}

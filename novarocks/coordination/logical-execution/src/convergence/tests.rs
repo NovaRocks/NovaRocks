@@ -22,17 +22,6 @@ use novarocks_coordination_types::QueryExecutionErrorKind;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::{num::NonZeroU64, time::Duration};
 
-struct Budget(usize);
-impl StepBudget for Budget {
-    fn charge(&mut self, n: usize) -> bool {
-        if self.0 < n {
-            false
-        } else {
-            self.0 -= n;
-            true
-        }
-    }
-}
 fn time(ms: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_millis(ms))
 }
@@ -48,23 +37,20 @@ fn action(n: u64) -> LogicalActionId {
 }
 fn positive() -> RemoteProgress {
     RemoteProgress {
-        initialized: true,
-        responsibility_settled: true,
-        positive_resource_closure: true,
+        closure_confirmed: true,
         tracking_complete: true,
     }
 }
 fn unknown() -> RemoteProgress {
     RemoteProgress {
-        positive_resource_closure: false,
+        closure_confirmed: false,
         ..positive()
     }
 }
 fn pending() -> RemoteProgress {
     RemoteProgress {
         tracking_complete: false,
-        positive_resource_closure: false,
-        ..positive()
+        closure_confirmed: false,
     }
 }
 fn record(relay: bool, resources: bool, running_work: bool) -> ConvergenceRecord {
@@ -76,8 +62,7 @@ fn record(relay: bool, resources: bool, running_work: bool) -> ConvergenceRecord
     r
 }
 fn poll(r: &mut ConvergenceRecord, now: u64, remote: RemoteProgress, id: u64) -> CleanupPoll {
-    r.poll_cleanup(time(now), remote, action(id), &mut Budget(1))
-        .unwrap()
+    r.poll_cleanup(time(now), remote, action(id)).unwrap()
 }
 fn issued(r: &mut ConvergenceRecord, now: u64, remote: RemoteProgress, id: u64) -> CleanupIntent {
     let CleanupPoll::Issued(d) = poll(r, now, remote, id) else {
@@ -92,7 +77,7 @@ fn gov(r: &mut ConvergenceRecord, id: u64) {
 }
 
 #[test]
-fn positive_resource_closure_resolves_before_finish_and_waits_for_real_exit() {
+fn closure_confirmed_resolves_before_finish_and_waits_for_real_exit() {
     let mut r = record(false, true, true);
     assert_eq!(
         issued(&mut r, 0, positive(), 1),
@@ -186,7 +171,7 @@ fn settlement_failure_preserves_original_typed_error_and_prevents_finish_or_reti
     r.observe_attempt_local_exit();
     assert_eq!(r.failure(), Some(&original));
     assert_eq!(
-        r.poll_cleanup(time(1000), positive(), action(2), &mut Budget(1)),
+        r.poll_cleanup(time(1000), positive(), action(2)),
         Err(ConvergenceError::ResponsibilitySettlementFailed)
     );
     assert!(!r.cleanup_complete(positive()));
@@ -242,25 +227,6 @@ fn deadline_only_shortens_and_cleanup_mode_never_reopens_normal() {
     assert_eq!(poll(&mut r, 49, unknown(), 1), CleanupPoll::Idle);
     assert_eq!(poll(&mut r, 50, unknown(), 1), CleanupPoll::Idle);
     assert_eq!(r.selected_path(), Some(CleanupPath::EndTrackingThenAbandon));
-}
-
-#[test]
-fn exhausted_step_budget_retains_the_real_cleanup_continuation() {
-    let mut r = record(false, true, false);
-    assert_eq!(
-        r.poll_cleanup(time(0), positive(), action(1), &mut Budget(0))
-            .unwrap(),
-        CleanupPoll::Yielded
-    );
-    assert!(r.resources.is_none());
-    assert_eq!(
-        issued(&mut r, 0, positive(), 1),
-        CleanupIntent::FinishResources
-    );
-    assert_eq!(
-        r.observe_action_exit(action(99)),
-        Err(ConvergenceError::UnknownAction)
-    );
 }
 
 #[test]

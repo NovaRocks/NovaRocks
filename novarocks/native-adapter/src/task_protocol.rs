@@ -29,20 +29,18 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use novarocks_execution_types::task_execution::identity::{
-    AdmissionTicketId, ParticipationRef, TaskIdentity, TaskOperationId,
-};
-use novarocks_execution_types::task_execution::operation::OperationKind;
+use novarocks_execution_types::task_execution::identity::{TaskIdentity, TaskOperationId};
+
 use novarocks_execution_types::task_execution::operation::OperationOutcome;
-use novarocks_execution_types::task_execution::status::{SafeDetail, TaskFailureCategory};
+use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::TransportBudget;
-use novarocks_rpc_codec::identity::{decode_admission_ticket_id, decode_participation_ref};
+
 use novarocks_rpc_codec::operation::{
-    DecodedOperation, decode_apply_response_limit, decode_control_operation_batch, decode_envelope,
-    decode_ordinary_operation_batch, decode_ordinary_operation_batch_with_skip, encode_receipt,
-    encode_reply_capacity_refusal, wire_size,
+    DecodedCreationHeader, DecodedOperation, decode_apply_response_limit,
+    decode_control_operation_batch, decode_ordinary_operation_batch, decode_receipt_header,
+    encode_receipt, encode_reply_capacity_refusal, wire_size,
 };
 use novarocks_rpc_codec::{
     domain::encode_task_dynamic_filter_domain, identity::encode_task_identity,
@@ -52,9 +50,7 @@ use tokio_stream::Stream;
 
 use crate::rpc_ingress::RpcIngressOwnership;
 use crate::static_package_admission::StaticPackageAdmission;
-use novarocks_worker::{
-    HostRejection, NodeAdmissionTicketObservation, OperationReceipt, TaskDynamicFilterRead,
-};
+use novarocks_worker::{HostRejection, OperationReceipt, TaskDynamicFilterRead};
 
 /// The Tower-owned request clock carried into task operation dispatch.
 #[derive(Clone, Copy, Debug)]
@@ -73,7 +69,7 @@ impl TaskIngressTiming {
         Self::new(arrival, arrival + Duration::from_secs(300))
     }
 
-    fn operation_deadline(self, max_wait: Duration) -> Instant {
+    pub(crate) fn operation_deadline(self, max_wait: Duration) -> Instant {
         self.deadline.min(self.arrival + max_wait)
     }
 }
@@ -92,7 +88,7 @@ pub type TaskOperationReceiptAck = proto::task_operation_verdict::Ack;
 pub trait TaskOperationBatchApplier: Send + Sync {
     /// Only owner-free codec recorders may accept the component helpers
     /// without a real RPC permit. Production owners require that permit
-    /// before any ticket preflight or operation handoff can occur.
+    /// before any header preflight or operation handoff can occur.
     fn validate_ingress_ownership(
         &self,
         ownership: Option<&Arc<RpcIngressOwnership>>,
@@ -112,27 +108,16 @@ pub trait TaskOperationBatchApplier: Send + Sync {
         ownership: Option<Arc<RpcIngressOwnership>>,
     ) -> Result<proto::TaskOperationReceipt, tonic::Status>;
 
-    /// A response bound from the exact Participation's terminal profile.
-    fn release_reply_bound(&self, participation: ParticipationRef) -> wire_size::SizeResult;
+    /// The receiving process clamps the original wire wait to its own policy.
+    fn wait_caps(&self) -> novarocks_execution_types::OperationWaitCaps;
 
-    /// The Worker owner's participation-bound, read-only ticket observation.
-    async fn observe_admission_ticket(
+    /// Validate this header before any Task in the same call enters Worker.
+    async fn apply_creation_header(
         &self,
-        operation: TaskOperationId,
-        ticket_id: AdmissionTicketId,
-        participation: ParticipationRef,
+        header: DecodedCreationHeader,
         deadline: Instant,
-    ) -> Result<NodeAdmissionTicketObservation, tonic::Status>;
-
-    /// A narrow Worker-authored refusal only when an absent participation would
-    /// reach expiry redemption next. All ambiguous states return None.
-    async fn preflight_expired_establish_ticket(
-        &self,
-        operation_id: TaskOperationId,
-        ticket_id: AdmissionTicketId,
-        participation: ParticipationRef,
-        deadline: Instant,
-    ) -> Result<Option<proto::TaskOperationReceipt>, tonic::Status>;
+        ownership: Option<Arc<RpcIngressOwnership>>,
+    ) -> Result<proto::TaskOperationReceipt, tonic::Status>;
 
     /// The compiled-package resource gate this process composed. A plan-tree
     /// process composes none, and its creates pass with their carrier unread.
@@ -170,150 +155,30 @@ pub(crate) async fn apply_task_operations_with_ownership_at(
     ownership: Option<Arc<RpcIngressOwnership>>,
 ) -> Result<proto::ApplyTaskOperationsResponse, tonic::Status> {
     applier.validate_ingress_ownership(ownership.as_ref())?;
+    let budget = apply_budget(ownership.as_deref())?;
     let root = FieldPath::root("apply_task_operations");
-    let budget = TransportBudget::DEFAULT;
-    if !budget.batch_fits(request.operations.len(), request.encoded_len())
-        || request
-            .operations
-            .iter()
-            .any(|item| item.envelope.is_none())
-    {
-        // The authoritative decoder supplies the exact rejection without
-        // touching the Worker ticket owner.
-        return match decode_ordinary_operation_batch(&request, budget, root, Instant::now()) {
-            Err(error) => Err(tonic::Status::invalid_argument(error.to_string())),
-            Ok(_) => unreachable!("the batch or envelope precondition was false"),
-        };
-    }
+    let decoded = decode_ordinary_operation_batch(&request, budget, root.clone(), timing.arrival)
+        .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
     let response = ApplyResponseBudget::new(
         request.response_max_bytes,
-        request.operations.len(),
+        decoded.operations.len() + usize::from(decoded.creation_header.is_some()),
         false,
-        ownership.as_deref(),
+        budget,
         root,
     )?;
-    let mut envelopes = Vec::with_capacity(request.operations.len());
-    for (index, item) in request.operations.iter().enumerate() {
-        // `decode_envelope` validates identity and wait independently of the
-        // kind; the full typed decoder supplies the real kind below.
-        let envelope = decode_envelope(
-            item.envelope.as_ref().expect("checked envelope"),
-            OperationKind::UpdateParticipation,
-            FieldPath::root("apply_task_operations")
-                .field("operations")
-                .index(index)
-                .field("envelope"),
-        )
-        .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
-        envelopes.push(envelope);
-    }
-    // Read only the formal participation and ticket identities before the full
-    // Establish content is decoded. The observation is advisory: the Worker
-    // still owns every final verdict and atomically redeems the ticket.
-    let mut ticket_preflight = Vec::with_capacity(request.operations.len());
-    let mut early_receipts = vec![None; request.operations.len()];
-    for (index, item) in request.operations.iter().enumerate() {
-        let Some(proto::task_operation::Operation::UpdateParticipation(update)) = &item.operation
-        else {
-            ticket_preflight.push(None);
-            continue;
-        };
-        let Some(proto::update_participation_request::Command::Establish(establish)) =
-            &update.command
-        else {
-            ticket_preflight.push(None);
-            continue;
-        };
-        let Some(participation) = &establish.participation else {
-            ticket_preflight.push(None);
-            continue;
-        };
-        let Some(ticket_id) = &establish.admission_ticket_id else {
-            ticket_preflight.push(None);
-            continue;
-        };
-        let path = FieldPath::root("apply_task_operations")
-            .field("operations")
-            .index(index)
-            .field("update_participation")
-            .field("establish");
-        let participation =
-            decode_participation_ref(participation, path.clone().field("participation"))
-                .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
-        let ticket_id = decode_admission_ticket_id(ticket_id, path.field("admission_ticket_id"))
-            .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
-        ticket_preflight.push(
-            match applier
-                .observe_admission_ticket(
-                    envelopes[index].operation_id(),
-                    ticket_id,
-                    participation,
-                    timing.operation_deadline(envelopes[index].max_wait().get()),
-                )
-                .await?
-            {
-                NodeAdmissionTicketObservation::Issued { remaining } => {
-                    Some((ticket_id, participation, Instant::now() + remaining))
-                }
-                NodeAdmissionTicketObservation::Expired
-                    if index == 0
-                        && Instant::now()
-                            < timing.operation_deadline(envelopes[index].max_wait().get()) =>
-                {
-                    // The Worker supplies the only early verdict. The codec still
-                    // validates every other item before any item is applied.
-                    if let Some(receipt) = applier
-                        .preflight_expired_establish_ticket(
-                            envelopes[index].operation_id(),
-                            ticket_id,
-                            participation,
-                            timing.operation_deadline(envelopes[index].max_wait().get()),
-                        )
-                        .await?
-                    {
-                        early_receipts[index] = Some(receipt);
-                    }
-                    None
-                }
-                _ => None,
-            },
-        );
-    }
-    // Every non-skipped item is fully decoded and method-classified before
-    // any operation is applied. Skipped Establish items have Worker receipts.
-    let skip = early_receipts
-        .iter()
-        .map(Option::is_some)
-        .collect::<Vec<_>>();
-    let operations = decode_ordinary_operation_batch_with_skip(
-        &request,
-        TransportBudget::DEFAULT,
-        &skip,
-        FieldPath::root("apply_task_operations"),
-        Instant::now(),
-    )
-    .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
+    let operations = decoded.operations;
     // A compiled-package process bounds every create's package here, before
     // any owner classifies its identity, so a replay is gated like a winner.
-    // The batch decoder above is the only successful decode on this path:
-    // the earlier one only renders a refusal.
+
     if let Some(admission) = applier.static_package_admission() {
         admission
             .admit_ordinary_batch(&operations, FieldPath::root("apply_task_operations"))
             .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
     }
-    // The neutral operation constructors currently carry their default wait.
-    // The validated wire envelopes retain each caller's actual max_wait.
-    let placements = envelopes
-        .iter()
-        .map(|item| (item.operation_id(), item.max_wait().get()))
-        .collect::<Vec<_>>();
     apply_decoded_operations(
         applier,
+        decoded.creation_header,
         operations,
-        &early_receipts,
-        &placements,
-        &ticket_preflight,
         timing,
         ownership,
         response,
@@ -345,48 +210,29 @@ pub(crate) async fn apply_task_control_operations_with_ownership_at(
     ownership: Option<Arc<RpcIngressOwnership>>,
 ) -> Result<proto::ApplyTaskOperationsResponse, tonic::Status> {
     applier.validate_ingress_ownership(ownership.as_ref())?;
+    let budget = apply_budget(ownership.as_deref())?;
     let operations = decode_control_operation_batch(
         &request,
-        TransportBudget::DEFAULT,
+        budget,
         FieldPath::root("apply_task_control_operations"),
-        Instant::now(),
     )
     .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
     let response = ApplyResponseBudget::new(
         request.response_max_bytes,
         operations.len(),
         true,
-        ownership.as_deref(),
+        budget,
         FieldPath::root("apply_task_control_operations"),
     )?;
-    let placements = operations
-        .iter()
-        .zip(&request.operations)
-        .map(|(decoded, wire)| {
-            (
-                decoded.envelope().operation_id(),
-                Duration::from_millis(
-                    wire.envelope
-                        .as_ref()
-                        .expect("decoded envelope")
-                        .max_wait_millis,
-                ),
-            )
-        })
-        .collect::<Vec<_>>();
-    let operations = operations.into_iter().map(Some).collect::<Vec<_>>();
-    let early_receipts = vec![None; operations.len()];
-    apply_decoded_operations(
-        applier,
-        operations,
-        &early_receipts,
-        &placements,
-        &[],
-        timing,
-        ownership,
-        response,
-    )
-    .await
+    apply_decoded_operations(applier, None, operations, timing, ownership, response).await
+}
+
+fn apply_budget(owner: Option<&RpcIngressOwnership>) -> Result<TransportBudget, tonic::Status> {
+    match owner {
+        Some(ingress) => ingress.apply_budget(),
+        // Only component recorders can pass validation without an ingress owner.
+        None => Ok(TransportBudget::DEFAULT),
+    }
 }
 
 struct ApplyResponseBudget {
@@ -403,18 +249,13 @@ impl ApplyResponseBudget {
         declared: u64,
         count: usize,
         control: bool,
-        owner: Option<&RpcIngressOwnership>,
+        budget: TransportBudget,
         path: FieldPath,
     ) -> Result<Self, tonic::Status> {
         let declared = decode_apply_response_limit(declared, path)
             .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?
             .get() as usize;
-        let server_limit = owner.map_or(
-            TransportBudget::DEFAULT
-                .message_limits()
-                .response_max_bytes(control),
-            RpcIngressOwnership::response_max_bytes,
-        );
+        let server_limit = budget.message_limits().response_max_bytes(control);
         let limit = declared.min(server_limit);
         let refusal_bytes =
             wire_size::minimum_reply_capacity_refusal().map_err(receipt_size_error)?;
@@ -478,91 +319,101 @@ fn receipt_size_error(error: wire_size::WireSizeError) -> tonic::Status {
 /// value. An item that is refused here, before the applier, drops whatever it
 /// carried unread -- including a create's input -- exactly as an item the
 /// Worker answers from an existing identity does.
-#[allow(clippy::too_many_arguments)]
 async fn apply_decoded_operations(
     applier: &dyn TaskOperationBatchApplier,
-    operations: Vec<Option<DecodedOperation>>,
-    early_receipts: &[Option<proto::TaskOperationReceipt>],
-    placements: &[(TaskOperationId, Duration)],
-    ticket_preflight: &[Option<(AdmissionTicketId, ParticipationRef, Instant)>],
+    header: Option<DecodedCreationHeader>,
+    operations: Vec<DecodedOperation>,
     timing: TaskIngressTiming,
     ownership: Option<Arc<RpcIngressOwnership>>,
     mut response: ApplyResponseBudget,
 ) -> Result<proto::ApplyTaskOperationsResponse, tonic::Status> {
-    let mut receipts = Vec::with_capacity(operations.len());
-    for (index, (operation, (id, max_wait))) in operations
-        .into_iter()
-        .zip(placements.iter().copied())
-        .enumerate()
-    {
-        let now = Instant::now();
-        let operation_deadline = timing.operation_deadline(max_wait);
-        let immediate = early_receipts[index].clone().or_else(|| {
-            (now >= operation_deadline).then(|| {
-                encode_receipt(
-                    id,
-                    novarocks_execution_types::operation::OperationResult::Verdict {
-                        outcome: OperationOutcome::OperationTimedOut,
-                        detail: Some(SafeDetail::truncating(
-                            "operation exceeded its original ingress deadline",
-                        )),
-                        acknowledgement: None,
-                    },
-                )
-            })
-        });
-        let bound = if let Some(receipt) = &immediate {
-            wire_size::batch_item(receipt.encoded_len())
-        } else {
-            let operation = operation.as_ref().expect("unskipped item was decoded");
-            match operation {
-                DecodedOperation::ReleaseParticipation(release) => {
-                    applier.release_reply_bound(release.participation())
-                }
-                operation => wire_size::scalar_operation_reply_bound(operation)
-                    .map(|bound| bound.expect("scalar operation quote")),
-            }
+    let caps = applier.wait_caps();
+    let mut admitted = true;
+    let mut header_receipt = None;
+    if let Some(header) = header {
+        let envelope = header.envelope();
+        let id = envelope.operation_id();
+        let deadline = timing.operation_deadline(caps.clamp(envelope.kind(), envelope.max_wait()));
+        let expired = Instant::now() >= deadline;
+        let immediate = expired.then(|| refusal(id, OperationOutcome::OperationTimedOut));
+        let bound = match &immediate {
+            Some(receipt) => wire_size::batch_item(receipt.encoded_len()),
+            None => wire_size::creation_header_reply_bound(),
         }
         .map_err(receipt_size_error)?;
-        if !response.take_item(index, id, bound) {
+        let receipt = if response.take_item(0, id, bound) {
+            let receipt = match immediate {
+                Some(receipt) => receipt,
+                None => {
+                    applier
+                        .apply_creation_header(header, deadline, ownership.clone())
+                        .await?
+                }
+            };
+            response.note_receipt(&receipt, bound)?;
+            receipt
+        } else {
+            let receipt = encode_reply_capacity_refusal(id);
+            response.note_receipt(&receipt, response.refusal_bytes)?;
+            receipt
+        };
+        let decoded = decode_receipt_header(&receipt, FieldPath::root("header_receipt"))
+            .map_err(|err| tonic::Status::internal(err.to_string()))?;
+        admitted = matches!(
+            decoded.outcome(),
+            OperationOutcome::Accepted | OperationOutcome::Idempotent
+        );
+        header_receipt = Some(receipt);
+    }
+    let mut receipts = Vec::with_capacity(operations.len());
+    for (index, operation) in operations.into_iter().enumerate() {
+        let envelope = operation.envelope();
+        let id = envelope.operation_id();
+        let deadline = timing.operation_deadline(caps.clamp(envelope.kind(), envelope.max_wait()));
+        let immediate = if !admitted {
+            Some(refusal(id, OperationOutcome::ParticipationNotEstablished))
+        } else if Instant::now() >= deadline {
+            Some(refusal(id, OperationOutcome::OperationTimedOut))
+        } else {
+            None
+        };
+        let bound = match &immediate {
+            Some(receipt) => wire_size::batch_item(receipt.encoded_len()),
+            None => wire_size::scalar_operation_reply_bound(&operation),
+        }
+        .map_err(receipt_size_error)?;
+        if !response.take_item(index + usize::from(header_receipt.is_some()), id, bound) {
             let receipt = encode_reply_capacity_refusal(id);
             response.note_receipt(&receipt, response.refusal_bytes)?;
             receipts.push(receipt);
             continue;
         }
-        if let Some(receipt) = immediate {
-            response.note_receipt(&receipt, bound)?;
-            receipts.push(receipt);
-            continue;
-        }
-        let operation = operation.expect("unskipped item was decoded");
-        let mut deadline = operation_deadline;
-        if let Some((ticket_id, participation, first_deadline)) =
-            ticket_preflight.get(index).copied().flatten()
-            && let NodeAdmissionTicketObservation::Issued {
-                remaining: ticket_remaining,
-            } = applier
-                .observe_admission_ticket(
-                    operation.envelope().operation_id(),
-                    ticket_id,
-                    participation,
-                    operation_deadline,
-                )
-                .await?
-        {
-            // The Worker owns the current state. Once redeemed, the original
-            // issuance deadline no longer limits exact Establish replay.
-            deadline = deadline.min(now + ticket_remaining).min(first_deadline);
-        }
-        // Every item shares the batch's actual permit. The wrapper handed
-        // to a rich Worker operation cannot mint another admission position.
-        let receipt = applier
-            .apply_task_operation(operation, deadline, ownership.clone())
-            .await?;
+        let receipt = match immediate {
+            Some(receipt) => receipt,
+            None => {
+                applier
+                    .apply_task_operation(operation, deadline, ownership.clone())
+                    .await?
+            }
+        };
         response.note_receipt(&receipt, bound)?;
         receipts.push(receipt);
     }
-    Ok(proto::ApplyTaskOperationsResponse { receipts })
+    Ok(proto::ApplyTaskOperationsResponse {
+        receipts,
+        header_receipt,
+    })
+}
+
+fn refusal(id: TaskOperationId, outcome: OperationOutcome) -> proto::TaskOperationReceipt {
+    encode_receipt(
+        id,
+        novarocks_execution_types::operation::OperationResult::Verdict {
+            outcome,
+            detail: None,
+            acknowledgement: None,
+        },
+    )
 }
 
 /// Maps a role-owner rejection onto the status code of a wire read that has no
@@ -728,6 +579,13 @@ pub trait TaskExecutionIngress: Send + Sync {
         deadline: Instant,
     ) -> Result<proto::FetchTaskDynamicFiltersResponse, tonic::Status>;
 
+    async fn get_final_participation_info(
+        &self,
+        request: proto::GetFinalParticipationInfoRequest,
+        timing: TaskIngressTiming,
+        max_bytes: usize,
+    ) -> Result<proto::GetFinalParticipationInfoResponse, tonic::Status>;
+
     async fn get_final_task_info(
         &self,
         request: proto::GetFinalTaskInfoRequest,
@@ -736,289 +594,4 @@ pub trait TaskExecutionIngress: Send + Sync {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::num::NonZeroU64;
-    use std::sync::Arc;
-
-    use super::proto;
-    use crate::worker_node_projection::{encode_frame, observation_projection};
-    use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
-    use novarocks_execution_types::task_execution::operation::QuiesceParticipationReceipt;
-    use novarocks_execution_types::task_execution::status::TaskStatus;
-    use novarocks_execution_types::task_execution::transition::ParticipationState;
-    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-    use novarocks_rpc_codec::FieldPath;
-    use novarocks_rpc_codec::operation::{
-        CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
-        RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, RevisionStatusSubscription,
-        decode_revision_status_event, decode_revision_status_subscription,
-        encode_revision_status_event, encode_revision_status_subscription,
-    };
-    use novarocks_rpc_codec::resource_preflight::check_root_result_reply;
-    use novarocks_worker_decisions::observation::{
-        CoveredObservationFact, CoveredObservationFrame, ObservationSource, SubscriptionId,
-    };
-
-    use prost::Message;
-
-    #[test]
-    fn rpc_root_payload_ceiling_fits_the_actual_grpc_response_envelope() {
-        let payload_bytes = novarocks_result_types::RootProfileV1::SEGMENT_BYTES;
-        let response = proto::FetchRootResultResponse {
-            root_task: Some(novarocks_rpc_codec::identity::encode_task_identity(
-                TaskIdentity::new(
-                    QueryExecutionId::new(
-                        QueryId::new(i64::MIN, i64::MIN),
-                        AttemptId::new(u64::MAX).unwrap(),
-                    )
-                    .unwrap(),
-                    StageId::new(u32::MAX).unwrap(),
-                    TaskId::new(u32::MAX).unwrap(),
-                    novarocks_cluster_types::testkit::worker_process_id(),
-                ),
-            )),
-            profile_id: novarocks_result_types::RootProfileId::V1.get(),
-            output_kind: Some(novarocks_rpc_codec::root_result::encode_kind(
-                novarocks_result_types::RootOutputKind::ClientRows,
-            )),
-            result: Some(proto::fetch_root_result_response::Result::Reply(
-                proto::RootReadReceipt {
-                    accepted_consumed_sequence: u64::MAX,
-                    outcome: Some(proto::root_read_receipt::Outcome::Data(
-                        novarocks_proto::result::RootData {
-                            sequence: u64::MAX,
-                            body: bytes::Bytes::from(vec![0_u8; payload_bytes]),
-                            end_after_data: Some(novarocks_proto::result::RootEnd {
-                                sequence: u64::MAX,
-                                output_rows: u64::MAX,
-                            }),
-                        },
-                    )),
-                },
-            )),
-        };
-        check_root_result_reply(&response.encode_to_vec()).unwrap();
-    }
-
-    struct CoveredFixture {
-        participation: ParticipationRef,
-        source: ObservationSource,
-        next_subscription: u64,
-    }
-
-    impl CoveredFixture {
-        fn publish(&mut self, status: TaskStatus) {
-            let fact = CoveredObservationFact::Status(status);
-            let bytes = (observation_projection().fact_bytes)(&fact).expect("bounded neutral fact");
-            self.source.publish(fact, bytes).expect("valid publication");
-            while !self.source.continue_publication(1).complete {}
-        }
-
-        // The wire oracle uses the production decoder, pure source and actual
-        // RPC projection. It creates no second production subscription port.
-        fn subscribe(
-            &mut self,
-            request: proto::SubscribeTaskStatusRequest,
-        ) -> Result<SubscriptionId, tonic::Status> {
-            let decoded = decode_revision_status_subscription(
-                &request,
-                FieldPath::root("subscribe_task_status"),
-            )
-            .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
-            let id = SubscriptionId(self.next_subscription);
-            self.next_subscription += 1;
-            self.source
-                .begin_covered_subscription(id, decoded.generation.get(), decoded.resume_revision)
-                .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
-            loop {
-                let progress = self
-                    .source
-                    .continue_subscribe(id, 1)
-                    .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
-                assert!(progress.work <= 1);
-                if progress.complete {
-                    return Ok(id);
-                }
-            }
-        }
-
-        fn next(&mut self, id: SubscriptionId) -> CoveredStatusStreamEvent {
-            let selected = self
-                .source
-                .select_next(id)
-                .expect("source selection")
-                .expect("owed frame");
-            let wire = encode_frame(&selected.frame, 7).expect("actual projection");
-            assert!(wire.encoded_len() <= RPC_GRPC_DECODED_MESSAGE_MAX_BYTES);
-            let event = decode_revision_status_event(&wire, FieldPath::root("covered_stream"))
-                .expect("the RPC stream emits a valid covered frame");
-            // Selection alone does not advance the source's delivered prefix.
-            self.source
-                .note_delivered(id, selected.delivery_id)
-                .expect("ordered delivery");
-            event
-        }
-    }
-
-    fn covered_fixture() -> (CoveredFixture, TaskIdentity, TaskIdentity) {
-        let execution = QueryExecutionId::new(
-            QueryId::new(31, 32),
-            AttemptId::new(1).expect("nonzero attempt"),
-        )
-        .expect("nonzero query");
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let participation = ParticipationRef::new(
-            execution,
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            backend,
-        );
-        let identity = |task| {
-            TaskIdentity::new(
-                execution,
-                StageId::new(1).expect("nonzero stage"),
-                TaskId::new(task).expect("nonzero task"),
-                backend,
-            )
-        };
-        let projection = observation_projection();
-        (
-            CoveredFixture {
-                participation,
-                source: ObservationSource::new(participation, projection.max_frame_bytes.get()),
-                next_subscription: 1,
-            },
-            identity(1),
-            identity(2),
-        )
-    }
-
-    fn revision_request(
-        participation: ParticipationRef,
-        resume_revision: u64,
-    ) -> proto::SubscribeTaskStatusRequest {
-        encode_revision_status_subscription(RevisionStatusSubscription {
-            participation,
-            generation: NonZeroU64::new(7).unwrap(),
-            resume_revision,
-        })
-    }
-
-    #[test]
-    fn revision_stream_catches_up_and_reconnects_from_the_applied_bookmark() {
-        let (mut fixture, a, b) = covered_fixture();
-        fixture.publish(TaskStatus::created(a));
-        let id = fixture
-            .subscribe(revision_request(fixture.participation, 0))
-            .expect("covered subscription opens");
-        let mut saw_status = false;
-        for _ in 0..2 {
-            let frame = fixture.next(id);
-            match frame.fact {
-                CoveredStatusStreamFact::Status(status) => {
-                    assert_eq!(status.identity(), a);
-                    assert_eq!(frame.source_revision, None);
-                    saw_status = true;
-                }
-                CoveredStatusStreamFact::CatchUpComplete(complete) => {
-                    assert_eq!(complete.generation, 7);
-                    assert_eq!(complete.initial_cut, 1);
-                    assert!(saw_status);
-                }
-                other => panic!("unexpected catch-up fact: {other:?}"),
-            }
-        }
-        fixture.publish(TaskStatus::created(b));
-        let live = fixture.next(id);
-        assert!(
-            matches!(&live.fact, CoveredStatusStreamFact::Status(status) if status.identity() == b)
-        );
-        assert_eq!(live.source_revision, Some(2));
-        assert!(
-            fixture
-                .source
-                .select_next(id)
-                .expect("quiet source")
-                .is_none()
-        );
-        let bookmark = fixture
-            .source
-            .bookmark(id)
-            .expect("same-source quiet bookmark");
-        let wire = encode_revision_status_event(&CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::Bookmark(CoveredObservationBookmark {
-                generation: bookmark.generation,
-                sequence: bookmark.sequence,
-                covered_prefix: bookmark.covered_prefix,
-                source_cut: bookmark.source_cut,
-            }),
-            source_revision: None,
-        })
-        .expect("RPC bookmark projection");
-        let frame = decode_revision_status_event(&wire, FieldPath::root("covered_stream"))
-            .expect("valid bookmark wire");
-        let CoveredStatusStreamFact::Bookmark(bookmark) = frame.fact else {
-            panic!("expected same-source bookmark");
-        };
-        assert_eq!(bookmark.generation, 7);
-        assert!(bookmark.sequence > 0);
-        assert_eq!(bookmark.covered_prefix, 2);
-        assert_eq!(bookmark.source_cut, 2);
-        let next = fixture
-            .subscribe(revision_request(
-                fixture.participation,
-                bookmark.covered_prefix,
-            ))
-            .unwrap();
-        assert!(
-            matches!(fixture.next(next).fact, CoveredStatusStreamFact::CatchUpComplete(complete)
-            if complete.initial_cut == 2)
-        );
-        assert!(fixture.source.select_next(next).unwrap().is_none());
-    }
-
-    #[test]
-    fn revision_subscription_refuses_future_cut_and_invalid_generation() {
-        let (mut fixture, a, _) = covered_fixture();
-        fixture.publish(TaskStatus::created(a));
-        let future = revision_request(fixture.participation, 2);
-        let mut missing = revision_request(fixture.participation, 0);
-        missing.generation = 0;
-        for request in [future, missing] {
-            assert_eq!(
-                fixture.subscribe(request).unwrap_err().code(),
-                tonic::Code::InvalidArgument
-            );
-        }
-    }
-
-    #[test]
-    fn revision_quiesce_count_stays_within_one_frame_at_maximum_width() {
-        let (fixture, _, _) = covered_fixture();
-        let receipt = QuiesceParticipationReceipt::new_with_fence(
-            fixture.participation,
-            NonZeroU64::MAX,
-            u64::MAX,
-            ParticipationState::Quiescing,
-        );
-        let expected = (observation_projection().fact_bytes)(&CoveredObservationFact::Quiesce(
-            Arc::new(receipt.clone()),
-        ))
-        .unwrap();
-        let wire = encode_frame(
-            &CoveredObservationFrame::Live {
-                revision: u64::MAX,
-                fact: CoveredObservationFact::Quiesce(Arc::new(receipt.clone())),
-            },
-            7,
-        )
-        .unwrap();
-        assert!(wire.encoded_len() <= expected && expected <= RPC_GRPC_DECODED_MESSAGE_MAX_BYTES);
-        let decoded = decode_revision_status_event(&wire, FieldPath::root("revision")).unwrap();
-        assert!(
-            matches!(decoded.fact, CoveredStatusStreamFact::Quiesce(actual) if actual == receipt)
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests_batch;
+mod tests;

@@ -39,7 +39,7 @@ use novarocks_connector_api::connector::{self as spi, read_stack as read};
 use novarocks_control_runtime::transaction::RuntimeLedger;
 use novarocks_control_runtime_core::{
     capacity::{ReservationResources, ResourceVector},
-    identity::{ConsumerId, Generation},
+    identity::Generation,
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_types::{
@@ -204,7 +204,10 @@ fn original_graph(node: PlanNodeId) -> TaskGraph {
                 },
                 creation: FrozenCreation {
                     resource: PayloadRef(NonZeroU64::new(u64::from(value)).unwrap()),
-                    queued_bytes: 256,
+                    size: novarocks_attempt::start::OperationSize {
+                        request: 256,
+                        reply: 256,
+                    },
                 },
             },
         );
@@ -238,14 +241,6 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
         .bind(WorkKind::Settlement)
         .unwrap();
     parent.start().unwrap();
-    let mut admission = AdmissionSource::new(
-        &parent,
-        &payer,
-        generation,
-        ConsumerId::new(1).unwrap(),
-        Default::default(),
-    )
-    .unwrap_or_else(|_| panic!("the original split payer"));
     let mut requests = FrozenSendRequests::default();
     let mut next = NonZeroU64::MIN;
     let node = PlanNodeId::new(5).unwrap();
@@ -295,7 +290,6 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             assert!(canonical.encoded_len() > 0);
             let mut store = BackendSplitPayloadStore {
                 requests: &mut requests,
-                admission: &mut admission,
                 next: &mut next,
             };
             let payload = store.install(&row).unwrap().unwrap();
@@ -339,7 +333,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
                 identity: actual,
                 domains: domains.into_vec().into(),
             };
-            let quote = store.requests.encoded_protobuf_bytes(&passive).unwrap();
+            let quote = split_quote(store.requests, &passive);
             assert!(
                 store.requests.split_payloads[&payload]
                     .request
@@ -396,9 +390,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             assert!(Arc::ptr_eq(assignment.payload(), &canonical));
             assert_eq!(
                 quote,
-                OperationIntent::UpdateTask(first.clone())
-                    .encoded_protobuf_bytes()
-                    .unwrap()
+                novarocks_rpc_codec::operation::wire_size::update(&first, false).unwrap()
             );
             records.operation_released(delivery, operation).unwrap();
             let reply = |result| OperationReply {
@@ -507,7 +499,6 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
     while let Some(payload) = requests.split_payloads.keys().next().copied() {
         let mut store = BackendSplitPayloadStore {
             requests: &mut requests,
-            admission: &mut admission,
             next: &mut next,
         };
         drop(
@@ -517,8 +508,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
                 .expect("the component's original aliases exited"),
         );
     }
-    assert!(requests.is_empty() && admission.is_drained());
-    drop(admission);
+    assert!(requests.is_empty());
     parent.body_exited().unwrap();
     parent.captures_exited().unwrap();
     payer.finish().unwrap();

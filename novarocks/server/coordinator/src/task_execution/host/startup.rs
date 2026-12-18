@@ -64,7 +64,7 @@ impl AttemptStartup {
         runtime.notify_host_actor(&self.registration)
     }
 
-    /// The original LP RunAttempt releases candidate admission on this same
+    /// The original LP RunAttempt releases protocol dispatch on this same
     /// startup position. Initialization alone never starts protocol business.
     pub(crate) fn release_protocol(
         &self,

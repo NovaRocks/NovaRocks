@@ -96,7 +96,7 @@ fn a_bound_terminal_action_hands_off_one_observation_after_its_cancel_prefix() {
         .iter()
         .position(|effect| {
             matches!(effect,
-        WorkerAction::Participation(ParticipationEffect::PublishTaskConvergence {snapshot, ..})
+        WorkerAction::Participation(ParticipationEffect::LocalTaskProgress {snapshot, ..})
             if snapshot.output_released() && !snapshot.actual_stopped())
         })
         .expect("the independent positive output fact follows");
@@ -104,7 +104,7 @@ fn a_bound_terminal_action_hands_off_one_observation_after_its_cancel_prefix() {
     let final_effects = f.runtime.run(
         ParticipationInput::Request(ParticipationCommand::GetFinalInfo {
             task,
-            stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
+            stop_version: novarocks_execution_types::TaskStopVersion::FIRST,
         }),
         Some(operation(20)),
     );

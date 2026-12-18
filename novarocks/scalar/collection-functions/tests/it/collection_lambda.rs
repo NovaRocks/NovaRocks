@@ -122,26 +122,51 @@ fn prepared(
     result_type: FunctionValueType,
     effects: ExpressionEffects,
 ) -> Arc<dyn PreparedHigherOrderKernel> {
+    prepared_inputs(name, &[collection], result_type, effects)
+}
+fn prepared_inputs(
+    name: &str,
+    collections: &[&ArrayRef],
+    result_type: FunctionValueType,
+    effects: ExpressionEffects,
+) -> Arc<dyn PreparedHigherOrderKernel> {
+    let inputs = collections
+        .iter()
+        .map(|array| FunctionValueType::new(array.data_type().clone(), true))
+        .collect::<Vec<_>>();
+    prepared_types(name, &inputs, result_type, effects)
+}
+
+fn prepared_types(
+    name: &str,
+    inputs: &[FunctionValueType],
+    result_type: FunctionValueType,
+    effects: ExpressionEffects,
+) -> Arc<dyn PreparedHigherOrderKernel> {
     let catalog = super::catalogue();
     let arity = match name {
-        "array_sort" | "map_filter" | "transform_keys" | "transform_values" => 2,
+        "array_sort" | "map_filter" | "transform_keys" | "transform_values" | "zip_with" => 2,
+        "map_zip_with" => 3,
         _ => 1,
     };
-    let ordinary = FunctionArgument::Value {
-        value_type: FunctionValueType::new(collection.data_type().clone(), true),
-        constant: None,
-    };
+    let mut arguments = inputs
+        .iter()
+        .map(|ty| FunctionArgument::Value {
+            value_type: ty.clone(),
+            constant: None,
+        })
+        .collect::<Vec<_>>();
     let candidate = catalog
         .metadata()
-        .begin_higher_order_binding(name, 0, &ordinary, 1, arity, &Control)
+        .begin_higher_order_binding(name, &arguments, arguments.len(), arity, &Control)
         .unwrap();
-    let arguments = [
-        ordinary,
-        FunctionArgument::Lambda {
-            parameter_types: candidate.parameter_types().clone(),
-            result_type,
-        },
-    ];
+    arguments.push(FunctionArgument::Lambda {
+        parameter_types: candidate.parameter_types().clone(),
+        result_type,
+    });
+    let uses = (1..=arguments.len())
+        .map(|id| Some(ExpressionUseId::new(id as u32)))
+        .collect::<Vec<_>>();
     let request = FunctionBindingRequest {
         logical_argument_count: arguments.len(),
         arguments: &arguments,
@@ -158,7 +183,7 @@ fn prepared(
         demand: EvaluationDemand::Value,
     };
     let inner = ExpressionEffectContext {
-        use_id: ExpressionUseId::new(3),
+        use_id: ExpressionUseId::new(uses.len() as u32 + 1),
         region: EvaluationRegionId::new(1),
         demand: EvaluationDemand::Value,
     };
@@ -167,10 +192,7 @@ fn prepared(
         .prepare_fresh(
             CallEffectInput {
                 context: outer.into(),
-                argument_uses: CallArgumentUses::SelectedChannels(&[
-                    Some(ExpressionUseId::new(1)),
-                    Some(ExpressionUseId::new(2)),
-                ]),
+                argument_uses: CallArgumentUses::SelectedChannels(&uses),
                 function_id: &resolved.function_id,
                 kind: FunctionKind::Scalar,
                 selected: &selected,
@@ -240,13 +262,22 @@ fn run_controlled(
     selection: Selection<'_>,
     ledger: Arc<Ledger>,
     control: &dyn KernelEvaluationControl,
+    evaluate: impl FnMut(&LambdaBodyBatch) -> Result<(ArrayRef, Vec<RowDataError>), KernelFailure>,
+) -> Result<Trial, KernelFailure> {
+    run_inputs(kernel, &[input], selection, ledger, control, evaluate)
+}
+fn run_inputs(
+    kernel: Arc<dyn PreparedHigherOrderKernel>,
+    arguments: &[EvaluatedArgument<'_>],
+    selection: Selection<'_>,
+    ledger: Arc<Ledger>,
+    control: &dyn KernelEvaluationControl,
     mut evaluate: impl FnMut(&LambdaBodyBatch) -> Result<(ArrayRef, Vec<RowDataError>), KernelFailure>,
 ) -> Result<Trial, KernelFailure> {
     let body = Arc::clone(kernel.body_contract());
     let mut instance = HigherOrderEvaluationInstance::instantiate(kernel, control)?;
     let host: Arc<dyn AggregateStateAllocator> = ledger.clone();
-    let arguments = [input];
-    let mut execution = instance.begin(selection, &arguments, &host, control)?;
+    let mut execution = instance.begin(selection, arguments, &host, control)?;
     let mut batches = vec![];
     loop {
         match execution.advance(control)? {
@@ -918,21 +949,22 @@ fn whole_invocation_failure_policy_keeps_each_demand_and_its_nominal_cause() {
     assert_eq!(result.err().unwrap(), original);
 }
 
-#[test]
-fn cancellation_while_a_body_request_is_live_refunds_its_actual_host() {
-    struct Stop(AtomicBool);
-    impl KernelEvaluationControl for Stop {
-        fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
-            if self.0.load(Ordering::Relaxed) {
-                Err(KernelFailure::Cancelled)
-            } else {
-                Ok(())
-            }
-        }
-        fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-            unreachable!()
+struct Stop(AtomicBool);
+impl KernelEvaluationControl for Stop {
+    fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+        if self.0.load(Ordering::Relaxed) {
+            Err(KernelFailure::Cancelled)
+        } else {
+            Ok(())
         }
     }
+    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn cancellation_while_a_body_request_is_live_refunds_its_actual_host() {
     let input = list([row(0..129)]);
     let kernel = prepared(
         "any_match",
@@ -1066,7 +1098,7 @@ fn higher_order_binding_retains_generic_body_and_collection_members_at_finish() 
     ))));
     let ordinary = value_argument(input.clone());
     let candidate = catalog
-        .begin_higher_order_binding("transform", 0, &ordinary, 1, 1, control)
+        .begin_higher_order_binding("transform", std::slice::from_ref(&ordinary), 1, 1, control)
         .unwrap();
     assert!(!candidate.parameter_types()[0].nullable());
     let body_type = json();
@@ -1125,7 +1157,13 @@ fn higher_order_binding_retains_map_children_and_unknown_transformed_key() {
     );
     let ordinary = value_argument(input.clone());
     let candidate = catalog
-        .begin_higher_order_binding("transform_keys", 0, &ordinary, 1, 2, control)
+        .begin_higher_order_binding(
+            "transform_keys",
+            std::slice::from_ref(&ordinary),
+            1,
+            2,
+            control,
+        )
         .unwrap();
     assert_eq!(candidate.parameter_types()[0], input.child_at(0).unwrap());
     assert_eq!(candidate.parameter_types()[1], input.child_at(1).unwrap());
@@ -1151,4 +1189,345 @@ fn higher_order_binding_retains_map_children_and_unknown_transformed_key() {
     };
     assert_eq!(entries.name(), input_entries.name());
     assert!(!sorted);
+}
+
+#[test]
+fn searches_stop_on_true_even_when_the_selected_element_is_null() {
+    let a = list([
+        Some(vec![None, Some(99)]),
+        row([1, 2, 99]),
+        row([]),
+        row([1]),
+    ]);
+    for name in ["none_match", "array_first"] {
+        let kernel = prepared(
+            name,
+            &a,
+            FunctionValueType::new(DataType::Boolean, true),
+            ExpressionEffects::PURE_VALUE,
+        );
+        let trial = run(
+            kernel,
+            EvaluatedArgument::Column(&a),
+            Selection::all(4),
+            |batch| {
+                let predicates =
+                    (0..batch.parent_ordinals().len()).map(|i| match value(batch, 0, i) {
+                        Some(99) => panic!("unrequested tail"),
+                        Some(1) => None,
+                        _ => Some(true),
+                    });
+                Ok((Arc::new(BooleanArray::from_iter(predicates)), vec![]))
+            },
+        )
+        .unwrap();
+        assert_eq!(trial.batches.iter().map(Vec::len).sum::<usize>(), 4);
+        assert!(trial.errors.is_empty());
+        if name == "array_first" {
+            assert_eq!(
+                trial
+                    .output
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                [None, Some(2), None, None]
+            );
+        } else {
+            assert_eq!(
+                trial
+                    .output
+                    .as_any()
+                    .downcast_ref::<BooleanArray>()
+                    .unwrap()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                [Some(false), Some(false), Some(true), None]
+            );
+        }
+        trial.check_release();
+    }
+}
+
+#[test]
+fn zip_with_uses_independent_offsets_typed_padding_and_sparse_parents() {
+    let a = list([row([8]), row([1, 2]), row([]), row([])]);
+    let b = list([row([]), row([3]), row([8, 9]), row([4])]);
+    let kernel = prepared_inputs(
+        "zip_with",
+        &[&a, &b],
+        FunctionValueType::new(DataType::Int64, true),
+        ExpressionEffects::PURE_VALUE,
+    );
+    let mut seen = vec![];
+    let trial = run_inputs(
+        kernel,
+        &[EvaluatedArgument::Column(&a), EvaluatedArgument::Column(&b)],
+        Selection::try_sparse(4, &[1, 3]).unwrap(),
+        Arc::new(Ledger::default()),
+        &Control,
+        |batch| {
+            let mut out = vec![];
+            for (i, &parent) in batch.parent_ordinals().iter().enumerate() {
+                let l = value(batch, 0, i);
+                let r = value(batch, 1, i);
+                seen.push((parent, l, r));
+                out.push(l.or(r));
+            }
+            Ok((Arc::new(Int64Array::from(out)), vec![]))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        seen,
+        [
+            (0, Some(1), Some(3)),
+            (0, Some(2), None),
+            (1, None, Some(4))
+        ]
+    );
+    assert_eq!(
+        trial.output.as_ref(),
+        list([row([1, 2]), row([4])]).as_ref()
+    );
+    trial.check_release();
+}
+
+#[test]
+fn map_zip_with_marks_a_null_value_as_found_and_visits_right_only_keys_once() {
+    let a = source_map();
+    let b = source_map();
+    let kernel = prepared_inputs(
+        "map_zip_with",
+        &[&a, &b],
+        FunctionValueType::new(DataType::Int64, true),
+        ExpressionEffects::PURE_VALUE,
+    );
+    let mut seen = vec![];
+    let trial = run_inputs(
+        kernel,
+        &[
+            EvaluatedArgument::Column(&a),
+            EvaluatedArgument::Scalar(&b.slice(0, 1)),
+        ],
+        Selection::all(3),
+        Arc::new(Ledger::default()),
+        &Control,
+        |batch| {
+            let parent = batch.parent_ordinals()[0];
+            let l = value(batch, 1, 0);
+            let r = value(batch, 2, 0);
+            seen.push((parent, value(batch, 0, 0).unwrap(), l, r));
+            Ok((Arc::new(Int64Array::from(vec![l.or(r)])), vec![]))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        seen,
+        [
+            (0, 1, Some(10), Some(10)),
+            (0, 2, None, None),
+            (0, 3, Some(30), Some(30)),
+            (2, 1, None, Some(10)),
+            (2, 2, None, None),
+            (2, 3, None, Some(30))
+        ]
+    );
+    assert!(trial.errors.is_empty());
+    trial.check_release();
+}
+
+#[test]
+fn map_zip_with_reports_only_the_first_required_probe_or_callback_error() {
+    let uncertain = Some(vec![Some(1), None]);
+    let a = super::access::map(
+        list([
+            uncertain.clone(),
+            row([0]),
+            uncertain.clone(),
+            uncertain.clone(),
+        ]),
+        Arc::new(Int64Array::from(vec![2, 1, 2, 2])),
+        vec![0, 1, 3, 4],
+        None,
+    );
+    let b = super::access::map(
+        list([uncertain.clone(), uncertain]),
+        Arc::new(Int64Array::from(vec![2, 2])),
+        vec![0, 1, 2, 2],
+        None,
+    );
+    for fail_body in [false, true] {
+        let kernel = prepared_inputs(
+            "map_zip_with",
+            &[&a, &b],
+            FunctionValueType::new(DataType::Int64, true),
+            ExpressionEffects {
+                may_raise_row_error: fail_body,
+                ..ExpressionEffects::PURE_VALUE
+            },
+        );
+        let mut calls = Vec::new();
+        let trial = run_inputs(
+            kernel,
+            &[EvaluatedArgument::Column(&a), EvaluatedArgument::Column(&b)],
+            Selection::all(3),
+            Arc::new(Ledger::default()),
+            &Control,
+            |batch| {
+                let parent = batch.parent_ordinals()[0];
+                calls.push(parent);
+                assert_eq!(value(batch, 2, 0), None);
+                let errors = if fail_body && parent == 1 {
+                    vec![RowDataError::with_reason(
+                        0,
+                        DataFailureReason::DivisionByZero,
+                        "first callback failed",
+                    )]
+                } else {
+                    vec![]
+                };
+                let result = if errors.is_empty() {
+                    value(batch, 1, 0)
+                } else {
+                    None
+                };
+                Ok((Arc::new(Int64Array::from(vec![result])), errors))
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, [1, 2]);
+        let indeterminate = DataFailureReason::Domain(
+            novarocks_failure_types::kernel_reason::MAP_KEY_INDETERMINATE,
+        );
+        assert_eq!(trial.errors.len(), 2);
+        assert_eq!(trial.errors[0].selected_ordinal(), 0);
+        assert_eq!(trial.errors[0].reason(), indeterminate);
+        assert_eq!(trial.errors[1].selected_ordinal(), 1);
+        assert_eq!(
+            trial.errors[1].reason(),
+            if fail_body {
+                DataFailureReason::DivisionByZero
+            } else {
+                indeterminate
+            }
+        );
+        let output = trial.output.as_any().downcast_ref::<MapArray>().unwrap();
+        assert_eq!(output.value_offsets(), [0, 0, 0, 1]);
+        trial.check_release();
+    }
+}
+
+#[test]
+fn map_zip_with_probes_only_occupied_slots_before_invoking_the_body() {
+    // The sole right key [NULL] occupies slot 0. [1] starts in slot 1,
+    // [2] in slot 0. Compare the entire key before deciding UNKNOWN.
+    let left = super::access::map(
+        list([row([1]), row([2]), row([2, 1]), row([1])]),
+        Arc::new(Int64Array::from(vec![2; 4])),
+        vec![0, 1, 2, 3, 4],
+        None,
+    );
+    let right = super::access::map(
+        list([
+            Some(vec![None]),
+            Some(vec![None]),
+            Some(vec![None, Some(0)]),
+        ]),
+        Arc::new(Int64Array::from(vec![3; 3])),
+        vec![0, 1, 2, 3, 3],
+        None,
+    );
+    let kernel = prepared_inputs(
+        "map_zip_with",
+        &[&left, &right],
+        FunctionValueType::new(DataType::Int64, true),
+        ExpressionEffects::PURE_VALUE,
+    );
+    let mut calls = vec![];
+    let result = run_inputs(
+        kernel,
+        &[
+            EvaluatedArgument::Column(&left),
+            EvaluatedArgument::Column(&right),
+        ],
+        Selection::all(4),
+        Arc::new(Ledger::default()),
+        &Control,
+        |batch| {
+            calls.push(batch.parent_ordinals()[0]);
+            Ok((
+                Arc::new(Int64Array::from(vec![
+                    value(batch, 1, 0).or(value(batch, 2, 0)),
+                ])),
+                vec![],
+            ))
+        },
+    )
+    .unwrap();
+    assert_eq!(calls, [0, 0, 2, 2, 3]);
+    assert_eq!(result.errors.len(), 1);
+    assert_eq!(result.errors[0].selected_ordinal(), 1);
+    assert_eq!(
+        result.errors[0].reason(),
+        DataFailureReason::Domain(novarocks_failure_types::kernel_reason::MAP_KEY_INDETERMINATE)
+    );
+    let map = result.output.as_any().downcast_ref::<MapArray>().unwrap();
+    assert_eq!(map.value_offsets(), [0, 2, 2, 4, 5]);
+    result.check_release();
+}
+
+#[test]
+fn map_zip_with_releases_nominal_key_scratch_and_index_on_cancellation() {
+    use arrow_array::LargeBinaryArray;
+    use novarocks_functions::json_value;
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    let json = json_value::parse("1", &mut super::relation::JsonInput).unwrap();
+    for (logical, bytes) in [
+        (ValueLogicalType::Json, json.as_slice()),
+        (ValueLogicalType::Variant, &[4, 0, 0, 0, 1, 0, 0, 4][..]),
+    ] {
+        let keys = Arc::new(LargeBinaryArray::from(vec![bytes]));
+        let map = super::access::map(keys, Arc::new(Int64Array::from(vec![1])), vec![0, 1], None);
+        let storage = ValueTypeStorageLifetime::pure();
+        let key = FunctionValueType::try_with_logical_type(DataType::LargeBinary, false, logical)
+            .unwrap();
+        let result_ty = FunctionValueType::new(DataType::Int64, true);
+        let kind = ValueKind::Map {
+            key: key.value_type().clone(),
+            value: result_ty.value_type().clone(),
+        };
+        let input = FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(kind, true, storage.clone()).unwrap(),
+            ValueLayout::try_new(map.data_type(), storage).unwrap(),
+        )
+        .unwrap();
+        let kernel = prepared_types(
+            "map_zip_with",
+            &[input.clone(), input],
+            result_ty,
+            ExpressionEffects::PURE_VALUE,
+        );
+        let ledger = Arc::new(Ledger::default());
+        let control = Stop(AtomicBool::new(false));
+        let result = run_inputs(
+            kernel,
+            &[
+                EvaluatedArgument::Column(&map),
+                EvaluatedArgument::Column(&map),
+            ],
+            Selection::all(1),
+            ledger.clone(),
+            &control,
+            |batch| {
+                assert_eq!((value(batch, 1, 0), value(batch, 2, 0)), (Some(1), Some(1)));
+                control.0.store(true, Ordering::Relaxed);
+                Ok((Arc::new(Int64Array::from(vec![2])), vec![]))
+            },
+        );
+        assert_eq!(result.err().unwrap(), KernelFailure::Cancelled);
+        assert!(ledger.peak.load(Ordering::Relaxed) > 0);
+        assert_eq!(ledger.live.load(Ordering::Relaxed), 0);
+    }
 }

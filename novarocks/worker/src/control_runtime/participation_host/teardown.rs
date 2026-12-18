@@ -142,7 +142,7 @@ impl ParticipationHostRecord {
             || self
                 .resources
                 .pending_host_jobs
-                .close_fanouts
+                .close_fanout
                 .iter()
                 .any(|f| f.ticket.is_some())
             || self.resources.pending_host_jobs.actor_seal.is_some()
@@ -210,7 +210,7 @@ impl ParticipationHostRecord {
         self.finish_local_cleanup();
         self.resources.metadata_resources.clear();
         // Sample after actual Scope AND its intrinsic parent-link removal.
-        let retired_at = novarocks_worker_decisions::lease::MonotonicInstant::from_origin(
+        let retired_at = novarocks_worker_decisions::retention::MonotonicInstant::from_origin(
             std::time::Duration::from_nanos(clock.now().0),
         );
         self.resources
@@ -311,7 +311,7 @@ impl ParticipationHostRecord {
         self.resources.scope = None;
         self.finish_local_cleanup();
         self.resources.metadata_resources.clear();
-        let retired_at = novarocks_worker_decisions::lease::MonotonicInstant::from_origin(
+        let retired_at = novarocks_worker_decisions::retention::MonotonicInstant::from_origin(
             std::time::Duration::from_nanos(clock.now().0),
         );
         self.resources
@@ -330,7 +330,7 @@ impl ParticipationHostRecord {
     pub(crate) fn failed_lifecycle_intent(
         &mut self,
         proof: &novarocks_control_runtime::actor_turn::ActorFailureProof,
-        now: novarocks_worker_decisions::lease::MonotonicInstant,
+        now: novarocks_worker_decisions::retention::MonotonicInstant,
     ) -> Result<
         Option<crate::control_runtime::control_internal::ControlLifecycleFact>,
         ParticipationHostJobError,

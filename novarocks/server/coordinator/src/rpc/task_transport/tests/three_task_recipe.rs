@@ -102,9 +102,9 @@ impl SingleRootLifecycle {
             Some(terminal.status_revision),
         ));
         frames.push(self.frame(
-            CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
+            CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
                 task,
-                TaskConvergenceVersion::FIRST,
+                TaskStopVersion::FIRST,
                 novarocks_execution_types::TaskExecutionCounters::default(),
             )),
             Some(terminal.stopped),
@@ -282,7 +282,6 @@ impl Loopback {
             || script.created
             || !script.other_tasks.is_empty()
             || script.released
-            || script.quiesce.is_some()
             || identities.iter().any(|task| {
                 task.query_execution_id() != script.root.query_execution_id()
                     || task.worker_process_id() != script.root.worker_process_id()
@@ -319,7 +318,6 @@ impl Loopback {
             || script.created
             || !script.other_tasks.is_empty()
             || script.released
-            || script.quiesce.is_some()
             || identities.iter().any(|task| {
                 task.query_execution_id() != script.root.query_execution_id()
                     || task.worker_process_id() != script.root.worker_process_id()
@@ -370,7 +368,7 @@ impl Loopback {
         let script = single_root
             .as_mut()
             .ok_or_else(|| Status::failed_precondition("root is not declared"))?;
-        if script.quiesce.is_some() || script.released || script.abort_cause.is_some() {
+        if script.released || script.abort_cause.is_some() {
             return Err(Status::failed_precondition(
                 "original three-task owner is closing",
             ));
@@ -550,41 +548,16 @@ impl TaskWirePeer {
                 .static_stopped_revision(task)
                 .is_some_and(|revision| revision > resume)
             {
-                let fact = CoveredStatusStreamFact::TaskConvergence(
-                    TaskConvergenceReceipt::actual_stopped(
+                let fact =
+                    CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
                         task,
-                        TaskConvergenceVersion::FIRST,
+                        TaskStopVersion::FIRST,
                         novarocks_execution_types::TaskExecutionCounters::default(),
-                    ),
-                );
+                    ));
                 sender
                     .try_send(Ok(script.frame(fact, None)))
-                    .expect("finite Task convergence fits");
+                    .expect("finite final counters fits");
             }
-        }
-        if script
-            .quiesce_revision
-            .is_some_and(|revision| revision > resume)
-        {
-            sender
-                .try_send(Ok(script.frame(
-                    CoveredStatusStreamFact::Quiesce(script.quiesce_receipt().clone()),
-                    None,
-                )))
-                .expect("finite fence snapshot fits");
-        }
-        if script
-            .participation_revision
-            .is_some_and(|revision| revision > resume)
-        {
-            sender
-                .try_send(Ok(script.frame(
-                    CoveredStatusStreamFact::ParticipationConvergence(convergence_receipt(
-                        decoded.participation,
-                    )),
-                    None,
-                )))
-                .expect("finite release snapshot fits");
         }
         sender
             .try_send(Ok(script.frame(
@@ -803,7 +776,7 @@ impl SingleRootLifecycle {
                 "exchange update has no original admitted Task",
             ));
         }
-        if (self.quiesce.is_some() || self.abort_cause.is_some())
+        if (self.abort_cause.is_some())
             && request
                 .domains()
                 .iter()

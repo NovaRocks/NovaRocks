@@ -147,20 +147,7 @@ fn an_unsubmitted_request_rejects_a_real_non_materialize_ticket_without_losing_i
             MonotonicInstant::from_origin(Duration::from_secs(10)),
         )
         .unwrap();
-    f.root
-        .submit_request(
-            other,
-            ControlInput::Acquire {
-                request: AcquireParticipationAdmissionTicket::new(
-                    other_operation,
-                    f.participation,
-                    LeaseValidFor::new(Duration::from_secs(6)).unwrap(),
-                    f.capability,
-                ),
-                ticket: AdmissionTicketId::try_from_bytes([4; 16]).unwrap(),
-            },
-        )
-        .unwrap();
+    f.root.submit_request(other, f.command()).unwrap();
     f.runtime.poll_one(Tick(1)).unwrap();
     f.root.index_control_effects(64).unwrap();
     let body = f.next_control_body();
@@ -171,13 +158,7 @@ fn an_unsubmitted_request_rejects_a_real_non_materialize_ticket_without_losing_i
     let loan = owner.take_materialization().unwrap();
     let source_unchanged = loan.shared_facts().participation() == f.participation;
     drop(loan);
-    let reference = crate::control_runtime::effect_dispatch::EffectRef {
-        input: body.input,
-        action: body.descriptor.id,
-    };
-    f.complete_body(body);
-    f.root.control_completion_observed(reference).unwrap();
-    let reply = f.next_control_body();
+    let reply = body;
     f.root.publish_request_reply(reply).unwrap();
     let delivery = other_external.try_take().unwrap();
     drop(delivery);

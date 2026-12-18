@@ -1,0 +1,297 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::super::super::fixtures::{dop, stats, version};
+use super::super::*;
+use crate::analysis::SortItem;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+};
+use novarocks_physical_plan::PhysicalPlan;
+
+pub(super) fn literal_int32(value: i64) -> TypedExpr {
+    TypedExpr {
+        kind: ExprKind::Literal(LiteralValue::Int(value)),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
+    }
+}
+
+pub(super) fn literal_float(value: f64) -> TypedExpr {
+    TypedExpr {
+        kind: ExprKind::Literal(LiteralValue::Float(value)),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false),
+    }
+}
+
+pub(super) fn literal_bool(value: bool) -> TypedExpr {
+    TypedExpr {
+        kind: ExprKind::Literal(LiteralValue::Bool(value)),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
+    }
+}
+
+pub(super) fn column_ref(column: &OutputColumn) -> TypedExpr {
+    TypedExpr {
+        kind: ExprKind::ColumnRef {
+            column_id: column.column_id,
+            qualifier: None,
+            column: column.name.clone(),
+        },
+        value_type: column.value_type.clone(),
+    }
+}
+
+pub(super) fn redistribute(child: PhysicalPlanNode, mode: RedistributeMode) -> PhysicalPlanNode {
+    let output_columns = child.output_columns.clone();
+    let partition_exprs = match &mode {
+        RedistributeMode::Hash { cols, .. } => cols
+            .iter()
+            .map(|column_id| {
+                let column = output_columns
+                    .iter()
+                    .find(|column| column.column_id == *column_id)
+                    .expect("redistribution key belongs to its child");
+                column_ref(column)
+            })
+            .collect(),
+        RedistributeMode::Gather | RedistributeMode::Broadcast => Vec::new(),
+    };
+    PhysicalPlanNode {
+        kind: PhysicalPlanKind::Redistribute(crate::planner::physical::RedistributeNode {
+            mode,
+            partition_exprs,
+            output_columns: output_columns.clone(),
+        }),
+        children: vec![child],
+        output_columns,
+        stats: stats(),
+        probe_runtime_filters: Vec::new(),
+    }
+}
+
+pub(super) fn scalar_call(name: &str, args: Vec<TypedExpr>) -> TypedExpr {
+    let control = crate::compiler::SqlCompileControl::unbounded();
+    let arguments = args
+        .iter()
+        .map(|argument| {
+            crate::analysis::function_argument(
+                argument,
+                crate::constant::test_constant_policy(),
+                &control,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    let resolved = sql_catalog![Numeric, Collection]
+        .resolve_scalar_binding(name, &arguments, &control)
+        .unwrap();
+    let novarocks_functions::FunctionResultType::Scalar(result) = &resolved.selected.result_type
+    else {
+        panic!("actual scalar selected result");
+    };
+    let value_type = result.clone();
+    let volatility = resolved.semantics.volatility;
+    let binding = SqlFunctionBinding::from_plan(
+        crate::planner::BINDING_AUTHORITY,
+        resolved,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+    );
+    TypedExpr {
+        kind: ExprKind::FunctionCall {
+            name: name.to_string(),
+            args: (args).into(),
+            distinct: false,
+            binding,
+            volatility,
+        },
+        value_type,
+    }
+}
+
+pub(super) fn hash_join(
+    join_type: crate::common::JoinKind,
+    build_side: PhysicalHashJoinBuildSide,
+    distribution: SqlJoinDistribution,
+    execution_mode: Option<JoinExecutionMode>,
+    left: PhysicalPlanNode,
+    right: PhysicalPlanNode,
+    output_columns: Vec<OutputColumn>,
+) -> PhysicalPlanNode {
+    let left_key = left.output_columns[0].clone();
+    let right_key = right.output_columns[0].clone();
+    PhysicalPlanNode {
+        kind: PhysicalPlanKind::HashJoin(Box::new(
+            crate::planner::physical::PhysicalHashJoinNode {
+                join_type,
+                build_side,
+                distribution,
+                execution_mode,
+                build_runtime_filters: Vec::new(),
+                output_columns: output_columns.clone(),
+                condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
+                    keys: vec![crate::planner::physical::PhysicalHashJoinEqCondition {
+                        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
+                        left: column_ref(&left_key),
+                        right: column_ref(&right_key),
+                        null_safe: false,
+                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
+                    }],
+                    residual: None,
+                },
+            },
+        )),
+        children: vec![left, right],
+        output_columns,
+        stats: stats(),
+        probe_runtime_filters: Vec::new(),
+    }
+}
+
+pub(super) fn attach_singleton_join_runtime_filter(
+    plan: &mut PhysicalPlanNode,
+    filter_id: i32,
+    null_safe: bool,
+    include_probe: bool,
+) {
+    let left_key = plan.children[0].output_columns[0].clone();
+    let right_key = plan.children[1].output_columns[0].clone();
+    if include_probe {
+        plan.children[0].probe_runtime_filters.push(
+            crate::planner::physical::runtime_filter::RuntimeFilterProbeIntent {
+                filter_id,
+                probe_expr: column_ref(&left_key),
+            },
+        );
+    }
+    let PhysicalPlanKind::HashJoin(join) = &mut plan.kind else {
+        unreachable!("hash_join fixture always constructs HashJoin")
+    };
+    join.condition.keys_mut()[0].null_safe = null_safe;
+    join.build_runtime_filters.push(
+        crate::planner::physical::runtime_filter::RuntimeFilterBuildIntent {
+            filter_id,
+            build_expr: column_ref(&right_key),
+            probe_expr: column_ref(&left_key),
+            expr_order: 0,
+            execution_mode: JoinExecutionMode::Singleton,
+            null_semantics: if null_safe {
+                crate::planner::runtime_filter::contract::NullSemantics::NullSafeEqual
+            } else {
+                crate::planner::runtime_filter::contract::NullSemantics::NeverMatches
+            },
+        },
+    );
+}
+
+pub(super) fn checked_constant_for_test(
+    plan: &PhysicalPlan,
+    expression: &novarocks_expression_types::ExprNode,
+) -> novarocks_constant_types::ConstantValue {
+    let ContractExprKind::Constant(reference) = expression.kind else {
+        panic!("expected checked constant reference");
+    };
+    let control = crate::compiler::SqlCompileControl::unbounded();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let value = plan
+        .constants()
+        .resolve_observed(reference, &expression.ty, &mut work)
+        .unwrap();
+    work.finish().unwrap();
+    value
+}
+
+pub(super) fn finish_for_test(
+    plan: &PhysicalPlanNode,
+) -> Result<PhysicalPlan, ContractLoweringError> {
+    let installation = installation![Numeric, Value, Collection, Window, Aggregate];
+
+    Ok(lower_final_physical_plan(
+        plan,
+        version(),
+        dop(),
+        crate::compiler::SqlFunctionCatalog::snapshot(installation.metadata()),
+        installation.clone(),
+        crate::constant::test_constant_policy(),
+        &crate::compiler::SqlCompileControl::unbounded(),
+    )?
+    .finish_observed(&crate::compiler::SqlCompileControl::unbounded())?
+    .plan()
+    .clone())
+}
+
+pub(super) fn partition_affinity() -> ConnectorWriteLayoutPreference {
+    use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteFieldToken};
+    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let instance = ConnectorInstanceId::parse("warehouse").unwrap();
+    let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([9; 32]));
+    let binding = ConnectorWriteBinding::new(
+        ConnectorInstanceDescriptor {
+            provider_id: provider.clone(),
+            instance_id: instance,
+        },
+        catalog.clone(),
+    );
+    let recipe = ConnectorEncodedPayload::new(
+        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteLayout),
+        vec![7].into(),
+    );
+    let token = ConnectorWriteFieldToken::from_bytes([1; 32]);
+    ConnectorWriteLayoutPreference::PartitionAffinity {
+        inputs: vec![token],
+        recipe: ConnectorWriteLayoutRecipeDraft::try_new(binding, recipe, vec![token]).unwrap(),
+    }
+}
+
+pub(super) fn sort_item(column: &OutputColumn, asc: bool, nulls_first: bool) -> SortItem {
+    SortItem {
+        expr: column_ref(column),
+        asc,
+        nulls_first,
+    }
+}
+
+pub(super) fn assert_runtime_filter_attachments_match_endpoints(plan: &PhysicalPlan) {
+    let actual = plan
+        .fragments()
+        .values()
+        .flat_map(|fragment| {
+            fragment
+                .runtime_filters()
+                .iter()
+                .map(move |filter| (fragment.id(), *filter))
+        })
+        .collect::<BTreeSet<_>>();
+    let expected = plan
+        .runtime_filters()
+        .values()
+        .flat_map(|filter| {
+            filter
+                .producers
+                .iter()
+                .map(|producer| producer.endpoint.fragment)
+                .chain(
+                    filter
+                        .consumers
+                        .iter()
+                        .map(|consumer| consumer.endpoint.fragment),
+                )
+                .map(move |fragment| (fragment, filter.id))
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(actual, expected);
+}

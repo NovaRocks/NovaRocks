@@ -430,4 +430,4 @@ pub fn ordered_array_source_for_test(
 }
 
 #[cfg(test)]
-mod call_dependency_tests;
+mod tests;

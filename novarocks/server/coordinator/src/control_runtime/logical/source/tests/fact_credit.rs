@@ -180,11 +180,11 @@ impl EffectSource for ObservedSource {
         if let Some(gate) = &gate {
             gate.visit(&self.original, runtime, false, false);
         }
-        // Split the first pass across two turns. Four families share the
-        // visit budget, so 24 purpose visits leave 12 for the indexing turn.
+        // Split the pass over real turns. Limit the final purpose visits to
+        // one so the exact last visit can coincide with indexing.
         let progress = self
             .original
-            .progress_retirement(runtime, turn, now, budget.min(4 * 24));
+            .progress_retirement(runtime, turn, now, budget.min(4));
         let visits = before_remaining.saturating_sub(self.original.remaining);
         let visited_link =
             (0..visits).any(|n| link_keys.contains(&((cursor + n) % self.original.purposes.len())));
@@ -280,11 +280,17 @@ impl EffectSource for ObservedSource {
                     }
                 });
         if observed.armed
+            && visited_link
+            && matches!(&original_input, Some((_, InputPhase::Filled, _)))
+        {
+            observed.link_visited_busy = true;
+        }
+        if observed.armed
             && !observed.partial_busy_cut
             && let Some((input, InputPhase::Filled, endpoint)) = &original_input
-            && visited_link
+            && observed.link_visited_busy
             && self.original.pass_active
-            && self.original.remaining > 0
+            && self.original.remaining == 1
             && !self.original.rescan_requested
             && self.original.input_pass_done
             && self.original.tail_pass_done
@@ -299,7 +305,6 @@ impl EffectSource for ObservedSource {
                 .is_none();
             observed.input = Some(*input);
             observed.partial_busy_cut = busy;
-            observed.link_visited_busy = visited_link;
         }
         if observed.armed
             && observed.partial_busy_cut
@@ -453,7 +458,7 @@ async fn actual_empty_fact_index_reopens_same_bank_after_its_source_pass_finishe
             .is_ok_and(|value| value.is_some_and(|value| value.phase == InputPhase::Committed))
             && fixture
                 .runtime()
-                .effect_inventory(logical.registration.actor(), input, None, 1)
+                .committed_effects(logical.registration.actor(), input)
                 .is_ok_and(|effects| effects.is_empty())
     });
     observed.lock().unwrap().committed_empty_batch = committed_empty;
@@ -471,7 +476,7 @@ async fn actual_empty_fact_index_reopens_same_bank_after_its_source_pass_finishe
     for _ in 0..32 {
         fixture.progress(ProgressSelection::All, budget(0)).await;
     }
-    let reusable = !attempt.occupied().1;
+    let reusable = !attempt.occupied();
     let retired_before_second = observed.lock().unwrap().retired_without_unrelated_wake;
     let second = attempt.script.enqueue(empty_progress());
     for _ in 0..32 {

@@ -23,9 +23,7 @@ use crate::{
     WorkerObservationStream,
 };
 use novarocks_control_runtime::transaction::RuntimeError;
-use novarocks_execution_types::{
-    ParticipationConvergenceReceipt, ParticipationConvergenceState, ParticipationConvergenceVersion,
-};
+
 use novarocks_worker_decisions::{
     observation::{CoveredObservationFact, CoveredObservationFrame},
     participation::{ParticipationAbortOrigin, TaskCloseIntent},
@@ -131,42 +129,13 @@ fn hold_output_across_local_expiry(
         .original_participation_scope_for_test(participation)
         .expect("the exact original execution Scope");
     let original_scope_id = scope.snapshot().unwrap().id;
-    let mut stream = scene
-        .task_control(participation)
-        .begin_status_subscription(
-            participation,
-            operation_number(54),
-            MonotonicInstant::from_origin(Duration::from_secs(100)),
-            1,
-            0,
-        )
-        .map_err(|error| Box::new(error) as Failure)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match next_frame(resources, &mut stream, deadline)? {
-            CoveredObservationFrame::CatchUpComplete { .. } => break,
-            CoveredObservationFrame::CatchUp(CoveredObservationFact::ParticipationConvergence(
-                _,
-            ))
-            | CoveredObservationFrame::Live {
-                fact: CoveredObservationFact::ParticipationConvergence(_),
-                ..
-            } => {
-                return Err(Box::new(
-                    "the active Participation cannot already be converged",
-                ));
-            }
-            _ => {}
-        }
-    }
-
-    scene.advance_to_initial_lease_deadline();
+    scene.advance_to_client_timeout();
     let (expiry, result) = attempts
         .recv_timeout(Duration::from_secs(5))
         .map_err(|error| Box::new(error) as Failure)?;
     assert_eq!(expiry.participation, participation);
     assert_eq!(result, Submission::Queued);
-    assert_eq!(expiry.fact, ParticipationLifecycleFact::LocalLeaseExpired);
+    assert_eq!(expiry.fact, ParticipationLifecycleFact::LocalAbandoned);
     if !wait_until(|| {
         bundle.close.held().is_some() && scope.snapshot().is_ok_and(|scope| scope.stopped)
     }) {
@@ -175,7 +144,7 @@ fn hold_output_across_local_expiry(
     let (held_task, close_epoch, intent) = bundle.close.held().unwrap();
     assert_eq!(held_task, task);
     assert_eq!(expiry.close_epoch, close_epoch.get());
-    assert_eq!(intent, TaskCloseIntent::Abort(AbortCause::LeaseExpired));
+    assert_eq!(intent, TaskCloseIntent::Abort(AbortCause::Abandoned));
     let before_stop = scene
         .node
         .preparation_fixture_inventory(participation, task)
@@ -199,6 +168,29 @@ fn hold_output_across_local_expiry(
         ));
     }
     assert!(matches!(attempts.try_recv(), Err(TryRecvError::Empty)));
+    // Reconnect after abandonment. An open subscription would keep the original participation live.
+    let mut stream = scene
+        .task_control(participation)
+        .begin_status_subscription(
+            participation,
+            operation_number(54),
+            MonotonicInstant::from_origin(Duration::from_secs(100)),
+            1,
+            0,
+        )
+        .map_err(|error| Box::new(error) as Failure)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match next_frame(resources, &mut stream, deadline)? {
+            CoveredObservationFrame::CatchUpComplete { .. } => break,
+            CoveredObservationFrame::CatchUp(CoveredObservationFact::FinalCounters(_))
+            | CoveredObservationFrame::Live {
+                fact: CoveredObservationFact::FinalCounters(_),
+                ..
+            } => return Err(Box::new("original preparation remains held")),
+            _ => {}
+        }
+    }
     // There is no fresh protocol deadline or host work to wake the poller.
     // Only the original Task owns the blocked preparation. Its parent still
     // owes a real receipt, and neither owner can manufacture one on timeout.
@@ -221,27 +213,20 @@ fn hold_output_across_local_expiry(
     let deadline = Instant::now() + Duration::from_secs(5);
     let receipt = loop {
         if let CoveredObservationFrame::Live {
-            fact: CoveredObservationFact::ParticipationConvergence(receipt),
+            fact: CoveredObservationFact::FinalCounters(receipt),
             ..
         } = next_frame(resources, &mut stream, deadline)?
         {
             break receipt;
         }
     };
-    assert_eq!(
-        receipt,
-        ParticipationConvergenceReceipt::new(
-            participation,
-            ParticipationConvergenceVersion::FIRST,
-            ParticipationConvergenceState::WorkerStoppedAndParticipationFenced,
-        )
-    );
+    assert_eq!(receipt.identity(), task);
     drop(stream);
     let converged = ParticipationLifecycleEvent {
         participation,
         close_epoch: expiry.close_epoch,
         fact: ParticipationLifecycleFact::AbortConverged(
-            ParticipationAbortOrigin::LocalLeaseExpiry,
+            ParticipationAbortOrigin::LocalAbandonment,
         ),
     };
     assert_eq!(
@@ -280,7 +265,7 @@ fn full_participation_observation_output_does_not_hold_original_retirement() {
     let (observer, held_output, attempts) = held_observation_output();
     run_node_lifecycle_with_task(
         1,
-        NodeClose::LeaseExpiry,
+        NodeClose::ClientTimeout,
         compiled_task_geometry(),
         |root| start_observed_tasks(root, Some(true), observer),
         |scene, participation, resources| {
@@ -291,12 +276,12 @@ fn full_participation_observation_output_does_not_hold_original_retirement() {
 }
 
 #[test]
-fn quiesce_fence_waits_for_the_earlier_task_lane_without_stopping_other_handoffs() {
-    use novarocks_execution_types::QuiesceParticipation;
+fn release_does_not_wait_for_a_deferred_task_status_publication() {
+    use novarocks_execution_types::ReleaseParticipation;
 
     run_node_lifecycle_with_task(
         1,
-        NodeClose::Abort,
+        NodeClose::AlreadyReleased,
         compiled_task_geometry(),
         |root| start_tasks_with_bundle(root, Some(true)),
         |scene, participation, resources| {
@@ -307,11 +292,10 @@ fn quiesce_fence_waits_for_the_earlier_task_lane_without_stopping_other_handoffs
                 .node
                 .set_status_handoff_hold_for_test(participation, Some(task))
                 .expect("original Participation");
-            let mut original_quiesce = None;
+            let mut original_release = None;
             let created = submit_compiled_root_create_then(scene, participation, task, || {
                 if !wait_until(|| {
-                    scene.node.status_and_fence_waiting_for_test(participation)
-                        == Some((true, false, None))
+                    scene.node.status_publication_for_test(participation) == Some((true, None))
                         && bundle.prepare.entered()
                         && scene.node.metrics_snapshot().preparing_tasks == 1
                 }) {
@@ -322,29 +306,28 @@ fn quiesce_fence_waits_for_the_earlier_task_lane_without_stopping_other_handoffs
                 let control = scene.task_control(participation);
                 let reply = resources._async_runtime.spawn(async move {
                     control
-                        .quiesce(
-                            QuiesceParticipation::new(operation_number(162), participation),
+                        .release(
+                            ReleaseParticipation::new(operation_number(162), participation),
                             MonotonicInstant::from_origin(Duration::from_secs(100)),
                         )
                         .await
                 });
                 let parked_after_close = wait_until(|| {
-                    scene.node.status_and_fence_waiting_for_test(participation)
-                        == Some((true, true, None))
+                    scene.node.status_publication_for_test(participation) == Some((true, None))
                         && scene
                             .node
                             .ordinary_participation_admission_closed_for_test(participation)
-                        && scene.node.metrics_snapshot().preparing_tasks == 1
+                        && reply.is_finished()
                 });
                 let reply_already_sent = reply.is_finished();
-                original_quiesce = Some(reply);
+                original_release = Some(reply);
                 scene
                     .node
                     .set_status_handoff_hold_for_test(participation, None)
                     .expect("original status handoff is still owned");
-                if !parked_after_close || reply_already_sent {
+                if !parked_after_close || !reply_already_sent {
                     return Err(Box::new((
-                        "the fence did not wait while the admission effect progressed",
+                        "the release reply did not progress while the original status was held",
                         parked_after_close,
                         reply_already_sent,
                     )));
@@ -360,36 +343,41 @@ fn quiesce_fence_waits_for_the_earlier_task_lane_without_stopping_other_handoffs
             let reply = resources._async_runtime.block_on(async {
                 tokio::time::timeout(
                     Duration::from_secs(5),
-                    original_quiesce.expect("the original Quiesce future"),
+                    original_release.expect("the original Release future"),
                 )
                 .await
             });
             let delivery = match reply {
                 Ok(Ok(Ok(delivery))) => delivery,
                 original => {
-                    return Err(Box::new(("the original Quiesce did not answer", original)));
+                    return Err(Box::new(("the original Release did not answer", original)));
                 }
             };
-            let Some((false, false, Some(first_status))) =
-                scene.node.status_and_fence_waiting_for_test(participation)
-            else {
-                return Err(Box::new(
-                    "both physical handoffs must retire after the Task status commits",
-                ));
-            };
-            if !matches!(delivery.body(), ParticipationReplyBody::Quiesce { receipt, .. }
-                if receipt.accepted_count() == 1
-                    && receipt.fence_revision().is_some_and(|fence| fence.get() > first_status))
-            {
+            if !matches!(
+                delivery.body(),
+                ParticipationReplyBody::Release {
+                    release: novarocks_execution_types::ReleaseOutcome::Released,
+                    ..
+                }
+            ) {
                 return Err(Box::new((
-                    "Quiesce must follow the original accepted Task revision",
-                    first_status,
+                    "expected immediate close acknowledgement",
                     delivery,
                 )));
             }
+            if !wait_until(|| {
+                matches!(
+                    scene.node.status_publication_for_test(participation),
+                    Some((false, Some(_)))
+                )
+            }) {
+                return Err(Box::new(
+                    "the original accepted status did not commit after release",
+                ));
+            }
+
             drop(delivery);
-            // The outer scenario submits Abort after this callback returns.
-            // Keep Prepare parked until that Abort's Task Stop has returned.
+            // Keep preparation parked until the actual stop returns.
             let node = scene.node.clone();
             resources.abort_regression = Some(std::thread::spawn(move || {
                 let _preparation_release = preparation_release;
@@ -407,13 +395,13 @@ fn quiesce_fence_waits_for_the_earlier_task_lane_without_stopping_other_handoffs
 }
 
 #[test]
-fn external_lease_expired_abort_and_normal_release_keep_their_own_observations() {
+fn external_abandoned_abort_and_normal_release_keep_their_own_observations() {
     for (close, expected) in [
         (
-            NodeClose::AbortWithLeaseExpiredCause,
+            NodeClose::AbortWithAbandonedCause,
             Some(ParticipationLifecycleFact::AbortConverged(
                 ParticipationAbortOrigin::RequestOrPolicy {
-                    cause: AbortCause::LeaseExpired,
+                    cause: AbortCause::Abandoned,
                 },
             )),
         ),
@@ -445,4 +433,70 @@ fn external_lease_expired_abort_and_normal_release_keep_their_own_observations()
             assert!(attempts.try_iter().next().is_none());
         }
     }
+}
+
+// The same paused Node clock drives the real client timer. Outstanding
+// transport deliveries keep their R even after the stream stops protecting A.
+#[test]
+fn a_replacement_cancels_expiry_until_its_own_end_even_while_both_last_frames_are_held() {
+    let (observer, held_output, attempts) = held_observation_output();
+    run_node_lifecycle_with_task(
+        1,
+        NodeClose::ClientTimeout,
+        compiled_task_geometry(),
+        |root| start_observed_tasks(root, None, observer),
+        |scene, participation, resources| {
+            let due = scene
+                .runtime
+                .next_deadline()
+                .expect("the original unobserved client deadline");
+            let open = |op, generation| -> Result<_, Failure> {
+                let mut stream = scene
+                    .task_control(participation)
+                    .begin_status_subscription(
+                        participation,
+                        operation_number(op),
+                        MonotonicInstant::from_origin(Duration::from_secs(100)),
+                        generation,
+                        0,
+                    )
+                    .map_err(|error| Box::new(error) as Failure)?;
+                let frame = resources
+                    ._async_runtime
+                    .block_on(async {
+                        tokio::time::timeout(Duration::from_secs(5), stream.next()).await
+                    })
+                    .map_err(|error| Box::new(error) as Failure)?
+                    .map_err(|error| Box::new(error) as Failure)?;
+                assert!(matches!(
+                    &frame.selected().frame,
+                    CoveredObservationFrame::CatchUpComplete { .. }
+                ));
+                assert!(scene.runtime.next_deadline().is_none());
+                Ok((stream, frame))
+            };
+            let (old, first) = open(121, 1)?;
+            let (mut current, second) = open(122, 2)?;
+            drop(old);
+            assert_eq!(scene.node.registered_requests_for_test(), 2);
+            current.end();
+            current.end();
+            drop(current);
+            assert!(wait_until(|| scene.runtime.next_deadline() == Some(due)));
+            scene.advance_to_client_timeout();
+            let (expiry, result) = attempts
+                .recv_timeout(Duration::from_secs(5))
+                .map_err(|error| Box::new(error) as Failure)?;
+            assert_eq!(expiry.participation, participation);
+            assert_eq!(result, Submission::Queued);
+            assert_eq!(expiry.fact, ParticipationLifecycleFact::LocalAbandoned);
+            assert_eq!(scene.node.registered_requests_for_test(), 2);
+            drop((first, second));
+            assert!(wait_until(|| scene.node.registered_requests_for_test() == 0));
+            assert_eq!(held_output.try_recv().unwrap(), expiry);
+            scene.advance_past_local_timeout();
+            Ok(None)
+        },
+        shutdown,
+    );
 }

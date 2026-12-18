@@ -163,6 +163,7 @@ mod table_call;
 mod table_kernel;
 mod temporal_call;
 pub mod temporal_carrier;
+mod trino_hash;
 pub mod unicode_decimal;
 pub mod variant_value;
 mod window_call;

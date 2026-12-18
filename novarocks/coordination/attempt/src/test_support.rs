@@ -39,7 +39,10 @@ pub(crate) fn remote_with_scans(
     );
     let creation = FrozenCreation {
         resource: PayloadRef(NonZeroU64::new(u64::from(value)).unwrap()),
-        queued_bytes: 256,
+        size: crate::start::OperationSize {
+            request: 256,
+            reply: 256,
+        },
     };
     let graph = crate::graph::TaskGraph::from_frozen(FrozenTaskGraph {
         root: identity,
@@ -62,6 +65,7 @@ pub(crate) fn remote_with_scans(
     crate::remote_task::RemoteTask::new(
         graph.task(id).unwrap(),
         creation,
+        novarocks_execution_types::OperationWaitCaps::DEFAULT,
         vec![],
         &mut crate::ids::OperationIds::new(crate::ids::IdSeed::new(1, 100)),
         vec![],
@@ -113,7 +117,10 @@ pub(crate) fn frozen_graph_with_strict_input(
                 split_plan_nodes: Box::new([]),
                 creation: FrozenCreation {
                     resource: PayloadRef(NonZeroU64::new(u64::from(index)).unwrap()),
-                    queued_bytes: 256,
+                    size: crate::start::OperationSize {
+                        request: 256,
+                        reply: 256,
+                    },
                 },
             },
         );
@@ -165,36 +172,13 @@ pub(crate) fn execution_with_strict_input() -> crate::execution::QueryTaskExecut
     execution_with_graph(graph)
 }
 pub(crate) fn execution_with_graph(graph: TaskGraph) -> crate::execution::QueryTaskExecution {
-    let epochs = graph
-        .participations()
-        .map(|p| {
-            (
-                p.worker_process_id(),
-                novarocks_execution_types::AdmissionEpochCapability::try_from_bytes([0x61; 16])
-                    .unwrap(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let transport = crate::config::FrozenTransportLimits {
-        max_batch_items: 4,
-        batch_target_encoded_bytes: 4096,
-        ordinary_request_max_bytes: 1_048_576,
-        control_request_max_bytes: 1_048_576,
-        ordinary_queued_max_bytes: 1_048_576,
-        max_query_backend_queued_operations: 1024,
-        max_query_backend_queued_bytes: 1_048_576,
-        max_backend_queued_operations: 4096,
-        max_backend_queued_bytes: 4_194_304,
-        coordinator_queue_residence: std::time::Duration::from_secs(5),
-    };
     crate::execution::QueryTaskExecution::new(
         graph,
-        crate::config::DispatchBudget::DEFAULT,
-        transport,
-        &epochs,
         novarocks_coordination_types::MonotonicInstant::ORIGIN,
         crate::ids::OperationIds::new(crate::ids::IdSeed::new(100, 1)),
-        crate::lease::RequestedLeaseDurations::DEFAULT,
+        novarocks_execution_types::OperationWaitCaps::DEFAULT,
+        None,
+        15 * 1024 * 1024 + 5,
     )
     .unwrap()
 }
@@ -218,25 +202,6 @@ pub(crate) fn passive_failure(
         panic!("fixture must supply the original passive failure, not a HostRef")
     })
     .unwrap()
-}
-
-/// The existing logical Establish ledger's independent resource-budget refusal.
-pub(crate) fn establish_budget_failure() -> novarocks_coordination_types::ExecutionFailure {
-    use novarocks_coordination_types::{
-        ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
-    };
-    use novarocks_execution_types::{
-        SafeDetail,
-        failure::{FailureClass, FailureFact, FailureReason, domain},
-    };
-    ExecutionFailure::from_input(ExecutionFailureInput::new(
-        FailureFact::new(
-            FailureClass::Resource,
-            FailureReason::new(domain::QUERY, std::num::NonZeroU16::new(80).unwrap()),
-        ),
-        SafeDetail::truncating("Establish issue authorization budget is exhausted"),
-        ExecutionFailureSite::Coordinator,
-    ))
 }
 
 pub(crate) fn installed_queue(

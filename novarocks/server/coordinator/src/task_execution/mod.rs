@@ -32,7 +32,6 @@ pub(crate) mod creation;
 pub(crate) mod error;
 pub(crate) mod graph;
 pub(crate) mod intent;
-pub(crate) mod lease;
 pub(crate) mod manifest_projection;
 pub(crate) mod operation;
 pub(crate) mod profile_diagnostics;
@@ -41,6 +40,6 @@ pub(crate) mod pump_health;
 pub(crate) mod sources;
 
 #[cfg(test)]
-pub(crate) mod graph_manifest_tests;
+pub(crate) mod tests;
 
 pub(crate) mod host;

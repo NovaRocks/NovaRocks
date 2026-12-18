@@ -25,7 +25,7 @@ use crate::root_result::RootResultEnd;
 pub enum RootRetentionClose {
     ParticipationReleased,
     ParticipationAborted,
-    LeaseExpired,
+    Abandoned,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RootLifetimeError {
@@ -290,10 +290,10 @@ mod tests {
         }
     }
     #[test]
-    fn abort_and_lease_close_reads_before_late_encoder_exit() {
+    fn abort_and_abandonment_close_reads_before_late_encoder_exit() {
         for reason in [
             RootRetentionClose::ParticipationAborted,
-            RootRetentionClose::LeaseExpired,
+            RootRetentionClose::Abandoned,
         ] {
             let mut root = RootResultLifetime::new(task());
             root.close(reason);

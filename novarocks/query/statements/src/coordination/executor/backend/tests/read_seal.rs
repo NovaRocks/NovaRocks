@@ -149,7 +149,7 @@ impl Fixture {
         let registry = LogicalExecutionRuntimeRegistry::new();
         let handle = registry.handle();
         let (registration, activation, runtime_exit) =
-            crate::coordination::runtime_registry::runtime_tests::install_backend_component_runtime(
+            crate::coordination::runtime_registry::install_backend_component_runtime(
                 &handle,
                 execution(1),
                 schedule.participations().to_vec(),

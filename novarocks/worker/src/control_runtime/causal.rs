@@ -364,8 +364,6 @@ pub(crate) struct CausalDelivery {
     pub event: InputId,
 }
 struct Delivered {
-    // None means no input transferred, not an input guessed absent later.
-    proof: Option<InputId>,
     // Only this original prefix can prove consumption of these exact sources.
     // The event receipt is never substituted for a source-bearing summary.
     prefix: Option<InputId>,
@@ -1075,7 +1073,7 @@ impl TaskCausalInbox {
                     request: None,
                     command: ParticipationInput::Summary {
                         task: self.task,
-                        generation: self.generation,
+                        generation: local_key(self.generation.get()),
                         cut: Some(cut),
                         summary: input.prefix.summary,
                     },
@@ -1100,12 +1098,10 @@ impl TaskCausalInbox {
             _ => None,
         };
         let original_work = input.work;
+        // Both Release and Abort cross the Task's original close cut.
+        // Its subsequent summaries must carry that same applied generation.
         let next_generation = match &input.event {
-            ParticipationInput::ApplyTaskClose {
-                generation,
-                intent: TaskCloseIntent::Abort(_),
-                ..
-            } => Some(*generation),
+            ParticipationInput::ApplyTaskClose { generation, .. } => Some(*generation),
             _ => None,
         };
         // Both prepaid input positions were bound to this same actual
@@ -1119,10 +1115,9 @@ impl TaskCausalInbox {
         match cut_state.inputs.fill_with_receipt(prefix, event) {
             Ok((prefix, event)) => {
                 if let Some(generation) = next_generation {
-                    self.generation = generation;
+                    self.generation = runtime_generation(generation);
                 }
                 cut_state.delivered = Some(Delivered {
-                    proof: prefix.or(Some(event)),
                     prefix,
                     sources,
                     source_consumption: Consumption::Pending,
@@ -1160,7 +1155,6 @@ impl TaskCausalInbox {
                     "Original causal input transfer refused by runtime"
                 );
                 cut_state.delivered = Some(Delivered {
-                    proof: failure.predecessor_input,
                     prefix: failure.predecessor_input,
                     sources,
                     source_consumption: Consumption::Pending,
@@ -1176,8 +1170,9 @@ impl TaskCausalInbox {
     /// InputId order, a published hint, nor absence from a queue proves Core
     /// consumption. An empty prefix is covered by its actual event input.
     pub(crate) fn observe_core(&mut self, cut: CutId) -> Result<Consumption, CausalError> {
-        // Save the original event's receipt before its runtime input can be
-        // retired. Prefix consumption and Source pair reuse are independent.
+        // The actor can commit between any two reads. Base the summary
+        // decision on the same receipts we keep after retiring its inputs.
+        let event_consumed = self.event_core_consumed(cut)?;
         let delivered = self
             .cuts
             .get_mut(&cut)
@@ -1185,76 +1180,38 @@ impl TaskCausalInbox {
             .delivered
             .as_mut()
             .ok_or(CausalError::NotDelivered)?;
-        if delivered.event_consumption == Consumption::Pending
-            && let Some(event) = delivered.event
+        if delivered.source_consumption == Consumption::Pending
+            && let Some(prefix) = delivered.prefix
             && self
                 .runtime
-                .input_custody(self.actor, event)?
+                .input_custody(self.actor, prefix)?
                 .ok_or(CausalError::InputObservationMissing)?
                 .phase
                 == InputPhase::Committed
         {
-            delivered.event_consumption = Consumption::Consumed;
-        }
-        let delivered = self
-            .cuts
-            .get(&cut)
-            .ok_or(CausalError::MissingCutCustody)?
-            .delivered
-            .as_ref()
-            .ok_or(CausalError::NotDelivered)?;
-        if delivered.sources.iter().any(Option::is_some)
-            && delivered.source_consumption == Consumption::Pending
-            && let Some(prefix) = delivered.prefix
-        {
-            let phase = self
-                .runtime
-                .input_custody(self.actor, prefix)?
-                .ok_or(CausalError::InputObservationMissing)?
-                .phase;
-            if phase == InputPhase::Committed {
-                for source in delivered.sources.into_iter().flatten() {
-                    self.ingress.observe_source_core_input(
-                        source,
-                        &self.runtime,
-                        &self.registration,
-                        self.source,
-                        prefix,
-                    )?;
-                }
-                self.cuts
-                    .get_mut(&cut)
-                    .unwrap()
-                    .delivered
-                    .as_mut()
-                    .unwrap()
-                    .source_consumption = Consumption::Consumed;
+            for source in delivered.sources.into_iter().flatten() {
+                self.ingress.observe_source_core_input(
+                    source,
+                    &self.runtime,
+                    &self.registration,
+                    self.source,
+                    prefix,
+                )?;
             }
+            delivered.source_consumption = Consumption::Consumed;
         }
         let consumption = self.ingress.cut_consumption(cut).ok_or(CutError::Unknown)?;
         if consumption != Consumption::Pending {
             return Ok(consumption);
         }
-        let delivered = self
-            .cuts
-            .get(&cut)
-            .ok_or(CausalError::MissingCutCustody)?
-            .delivered
-            .as_ref()
-            .ok_or(CausalError::NotDelivered)?;
-        let phase = match delivered.proof {
-            Some(input) => Some(
-                self.runtime
-                    .input_custody(self.actor, input)?
-                    .ok_or(CausalError::InputObservationMissing)?
-                    .phase,
-            ),
-            None => None,
+        let summary_consumed = match delivered.prefix {
+            Some(_) => delivered.source_consumption == Consumption::Consumed,
+            None => event_consumed,
         };
-        if phase == Some(InputPhase::Committed) {
+        if summary_consumed {
             self.ingress.summary_consumed(Some(cut)).map_err(|error| {
                 tracing::error!(task = ?self.task, ?cut, ?error,
-                    proof = ?delivered.proof, prefix = ?delivered.prefix,
+                    prefix = ?delivered.prefix,
                     event = ?delivered.event, source_consumption = ?delivered.source_consumption,
                     event_consumption = ?delivered.event_consumption,
                     "Original causal summary Core acknowledgement refused");
@@ -1322,26 +1279,28 @@ impl TaskCausalInbox {
     /// This observes the original event, independently of the preceding
     /// summary's consumption. Failed-owner abandonment requires its separate
     /// actual publication-drain authority; absence is never a consumed input.
-    pub(crate) fn event_core_consumed(&self, cut: CutId) -> Result<bool, CausalError> {
+    pub(crate) fn event_core_consumed(&mut self, cut: CutId) -> Result<bool, CausalError> {
         let delivered = self
             .cuts
-            .get(&cut)
+            .get_mut(&cut)
             .ok_or(CausalError::MissingCutCustody)?
             .delivered
-            .as_ref()
+            .as_mut()
             .ok_or(CausalError::NotDelivered)?;
-        if delivered.event_consumption == Consumption::Consumed {
-            return Ok(true);
+        if delivered.event_consumption == Consumption::Pending
+            && let Some(input) = delivered.event
+            && self
+                .runtime
+                .input_custody(self.actor, input)?
+                .ok_or(CausalError::InputObservationMissing)?
+                .phase
+                == InputPhase::Committed
+        {
+            // This can be the last observation before the host retires
+            // the header, even if the preceding summary probe saw Pending.
+            delivered.event_consumption = Consumption::Consumed;
         }
-        let Some(input) = delivered.event else {
-            return Ok(false);
-        };
-        Ok(self
-            .runtime
-            .input_custody(self.actor, input)?
-            .ok_or(CausalError::InputObservationMissing)?
-            .phase
-            == InputPhase::Committed)
+        Ok(delivered.event_consumption == Consumption::Consumed)
     }
     /// The original action can acknowledge its Core report from its own
     /// committed event, or from its own unused revocation after actual exit.
@@ -1469,7 +1428,6 @@ impl TaskCausalInbox {
                     )?;
                 }
                 cut_state.delivered = Some(Delivered {
-                    proof: None,
                     prefix: None,
                     sources: Delivered::sources(&input.prefix.summary),
                     source_consumption: Consumption::AbandonedByOwnerFailure,
@@ -1957,8 +1915,7 @@ impl TaskCausalInbox {
         let Some(delivered) = &cut_state.delivered else {
             return Ok(false);
         };
-        Ok(delivered.proof.is_none()
-            && delivered.prefix.is_none()
+        Ok(delivered.prefix.is_none()
             && delivered.event.is_none()
             && delivered.source_consumption == Consumption::AbandonedByOwnerFailure
             && delivered.event_consumption == Consumption::AbandonedByOwnerFailure
@@ -2014,3 +1971,5 @@ impl TaskCausalInbox {
         }
     }
 }
+
+use crate::control_runtime::request_endpoint::{local_key, runtime_generation};

@@ -147,7 +147,6 @@ pub(crate) fn author_physical_argument_observed(
 }
 
 #[cfg(test)]
-#[path = "physical_call_arguments_tests.rs"]
 mod tests;
 
 /// The sole borrowed exact argument signature comparison, shared by

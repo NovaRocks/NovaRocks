@@ -43,7 +43,6 @@ use super::{
 use crate::compiler::SqlFunctionCatalog;
 
 #[cfg(test)]
-#[path = "physical_table_occurrences_tests.rs"]
 mod tests;
 
 #[derive(Debug)]

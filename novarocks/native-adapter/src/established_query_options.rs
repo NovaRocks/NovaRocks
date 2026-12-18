@@ -27,7 +27,7 @@ use std::sync::Arc;
 use novarocks_execution::runtime::query_options::QueryOptions;
 use novarocks_execution_types::task_execution::domain::{CodecOwnedContent, ContentFingerprint};
 use novarocks_rpc_codec::domain::WireContent;
-use novarocks_rpc_codec::operation::ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG;
+use novarocks_rpc_codec::operation::CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG;
 
 #[derive(Clone, Debug)]
 pub struct EstablishedQueryOptions {
@@ -40,7 +40,7 @@ pub struct EstablishedQueryOptions {
 pub fn query_options_fingerprint(
     wire: novarocks_proto::novarocks::QueryOptions,
 ) -> ContentFingerprint {
-    WireContent::new(ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG, wire).fingerprint()
+    WireContent::new(CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG, wire).fingerprint()
 }
 
 impl EstablishedQueryOptions {

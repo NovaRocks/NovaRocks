@@ -22,18 +22,15 @@ use super::observation::ObservationTeardownProgress;
 use super::task_io::{TaskIoError, TaskIoPorts, TaskIoProgress};
 use super::{ParticipationHostProgress, ParticipationHostProgressError, ParticipationHostRecord};
 use crate::control_runtime::{
-    actors::{ParticipationActor, WorkerAction},
-    effect_dispatch::DispatchError,
-    establish_route::EstablishRouteError,
+    actors::WorkerAction, effect_dispatch::DispatchError, establish_route::EstablishRouteError,
     participation_executors::ParticipationExecutorHandles,
-    participation_host_jobs::ParticipationHostJobError,
-    request_ready::ControlRequestReady,
+    participation_host_jobs::ParticipationHostJobError, request_ready::ControlRequestReady,
 };
 use crate::{ParticipationLifecycleEvent, ParticipationLifecycleFact};
 use novarocks_control_runtime::actor_turn::{ActorTurnError, EffectTicket};
 use novarocks_control_runtime_core::effect::EffectState;
 use novarocks_worker_decisions::participation::{
-    ParticipationAbortOrigin, ParticipationClose, ParticipationEffect, ParticipationReplyBody,
+    ParticipationAbortOrigin, ParticipationClose, ParticipationEffect,
 };
 use std::ops::Bound::{Excluded, Included, Unbounded};
 
@@ -213,7 +210,6 @@ impl ParticipationHostRecord {
     fn reply_handoff_refusal(
         &mut self,
         refusal: super::requests::ParticipationRequestPublishRefusal,
-        quiesce: bool,
     ) -> ParticipationIoHandoffError {
         use super::requests::ParticipationRequestPublishRefusal as Refusal;
         let (ticket, error) = match refusal {
@@ -233,90 +229,13 @@ impl ParticipationHostRecord {
                 ParticipationIoHandoffError::ActorTurn(refusal.error),
             ),
         };
-        if quiesce {
-            self.retain_fence_wait(ticket);
-            error
-        } else {
-            self.retain_io_refusal(ticket, error)
-        }
+        self.retain_io_refusal(ticket, error)
     }
-
-    fn retain_fence_wait(&mut self, ticket: EffectTicket<WorkerAction>) {
-        assert!(self.resources.pending_host_jobs.fence_wait.is_none());
-        self.resources.pending_host_jobs.fence_wait = Some(ticket);
-    }
-
-    fn handoff_quiesce_reply(
-        &mut self,
-        ticket: EffectTicket<WorkerAction>,
-        accepted_count: u64,
-    ) -> Result<bool, ParticipationIoHandoffError> {
-        if let Err(error) = self.control_runtime.validate_effect_ticket(&ticket) {
-            self.retain_fence_wait(ticket);
-            return Err(ParticipationIoHandoffError::ActorTurn(error));
-        }
-        let observed = match self.observation_status_tasks() {
-            Ok(observed) => observed,
-            Err(error) => {
-                self.retain_fence_wait(ticket);
-                return Err(ParticipationIoHandoffError::Observation(error));
-            }
-        };
-        if observed > accepted_count {
-            self.retain_fence_wait(ticket);
-            return Err(ParticipationIoHandoffError::Observation(
-                super::observation::ParticipationObservationError::IllegalQuiesceCount {
-                    observed,
-                    accepted: accepted_count,
-                },
-            ));
-        }
-        if observed < accepted_count || self.observation_publication_pending() {
-            self.retain_fence_wait(ticket);
-            return Ok(false);
-        }
-        let fence = match self
-            .observation_effect_fact(&ticket.effect)
-            .and_then(|fact| {
-                let (fact, bytes) =
-                    fact.expect("Quiesce reply carries its original observation fact");
-                self.commit_quiesce_fence(fact, bytes)
-            }) {
-            Ok(fence) => fence,
-            Err(error) => {
-                self.retain_fence_wait(ticket);
-                return Err(ParticipationIoHandoffError::Observation(error));
-            }
-        };
-        let completed = self
-            .publish_request_reply(ticket, Some(fence))
-            .map_err(|refusal| self.reply_handoff_refusal(refusal, true))?;
-        self.dispatch
-            .quiesce_reply_completed(&completed)
-            .map_err(ParticipationIoHandoffError::Dispatch)?;
-        Ok(true)
-    }
-
-    fn quiesce_reply_count(ticket: &EffectTicket<WorkerAction>) -> Option<u64> {
-        match &ticket.effect {
-            WorkerAction::Reply(reply) => match &*reply.body {
-                ParticipationReplyBody::Quiesce { receipt, .. } => Some(receipt.accepted_count()),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
     fn handoff_actor_effect(
         &mut self,
         ticket: EffectTicket<WorkerAction>,
         tasks: &TaskIoPorts,
     ) -> Result<(), ParticipationIoHandoffError> {
-        if let Some(accepted_count) = Self::quiesce_reply_count(&ticket) {
-            return self
-                .handoff_quiesce_reply(ticket, accepted_count)
-                .map(|_| ());
-        }
         let fact = match self.observation_effect_fact(&ticket.effect) {
             Ok(fact) => fact,
             Err(error) => {
@@ -336,31 +255,90 @@ impl ParticipationHostRecord {
                 .map_err(|(error, ticket)| {
                     self.retain_io_refusal(ticket, ParticipationIoHandoffError::Request(error))
                 }),
-            WorkerAction::Participation(ParticipationEffect::PublishParticipationConvergence {
+            WorkerAction::Participation(ParticipationEffect::SealRuntimeFilters {
+                participation,
+            }) => {
+                if *participation != self.identity {
+                    return Err(
+                        self.retain_io_refusal(ticket, ParticipationIoHandoffError::WrongOwner)
+                    );
+                }
+                if let Err(error) = self.control_runtime.validate_effect_ticket(&ticket) {
+                    return Err(self
+                        .retain_io_refusal(ticket, ParticipationIoHandoffError::ActorTurn(error)));
+                }
+                let loan = match self
+                    .host_jobs()
+                    .ok_or(ParticipationHostJobError::WrongPhase)
+                    .and_then(|jobs| jobs.borrow_for_seal())
+                {
+                    Ok(loan) => loan,
+                    Err(error) => {
+                        return Err(self
+                            .retain_io_refusal(ticket, ParticipationIoHandoffError::Host(error)));
+                    }
+                };
+                let key = (ticket.descriptor.work.scope, ticket.descriptor.work.work);
+                self.complete_host_effect(ticket).map_err(|refusal| {
+                    self.retain_io_refusal(
+                        refusal.ticket,
+                        ParticipationIoHandoffError::ActorTurn(refusal.error),
+                    )
+                })?;
+                if let Some(loan) = loan {
+                    // The last producer has stopped, even if its Task still
+                    // owns a disposal tail. A seal newly unblocked by that
+                    // stop must not charge the parent's wait for the Task.
+                    if let Some(work) = &self.local_work {
+                        work.set_own_activity(true, true);
+                    }
+                    self.queue_task_cleanup(
+                        super::task_io::TaskIoHostJob::SealRuntimeFilters {
+                            key,
+                            fairness: self.identity,
+                            ports: tasks.protocol_events.clone(),
+                            loan: Box::new(loan),
+                            ready: self.final_info.clone(),
+                        },
+                        tasks,
+                    )
+                    .map_err(ParticipationIoHandoffError::Task)?;
+                } else {
+                    // Rejected materialization may never have installed an instance.
+                    crate::control_runtime::lifecycle_read::publish_final_participation(
+                    &self.final_info, Err(novarocks_execution_types::OperationOutcome::ParticipationNotEstablished));
+                    self.notify_host_progress();
+                }
+                Ok(())
+            }
+            WorkerAction::Participation(ParticipationEffect::LocalHostReleased {
                 close_epoch,
-                receipt,
+                participation,
                 abort_observation,
             }) => {
                 if let Err(error) = self.control_runtime.validate_effect_ticket(&ticket) {
                     return Err(self
                         .retain_io_refusal(ticket, ParticipationIoHandoffError::ActorTurn(error)));
                 }
-                if receipt.participation() != self.identity
+                let close_epoch =
+                    novarocks_control_runtime_core::identity::Generation::new(close_epoch.get())
+                        .unwrap();
+                if *participation != self.identity
                     || self
                         .resources
                         .execution_close_epoch
-                        .is_some_and(|original| original != *close_epoch)
+                        .is_some_and(|original| original != close_epoch)
                 {
                     return Err(
                         self.retain_io_refusal(ticket, ParticipationIoHandoffError::WrongOwner)
                     );
                 }
                 let event = abort_observation.map(|origin| ParticipationLifecycleEvent {
-                    participation: receipt.participation(),
+                    participation: *participation,
                     close_epoch: close_epoch.get(),
                     fact: ParticipationLifecycleFact::AbortConverged(origin),
                 });
-                self.resources.execution_close_epoch = Some(*close_epoch);
+                self.resources.execution_close_epoch = Some(close_epoch);
                 self.complete_host_effect(ticket).map_err(|refusal| {
                     self.retain_io_refusal(
                         refusal.ticket,
@@ -372,20 +350,30 @@ impl ParticipationHostRecord {
                 }
                 Ok(())
             }
-            WorkerAction::Participation(ParticipationEffect::WakeInternal) => {
-                self.handoff_internal_wake(ticket).map_err(|refusal| {
+            WorkerAction::Participation(ParticipationEffect::PublishFinalCounters(counters)) => {
+                let task = counters.identity();
+                let reference = crate::control_runtime::effect_dispatch::EffectRef {
+                    input: ticket.input,
+                    action: ticket.descriptor.id,
+                };
+                self.complete_host_effect(ticket).map_err(|refusal| {
                     self.retain_io_refusal(
                         refusal.ticket,
                         ParticipationIoHandoffError::ActorTurn(refusal.error),
                     )
-                })
+                })?;
+                // The counter is a neutral publication, ordered on its original
+                // Task lane. The completed body releases the next Task action.
+                self.dispatch
+                    .task_effect_completed(task, reference)
+                    .map_err(ParticipationIoHandoffError::Dispatch)
             }
-            WorkerAction::Participation(ParticipationEffect::EstablishProbed { .. }) => self
+            WorkerAction::Participation(ParticipationEffect::HeaderProbed { .. }) => self
                 .handoff_establish_probe(ticket)
                 .map_err(|(error, ticket)| {
                     self.retain_io_refusal(ticket, ParticipationIoHandoffError::Route(error))
                 }),
-            WorkerAction::Participation(ParticipationEffect::EstablishmentDecided { .. }) => self
+            WorkerAction::Participation(ParticipationEffect::HeaderDecided { .. }) => self
                 .handoff_establishment_decision(ticket)
                 .map_err(|(error, ticket)| {
                     self.retain_io_refusal(ticket, ParticipationIoHandoffError::Host(error))
@@ -416,22 +404,26 @@ impl ParticipationHostRecord {
                 if matches!(close, ParticipationClose::Abort(_)) {
                     self.begin_local_cleanup();
                 }
-                match self.close_task_io_admission(*participation, *generation, tasks) {
+                match self.close_task_io_admission(
+                    *participation,
+                    runtime_generation(*generation),
+                    tasks,
+                ) {
                     Ok(true) => {
                         let (close_epoch, close) = (*generation, *close);
                         self.stage_participation_admission_close(
                             ticket,
-                            close_epoch,
+                            runtime_generation(close_epoch),
                             close.abort_cause(),
                         );
                         if close
-                            == ParticipationClose::Abort(ParticipationAbortOrigin::LocalLeaseExpiry)
+                            == ParticipationClose::Abort(ParticipationAbortOrigin::LocalAbandonment)
                             && let Some(ports) = &tasks.protocol_events
                         {
                             ports.try_observe_participation(ParticipationLifecycleEvent {
                                 participation: self.identity,
                                 close_epoch: close_epoch.get(),
-                                fact: ParticipationLifecycleFact::LocalLeaseExpired,
+                                fact: ParticipationLifecycleFact::LocalAbandoned,
                             });
                         }
                         Ok(())
@@ -458,9 +450,12 @@ impl ParticipationHostRecord {
                 let Some(fanout) = self
                     .resources
                     .pending_host_jobs
-                    .close_fanouts
-                    .iter_mut()
-                    .find(|fanout| fanout.generation == *generation && fanout.reason == *reason)
+                    .close_fanout
+                    .as_mut()
+                    .filter(|fanout| {
+                        fanout.generation == runtime_generation(*generation)
+                            && fanout.reason == *reason
+                    })
                 else {
                     return Err(
                         self.retain_io_refusal(ticket, ParticipationIoHandoffError::WrongOwner)
@@ -493,7 +488,7 @@ impl ParticipationHostRecord {
                 self.root_issuance_sealed = true;
                 match self.seal_task_roots(
                     *participation,
-                    *generation,
+                    runtime_generation(*generation),
                     *reason,
                     ticket.descriptor.work,
                     tasks,
@@ -514,9 +509,9 @@ impl ParticipationHostRecord {
                 }
             }
             WorkerAction::Reply(_) => self
-                .publish_request_reply(ticket, None)
+                .publish_request_reply(ticket)
                 .map(|_| ())
-                .map_err(|refusal| self.reply_handoff_refusal(refusal, false)),
+                .map_err(|refusal| self.reply_handoff_refusal(refusal)),
             WorkerAction::OwnerFailed { .. } => {
                 self.begin_local_cleanup();
                 self.begin_failure_publications(ticket).map_err(|refusal| {
@@ -575,12 +570,7 @@ impl ParticipationHostRecord {
             self.resources.pending_host_jobs.failure_after = Some(ordinal);
             let inventory = self
                 .control_runtime
-                .effect_inventory(
-                    self.actor,
-                    input,
-                    None,
-                    ParticipationActor::MAX_STEP_ACTIONS,
-                )
+                .committed_effects(self.actor, input)
                 .map_err(ParticipationIoHandoffError::ActorTurn)?;
             for (descriptor, state) in inventory {
                 if state != EffectState::Pending {
@@ -623,11 +613,10 @@ impl ParticipationHostRecord {
     }
 
     #[cfg(test)]
-    pub(crate) fn status_and_fence_waiting_for_test(&self) -> (bool, bool, Option<u64>) {
+    pub(crate) fn status_publication_for_test(&self) -> (bool, Option<u64>) {
         let pending = &self.resources.pending_host_jobs;
         (
             pending.deferred_status_fact_for_test.is_some(),
-            pending.fence_wait.is_some(),
             pending.first_status_revision_for_test,
         )
     }
@@ -766,10 +755,9 @@ impl ParticipationHostRecord {
             if let Some(original) = self.resources.pending_host_jobs.actor_seal.take() {
                 self.handoff_actor_effect(original, tasks)?;
             }
-            let allowance = budget.saturating_mul(ParticipationActor::MAX_STEP_ACTIONS + 1);
             let indexed = self
                 .dispatch
-                .index_committed(&self.control_runtime, allowance)
+                .index_committed(&self.control_runtime, budget)
                 .map_err(ParticipationIoHandoffError::Dispatch)?;
             self.domain_inputs_committed(&indexed.inputs);
             self.task_io_inputs_committed(&indexed.inputs)
@@ -802,7 +790,7 @@ impl ParticipationHostRecord {
                             .pending_host_jobs
                             .effect_scan_remaining
                             .min(self.dispatch.ready_positions())
-                            .min(ParticipationActor::MAX_STEP_ACTIONS);
+                            .min(budget);
                         if allowance == 0 {
                             self.resources.pending_host_jobs.effect_scan_remaining = 0;
                             break;
@@ -857,7 +845,14 @@ impl ParticipationHostRecord {
                     intent,
                 }) = &original.effect
                     && tasks.close_handoff_gate.as_ref().is_some_and(|gate| {
-                        gate.hold(*task, *generation, *intent, self.ready_notice())
+                        gate.hold(
+                            *task,
+                            crate::control_runtime::request_endpoint::runtime_generation(
+                                *generation,
+                            ),
+                            *intent,
+                            self.ready_notice(),
+                        )
                     })
                 {
                     // Keep the same uncompleted ticket in its original
@@ -896,11 +891,7 @@ impl ParticipationHostRecord {
                 .release_status_fact_for_test()
                 .map_err(ParticipationIoHandoffError::Observation)?;
         }
-        if !failed && let Some(ticket) = self.resources.pending_host_jobs.fence_wait.take() {
-            let accepted_count = Self::quiesce_reply_count(&ticket)
-                .expect("fence wait retains the original Quiesce reply");
-            progress.runnable |= self.handoff_quiesce_reply(ticket, accepted_count)?;
-        }
+
         if let Some(capacity) = &tasks.capacity {
             progress.runnable |= requests
                 .retry_capacity(self.registration(), capacity.revision(), budget)
@@ -1033,7 +1024,7 @@ impl ParticipationHostRecord {
             }
         } else if !detached {
             progress.host = Some(
-                self.advance_host_io(handles)
+                self.advance_host_io(handles, tasks)
                     .map_err(ParticipationIoHandoffError::HostProgress)?,
             );
         }
@@ -1072,3 +1063,5 @@ impl ParticipationHostRecord {
         Ok(progress)
     }
 }
+
+use crate::control_runtime::request_endpoint::runtime_generation;

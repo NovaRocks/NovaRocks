@@ -17,7 +17,7 @@
 
 //! First-wins original receipt custody. Pure P05 projections classify wire
 //! evidence; neither this guard nor the host chooses a retry or protocol exit.
-use super::{queue_input::SendKey, send_reports::SendReports};
+use super::{SendKey, send_reports::SendReports};
 use crate::{
     rpc::task_transport::wire::{self, AckAddress, SentOperation},
     task_execution::{
@@ -49,7 +49,6 @@ impl AcceptedReceipts {
     pub(super) fn record_lifecycle_starts(&self, starts: &LifecycleStarts) {
         for item in &self.pending {
             let participation = match item.sent.address {
-                AckAddress::Admission(request) => request.participation(),
                 AckAddress::Participation(participation) => participation,
                 AckAddress::Task(_) | AckAddress::None => continue,
             };
@@ -57,17 +56,34 @@ impl AcceptedReceipts {
         }
     }
 
-    pub(super) fn report_submission(&self, clock: &dyn MonotonicClock) {
-        self.reports.send_started(clock.now());
-        for item in &self.pending {
-            if let Some(participation) = item.sent.establish_participation {
-                self.reports
-                    .establish_rpc_started(item.key.operation, participation, clock.now());
-            }
+    #[cfg(novarocks_dev_controls)]
+    pub(super) fn record_cleanup_submissions(&self, waits: &[Option<u64>]) {
+        use novarocks_execution_types::OperationKind;
+        for (item, wait) in self.pending.iter().zip(waits) {
+            let (AckAddress::Participation(p), Some(wait)) = (item.sent.address, wait) else {
+                continue;
+            };
+            let kind = match item.sent.kind {
+                OperationKind::ReleaseParticipation => "Release",
+                OperationKind::AbortParticipation => "Abort",
+                _ => continue,
+            };
+            let execution = p.query_execution_id();
+            eprintln!(
+                "{} execution_id={}:{}:{} backend={} kind={kind} wait_ms={wait}",
+                novarocks_observation_markers::PARTICIPATION_CLEANUP_SENT,
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get(),
+                p.worker_process_id()
+            );
         }
     }
 
-    fn next(&mut self, ack: OperationAcknowledgement) {
+    pub(super) fn report_submission(&self, clock: &dyn MonotonicClock) {
+        self.reports.send_started(clock.now());
+    }
+    fn next(&mut self, ack: OperationAcknowledgement, violation: bool) {
         let item = self
             .pending
             .pop_front()
@@ -77,43 +93,34 @@ impl AcceptedReceipts {
             ack.operation_id(),
             "canonical request order is unchanged"
         );
-        self.reports.record_ack(item.key, ack);
+        self.reports.record_ack(item.key, ack, violation);
     }
     pub(crate) fn uniform(&mut self, dispatch: OperationDispatchResult) {
         while let Some(item) = self.pending.front() {
-            self.next(OperationAcknowledgement::from_dispatch_result(
-                item.key.operation,
-                item.sent.kind,
-                dispatch,
-                AckPayload::None,
-            ));
+            self.next(
+                OperationAcknowledgement::from_dispatch_result(
+                    item.key.operation,
+                    item.sent.kind,
+                    dispatch,
+                    AckPayload::None,
+                ),
+                dispatch == OperationDispatchResult::ApplyReplyContractViolation,
+            );
         }
     }
     pub(super) fn response(
         &mut self,
         response: proto::ApplyTaskOperationsResponse,
+        #[cfg(novarocks_dev_controls)] probe: Option<&crate::test_session::control_rpc::ControlRpc>,
         on_identity_mismatch: impl FnOnce(),
     ) {
-        let ids = self
+        let sent = self
             .pending
             .iter()
-            .map(|item| item.key.operation)
+            .map(|item| item.sent)
             .collect::<Vec<_>>();
-        let headers = match wire::decode_operation_receipts(&response, &ids) {
-            Ok(headers) => headers,
-            Err(error) => {
-                tracing::warn!(detail=%error,"task operation batch response is unusable");
-                self.uniform(OperationDispatchResult::NonWorkerRejected);
-                return;
-            }
-        };
         let mut on_identity_mismatch = Some(on_identity_mismatch);
-        for (header, receipt) in headers.iter().zip(response.receipts) {
-            let item = self
-                .pending
-                .front()
-                .expect("validated original receipt count");
-            let projection = wire::project_acknowledgement_owned(&item.sent, header, receipt);
+        for projection in wire::project_apply_response(&sent, &response) {
             if let Some(detail) = projection.unreadable_ack.as_ref() {
                 tracing::warn!(detail=%detail,"task operation acknowledgement is unreadable");
             }
@@ -123,7 +130,18 @@ impl AcceptedReceipts {
             {
                 retire();
             }
-            self.next(projection.acknowledgement);
+            #[cfg(novarocks_dev_controls)]
+            if let Some(probe) = probe
+                && !projection.reply_contract_violation
+                && projection.acknowledgement.is_applied()
+                && let AckPayload::Update(receipt) = projection.acknowledgement.payload()
+            {
+                probe.observe_exchange_open(receipt, projection.acknowledgement.operation_id());
+            }
+            self.next(
+                projection.acknowledgement,
+                projection.reply_contract_violation,
+            );
         }
     }
 }

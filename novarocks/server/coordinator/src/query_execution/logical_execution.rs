@@ -672,8 +672,8 @@ mod initial_reservation_tests {
             QueryProcessNamespace::new(0x9b1),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
-                NonZeroUsize::MIN,
-                NonZeroUsize::MIN,
+                std::time::Duration::from_secs(5),
+                novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
             ),
         )

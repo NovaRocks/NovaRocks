@@ -442,7 +442,11 @@ impl NovaRocksGrpc for WorkerRpcService {
         })?;
         #[cfg(novarocks_dev_controls)]
         let hold_token = if let Some(controls) = self.test_controls.as_ref() {
-            crate::task_protocol_fault::claim_rpc_ingress_hold(controls, &request)?
+            crate::task_protocol_fault::claim_rpc_ingress_hold(
+                controls,
+                ownership.apply_budget()?,
+                &request,
+            )?
         } else {
             None
         };
@@ -450,7 +454,11 @@ impl NovaRocksGrpc for WorkerRpcService {
         let raw = request.into_inner();
         #[cfg(novarocks_dev_controls)]
         let registry_hold_token = if let Some(controls) = self.test_controls.as_ref() {
-            crate::task_protocol_fault::claim_rpc_registry_hold(controls, &raw)?
+            crate::task_protocol_fault::claim_rpc_registry_hold(
+                controls,
+                ownership.apply_budget()?,
+                &raw,
+            )?
         } else {
             None
         };
@@ -504,8 +512,26 @@ impl NovaRocksGrpc for WorkerRpcService {
             tonic::Status::internal("status subscription is missing original RPC ingress ownership")
         })?;
         let deadline = ownership.deadline();
+        #[cfg(novarocks_dev_controls)]
+        let probe = request
+            .extensions()
+            .get::<crate::rpc_server::SubscriptionConnection>()
+            .cloned()
+            .map(|connection| {
+                crate::task_protocol_fault::SubscriptionWitness::new(connection, request.get_ref())
+            })
+            .transpose()?;
         let raw = request.into_inner();
         let stream = ingress.subscribe_task_status(raw, deadline, ownership)?;
+        #[cfg(novarocks_dev_controls)]
+        let stream: crate::task_protocol::TaskStatusEventStream = match probe {
+            Some(probe) => {
+                use futures::StreamExt;
+                probe.opened();
+                Box::pin(stream.inspect(move |event| probe.observe(event)))
+            }
+            None => stream,
+        };
         Ok(tonic::Response::new(stream))
     }
 
@@ -543,6 +569,26 @@ impl NovaRocksGrpc for WorkerRpcService {
         let response = self
             .task_execution_ingress
             .get_final_task_info(raw, deadline)
+            .await?;
+        Ok(tonic::Response::new(response))
+    }
+
+    async fn get_final_participation_info(
+        &self,
+        request: tonic::Request<proto::GetFinalParticipationInfoRequest>,
+    ) -> Result<tonic::Response<proto::GetFinalParticipationInfoResponse>, tonic::Status> {
+        let ownership = ingress_ownership(&request).ok_or_else(|| {
+            tonic::Status::internal(
+                "get_final_participation_info request is missing original RPC ingress ownership",
+            )
+        })?;
+        let timing = TaskIngressTiming::new(ownership.arrival(), ownership.deadline());
+        let max_bytes = ownership.response_max_bytes();
+        let raw = request.into_inner();
+        let _ownership = ownership;
+        let response = self
+            .task_execution_ingress
+            .get_final_participation_info(raw, timing, max_bytes)
             .await?;
         Ok(tonic::Response::new(response))
     }

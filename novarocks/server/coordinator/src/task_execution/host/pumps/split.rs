@@ -283,12 +283,14 @@ impl SplitPump {
                 queues,
                 terminal,
                 operation_limit,
+                update_wait,
             } if *pump == self.pump => self.deliveries.adopt(TargetProgress {
                 task: *task,
                 version: *version,
                 queues: queues.clone(),
                 terminal: *terminal,
                 operation_limit: *operation_limit,
+                update_wait: *update_wait,
             }),
             EffectBody::PumpUpdateAdmitted {
                 pump,

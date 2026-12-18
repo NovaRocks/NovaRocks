@@ -85,8 +85,8 @@ fn runner_parser_rejects_non_rfo_kinds() {
         Some(QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop)
     );
     assert_eq!(
-        parse_runner_rfo_kind("establish-participation-ack-drop"),
-        Some(QueryLifecycleFaultKind::EstablishParticipationAckDrop)
+        parse_runner_rfo_kind("participation-creation-header-ack-drop"),
+        Some(QueryLifecycleFaultKind::ParticipationCreationHeaderAckDrop)
     );
     assert_eq!(
         parse_runner_rfo_kind("create-task-ack-drop"),
@@ -96,17 +96,14 @@ fn runner_parser_rejects_non_rfo_kinds() {
         parse_runner_rfo_kind("task-status-subscription-drop"),
         Some(QueryLifecycleFaultKind::TaskStatusSubscriptionDrop)
     );
-    assert_eq!(
-        parse_runner_rfo_kind("lease-renewal-ack-drop"),
-        Some(QueryLifecycleFaultKind::LeaseRenewalAckDrop)
-    );
+    assert_eq!(parse_runner_rfo_kind("lease-renewal-ack-drop"), None);
     assert_eq!(
         parse_runner_rfo_kind("task-execution-failure"),
         Some(QueryLifecycleFaultKind::TaskExecutionFailure)
     );
     assert_eq!(
-        parse_runner_rfo_kind("restart-after-establish-participation"),
-        Some(QueryLifecycleFaultKind::RestartAfterEstablishParticipation)
+        parse_runner_rfo_kind("restart-after-participation-creation-header"),
+        Some(QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader)
     );
     assert_eq!(
         parse_runner_rfo_kind("create-task-rejected-after-apply"),

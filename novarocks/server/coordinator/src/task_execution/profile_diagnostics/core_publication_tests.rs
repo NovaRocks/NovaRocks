@@ -155,7 +155,7 @@ fn selected_cut_for_tasks(
 /// retired manifest_terminal_regression_fixture's Harness::new(&[0], &[0],64).
 /// These resolver tests read no Task state and create no Ready capability.
 fn source_fixture() -> (TaskGraph, DiagnosticPublication, OriginalRecords) {
-    let graph = crate::task_execution::graph_manifest_tests::unstarted_chain_graph();
+    let graph = crate::task_execution::tests::unstarted_chain_graph();
     let root = graph.root_identity();
     // The old ManualClock was never advanced by its finite fixture turns.
     let now = MonotonicInstant::ORIGIN;
@@ -366,7 +366,13 @@ fn sources_for_graph(
     original: AttemptComputationCut,
     cut: &DiagnosticPublication,
     records: &OriginalRecords,
-) -> Result<(ReleasedRuntimeFilterContributions, ProfileSplitDiagnostic), TaskExecutionError> {
+) -> Result<
+    (
+        ParticipationRuntimeFilterContributions,
+        ProfileSplitDiagnostic,
+    ),
+    TaskExecutionError,
+> {
     let expected = graph
         .tasks()
         .map(|task| task.identity())
@@ -420,7 +426,7 @@ fn core_publication_expands_the_exact_original_three_task_rows_without_ready() {
         FinalTaskInfo::try_new(
             novarocks_execution_types::FinalTaskInfoKey::new(
                 status.identity(),
-                novarocks_execution_types::TaskConvergenceVersion::FIRST,
+                novarocks_execution_types::TaskStopVersion::FIRST,
             ),
             Vec::new(),
             false,
@@ -469,9 +475,9 @@ fn core_publication_expands_the_exact_original_three_task_rows_without_ready() {
     assert!(matches!(
         expand_selected_diagnostic_rows(&failed_resolution, |reference| {
             assert_eq!(reference, root_reference);
-            Err(TaskExecutionError::UnknownOperation)
+            Err(TaskExecutionError::Schedule("missing original diagnostic reference".into()))
         }),
-        Err(TaskExecutionError::UnknownOperation)
+        Err(TaskExecutionError::Schedule(detail)) if detail == "missing original diagnostic reference"
     ));
 
     let mut wrong_binding = OriginalRecords::new(&graph, records.activation);
@@ -496,7 +502,7 @@ fn core_publication_expands_the_exact_original_three_task_rows_without_ready() {
         FinalTaskInfo::try_new(
             novarocks_execution_types::FinalTaskInfoKey::new(
                 status.identity(),
-                novarocks_execution_types::TaskConvergenceVersion::FIRST,
+                novarocks_execution_types::TaskStopVersion::FIRST,
             ),
             Vec::new(),
             false,
@@ -703,9 +709,9 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     assert!(matches!(
         collector.publish_core_cut(ready, &rejected, sources, |reference| {
             assert_eq!(reference, root_reference);
-            Err(TaskExecutionError::UnknownOperation)
+            Err(TaskExecutionError::Schedule("missing original diagnostic reference".into()))
         }),
-        Err(TaskExecutionError::UnknownOperation)
+        Err(TaskExecutionError::Schedule(detail)) if detail == "missing original diagnostic reference"
     ));
     assert!(observer.current(ready).unwrap().is_none());
     let before = SplitSourceProfile {

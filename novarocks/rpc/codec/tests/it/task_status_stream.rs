@@ -16,14 +16,7 @@
 // under the License.
 
 use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
-use novarocks_execution_types::task_execution::operation::QuiesceParticipationReceipt;
-use novarocks_execution_types::task_execution::participation_convergence::{
-    ParticipationConvergenceReceipt, ParticipationConvergenceState, ParticipationConvergenceVersion,
-};
-use novarocks_execution_types::task_execution::task_convergence::{
-    TaskConvergenceReceipt, TaskConvergenceVersion,
-};
-use novarocks_execution_types::task_execution::transition::ParticipationState;
+use novarocks_execution_types::task_execution::task_stop::{TaskFinalCounters, TaskStopVersion};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
     FinalTaskInfo, OperatorCounter, OperatorStatistics, SafeDetail, TaskExecutionCounters,
@@ -150,9 +143,9 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
     )
     .unwrap()
     .with_execution_counters(progress);
-    let stopped = TaskConvergenceReceipt::actual_stopped(
+    let stopped = TaskFinalCounters::actual_stopped(
         task,
-        TaskConvergenceVersion::FIRST,
+        TaskStopVersion::FIRST,
         TaskExecutionCounters {
             physical_written_bytes: Some(24),
             ..progress
@@ -164,7 +157,7 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
             source_revision: Some(100),
         },
         CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::TaskConvergence(stopped),
+            fact: CoveredStatusStreamFact::FinalCounters(stopped),
             source_revision: Some(101),
         },
     ];
@@ -188,9 +181,15 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
         replay
     );
 
-    let Some(Event::TaskConvergence(receipt)) = wire.event.as_mut() else {
-        panic!("expected task convergence");
+    let Some(Event::FinalCounters(receipt)) = wire.event.as_mut() else {
+        panic!("expected actual-stop counters");
     };
+    receipt.version = 0;
+    assert!(decode_revision_status_event(&wire, path.clone()).is_err());
+    let Some(Event::FinalCounters(receipt)) = wire.event.as_mut() else {
+        unreachable!()
+    };
+    receipt.version = TaskStopVersion::FIRST.get();
     receipt.final_counters = None;
     let error = decode_revision_status_event(&wire, path).unwrap_err();
     assert!(error.to_string().contains("final_counters"));
@@ -199,9 +198,9 @@ fn terminal_progress_and_final_counters_use_independent_versions_and_presence() 
 #[test]
 fn actual_stop_summary_retains_measured_zero_and_explicit_truncation() {
     let (_, task) = participation_and_task();
-    let receipt = TaskConvergenceReceipt::actual_stopped(
+    let receipt = TaskFinalCounters::actual_stopped(
         task,
-        TaskConvergenceVersion::new(7).unwrap(),
+        TaskStopVersion::new(7).unwrap(),
         TaskExecutionCounters {
             processed_rows: Some(14),
             ..TaskExecutionCounters::default()
@@ -230,38 +229,19 @@ fn actual_stop_summary_retains_measured_zero_and_explicit_truncation() {
 
 #[test]
 fn covered_frame_roundtrip_and_nonzero_rejections() {
-    let (participation, task) = participation_and_task();
+    let (_, task) = participation_and_task();
     let frames = [
         CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::Status(TaskStatus::created(task)),
             source_revision: Some(1),
         },
         CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
+            fact: CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
                 task,
-                TaskConvergenceVersion::FIRST,
+                TaskStopVersion::FIRST,
                 novarocks_execution_types::TaskExecutionCounters::default(),
             )),
             source_revision: Some(2),
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::ParticipationConvergence(
-                ParticipationConvergenceReceipt::new(
-                    participation,
-                    ParticipationConvergenceVersion::FIRST,
-                    ParticipationConvergenceState::WorkerStoppedAndParticipationFenced,
-                ),
-            ),
-            source_revision: Some(3),
-        },
-        CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::Quiesce(QuiesceParticipationReceipt::new_with_fence(
-                participation,
-                NonZeroU64::new(4).unwrap(),
-                1,
-                ParticipationState::Quiescing,
-            )),
-            source_revision: Some(4),
         },
         CoveredStatusStreamEvent {
             fact: CoveredStatusStreamFact::CatchUpComplete(CoveredCatchUpComplete {
@@ -343,46 +323,6 @@ fn revision_subscription_is_exactly_participation_generation_and_revision() {
         );
         decoded.generation = 0;
         assert!(decode_revision_status_subscription(&decoded, path.clone()).is_err());
-    }
-}
-
-#[test]
-fn revision_quiesce_frames_preserve_the_original_fence_on_state_changes() {
-    use novarocks_proto::novarocks as wire;
-
-    let (participation, _) = participation_and_task();
-    let path = FieldPath::root("frame");
-    let fence_revision = NonZeroU64::new(41).unwrap();
-    let receipt = QuiesceParticipationReceipt::new_with_fence(
-        participation,
-        fence_revision,
-        u64::MAX,
-        ParticipationState::Releasing,
-    );
-    // Catch-up has no live revision. A live state change occurs after the fence.
-    for source_revision in [None, Some(41), Some(43)] {
-        let frame = CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::Quiesce(receipt.clone()),
-            source_revision,
-        };
-        let encoded = encode_revision_status_event(&frame).unwrap();
-        let bytes = encoded.encode_to_vec();
-        let mut decoded = wire::TaskStatusStreamEvent::decode(bytes.as_slice()).unwrap();
-        assert_eq!(
-            decode_revision_status_event(&decoded, path.clone()).unwrap(),
-            frame
-        );
-        decoded.source_revision = Some(40);
-        assert!(decode_revision_status_event(&decoded, path.clone()).is_err());
-        decoded.source_revision = source_revision;
-        let Some(Event::Quiesce(mut observation)) = decoded.event.take() else {
-            panic!("expected a Quiesce observation");
-        };
-        assert_eq!(observation.fence_revision, 41);
-        assert_eq!(observation.accepted_count, u64::MAX);
-        observation.fence_revision = 0;
-        decoded.event = Some(Event::Quiesce(observation));
-        assert!(decode_revision_status_event(&decoded, path.clone()).is_err());
     }
 }
 

@@ -1143,8 +1143,8 @@ mod tests {
     use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
     use novarocks_execution::runtime::profile::{ProfileUnit, Profiler, SCAN_SOURCE_ROWS_READ};
     use novarocks_execution::task_execution::{
-        FinalTaskInfo, FinalTaskInfoKey, OperatorStatistics, SafeDetail, TaskConvergenceVersion,
-        TaskIdentity,
+        FinalTaskInfo, FinalTaskInfoKey, OperatorStatistics, SafeDetail, TaskIdentity,
+        TaskStopVersion,
     };
     use novarocks_execution_types::QueryId;
     use novarocks_execution_types::{StageId, TaskId};
@@ -2056,7 +2056,7 @@ mod tests {
             TaskId::new(task).expect("nonzero task"),
             novarocks_cluster_types::testkit::worker_process_id(),
         );
-        let key = FinalTaskInfoKey::new(identity, TaskConvergenceVersion::FIRST);
+        let key = FinalTaskInfoKey::new(identity, TaskStopVersion::FIRST);
         FinalTaskInfo::try_new(key, operators, false).expect("a matching final info")
     }
 

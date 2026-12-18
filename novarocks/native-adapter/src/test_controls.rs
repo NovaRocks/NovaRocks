@@ -60,6 +60,7 @@ struct Claimed {
     root: PathBuf,
     permission: Mutex<ActionClaim>,
     hit: Mutex<Option<Result<(), String>>>,
+    dropped_stream: std::sync::OnceLock<(ParticipationRef, u64)>,
 }
 #[derive(Clone, Debug)]
 pub struct RpcFaultClaim {
@@ -72,6 +73,11 @@ impl std::ops::Deref for RpcFaultClaim {
     }
 }
 impl RpcFaultClaim {
+    pub(crate) fn record_stream_drop(&self, participation: ParticipationRef, generation: u64) {
+        // The one-shot claim belongs to this exact stream, including its generation.
+        let _ = self.inner.dropped_stream.set((participation, generation));
+    }
+
     pub(crate) fn requires_replay_barrier(&self) -> bool {
         self.inner.replay_barrier
     }
@@ -324,7 +330,7 @@ impl RpcTestControls {
         let mut selected = None;
         for grant in self.faults.iter().filter(|grant| {
             grant.bind
-                && grant.kind == QueryLifecycleFaultKind::RestartAfterEstablishParticipation
+                && grant.kind == QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader
                 && grant.statement_run_token == nomination.statement_run_token
                 && grant.handle.cancellation().is_active()
         }) {
@@ -415,8 +421,9 @@ impl RpcTestControls {
                     | "preparation-hold"
                     | "prepared-failure-exit-hold"
                     | "unused-create-disposal-hold"
-                    | "participation-owner-panic-on-renew"
-                    | "participation-work-failure-on-renew"
+                    | "participation-owner-panic-on-domain-advance"
+                    | "participation-owner-panic-on-release"
+                    | "participation-work-failure-on-domain-advance"
             ) {
                 let preparation = matches!(
                     action,
@@ -448,8 +455,9 @@ impl RpcTestControls {
                 };
                 if matches!(
                     action,
-                    "participation-owner-panic-on-renew"
-                        | "participation-work-failure-on-renew"
+                    "participation-owner-panic-on-domain-advance"
+                        | "participation-owner-panic-on-release"
+                        | "participation-work-failure-on-domain-advance"
                         | "unused-create-disposal-hold"
                 ) {
                     keys.push("trigger_operation");
@@ -515,8 +523,9 @@ impl RpcTestControls {
                 };
                 let trigger_operation = if matches!(
                     action,
-                    "participation-owner-panic-on-renew"
-                        | "participation-work-failure-on-renew"
+                    "participation-owner-panic-on-domain-advance"
+                        | "participation-owner-panic-on-release"
+                        | "participation-work-failure-on-domain-advance"
                         | "unused-create-disposal-hold"
                 ) {
                     let values = parameters["trigger_operation"]
@@ -1208,9 +1217,49 @@ impl RpcTestControls {
         )
     }
 
+    /// Record catch-up only for a successor of the stream this role dropped.
+    /// Reading an existing claim can never arm or consume a fault.
+    pub(crate) fn observe_stream_recovery(&self, participation: ParticipationRef, generation: u64) {
+        let execution = participation.query_execution_id();
+        let Some(scope) = self.claimed.lock().ok().and_then(|claims| {
+            claims
+                .get(&(
+                    QueryLifecycleFaultKind::TaskStatusSubscriptionDrop,
+                    execution,
+                ))
+                .cloned()
+        }) else {
+            return;
+        };
+        let Some(&(original, dropped)) = scope.inner.dropped_stream.get() else {
+            return;
+        };
+        if original == participation
+            && generation > dropped
+            && scope.cancellation().is_active()
+            && matches!(scope.action_ended(), Ok(false))
+        {
+            eprintln!(
+                "{} execution_id={}:{}:{} backend_index={} token={} dropped_generation={dropped} generation={generation}",
+                novarocks_observation_markers::TASK_STATUS_SUBSCRIPTION_RECOVERED,
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get(),
+                scope.backend_index,
+                scope.token,
+            );
+        }
+    }
+
+    pub(crate) fn has_counter_gate(&self) -> bool {
+        self.faults
+            .iter()
+            .any(|g| g.kind == QueryLifecycleFaultKind::TaskFinalCountersHold)
+    }
+
     /// Read the exact already-injected Task claim. An observation stream
     /// cannot claim an execution failure and cannot hold another Task.
-    pub(crate) fn claimed_convergence_hold(
+    pub(crate) fn claimed_final_counters_hold(
         &self,
         identity: TaskIdentity,
     ) -> Result<Option<RpcFaultClaim>, String> {
@@ -1219,7 +1268,7 @@ impl RpcTestControls {
             .lock()
             .map_err(|_| "Fault claim lock failed")?
             .get(&(
-                QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence,
+                QueryLifecycleFaultKind::TaskExecutionFailureHoldFinalCounters,
                 identity.query_execution_id(),
             ))
             .filter(|claim| {
@@ -1228,6 +1277,28 @@ impl RpcTestControls {
                         == Some((identity.stage_id().get(), identity.task_id().get()))
             })
             .cloned();
+        Self::active_hit(claim)
+    }
+
+    /// Directory Abort may observe a held header, never activate its grant.
+    pub(crate) fn held_header(
+        &self,
+        participation: ParticipationRef,
+    ) -> Result<Option<RpcFaultClaim>, String> {
+        let claim = self
+            .claimed
+            .lock()
+            .map_err(|_| "Fault claim lock failed")?
+            .get(&(
+                QueryLifecycleFaultKind::ParticipationHeaderBeforeWorkerHold,
+                participation.query_execution_id(),
+            ))
+            .filter(|claim| claim.process_id == participation.worker_process_id())
+            .cloned();
+        Self::active_hit(claim)
+    }
+
+    fn active_hit(claim: Option<RpcFaultClaim>) -> Result<Option<RpcFaultClaim>, String> {
         let Some(claim) = claim else {
             return Ok(None);
         };
@@ -1355,7 +1426,7 @@ impl RpcTestControls {
                 Some((selected.stage_id, selected.task_id))
             } else if matches!(
                 kind,
-                QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence
+                QueryLifecycleFaultKind::TaskExecutionFailureHoldFinalCounters
                     | QueryLifecycleFaultKind::SplitConsumptionHold
                     | QueryLifecycleFaultKind::ConnectorReadReaderCloseHold
                     | QueryLifecycleFaultKind::RootStagePending
@@ -1391,6 +1462,7 @@ impl RpcTestControls {
                     root: grant.root.clone(),
                     permission: Mutex::new(permission),
                     hit: Mutex::new(None),
+                    dropped_stream: std::sync::OnceLock::new(),
                 }),
             };
             claimed.insert((kind, execution), scope.clone());
@@ -1430,7 +1502,19 @@ impl RpcTestControls {
         operation: novarocks_execution_types::TaskOperationId,
     ) -> Result<Option<RpcHoldClaim>, String> {
         self.claim_participation_selected(
-            "participation-owner-panic-on-renew",
+            "participation-owner-panic-on-domain-advance",
+            participation,
+            None,
+            Some(operation),
+        )
+    }
+    pub(crate) fn claim_release_owner_panic(
+        &self,
+        participation: ParticipationRef,
+        operation: novarocks_execution_types::TaskOperationId,
+    ) -> Result<Option<RpcHoldClaim>, String> {
+        self.claim_participation_selected(
+            "participation-owner-panic-on-release",
             participation,
             None,
             Some(operation),
@@ -1442,7 +1526,7 @@ impl RpcTestControls {
         operation: novarocks_execution_types::TaskOperationId,
     ) -> Result<Option<RpcHoldClaim>, String> {
         self.claim_participation_selected(
-            "participation-work-failure-on-renew",
+            "participation-work-failure-on-domain-advance",
             participation,
             None,
             Some(operation),
@@ -2175,7 +2259,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn retired_frozen_nomination_cannot_publish_prefer_or_spend_bind_permission() {
-        let kind = QueryLifecycleFaultKind::RestartAfterEstablishParticipation;
+        let kind = QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader;
         let fixture = controlled(kind.as_str());
         let declaration = SessionDeclaration {
             schema_version: 1,
@@ -2289,7 +2373,7 @@ pub(crate) mod tests {
                 ),
             ),
             ("statement_run_token", serde_json::json!("foreign-token")),
-            ("action", serde_json::json!("lease-renewal-ack-drop")),
+            ("action", serde_json::json!("task-status-subscription-drop")),
             ("backend_index", serde_json::json!(1)),
             ("schema_version", serde_json::json!(2)),
             ("event", serde_json::json!("hit")),
@@ -3090,7 +3174,7 @@ pub(crate) mod tests {
             .unwrap();
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let token = "first-selection";
-        let declaration=SessionDeclaration{schema_version:1,session_id:"first-fe".into(),launch_id:coordinator.to_string(),role:SessionRole::Coordinator,lifetime_millis:10_000,liveness_socket:directory.path().join("fe.sock"),handshake_secret:"01234567890123456789012345678901".into(),domain_grants:["bind-create-task-ack-drop","bind-lease-renewal-ack-drop"].into_iter().enumerate().map(|(index,action)|DomainGrant{domain:"native".into(),grant_id:format!("bind-{index}"),parameters:serde_json::json!({"action":action,"root":directory.path(),"backend_index":23,"statement_run_token":token,"target_session_id":"future-be","target_process_receipt":directory.path().join("not-started.process.json")})}).collect()};
+        let declaration=SessionDeclaration{schema_version:1,session_id:"first-fe".into(),launch_id:coordinator.to_string(),role:SessionRole::Coordinator,lifetime_millis:10_000,liveness_socket:directory.path().join("fe.sock"),handshake_secret:"01234567890123456789012345678901".into(),domain_grants:["bind-create-task-ack-drop","bind-task-status-subscription-drop"].into_iter().enumerate().map(|(index,action)|DomainGrant{domain:"native".into(),grant_id:format!("bind-{index}"),parameters:serde_json::json!({"action":action,"root":directory.path(),"backend_index":23,"statement_run_token":token,"target_session_id":"future-be","target_process_receipt":directory.path().join("not-started.process.json")})}).collect()};
         let path = directory.path().join("fe.json");
         declaration.write_private(&path).unwrap();
         let mut runner = RunnerSession::start(declaration).unwrap();
@@ -3597,7 +3681,7 @@ pub(crate) mod tests {
             domain_grants: vec![DomainGrant {
                 domain: "native".into(),
                 grant_id: "restart-placement".into(),
-                parameters: serde_json::json!({"action":"bind-restart-after-establish-participation", "root":directory.path(), "backend_index":23, "statement_run_token":"selected-work", "target_session_id":"selected-be", "target_process_receipt":receipt}),
+                parameters: serde_json::json!({"action":"bind-restart-after-participation-creation-header", "root":directory.path(), "backend_index":23, "statement_run_token":"selected-work", "target_session_id":"selected-be", "target_process_receipt":receipt}),
             }],
         };
         let path = directory.path().join("placement.json");
@@ -3690,8 +3774,8 @@ pub(crate) mod tests {
             handshake_secret: "01234567890123456789012345678901".into(),
             domain_grants: [
                 ("bind-create-task-ack-drop", "original-input"),
-                ("bind-lease-renewal-ack-drop", "original-input"),
-                ("bind-restart-after-establish-participation", "fresh-input"),
+                ("bind-task-status-subscription-drop", "original-input"),
+                ("bind-restart-after-participation-creation-header", "fresh-input"),
             ].into_iter().enumerate().map(|(index, (action, token))| DomainGrant {
                 domain: "native".into(),
                 grant_id: format!("input-{index}"),

@@ -132,6 +132,154 @@ pub enum ConnectorValue {
 }
 
 impl ConnectorValue {
+    /// Retain the exact declaration and borrow variable-length payloads.
+    pub fn as_value_ref(&self) -> ConnectorValueRef<'_> {
+        match self {
+            Self::Boolean(v) => ConnectorValueRef::Boolean(*v),
+            Self::TinyInt(v) => ConnectorValueRef::TinyInt(*v),
+            Self::SmallInt(v) => ConnectorValueRef::SmallInt(*v),
+            Self::Integer(v) => ConnectorValueRef::Integer(*v),
+            Self::BigInt(v) => ConnectorValueRef::BigInt(*v),
+            Self::Real(v) => ConnectorValueRef::Real(*v),
+            Self::Double(v) => ConnectorValueRef::Double(*v),
+            Self::Date(v) => ConnectorValueRef::Date(*v),
+            Self::TimeMicros(v) => ConnectorValueRef::TimeMicros(*v),
+            Self::TimestampMicros(v) => ConnectorValueRef::TimestampMicros(*v),
+            Self::TimestampMillis(v) => ConnectorValueRef::TimestampMillis(*v),
+            Self::TimestampTzMicros(v) => ConnectorValueRef::TimestampTzMicros(*v),
+            Self::TimestampNanos(v) => ConnectorValueRef::TimestampNanos(*v),
+            Self::TimestampTzNanos(v) => ConnectorValueRef::TimestampTzNanos(*v),
+            Self::Varchar(v) => ConnectorValueRef::Varchar(v),
+            Self::Varbinary(v) => ConnectorValueRef::Varbinary(v),
+            Self::Uuid(v) => ConnectorValueRef::Uuid(*v),
+            Self::Fixed(v) => ConnectorValueRef::Fixed(v),
+            Self::Decimal {
+                unscaled,
+                precision,
+                scale,
+            } => ConnectorValueRef::Decimal {
+                unscaled: *unscaled,
+                precision: *precision,
+                scale: *scale,
+            },
+            Self::Temporal { data_type, value } => ConnectorValueRef::Temporal {
+                data_type: *data_type,
+                value: *value,
+            },
+        }
+    }
+
+    pub fn value_type(&self) -> ConnectorValueType {
+        self.as_value_ref().value_type()
+    }
+
+    /// Number of payload bytes this value retains, for bounds accounting.
+    pub fn payload_bytes(&self) -> usize {
+        self.as_value_ref().payload_bytes()
+    }
+
+    /// A decimal value whose precision and scale are validated up front.
+    pub fn try_decimal(unscaled: i128, precision: u8, scale: i8) -> Result<Self, ConnectorError> {
+        if precision == 0 || precision > MAX_CONNECTOR_DECIMAL_PRECISION {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "connector decimal precision is out of range",
+            ));
+        }
+        if scale < 0 || scale > precision as i8 {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "connector decimal scale is out of range for its precision",
+            ));
+        }
+        Ok(Self::Decimal {
+            unscaled,
+            precision,
+            scale,
+        })
+    }
+
+    /// Compare by the same order used for borrowed bounds.
+    pub fn try_compare_same_type(&self, other: &Self) -> Option<Ordering> {
+        self.as_value_ref()
+            .try_compare_same_type(&other.as_value_ref())
+    }
+}
+
+/// An exactly typed endpoint. Text and binary payloads may refer directly to
+/// provider storage even when the value is too large to send over the wire.
+#[derive(Clone, Copy, Debug)]
+pub enum ConnectorValueRef<'a> {
+    Boolean(bool),
+    TinyInt(i8),
+    SmallInt(i16),
+    Integer(i32),
+    BigInt(i64),
+    Real(f32),
+    Double(f64),
+    Decimal {
+        unscaled: i128,
+        precision: u8,
+        scale: i8,
+    },
+    /// Days since the Unix epoch.
+    Date(i32),
+    /// Microseconds since midnight.
+    TimeMicros(i64),
+    /// Microseconds since the Unix epoch, without a time zone.
+    TimestampMicros(i64),
+    TimestampMillis(i64),
+    /// Microseconds since the Unix epoch, in UTC.
+    TimestampTzMicros(i64),
+    /// Nanoseconds since the Unix epoch, without a time zone.
+    TimestampNanos(i64),
+    /// Nanoseconds since the Unix epoch, in UTC.
+    TimestampTzNanos(i64),
+    Temporal {
+        data_type: TemporalType,
+        value: TemporalValue,
+    },
+    Varchar(&'a str),
+    Varbinary(&'a [u8]),
+    Uuid([u8; 16]),
+    Fixed(&'a [u8]),
+}
+
+impl ConnectorValueRef<'_> {
+    /// Copy variable-length payloads when an endpoint must outlive its source.
+    pub fn into_owned(self) -> ConnectorValue {
+        match self {
+            Self::Boolean(v) => ConnectorValue::Boolean(v),
+            Self::TinyInt(v) => ConnectorValue::TinyInt(v),
+            Self::SmallInt(v) => ConnectorValue::SmallInt(v),
+            Self::Integer(v) => ConnectorValue::Integer(v),
+            Self::BigInt(v) => ConnectorValue::BigInt(v),
+            Self::Real(v) => ConnectorValue::Real(v),
+            Self::Double(v) => ConnectorValue::Double(v),
+            Self::Date(v) => ConnectorValue::Date(v),
+            Self::TimeMicros(v) => ConnectorValue::TimeMicros(v),
+            Self::TimestampMicros(v) => ConnectorValue::TimestampMicros(v),
+            Self::TimestampMillis(v) => ConnectorValue::TimestampMillis(v),
+            Self::TimestampTzMicros(v) => ConnectorValue::TimestampTzMicros(v),
+            Self::TimestampNanos(v) => ConnectorValue::TimestampNanos(v),
+            Self::TimestampTzNanos(v) => ConnectorValue::TimestampTzNanos(v),
+            Self::Varchar(v) => ConnectorValue::Varchar(Arc::from(v)),
+            Self::Varbinary(v) => ConnectorValue::Varbinary(Arc::from(v)),
+            Self::Uuid(v) => ConnectorValue::Uuid(v),
+            Self::Fixed(v) => ConnectorValue::Fixed(Arc::from(v)),
+            Self::Decimal {
+                unscaled,
+                precision,
+                scale,
+            } => ConnectorValue::Decimal {
+                unscaled,
+                precision,
+                scale,
+            },
+            Self::Temporal { data_type, value } => ConnectorValue::Temporal { data_type, value },
+        }
+    }
+
     pub fn value_type(&self) -> ConnectorValueType {
         match self {
             Self::Boolean(_) => ConnectorValueType::Boolean,
@@ -183,27 +331,6 @@ impl ConnectorValue {
             Self::Varchar(value) => value.len(),
             Self::Varbinary(value) | Self::Fixed(value) => value.len(),
         }
-    }
-
-    /// A decimal value whose precision and scale are validated up front.
-    pub fn try_decimal(unscaled: i128, precision: u8, scale: i8) -> Result<Self, ConnectorError> {
-        if precision == 0 || precision > MAX_CONNECTOR_DECIMAL_PRECISION {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "connector decimal precision is out of range",
-            ));
-        }
-        if scale < 0 || scale > precision as i8 {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "connector decimal scale is out of range for its precision",
-            ));
-        }
-        Ok(Self::Decimal {
-            unscaled,
-            precision,
-            scale,
-        })
     }
 
     /// Total order within one exact type.
@@ -273,15 +400,13 @@ impl ConnectorValue {
             (Self::Varchar(left), Self::Varchar(right)) => {
                 Some(left.as_bytes().cmp(right.as_bytes()))
             }
-            (Self::Varbinary(left), Self::Varbinary(right)) => {
-                Some(left.as_ref().cmp(right.as_ref()))
-            }
+            (Self::Varbinary(left), Self::Varbinary(right)) => Some(left.cmp(right)),
             (Self::Uuid(left), Self::Uuid(right)) => Some(left.cmp(right)),
             (Self::Fixed(left), Self::Fixed(right)) => {
                 if left.len() != right.len() {
                     return None;
                 }
-                Some(left.as_ref().cmp(right.as_ref()))
+                Some(left.cmp(right))
             }
             _ => None,
         }

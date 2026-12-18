@@ -25,7 +25,6 @@ pub mod convergence;
 pub mod core;
 pub mod delivery;
 pub mod effect;
-pub mod establish;
 pub mod facts;
 pub mod failure;
 pub mod input;
@@ -57,11 +56,6 @@ macro_rules! correlation_id {
 correlation_id!(LogicalActionId);
 correlation_id!(LogicalSourceId);
 correlation_id!(LogicalRequestToken);
-
-/// The host charges the current turn, without clocks, waiting or callbacks.
-pub trait StepBudget {
-    fn charge(&mut self, units: usize) -> bool;
-}
 
 /// Ordered effects are captured during the same pure step and handed off atomically.
 pub trait EffectSink {

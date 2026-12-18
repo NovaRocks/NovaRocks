@@ -383,20 +383,20 @@ fn release_create_task_carrier_fixtures_decode() {
     );
 }
 
-/// Query-wide options travel only in the establish that creates a context: a
+/// Query-wide options travel only in the header that creates a context: a
 /// create carries a task's parallelism in its descriptor and nothing else of
 /// them. The release options corpus therefore round-trips through its one
 /// remaining carrier.
 #[test]
-fn release_query_options_fixture_round_trips_through_establish() {
-    let establish = novarocks::EstablishParticipationRequest {
+fn release_query_options_fixture_round_trips_through_creation_header() {
+    let establish = novarocks::ParticipationCreationHeader {
         catalog_assignment: None,
         query_options: Some(release_query_options()),
         ..Default::default()
     };
     let decoded =
-        novarocks::EstablishParticipationRequest::decode(establish.encode_to_vec().as_slice())
-            .expect("EstablishParticipationRequest fixture decodes");
+        novarocks::ParticipationCreationHeader::decode(establish.encode_to_vec().as_slice())
+            .expect("ParticipationCreationHeader fixture decodes");
     assert_eq!(decoded.query_options, Some(release_query_options()));
 }
 

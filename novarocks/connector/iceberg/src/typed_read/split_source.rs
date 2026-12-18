@@ -60,10 +60,18 @@ pub(crate) fn record_pruned_data_file(
     basis: SplitPruningBasis,
     file: &IcebergReadFile,
 ) -> Result<(), ConnectorError> {
+    record_pruned_path(pruning, basis, &file.path)
+}
+
+pub(crate) fn record_pruned_path(
+    pruning: &mut SplitPruningLedger,
+    basis: SplitPruningBasis,
+    path: &str,
+) -> Result<(), ConnectorError> {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
     digest.update(b"Iceberg split pruning file identity v1");
-    digest.update(file.path.as_bytes());
+    digest.update(path.as_bytes());
     pruning.record_file(basis, digest.finalize().into())
 }
 
@@ -277,17 +285,25 @@ impl IcebergSplitSource {
         file: &IcebergPlannedDataFile,
         dynamic_filter: &DynamicFilterSnapshot<IcebergColumnHandle>,
     ) -> Result<FilePruningDecision, ConnectorError> {
-        let static_file_domain = self
-            .effective_predicate
-            .intersect(&file.file_statistics_domain)?;
-        if static_file_domain.is_none() {
+        let effective = &self.effective_predicate;
+        let statistics = &file.file_statistics_domain;
+        if !effective.overlaps(statistics)? {
             return Ok(FilePruningDecision::Static);
         }
-        if static_file_domain
-            .intersect(dynamic_filter.current_predicate())?
-            .is_none()
-        {
+        // Empty demand was handled at batch entry. For the remaining columns
+        // only a new restriction from this batch can remove a candidate.
+        let Some(dynamic) = dynamic_filter.current_predicate().domains() else {
             return Ok(FilePruningDecision::Dynamic);
+        };
+        for (column, domain) in dynamic {
+            let possible = match (effective.domain_for(column), statistics.domain_for(column)) {
+                (Some(e), Some(f)) => domain.overlaps_three(e, f)?,
+                (Some(other), None) | (None, Some(other)) => domain.overlaps(other)?,
+                (None, None) => true,
+            };
+            if !possible {
+                return Ok(FilePruningDecision::Dynamic);
+            }
         }
         Ok(FilePruningDecision::Keep)
     }

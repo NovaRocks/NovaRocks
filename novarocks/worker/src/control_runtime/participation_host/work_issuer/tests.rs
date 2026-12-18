@@ -20,8 +20,8 @@
 
 use super::*;
 use crate::{
-    HostRejection, ParticipationHostInstance, ParticipationMaterializationControl,
-    ReleasedParticipationEvidence, SharedFactsRequest,
+    FinalParticipationEvidence, HostRejection, ParticipationHostInstance,
+    ParticipationMaterializationControl, SharedFactsRequest,
 };
 use novarocks_control_runtime::{
     exit_work::{ExitWorkError, ObligatedFuture, run_future},
@@ -311,7 +311,7 @@ impl ParticipationHostInstance for TestParticipationInstance {
             .expect("live original test instance")
             .materialize(request, control)
     }
-    fn release(&self) -> ReleasedParticipationEvidence {
+    fn release(&self) -> FinalParticipationEvidence {
         self.inner
             .upgrade()
             .expect("live original test instance")
@@ -397,9 +397,9 @@ mod evidence {
         ) -> Result<(), HostRejection> {
             unreachable!("metadata-only test instance")
         }
-        fn release(&self) -> ReleasedParticipationEvidence {
+        fn release(&self) -> FinalParticipationEvidence {
             self.releases.fetch_add(1, Ordering::SeqCst);
-            ReleasedParticipationEvidence::none()
+            FinalParticipationEvidence::none()
         }
         fn advance_shared_domain(
             &self,

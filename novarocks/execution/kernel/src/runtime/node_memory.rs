@@ -34,8 +34,8 @@ mod activity;
 
 mod pool;
 use pool::PoolAvailability;
-pub(crate) use pool::TaskPoolWait;
 pub use pool::{PoolMemoryWait, PoolNotificationPump};
+pub(crate) use pool::{TaskPoolWait, TaskWakeSource};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MemoryWaitHolder {
@@ -133,7 +133,7 @@ pub struct MemoryParkingStats {
     pub abandoned: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MemoryWake {
     Capacity,
     Guarantee,

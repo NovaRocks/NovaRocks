@@ -44,19 +44,7 @@ impl CoordinatorWorkloadCapacityProfile {
         self.inputs = self.inputs.with_sources(rpc)?;
         if let Some(budget) = self.transport_budget {
             let source = self.inputs.rpc.as_ref().ok_or(WorkError::NotReady)?;
-            if !rpc
-                .transport_capacity()
-                .accepts_transport_budget(budget.into_codec())
-                || source.transport.process_items != budget.max_backend_queued_operations()
-                || source.transport.process_retained_bytes != budget.max_backend_queued_bytes()
-                || source.transport.target_items != budget.max_query_backend_queued_operations()
-                || source.transport.batch_target_encoded_bytes
-                    != budget.batch_target_encoded_bytes()
-                || source.transport.ordinary_request_max_bytes
-                    != budget.message_limits().ordinary_request_max_bytes
-                || source.transport.control_request_max_bytes
-                    != budget.message_limits().control_request_max_bytes
-            {
+            if source.transport != budget.into_codec() {
                 return Err(WorkError::InvalidConfig(
                     "coordinator actual backend source configuration",
                 ));

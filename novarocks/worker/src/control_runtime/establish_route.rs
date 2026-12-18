@@ -56,11 +56,10 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution_types::ParticipationRef;
 use novarocks_worker_decisions::{
-    control::{ControlCore, ControlInput},
-    creation::RequestReplyTag,
+    control::ControlInput,
     participation::{
-        EstablishCredentialComparison, EstablishReplayRequest, EstablishReplayResult,
-        ParticipationEffect, ParticipationInput,
+        HeaderCredentialComparison, HeaderReplayRequest, HeaderReplayResult, ParticipationEffect,
+        ParticipationInput,
     },
 };
 use std::sync::{
@@ -71,7 +70,7 @@ use std::sync::{
 pub(crate) const PARTICIPATION_ROUTE_ESCROW_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
-    effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+    effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
     work: 1,
     completions: 1,
     captures: 1,
@@ -81,7 +80,7 @@ pub(crate) const PARTICIPATION_ROUTE_ESCROW_STORAGE: StorageNeed = StorageNeed {
 pub(crate) const ROOT_ROUTE_RETURN_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
-    effects: ControlCore::MAX_STEP_WORK,
+    effects: crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
     work: 0,
     completions: 0,
     captures: 0,
@@ -140,7 +139,7 @@ impl From<ExitCustodyError> for EstablishRouteError {
 enum ProbePhase {
     Constructing,
     InFlight,
-    Waiting(EstablishReplayResult),
+    Waiting(HeaderReplayResult),
     Finished,
 }
 struct ParticipationLeg {
@@ -192,7 +191,7 @@ pub(crate) struct EstablishRouteCustody {
     participation: ParticipationRef,
     actor: ActorId,
     registration: ActorRegistration,
-    request: EstablishReplayRequest,
+    request: HeaderReplayRequest,
     notice: ControlRequestNotice,
     ingress: EstablishIngressOwner,
     participation_leg: Mutex<ParticipationLeg>,
@@ -207,12 +206,12 @@ impl EstablishRouteCustody {
         root_author: InputAuthor,
         participation: ParticipationRef,
         registration: ActorRegistration,
-        request: EstablishReplayRequest,
+        request: HeaderReplayRequest,
         escrow: ReservationObligation,
         notice: ControlRequestNotice,
         ingress: EstablishIngressOwner,
     ) -> Result<Arc<Self>, (EstablishRouteError, ReservationObligation)> {
-        if root_author.actor() != root || root_author.work() != request.request.author {
+        if root_author.actor() != root || root_author.input() != input_id(request.request.token) {
             return Err((EstablishRouteError::WrongOwner, escrow));
         }
         if let Err(error) = runtime.validate_registration(&registration) {
@@ -277,8 +276,13 @@ impl EstablishRouteCustody {
             && self.registration.same_registration(registration)
             && self.participation == participation
     }
-    pub(crate) fn request(&self) -> RequestReplyTag {
-        self.request.request
+    pub(crate) fn request(&self) -> RequestBinding {
+        RequestBinding {
+            author: self.root_author.work(),
+            token: input_id(self.request.request.token),
+            operation: self.request.request.operation,
+            deadline: self.request.request.deadline,
+        }
     }
     pub(crate) fn participation_retired(&self) -> bool {
         self.participation_retired.load(Ordering::Acquire)
@@ -452,7 +456,7 @@ impl EstablishRouteCustody {
     fn issue_probe(
         &self,
         leg: &mut ParticipationLeg,
-        comparison: Option<EstablishCredentialComparison>,
+        comparison: Option<HeaderCredentialComparison>,
     ) -> Result<(), EstablishRouteError> {
         if leg.cancelled || leg.retired {
             return Err(EstablishRouteError::WrongPhase);
@@ -460,7 +464,7 @@ impl EstablishRouteCustody {
         let command = WorkerMessage::Participation(ParticipationMessage::Command {
             work: leg.work_id.ok_or(EstablishRouteError::WrongPhase)?,
             request: None,
-            command: ParticipationInput::ProbeEstablish {
+            command: ParticipationInput::ProbeHeader {
                 participation: self.participation,
                 request: self.request,
                 comparison,
@@ -488,7 +492,7 @@ impl EstablishRouteCustody {
             || matches!(leg.comparison, ComparisonState::Returned(_))
             || matches!(
                 leg.phase,
-                ProbePhase::Waiting(EstablishReplayResult::AwaitMaterialization)
+                ProbePhase::Waiting(HeaderReplayResult::AwaitMaterialization)
             ) && leg
                 .jobs
                 .as_ref()
@@ -502,7 +506,7 @@ impl EstablishRouteCustody {
         ticket: &EffectTicket<WorkerAction>,
     ) -> Result<(), EstablishRouteError> {
         self.runtime.validate_effect_ticket(ticket)?;
-        let WorkerAction::Participation(ParticipationEffect::EstablishProbed {
+        let WorkerAction::Participation(ParticipationEffect::HeaderProbed {
             participation,
             request,
             result,
@@ -537,7 +541,7 @@ impl EstablishRouteCustody {
         }
         leg.phase = if leg.cancelled {
             ProbePhase::Finished
-        } else if let EstablishReplayResult::Decided(outcome) = result {
+        } else if let HeaderReplayResult::Decided(outcome) = result {
             let root = self.root_leg.lock().expect("original Root route return");
             self.runtime
                 .fill_from_effect_with_author(
@@ -547,7 +551,7 @@ impl EstablishRouteCustody {
                     WorkerMessage::Control(ControlMessage::Command {
                         work: self.root_author.work(),
                         request: None,
-                        command: ControlInput::RoutedEstablishFinished {
+                        command: ControlInput::RoutedHeaderFinished {
                             participation: self.participation,
                             request: self.request.request,
                             result: Ok(outcome.outcome),
@@ -773,3 +777,7 @@ impl EstablishRouteCustody {
         Ok(true)
     }
 }
+
+use crate::control_runtime::request_endpoint::RequestBinding;
+
+use crate::control_runtime::request_endpoint::input_id;

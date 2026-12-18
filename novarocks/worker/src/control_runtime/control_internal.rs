@@ -25,15 +25,16 @@ pub(crate) use lifecycle::{
 use lifecycle::{InFlightLifecycle, PendingLifecycle};
 
 use super::{
-    actors::{ControlMessage, WorkerAction, WorkerActor, WorkerMessage},
+    actors::{ControlMessage, WorkerActor, WorkerMessage},
     participation_ready::ParticipationReadyNotice,
     process_control::ProcessControlOwner,
 };
+use crate::control_runtime::participation_lifecycle::ParticipationRetirementIdentity;
 use crate::control_runtime_policy::StorageNeed;
 use novarocks_control_runtime::{
     actor_turn::{
-        ActorFailureProof, ActorRegistration, ActorRuntime, ActorTurnError, EffectTicket,
-        InputPhase, ReservedInputObligation, StandingInputObligation, TimerSourceState,
+        ActorFailureProof, ActorRegistration, ActorRuntime, ActorTurnError, InputPhase,
+        ReservedInputObligation, StandingInputObligation, TimerSourceState,
     },
     obligation::{ReservationObligation, WorkObligation},
     transaction::{RuntimeError, RuntimeLedger},
@@ -43,14 +44,13 @@ use novarocks_control_runtime_core::{
     mailbox::InputClass,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_worker_decisions::control::{ControlCore, ControlEffect, ControlInput};
-use novarocks_worker_decisions::retention::ParticipationRetirementIdentity;
+use novarocks_worker_decisions::control::ControlInput;
 use std::collections::VecDeque;
 
 pub(crate) const CONTROL_INTERNAL_STORAGE: StorageNeed = StorageNeed {
     inputs: 1,
     batches: 1,
-    effects: ControlCore::MAX_STEP_WORK,
+    effects: crate::control_runtime::actors::ControlActor::BATCH_SLOTS,
     captures: 1,
     work: 1,
     cuts: 0,
@@ -62,7 +62,6 @@ pub(crate) const CONTROL_INTERNAL_STORAGE: StorageNeed = StorageNeed {
 pub(crate) enum ControlInternalError {
     Runtime(RuntimeError),
     ActorTurn(ActorTurnError),
-    WrongEffect,
     WrongOwner,
     NotEnabled,
     AlreadyAdmitted,
@@ -80,7 +79,6 @@ impl std::fmt::Display for ControlInternalError {
                 f,
                 "Control internal input or effect operation failed: {error}"
             ),
-            Self::WrongEffect => f.write_str("Control internal source received the wrong effect"),
             Self::WrongOwner => {
                 f.write_str("Control internal source does not belong to the original owner")
             }
@@ -99,11 +97,7 @@ impl std::error::Error for ControlInternalError {
         match self {
             Self::Runtime(error) => Some(error),
             Self::ActorTurn(error) => Some(error),
-            Self::WrongEffect
-            | Self::WrongOwner
-            | Self::NotEnabled
-            | Self::AlreadyAdmitted
-            | Self::Closed => None,
+            Self::WrongOwner | Self::NotEnabled | Self::AlreadyAdmitted | Self::Closed => None,
             #[cfg(test)]
             Self::TimerStillOpen | Self::Pending => None,
         }
@@ -148,12 +142,10 @@ pub(crate) struct ControlInternal {
     work: WorkObligation,
     capacity: ReservationObligation,
     input_obligation: StandingInputObligation<WorkerActor>,
-    pending: bool,
     process_drain_pending: bool,
     ingress_closed_pending: bool,
     lifecycle_pending: VecDeque<PendingLifecycle>,
     lifecycle_in_flight: Option<InFlightLifecycle>,
-    lifecycle_turn: bool,
     body_exited: bool,
     captures_exited: bool,
     input_closed: bool,
@@ -232,12 +224,10 @@ impl ControlInternal {
                 .input_obligation
                 .take()
                 .expect("actual input role converted"),
-            pending: false,
             process_drain_pending: false,
             ingress_closed_pending: false,
             lifecycle_pending: VecDeque::new(),
             lifecycle_in_flight: None,
-            lifecycle_turn: true,
             body_exited: false,
             captures_exited: false,
             input_closed: false,
@@ -357,37 +347,6 @@ impl ControlInternal {
         Ok(receipt)
     }
 
-    /// Acceptance moves only a known scheduling hint into its paid bool cell.
-    /// The caller then completes that actual scheduling effect. Holding it
-    /// until a later fill would pin the very input role needed by that fill.
-    pub(crate) fn accept_wake(
-        &mut self,
-        ticket: &EffectTicket<WorkerAction>,
-    ) -> Result<(), ControlInternalError> {
-        self.runtime
-            .validate_effect_ticket(ticket)
-            .map_err(ControlInternalError::ActorTurn)?;
-        if self.input_closed || self.body_exited {
-            return Err(ControlInternalError::Closed);
-        }
-        if ticket.actor != self.actor
-            || !matches!(
-                &ticket.effect,
-                WorkerAction::Control {
-                    effect: ControlEffect::WakeInternal,
-                    admitted: None,
-                }
-            )
-        {
-            return Err(ControlInternalError::WrongEffect);
-        }
-        self.pending = true;
-        self.runtime
-            .notify_host_actor(&self.registration)
-            .map_err(ControlInternalError::ActorTurn)?;
-        Ok(())
-    }
-
     /// Called from the root's actual progress wake, never by a request scan.
     /// Busy retirement keeps the old input and the pending bool unchanged.
     pub(crate) fn advance(&mut self) -> Result<InternalAdvance, ControlInternalError> {
@@ -442,7 +401,6 @@ impl ControlInternal {
             return Err(ControlInternalError::WrongOwner);
         }
         let lifecycle = !self.lifecycle_pending.is_empty()
-            && (!self.pending || self.lifecycle_turn)
             && !self.process_drain_pending
             && !self.ingress_closed_pending;
         let mut selected = if lifecycle {
@@ -456,8 +414,6 @@ impl ControlInternal {
             ControlInput::ProcessIngressClosed
         } else if let Some(original) = &selected {
             original.fact.into_command()
-        } else if self.pending {
-            ControlInput::NextInternal
         } else {
             return Ok(InternalAdvance::Idle);
         };
@@ -484,14 +440,10 @@ impl ControlInternal {
                 .expect("same original lifecycle source")
                 .original
                 .submitted(input)?;
-            self.lifecycle_turn = false;
         } else if process_drain {
             self.process_drain_pending = false;
         } else if ingress_closed {
             self.ingress_closed_pending = false;
-        } else {
-            self.pending = false;
-            self.lifecycle_turn = true;
         }
         Ok(InternalAdvance::Submitted(input))
     }
@@ -508,8 +460,7 @@ impl ControlInternal {
         {
             return Err(ControlInternalError::TimerStillOpen);
         }
-        if self.pending
-            || self.process_drain_pending
+        if self.process_drain_pending
             || self.ingress_closed_pending
             || !self.lifecycle_pending.is_empty()
             || self.lifecycle_in_flight.is_some()
@@ -532,7 +483,6 @@ impl ControlInternal {
             .timer_source_state(self.actor)
             .map_err(ControlInternalError::ActorTurn)?
             != TimerSourceState::ClosedDrained
-            || self.pending
             || self.process_drain_pending
             || self.ingress_closed_pending
             || !self.lifecycle_pending.is_empty()

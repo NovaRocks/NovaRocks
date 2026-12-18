@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Separate finite physical pools for Context materialization and cleanup.
-//! A blocked M cannot occupy R/H's worker. Every submission moves the original
-//! admitted job; queue ownership and thread join never stand in for role exit.
+//! Separate pools for Context materialization and control notifications.
+//! Physical disposal runs on the Task lifecycle pool so it cannot block
+//! replies for the same fairness group. Only actual returns prove exit.
 
 use super::{
     actors::WorkerActor,
@@ -39,8 +39,8 @@ use novarocks_control_runtime_core::identity::{ActorId, ScopeId, WorkId};
 )]
 enum Queued {
     Participation(ParticipationHostJob),
-    // Share the physical release workers, independent of Task preparation
-    // and opaque source destructors. No new queue or thread is created.
+    // Control replies and stop notifications stay independent of preparation
+    // and physical disposal of Task and Participation resources.
     TaskControl(Box<TaskIoHostJob>),
 }
 impl Queued {
@@ -253,16 +253,29 @@ impl ParticipationExecutorHandles {
     pub(crate) fn try_submit(
         &self,
         job: ParticipationHostJob,
+        lifecycle: Option<&HostExecutorHandle<TaskIoHostJob>>,
     ) -> Result<(), (ParticipationSubmitError, ParticipationHostJob)> {
         if !job.belongs_to(&self.runtime, self.control) {
             return Err((ParticipationSubmitError::WrongOwner, job));
         }
-        let pool = if job.is_materialization() {
-            &self.materialization
-        } else {
-            &self.cleanup
-        };
-        pool.try_submit(Queued::Participation(job))
+        // One job per fairness group may run at a time. Scheduling R/H on
+        // the control queue would put even the original Release wake behind
+        // a slow destructor. Use the same physical disposal pool as Tasks.
+        if !job.is_materialization() {
+            let Some(pool) = lifecycle else {
+                return Err((ParticipationSubmitError::WrongOwner, job));
+            };
+            return pool
+                .try_submit(TaskIoHostJob::DisposeParticipation(Box::new(job)))
+                .map_err(|(error, original)| {
+                    let TaskIoHostJob::DisposeParticipation(job) = original else {
+                        unreachable!("same original Participation disposal")
+                    };
+                    (ParticipationSubmitError::Host(error), *job)
+                });
+        }
+        self.materialization
+            .try_submit(Queued::Participation(job))
             .map_err(|(error, original)| {
                 (
                     ParticipationSubmitError::Host(error),

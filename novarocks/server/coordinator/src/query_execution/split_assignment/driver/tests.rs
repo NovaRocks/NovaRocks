@@ -641,6 +641,7 @@ fn split_window_separates_final_seal_and_accepts_large_single() {
         progress.task,
         PlanNodeId::new(1).unwrap(),
         progress.operation_limit,
+        progress.update_wait,
         std::iter::once(encoder.encode_scheduled_split(1, 1, splits[0].split())),
         false,
     )

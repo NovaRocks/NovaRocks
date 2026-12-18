@@ -386,9 +386,4 @@ pub(super) fn author_scalar_result_selection_observed(
 }
 
 #[cfg(test)]
-#[path = "physical_scalar_requests_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "physical_scalar_journal_tests.rs"]
-mod journal_tests;

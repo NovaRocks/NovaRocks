@@ -17,7 +17,7 @@
 
 use super::*;
 #[cfg(test)]
-use crate::tests::unit_fixture::DefinitionFixture;
+use crate::testkit::unit_fixture::DefinitionFixture;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,10 +25,6 @@ use crate::{
     Distribution, Edge, EdgeId, Fragment, FragmentId, FragmentSink, NodeId, NodeKind, PhysicalPlan,
     RowMultiplicity, ValueId, ValueOrigin,
 };
-
-#[cfg(test)]
-#[path = "node_graph_tests.rs"]
-mod node_graph_tests;
 
 pub(crate) fn validate_fragment_graph(plan: &PhysicalPlan, errors: &mut ValidationContext) {
     let mut indegree = plan
@@ -413,10 +409,6 @@ use novarocks_scalar_types::{
     ControlResourceError, control_resource_add, control_resource_mul,
     owned_resources::vec::reserve_for_push_in,
 };
-
-#[cfg(test)]
-#[path = "node_graph_borrowed_tests.rs"]
-mod node_graph_borrowed_tests;
 
 trait GraphPolicy<E> {
     fn headers(&mut self, nodes: usize) -> Result<(), E>;
@@ -1846,98 +1838,4 @@ pub(crate) fn validate_cross_fragment_value_origins(
 }
 
 #[cfg(test)]
-mod result_binding_tests {
-    use super::*;
-    use crate::{FragmentBuilder, PipelineDopDomain, ResultField, ResultPort, ResultValueDomain};
-    use novarocks_scalar_types::{
-        FunctionValueType, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
-        ValueTypeStorageLifetime as Hold,
-    };
-    use std::sync::Arc;
-
-    fn json(nested: bool) -> FunctionValueType {
-        let item = ValueTypeRef::try_new(
-            ValueKind::Nominal(ValueLogicalType::Json),
-            true,
-            Hold::pure(),
-        )
-        .unwrap();
-        if !nested {
-            return FunctionValueType::try_from_value(
-                item,
-                ValueLayout::try_new(&arrow_schema::DataType::LargeBinary, Hold::pure()).unwrap(),
-            )
-            .unwrap();
-        }
-        let root = ValueTypeRef::try_new(ValueKind::List(item), false, Hold::pure()).unwrap();
-        let layout = arrow_schema::DataType::List(Arc::new(arrow_schema::Field::new(
-            "item",
-            arrow_schema::DataType::LargeBinary,
-            true,
-        )));
-        FunctionValueType::try_from_value(
-            root,
-            ValueLayout::try_new(&layout, Hold::pure()).unwrap(),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn result_port_checks_the_top_level_domain_even_when_storage_matches() {
-        for (actual, domain) in [
-            (json(false), ResultValueDomain::Json),
-            (json(true), ResultValueDomain::Plain),
-        ] {
-            let id = FragmentId::new(0);
-            let root = NodeId::new(1);
-            let mut builder = FragmentBuilder::new(id);
-            let value = builder
-                .add_value(
-                    actual.clone(),
-                    ValueOrigin::NodeOutput {
-                        node: root,
-                        output_ordinal: 0,
-                    },
-                )
-                .unwrap();
-            builder
-                .add_values(root, Box::default(), Box::from([value]))
-                .unwrap();
-            let fragment = builder
-                .finish_fixture_definition(
-                    root,
-                    FragmentSink::Result,
-                    PipelineDopDomain {
-                        min: 1,
-                        max: 1,
-                        requires_power_of_two: false,
-                    },
-                    crate::StagePlacementPolicy::Singleton,
-                )
-                .unwrap();
-            let mut result = ResultPort {
-                fragment: id,
-                output: fragment.nodes()[&root].output.clone(),
-                fields: Box::from([ResultField {
-                    domain,
-                    name: "result".into(),
-                    alias: None,
-                    value,
-                    ty: actual,
-                }]),
-            };
-            let mut errors = ValidationContext::new();
-            validate_result_port_fields(&fragment, &result, &mut errors);
-            assert!(errors.is_empty(), "{:?}", *errors);
-            if domain == ResultValueDomain::Json {
-                result.fields[0].domain = ResultValueDomain::Variant;
-                assert!(
-                    ResultValueDomain::Variant.matches_storage(result.fields[0].ty.data_type())
-                );
-                validate_result_port_fields(&fragment, &result, &mut errors);
-                assert_eq!(errors.len(), 1);
-                assert_eq!(errors[0].path(), "result_port.fields");
-            }
-        }
-    }
-}
+mod tests;

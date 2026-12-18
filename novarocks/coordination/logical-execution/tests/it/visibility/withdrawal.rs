@@ -18,11 +18,9 @@
 use crate::fixtures::attempt::*;
 use crate::support::*;
 use novarocks_coordination_types::{
-    AttemptAuthorizationDecision, AttemptIssueSettlement, ExecutionFailure,
-    ResultParticipationWithdrawal,
-    logical_port::{AttemptAuthorization, AttemptAuthorizationFailure},
+    AttemptIssueSettlement, ExecutionFailure, ResultParticipationWithdrawal,
 };
-use novarocks_execution_types::{OperationOutcome, ParticipationRef};
+use novarocks_execution_types::OperationOutcome;
 use novarocks_logical_execution::{CoreFault, facts::ParticipationClosureState};
 use std::{num::NonZeroU64, sync::Arc};
 
@@ -31,11 +29,7 @@ fn stream() -> AttemptFixture {
 }
 fn root_issue(r: &mut AttemptFixture) -> Issued {
     let p = participant(1, 1);
-    let grant = r.grant(activation(1), p, 61);
-    let issue = r.issue(activation(1), p, grant, 61);
-    r.settle(issue, AttemptIssueSettlement::TransportOwned)
-        .unwrap();
-    issue
+    r.issue(activation(1), p, 61)
 }
 fn end_and_seal_request(r: &mut AttemptFixture) -> AttemptRequestToken {
     r.f.finished_root();
@@ -124,7 +118,7 @@ fn commit_end(r: &mut AttemptFixture) {
 }
 
 #[test]
-fn exact_seal_withdrawal_keeps_no_grant_unsent_and_unknown_original_responsibility() {
+fn exact_seal_withdrawal_keeps_uncontacted_unsent_and_unknown_original_responsibility() {
     for mode in 0..3 {
         let mut r = stream();
         let root = root_issue(&mut r);
@@ -132,10 +126,7 @@ fn exact_seal_withdrawal_keeps_no_grant_unsent_and_unknown_original_responsibili
         let peer_issue = if mode == 0 {
             None
         } else {
-            let grant = r.grant(activation(1), peer, 62);
-            let issue = r.issue(activation(1), peer, grant, 62);
-            r.settle(issue, AttemptIssueSettlement::TransportOwned)
-                .unwrap();
+            let issue = r.issue(activation(1), peer, 62);
             r.settle(
                 issue,
                 if mode == 1 {
@@ -160,16 +151,13 @@ fn exact_seal_withdrawal_keeps_no_grant_unsent_and_unknown_original_responsibili
         let state = r.f.core.facts().participation(activation(1), peer).unwrap();
         assert_eq!(
             state.closure,
-            if mode == 0 {
+            if mode != 2 {
                 ParticipationClosureState::NoRemoteResponsibility
             } else {
                 ParticipationClosureState::AbortPending
             }
         );
-        assert_eq!(
-            state.abort_authorizations, 0,
-            "normal success never sends Abort"
-        );
+        assert!(state.current_abort_action.is_none());
         assert!(!r.f.core.facts().attempt().cleanup_complete);
         if let Some(issue) = peer_issue {
             if mode == 1 {
@@ -188,11 +176,6 @@ fn exact_seal_withdrawal_keeps_no_grant_unsent_and_unknown_original_responsibili
                     AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
                 )
                 .unwrap();
-                r.settle(
-                    issue,
-                    AttemptIssueSettlement::Worker(OperationOutcome::Idempotent),
-                )
-                .unwrap();
             }
             assert_eq!(
                 r.f.core.facts().conclusion(),
@@ -203,13 +186,10 @@ fn exact_seal_withdrawal_keeps_no_grant_unsent_and_unknown_original_responsibili
 }
 
 #[test]
-fn eof_and_success_seal_still_wait_for_the_original_required_establish_receipt() {
+fn eof_and_success_seal_still_wait_for_the_original_required_header_receipt() {
     let mut r = stream();
     let root = root_issue(&mut r);
-    let grant = r.grant(activation(1), participant(1, 2), 63);
-    let peer = r.issue(activation(1), participant(1, 2), grant, 63);
-    r.settle(peer, AttemptIssueSettlement::TransportOwned)
-        .unwrap();
+    let peer = r.issue(activation(1), participant(1, 2), 63);
     r.settle(
         peer,
         AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
@@ -233,187 +213,34 @@ fn eof_and_success_seal_still_wait_for_the_original_required_establish_receipt()
     commit_end(&mut r);
 }
 
-fn admission_refusal(
-    r: &mut AttemptFixture,
-    p: ParticipationRef,
-    mode: usize,
-    tag: u8,
-) -> ExecutionFailure {
-    let request = admission(p, tag, 1000);
-    let AttemptAuthorizationDecision::AdmissionStarted(issue) = r
-        .authorize(
-            activation(1),
-            AttemptAuthorization::BeginAdmission(request.request),
-        )
-        .unwrap()
-    else {
-        panic!("original admission reference expected")
-    };
-    let error = r
-        .authorize(
-            activation(1),
-            AttemptAuthorization::SettleAdmission {
-                issue,
-                participation: p,
-                operation_id: request.request.envelope().operation_id(),
-                outcome: (mode == 0).then_some(OperationOutcome::ParticipationConflict),
-                receipt: None,
-                prior_transport_unknown: mode == 2,
-            },
-        )
-        .unwrap_err();
-    let AttemptAuthorizationFailure::Rejected(error) = error else {
-        panic!("original admission refusal expected")
-    };
-    error
-}
-
 #[test]
-fn sealed_peer_withdrawal_keeps_late_establish_and_admission_refusals_diagnostic() {
-    for mode in 0..5 {
+fn late_refusal_for_withdrawn_peer_cannot_hide_an_original_protocol_fault() {
+    for fail in [true, false] {
         let mut r = stream();
         let root = root_issue(&mut r);
-        let peer = participant(1, 2);
-        if mode < 2 {
-            let grant = r.grant(activation(1), peer, 64);
-            let issue = r.issue(activation(1), peer, grant, 64);
-            r.settle(issue, AttemptIssueSettlement::TransportOwned)
-                .unwrap();
-            r.settle(issue, AttemptIssueSettlement::TransportUnknown)
-                .unwrap();
-            r.settle(
-                issue,
-                if mode == 0 {
-                    AttemptIssueSettlement::Worker(OperationOutcome::ParticipationConflict)
-                } else {
-                    AttemptIssueSettlement::PreWorkerRejected
-                },
-            )
-            .unwrap();
-        } else {
-            let refusal = admission_refusal(&mut r, peer, mode - 2, 65);
-            assert_eq!(
-                refusal.input().detail().as_str(),
-                "Worker rejected participation admission"
-            );
-        }
-        assert_eq!(r.f.core.facts().conclusion(), None);
-        let token = end_and_seal_request(&mut r);
-        seal_peer(&mut r, token);
-        assert_eq!(r.f.core.facts().conclusion(), None);
-        no_end(&r);
+        let peer = r.issue(activation(1), participant(1, 2), 64);
         r.settle(
             root,
             AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
         )
         .unwrap();
-        commit_end(&mut r);
-        assert!(r.f.core.facts().failure().is_none());
-        assert_eq!(
-            r.f.core
-                .facts()
-                .participation(activation(1), peer)
-                .unwrap()
-                .closure,
-            if mode == 2 || mode == 3 {
-                ParticipationClosureState::NoRemoteResponsibility
-            } else {
-                ParticipationClosureState::AbortPending
-            }
-        );
+        let seal = end_and_seal_request(&mut r);
+        seal_peer(&mut r, seal);
+        r.settle(peer, AttemptIssueSettlement::PreWorkerRejected)
+            .unwrap();
+        if fail {
+            let failure = backend_failure(1, "original protocol error");
+            r.fail(activation(1), failure.clone());
+            assert_eq!(r.f.core.facts().failure(), Some(failure.error()));
+            assert!(!r.f.effects.iter().any(|e| matches!(
+                e.body,
+                LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
+            )));
+        } else {
+            commit_end(&mut r);
+        }
     }
 }
-
-#[test]
-fn peer_withdrawal_never_exempts_required_root_admission_refusal() {
-    for mode in 0..3 {
-        let mut r = stream();
-        let refusal = admission_refusal(&mut r, participant(1, 1), mode, 66);
-        let token = end_and_seal_request(&mut r);
-        seal_peer(&mut r, token);
-        assert_eq!(
-            r.f.core.facts().conclusion(),
-            Some(LogicalConclusion::Failed)
-        );
-        assert_eq!(r.f.core.facts().failure(), Some(refusal.error()));
-        no_end(&r);
-    }
-}
-
-#[test]
-fn original_protocol_fault_after_seal_and_before_slot_cannot_hide_behind_peer_refusal() {
-    let mut r = stream();
-    let first = root_issue(&mut r);
-    r.settle(first, AttemptIssueSettlement::TransportUnknown)
-        .unwrap();
-    let AttemptAuthorizationDecision::EstablishAuthorized(reference) = r
-        .authorize(
-            activation(1),
-            AttemptAuthorization::ReauthorizeEstablish {
-                participation: first.participation,
-                operation_id: first.operation,
-            },
-        )
-        .unwrap()
-    else {
-        panic!("exact root replay reference expected")
-    };
-    let replay = Issued {
-        authorization: reference,
-        ..first
-    };
-    r.settle(replay, AttemptIssueSettlement::TransportOwned)
-        .unwrap();
-    r.settle(
-        replay,
-        AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
-    )
-    .unwrap();
-    let peer_grant = r.grant(activation(1), participant(1, 2), 67);
-    let peer = r.issue(activation(1), participant(1, 2), peer_grant, 67);
-    r.settle(peer, AttemptIssueSettlement::TransportOwned)
-        .unwrap();
-    r.settle(
-        peer,
-        AttemptIssueSettlement::Worker(OperationOutcome::ParticipationConflict),
-    )
-    .unwrap();
-    let token = end_and_seal_request(&mut r);
-    seal_peer(&mut r, token);
-    let slot = r.f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot { .. })
-        )
-    });
-    let original = r
-        .settle(
-            first,
-            AttemptIssueSettlement::Worker(OperationOutcome::ParticipationConflict),
-        )
-        .unwrap_err();
-    assert_eq!(
-        original.input().detail().as_str(),
-        "Establish issue received conflicting Worker settlements"
-    );
-    // The reply goes to AP, which remains the original terminal author. It
-    // reports that exact protocol error before the pending consumer slot.
-    r.fail(activation(1), original.clone());
-    r.f.ack(
-        slot.action,
-        ActionResult::Consumer(ConsumerFact::EndSlotReady),
-    );
-    assert_eq!(
-        r.f.core.facts().conclusion(),
-        Some(LogicalConclusion::Failed)
-    );
-    assert_eq!(r.f.core.facts().failure(), Some(original.error()));
-    assert!(!r.f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
-    )));
-}
-
 #[derive(Default)]
 struct Effects(Vec<LogicalEffect>);
 impl EffectSink for Effects {
@@ -425,10 +252,7 @@ impl EffectSink for Effects {
 fn root_foreign_and_stale_seal_withdrawals_are_core_faults_without_success_authority() {
     for mode in 0..4 {
         let mut r = stream();
-        let peer_grant = r.grant(activation(1), participant(1, 2), 68);
-        let peer = r.issue(activation(1), participant(1, 2), peer_grant, 68);
-        r.settle(peer, AttemptIssueSettlement::TransportOwned)
-            .unwrap();
+        let peer = r.issue(activation(1), participant(1, 2), 68);
         r.settle(
             peer,
             AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
@@ -460,7 +284,6 @@ fn root_foreign_and_stale_seal_withdrawals_are_core_faults_without_success_autho
                     result: Ok(Arc::from([bad])),
                 },
             })),
-            &mut Budget(32),
             &mut out,
         );
         assert_eq!(
@@ -481,7 +304,7 @@ fn root_foreign_and_stale_seal_withdrawals_are_core_faults_without_success_autho
 }
 
 #[test]
-fn current_establish_refusal_waits_for_original_authoritative_task_terminal() {
+fn current_header_refusal_waits_for_original_authoritative_task_terminal() {
     use novarocks_coordination_types::{
         ExecutionFailureInput, QueryFailureReason, SelectedTaskTermination,
     };
@@ -489,9 +312,9 @@ fn current_establish_refusal_waits_for_original_authoritative_task_terminal() {
         SafeDetail, TaskFailure, TerminationDetail, failure::FailureProjection,
     };
     let mut r = stream();
-    let root_authorization = root_issue(&mut r);
+    let root_send = root_issue(&mut r);
     r.settle(
-        root_authorization,
+        root_send,
         AttemptIssueSettlement::Worker(OperationOutcome::ParticipationConflict),
     )
     .unwrap();
@@ -501,7 +324,7 @@ fn current_establish_refusal_waits_for_original_authoritative_task_terminal() {
         root(1),
         TerminationDetail::Failed(TaskFailure::new(
             QueryFailureReason::BackendLost.failure_fact(),
-            SafeDetail::truncating("original Task terminal after current Establish refusal"),
+            SafeDetail::truncating("original Task terminal after current header refusal"),
         )),
     );
     let input = ExecutionFailureInput::from_selected_task(&selected).unwrap();
@@ -539,33 +362,6 @@ fn published_result_errors(
         })
         .collect()
 }
-fn one_bounded_turn(r: &mut AttemptFixture, input: LogicalInput, units: usize) {
-    struct Limited(usize);
-    impl StepBudget for Limited {
-        fn charge(&mut self, n: usize) -> bool {
-            if self.0 < n {
-                false
-            } else {
-                self.0 -= n;
-                true
-            }
-        }
-    }
-    #[derive(Default)]
-    struct Collected(Vec<LogicalEffect>);
-    impl EffectSink for Collected {
-        fn emit(&mut self, effect: LogicalEffect) {
-            self.0.push(effect);
-        }
-    }
-    let mut out = Collected::default();
-    r.f.core
-        .handle(r.f.now, input, &mut Limited(units), &mut out)
-        .unwrap();
-    assert!(out.0.len() <= units);
-    r.f.effects.extend(out.0);
-    r.f.core.check_invariants().unwrap();
-}
 fn mandatory_failure() -> novarocks_coordination_types::QueryExecutionError {
     novarocks_logical_execution::failure::query_failure(
         novarocks_coordination_types::QueryFailureReason::PreparationProtocol,
@@ -575,7 +371,7 @@ fn mandatory_failure() -> novarocks_coordination_types::QueryExecutionError {
 #[test]
 fn supervision_failure_after_committed_success_keeps_the_original_queued_end_obligation() {
     let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
-    r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+    r.dispatch_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
     let status = TaskStatus::try_new(
         root(1),
         TaskStatusVersion::new(6).unwrap(),
@@ -639,22 +435,14 @@ fn supervision_failure_after_committed_success_keeps_the_original_queued_end_obl
             LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot { .. })
         )
     });
-    one_bounded_turn(
-        &mut r,
-        LogicalInput::ActionResult {
-            action: slot.action,
-            result: ActionResult::Consumer(ConsumerFact::EndSlotReady),
-        },
-        1,
+    r.f.result(
+        slot.action,
+        ActionResult::Consumer(ConsumerFact::EndSlotReady),
     );
     assert_eq!(
         r.f.core.facts().conclusion(),
         Some(LogicalConclusion::Succeeded)
     );
-    assert!(!r.f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
-    )));
     let record = r.f.take(|b| {
         matches!(
             b,

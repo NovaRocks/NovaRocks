@@ -123,6 +123,8 @@ impl Default for RpcIngressConfig {
 /// connection and handshake positions; one class never borrows the other's.
 #[derive(Clone)]
 pub(crate) struct ListenerAdmission {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) probe: Option<novarocks_dev_controls::scope::ControlCancellation>,
     pub(crate) admission: RpcTransportAdmission,
     pub(crate) class: TransportClass,
     /// The Backend data listener's bounded root reader, if it serves roots.
@@ -187,6 +189,8 @@ impl RpcListener {
             class,
             root_results,
             None,
+            #[cfg(novarocks_dev_controls)]
+            None,
         )
     }
 
@@ -210,6 +214,9 @@ impl RpcListener {
         class: TransportClass,
         root_results: Option<Arc<crate::root_result_reader::RpcRootResultReader>>,
         observation: Option<novarocks_memory::LaneShards>,
+        #[cfg(novarocks_dev_controls)] probe: Option<
+            novarocks_dev_controls::scope::ControlCancellation,
+        >,
     ) -> Result<Self, String>
     where
         S: NovaRocksGrpc + Clone + Send + Sync + 'static,
@@ -229,6 +236,8 @@ impl RpcListener {
             on_transport_handshake_failure,
             ingress_config,
             ListenerAdmission {
+                #[cfg(novarocks_dev_controls)]
+                probe,
                 admission,
                 class,
                 root_results,
@@ -577,11 +586,30 @@ pub(crate) fn observe_rpc_work<F: std::future::Future>(
 }
 
 /// Limits of one physical HTTP/2 connection.
-fn configure_rpc_server(builder: &mut http2::Builder<TransportExecutor>) {
+fn configure_rpc_server(
+    builder: &mut http2::Builder<TransportExecutor>,
+    #[cfg(novarocks_dev_controls)] probe: bool,
+) {
+    let times = (
+        novarocks_rpc_codec::rpc::SUBSCRIPTION_KEEPALIVE_INTERVAL,
+        novarocks_rpc_codec::rpc::SUBSCRIPTION_KEEPALIVE_TIMEOUT,
+    );
+    #[cfg(novarocks_dev_controls)]
+    let times = if probe {
+        (
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(1),
+        )
+    } else {
+        times
+    };
     use crate::rpc_lane::{
         H2_CONNECTION_WINDOW, H2_HEADER_BYTES, H2_STREAM_WINDOW, STREAMS_PER_CONNECTION,
     };
     builder
+        .timer(hyper_util::rt::TokioTimer::new())
+        .keep_alive_interval(times.0)
+        .keep_alive_timeout(times.1)
         .initial_stream_window_size(H2_STREAM_WINDOW)
         .initial_connection_window_size(H2_CONNECTION_WINDOW)
         .adaptive_window(false)
@@ -714,10 +742,28 @@ where
         None => (novarocks_transport_io::OwnedIo::new(stream), None),
     };
     let mut builder = http2::Builder::new(TransportExecutor(observation));
-    configure_rpc_server(&mut builder);
+    #[cfg(novarocks_dev_controls)]
+    let probe =
+        served
+            .probe
+            .clone()
+            .filter(|p| p.is_active())
+            .map(|scope| SubscriptionConnection {
+                scope,
+                id: served.id,
+                peer: served.peer,
+            });
+    configure_rpc_server(
+        &mut builder,
+        #[cfg(novarocks_dev_controls)]
+        probe.is_some(),
+    );
     let close = head.as_ref().map(|head| Arc::clone(&head.close));
     let handshake = head.as_ref().map(|head| head.handshake.clone());
-    let service = service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+    let connection = crate::rpc_ingress::ListenerConnectionId(served.id);
+    let service = service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+        #[cfg(novarocks_dev_controls)]
+        let probe = probe.clone();
         let app = app.clone();
         let admitted = head
             .as_ref()
@@ -731,6 +777,17 @@ where
                     )
                     .into_http(),
                 );
+            }
+            if request.uri().path()
+                == novarocks_rpc_codec::rpc::RpcMethod::SubscribeTaskStatus
+                    .contract()
+                    .path
+            {
+                request.extensions_mut().insert(connection);
+                #[cfg(novarocks_dev_controls)]
+                if let Some(probe) = probe.filter(|p| p.scope.is_active()) {
+                    request.extensions_mut().insert(probe);
+                }
             }
             let response = app
                 .oneshot(request.map(axum::body::Body::new))
@@ -897,6 +954,12 @@ where
                     &next_connection_id,
                     &live_connections,
                 );
+                #[cfg(novarocks_dev_controls)]
+                let served={
+                    let mut served=served;
+                    served.probe=admission.as_ref().and_then(|listener|listener.probe.clone());
+                    served
+                };
                 let observation = admission.as_ref().and_then(|listener| listener.observation.clone());
                 let inputs = ConnectionInputs {
                     observation: observation.clone(),
@@ -957,6 +1020,8 @@ where
 /// no `close_notify`. Without this record that difference is invisible from
 /// both ends of the connection.
 struct ServedConnection {
+    #[cfg(novarocks_dev_controls)]
+    probe: Option<novarocks_dev_controls::scope::ControlCancellation>,
     role: &'static str,
     id: u64,
     peer: SocketAddr,
@@ -986,11 +1051,22 @@ impl ServedConnection {
             peer,
             live: Arc::clone(live),
             closed: false,
+            #[cfg(novarocks_dev_controls)]
+            probe: None,
         }
     }
 
     fn close(&mut self, stage: &str, detail: &str) {
         self.closed = true;
+        #[cfg(novarocks_dev_controls)]
+        if self.probe.as_ref().is_some_and(|c| c.is_active()) {
+            eprintln!(
+                "{} connection_id={} peer={} stage={stage} detail={detail:?}",
+                novarocks_observation_markers::SUBSCRIPTION_CONNECTION_CLOSED,
+                self.id,
+                self.peer
+            );
+        }
         tracing::debug!(
             role = self.role,
             connection_id = self.id,
@@ -1243,4 +1319,12 @@ mod tests {
         drop(sender);
         let _ = driver.await;
     }
+}
+
+#[cfg(novarocks_dev_controls)]
+#[derive(Clone)]
+pub(crate) struct SubscriptionConnection {
+    pub scope: novarocks_dev_controls::scope::ControlCancellation,
+    pub id: u64,
+    pub peer: SocketAddr,
 }

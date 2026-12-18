@@ -908,7 +908,7 @@ impl ClusterTestSessionPlan {
         // Read the second publication first: when termination is visible, the
         // prior local expiry must already have committed on this same BE.
         let terminated = read(ParticipationObservationRecord::TerminationCompleted)?;
-        let expired = read(ParticipationObservationRecord::LeaseExpired)?;
+        let expired = read(ParticipationObservationRecord::Abandoned)?;
         ensure!(
             Instant::now() < self.deadline,
             "participation observation completed after original deadline"

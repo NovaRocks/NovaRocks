@@ -45,8 +45,7 @@ fn admit_original(h: &Harness) -> (RpcAuthorAdmission, ReportSlot) {
                     captures: 1,
                     inputs: 2,
                     batches: 2,
-                    effects: 2
-                        * crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                    effects: 2 * crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
                     replies: 1,
                     ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default()
                 },
@@ -111,16 +110,7 @@ fn complete_model_effects(h: &Harness, input: InputId) -> Vec<WorkerAction> {
     use novarocks_control_runtime_core::effect::EffectState;
     let mut effects = Vec::new();
     loop {
-        let inventory = h
-            .fixture
-            .runtime
-            .effect_inventory(
-                actor(),
-                input,
-                None,
-                crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-            )
-            .unwrap();
+        let inventory = h.fixture.runtime.committed_effects(actor(), input).unwrap();
         for (descriptor, state) in &inventory {
             if *state == EffectState::Pending {
                 for predecessor in &descriptor.dependencies {
@@ -141,7 +131,11 @@ fn complete_model_effects(h: &Harness, input: InputId) -> Vec<WorkerAction> {
             .ready_effects(
                 actor(),
                 input,
-                crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                h.fixture
+                    .runtime
+                    .committed_effects(actor(), input)
+                    .unwrap()
+                    .len(),
             )
             .unwrap();
         if ready.is_empty() {

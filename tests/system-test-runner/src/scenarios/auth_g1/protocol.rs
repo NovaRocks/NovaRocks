@@ -289,7 +289,7 @@ pub(super) fn provider(
     replace("analysts")?;
     // Lose only the acknowledgement of the original, already installed
     // Participation. The statement must finish once, without another POST.
-    let dropped = novarocks_observation_markers::PARTICIPATION_ESTABLISH_ACK_DROPPED;
+    let dropped = novarocks_observation_markers::PARTICIPATION_HEADER_ACK_DROPPED;
     let initial = cx.handle().be_log_count(REPLAY_WORKER, dropped)?;
     let baseline = crate::scenarios::connector::resource_baseline(cx)?;
     let insert = actor.submit(&selected.sql)?;
@@ -329,14 +329,14 @@ pub(super) fn provider(
             .be_log_count(REPLAY_WORKER, dropped)?
             .checked_sub(initial)
             == Some(1),
-        "selected worker did not lose exactly one applied Establish acknowledgement"
+        "selected worker did not lose exactly one applied creation header acknowledgement"
     );
     crate::scenarios::connector::await_resource_convergence(
         cx,
         &baseline,
-        "original provider statement after Establish replay",
+        "original provider statement after creation header replay",
     )?;
-    cx.action(format!("{} completed after one applied Establish acknowledgement was dropped on BE[{REPLAY_WORKER}]", query.id()));
+    cx.action(format!("{} completed after one applied creation header acknowledgement was dropped on BE[{REPLAY_WORKER}]", query.id()));
     let mut rows = vec![];
     for page in actor.execute("SELECT v FROM role_authority.role_identity.data ORDER BY v")? {
         if let Some(data) = page.assert_success()?.get("data").and_then(Value::as_array) {
@@ -428,7 +428,7 @@ pub(super) fn provider(
     }
     ensure!(rows == vec![json!([5050])] || rows == vec![json!(["5050"])]);
     ensure!(roster(cx)? == before);
-    cx.action("Oversized Establish refused without Task creation, then original workers served a new query");
+    cx.action("Oversized creation header refused without Task creation, then original workers served a new query");
     Ok(())
 }
 

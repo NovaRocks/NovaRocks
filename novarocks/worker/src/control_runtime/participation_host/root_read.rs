@@ -45,8 +45,8 @@ use novarocks_execution_types::{
     root_result::{RootResultRead, RootResultReply},
 };
 use novarocks_worker_decisions::{
-    lease::MonotonicInstant,
     participation::{ParticipationReplyBody, RequestResult, RootDrainVerdict},
+    retention::MonotonicInstant,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},

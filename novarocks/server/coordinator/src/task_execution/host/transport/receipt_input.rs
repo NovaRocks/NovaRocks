@@ -19,15 +19,11 @@
 use super::SendKey;
 use crate::{
     control_runtime::actor::{CoordinatorActor, CoordinatorInput},
-    task_execution::{
-        host::publication::DiagnosticReleaseReport,
-        intent::{OperationAcknowledgement, attempt_receipt::AttemptReceiptError},
-    },
+    task_execution::intent::{OperationAcknowledgement, attempt_receipt::AttemptReceiptError},
 };
 use novarocks_attempt::{
     failure::HostFailureRef,
     input::{AttemptInput, ExecutorFact},
-    start::PayloadRef,
 };
 use novarocks_control_runtime::actor_turn::{
     ActorRegistration, ActorTurnError, StandingInputObligation,
@@ -40,7 +36,6 @@ use std::task::Poll;
 pub(crate) enum BackendReceiptError {
     WrongSend,
     AlreadyRecorded,
-    WrongDiagnosticRelease,
     #[allow(
         dead_code,
         reason = "Receipt projection retains the typed reason with the original rejected reply."
@@ -92,7 +87,6 @@ pub(crate) struct BackendReceiptInput {
     key: SendKey,
     kind: OperationKind,
     position: StandingInputObligation<CoordinatorActor>,
-    release_diagnostic: Option<DiagnosticReleaseReport>,
     receipt: Option<Receipt>,
 }
 impl BackendReceiptInput {
@@ -117,14 +111,8 @@ impl BackendReceiptInput {
             key,
             kind,
             position,
-            release_diagnostic: None,
             receipt: None,
         }
-    }
-
-    pub(super) fn bind_release_diagnostic(&mut self, report: DiagnosticReleaseReport) {
-        assert_eq!(self.kind, OperationKind::ReleaseParticipation);
-        assert!(self.release_diagnostic.replace(report).is_none());
     }
 
     /// Freeze the passive fact on the executor before filling the mailbox.
@@ -133,7 +121,7 @@ impl BackendReceiptInput {
         &mut self,
         key: SendKey,
         original: OperationAcknowledgement,
-        filter: Option<PayloadRef>,
+        reply_contract_violation: bool,
         workload: Option<HostFailureRef>,
     ) -> Result<(), (BackendReceiptError, OperationAcknowledgement)> {
         if key != self.key
@@ -148,17 +136,12 @@ impl BackendReceiptInput {
         let observation = match original.attempt_observation(
             self.key.operation,
             self.key.generation,
-            filter,
+            reply_contract_violation,
             workload,
         ) {
             Ok(observation) => observation,
             Err(error) => return Err((BackendReceiptError::Projection(error), original)),
         };
-        if let Some(report) = &self.release_diagnostic
-            && !report.record(&original, filter)
-        {
-            return Err((BackendReceiptError::WrongDiagnosticRelease, original));
-        }
         self.receipt = Some(Receipt::Prepared {
             original,
             value: CoordinatorInput::Attempt(Box::new(AttemptInput::Executor(
@@ -237,7 +220,6 @@ mod tests {
     use super::*;
     use crate::control_runtime::actor::{CoordinatorEffect, TestActor};
     use crate::task_execution::intent::AckPayload;
-    use novarocks_attempt::input::SendGeneration;
     use novarocks_control_runtime::{
         actor::{ActorConfig, ActorStep},
         actor_turn::ActorRuntime,
@@ -259,7 +241,7 @@ mod tests {
     type Record = (
         InputEnvelope,
         Option<InputId>,
-        SendGeneration,
+        AttemptActionId,
         Option<OperationOutcome>,
     );
     struct Recorder(Arc<Mutex<Vec<Record>>>);
@@ -327,7 +309,7 @@ mod tests {
         let kind = OperationKind::CreateTask;
         let key = |n| SendKey {
             operation,
-            generation: SendGeneration::new(AttemptActionId::new(NonZeroU64::new(n).unwrap())),
+            generation: AttemptActionId::new(NonZeroU64::new(n).unwrap()),
         };
         let reserve = |key| {
             let position = runtime
@@ -347,11 +329,13 @@ mod tests {
         );
         let unknown = OperationAcknowledgement::transport_unknown(operation, kind);
         let (refused, returned) = latest
-            .record(key(1), unknown.clone(), None, None)
+            .record(key(1), unknown.clone(), false, None)
             .unwrap_err();
         assert!(matches!(refused, BackendReceiptError::WrongSend));
-        old.record(key(1), returned, None, None).unwrap();
-        latest.record(key(2), positive.clone(), None, None).unwrap();
+        old.record(key(1), returned, false, None).unwrap();
+        latest
+            .record(key(2), positive.clone(), false, None)
+            .unwrap();
         let latest_input = latest.submit().unwrap();
         let old_input = old.submit().unwrap();
         assert_eq!(latest.submit().unwrap(), latest_input);

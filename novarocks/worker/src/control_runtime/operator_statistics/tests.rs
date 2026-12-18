@@ -95,7 +95,7 @@ fn fixture() -> (
         },
         operation(3),
     );
-    let mut loaded = command(
+    let loaded = command(
         &mut f,
         ParticipationInput::Loaded {
             task: identity,
@@ -106,14 +106,7 @@ fn fixture() -> (
             }),
         },
     );
-    while loaded.iter().any(|effect| {
-        matches!(
-            effect,
-            WorkerAction::Participation(ParticipationEffect::WakeInternal)
-        )
-    }) {
-        loaded = command(&mut f, ParticipationInput::NextInternal);
-    }
+    assert!(loaded.iter().any(|action| matches!(action,WorkerAction::Participation(ParticipationEffect::EnqueuePreparation{task,..}) if *task==identity)));
     command(&mut f, ParticipationInput::Installed { task: identity });
     // This role's separate position is charged explicitly before any producer
     // captures it; the Task host factory is tested in its integration slice.
@@ -129,7 +122,7 @@ fn fixture() -> (
                     captures: 1,
                     inputs: 1,
                     batches: 1,
-                    effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                    effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
                     ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default()
                 },
             ),
@@ -223,11 +216,11 @@ fn final_info_with_snapshot(
     let stop_version = stopped
         .iter()
         .find_map(|effect| match effect {
-            WorkerAction::Participation(ParticipationEffect::PublishTaskConvergence {
+            WorkerAction::Participation(ParticipationEffect::LocalTaskProgress {
                 version,
                 first_actual_stop: true,
                 ..
-            }) => novarocks_execution_types::TaskConvergenceVersion::new(*version).ok(),
+            }) => novarocks_execution_types::TaskStopVersion::new(*version).ok(),
             _ => None,
         })
         .expect("actual stop");
@@ -266,10 +259,7 @@ fn final_info_with_snapshot(
 fn complete_effects(f: &Fixture, input: InputId) -> Vec<WorkerAction> {
     let mut effects = Vec::new();
     loop {
-        let inventory = f
-            .runtime
-            .effect_inventory(actor(), input, None, 15)
-            .unwrap();
+        let inventory = f.runtime.committed_effects(actor(), input).unwrap();
         let states: BTreeMap<_, _> = inventory.iter().map(|(d, s)| (d.id, *s)).collect();
         for (descriptor, state) in inventory {
             if state == EffectState::Pending {

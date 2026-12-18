@@ -17,10 +17,10 @@
 
 //! Genuine SQL emitter sources, not a fabricated request journal.
 
+use super::super::super::fixtures::{column, dop, stats, values, version};
 use super::super::{
-    ROOT_FRAGMENT_ID, lower_final_physical_plan, lowered_scalar_source_tests as scalar,
-    lowered_window_table_source_tests as relational, lowered_writer_state_tests,
-    tests::{column, dop, stats, values, version},
+    ROOT_FRAGMENT_ID, lower_final_physical_plan, tests::scalar, tests::window_table as relational,
+    tests::writer_state,
 };
 use super::*;
 use crate::analysis::{ExprKind as TypedKind, TypedExpr};
@@ -240,7 +240,7 @@ fn neutral_sql_scalar_none_folded_constants_and_nonzero_cv_keep_original_identit
         ));
         assert!(actual.expected_result_type.is_none());
     }
-    let (owner, pool, field) = scalar::operational_tests::selected_source_owner();
+    let (owner, pool, field) = scalar::operational::selected_source_owner();
     assert_expression_requests(&owner);
     let (_fragment, unit_node, source) = scalar::scalar_source(&owner);
     let actual = unit_node
@@ -524,7 +524,7 @@ fn neutral_sql_partial_final_own_literal_requests_survive_fragment_pool_projecti
 
 #[test]
 fn neutral_sql_writer_final_keeps_own_capture_and_omissions_are_not_calls() {
-    let owner = lowered_writer_state_tests::authored(&[2, 1], &[false, false]);
+    let owner = writer_state::authored(&[2, 1], &[false, false]);
     let control = Control::default();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let mut updates = 0;

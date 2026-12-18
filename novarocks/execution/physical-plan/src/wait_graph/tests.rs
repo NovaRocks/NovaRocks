@@ -15,13 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Inspect individual wait dependencies, cycle witnesses and graph changes after edge removal.
+
 //! Small physical definitions isolate input-order invariants from SQL costs,
 //! placement and runtime scheduling. Each expected cycle is derived from the
 //! stated producer/input order, not from the graph implementation's output.
 
 use super::*;
 #[cfg(test)]
-use crate::tests::unit_fixture::DefinitionFixture;
+use crate::testkit::unit_fixture::DefinitionFixture;
 use crate::{
     AggregateGrouping, DeliveryRequirement, Distribution, EdgeDestination, EdgeKind,
     EdgePartitioning, EdgeSource, FragmentBuilder, FragmentOutputPort, FragmentSink,
@@ -69,7 +71,7 @@ fn properties() -> PhysicalProperties {
 
 #[derive(Default)]
 struct Fixture {
-    constants: crate::tests::constant_fixture::ConstantFixture,
+    constants: crate::testkit::constant_fixture::ConstantFixture,
     builders: BTreeMap<FragmentId, FragmentBuilder>,
     roots: BTreeMap<FragmentId, NodeId>,
     edges: BTreeMap<EdgeId, Edge>,

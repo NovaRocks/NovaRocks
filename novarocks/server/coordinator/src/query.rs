@@ -2108,7 +2108,6 @@ mod tests {
     }
 
     fn eligible_topology(revision: u64) -> WorkerTopologySnapshot {
-        use novarocks_execution::task_execution::AdmissionEpochCapability;
         use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
 
         let descriptor = WorkerProcessDescriptor::try_new(
@@ -2123,11 +2122,7 @@ mod tests {
         .expect("test descriptor");
         WorkerTopologySnapshot::try_new(
             revision,
-            vec![novarocks_query::api::LiveWorkerTarget::new(
-                0,
-                descriptor,
-                AdmissionEpochCapability::try_from_bytes([0x61; 16]).expect("test admission epoch"),
-            )],
+            vec![novarocks_query::api::LiveWorkerTarget::new(0, descriptor)],
         )
         .expect("test eligible topology")
     }

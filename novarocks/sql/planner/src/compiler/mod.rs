@@ -557,8 +557,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
     fn begin_higher_order_binding(
         &self,
         _name: &str,
-        _ordinary_ordinal: usize,
-        _ordinary: &novarocks_functions::FunctionArgument,
+        _ordinary: &[novarocks_functions::FunctionArgument],
         _lambda_ordinal: usize,
         _lambda_arity: usize,
         control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -4373,10 +4372,6 @@ pub use crate::planner::distributed::build::state_source_fixture::ordinary_union
 #[cfg(novarocks_dev_controls)]
 pub use crate::planner::distributed::build::state_author_fixture::{
     OrdinaryStateObservation, ordinary_state_observe_for_test,
-};
-#[cfg(novarocks_dev_controls)]
-pub use crate::planner::distributed::build::writer_state_fixture::{
-    WriterStateSourceObservation, writer_state_observe_for_test, writer_state_source_for_test,
 };
 
 #[cfg(novarocks_dev_controls)]

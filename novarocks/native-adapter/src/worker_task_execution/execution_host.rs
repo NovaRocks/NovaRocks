@@ -947,6 +947,18 @@ impl RpcTaskExecutionHost {
         let lease = SplitQueueRegistration::held(&self.split_queues, attempt);
         let task_stop = ConnectorStopOwner::new();
         let task_control = preparation_scope.runtime_control();
+        // Worker publishes the original conclusion before notifying the
+        // execution port. Wake connector calls at that cut. Receiver removal
+        // can itself be waiting for an in-flight append to return.
+        let connector_stop = task_stop.clone();
+        task_control
+            .stop_observable()
+            .add_observer(Arc::new(move || {
+                connector_stop.request_stop();
+            }));
+        if task_control.is_stopped() {
+            task_stop.request_stop();
+        }
         if let Some(measurements) = task_control.execution_measurements() {
             measurements.bind_memory(memory.binding().memory_context().observe());
         }
@@ -2742,7 +2754,6 @@ impl novarocks_execution_types::failure::FailureProjection for ReceiverConstruct
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum StandDown {
     Cancel(CancelReason),
-    Quiesce,
     Abort(AbortCause),
 }
 
@@ -2751,9 +2762,6 @@ impl StandDown {
     const fn proposal(self) -> novarocks_worker::TaskStopIntent {
         match self {
             Self::Cancel(reason) => novarocks_worker::TaskStopIntent::Canceled(reason),
-            Self::Quiesce => {
-                novarocks_worker::TaskStopIntent::Canceled(CancelReason::UpstreamNoLongerNeeded)
-            }
             Self::Abort(cause) => novarocks_worker::TaskStopIntent::Aborted(cause),
         }
     }
@@ -2761,7 +2769,6 @@ impl StandDown {
     fn reason(self) -> TaskCancelDetail {
         match self {
             Self::Cancel(reason) => TaskCancelDetail::new(reason.as_str()),
-            Self::Quiesce => TaskCancelDetail::new(CancelReason::UpstreamNoLongerNeeded.as_str()),
             Self::Abort(cause) => TaskCancelDetail::new(cause.as_str()),
         }
     }
@@ -3048,9 +3055,6 @@ impl BackendRunnableTask {
                 StandDown::Cancel(reason) => {
                     status.canceling(reason);
                 }
-                StandDown::Quiesce => {
-                    status.canceling(CancelReason::UpstreamNoLongerNeeded);
-                }
                 StandDown::Abort(cause) => {
                     status.aborting(cause);
                 }
@@ -3097,10 +3101,6 @@ impl RunnableTask for BackendRunnableTask {
 
     fn cancel(&self, reason: CancelReason) {
         self.request(StandDown::Cancel(reason));
-    }
-
-    fn quiesce(&self) {
-        self.request(StandDown::Quiesce);
     }
 
     fn abort(&self, cause: AbortCause) {
@@ -3680,7 +3680,7 @@ pub(crate) mod tests {
 
     use novarocks_native_adapter::rpc_query_context::RpcQueryContextRuntime;
     use novarocks_worker::{
-        HostRejection, ParticipationHost, ReleasedParticipationEvidence, RunnableTask,
+        FinalParticipationEvidence, HostRejection, ParticipationHost, RunnableTask,
         SharedFactsRequest, TaskExecutionHost, TaskStatusReporter,
     };
 
@@ -3837,7 +3837,7 @@ pub(crate) mod tests {
         for stop in [
             PreparationMemoryStop::Cancel(CancelReason::UpstreamNoLongerNeeded),
             PreparationMemoryStop::Abort(AbortCause::QueryFailed),
-            PreparationMemoryStop::Abort(AbortCause::LeaseExpired),
+            PreparationMemoryStop::Abort(AbortCause::Abandoned),
             PreparationMemoryStop::Abort(AbortCause::PeerTaskFailed),
         ] {
             let refusal = PreparationMemoryRefusal::Interrupted(
@@ -4921,11 +4921,11 @@ pub(crate) mod tests {
         assert!(handle.reasons.lock().expect("reasons").is_empty());
         assert!(!stop.is_stopped());
 
-        task.abort(AbortCause::LeaseExpired);
+        task.abort(AbortCause::Abandoned);
         assert!(stop.is_stopped(), "connector I/O must wake after attach");
         assert_eq!(
             *handle.reasons.lock().expect("reasons"),
-            vec![AbortCause::LeaseExpired.as_str().to_owned()]
+            vec![AbortCause::Abandoned.as_str().to_owned()]
         );
 
         // Once the worker has its terminal fact a stand-down has nothing left
@@ -6706,8 +6706,8 @@ pub(crate) mod tests {
     #[derive(Clone, Copy)]
     enum ReceiverStop {
         Success,
-        Quiesce,
-        QuiesceThenAbort,
+        Release,
+        ReleaseThenAbort,
         DuringActivationCallback,
         Abort,
         Rollback,
@@ -7278,29 +7278,27 @@ pub(crate) mod tests {
             Some(std::thread::spawn(move || {
                 let mut request = Box::pin(async move {
                     match stop {
-                        ReceiverStop::Abort => {
-                            control
-                                .abort(
-                                    novarocks_execution_types::AbortParticipation::new(
-                                        novarocks_execution_types::testkit::task_operation_id(),
-                                        participation,
-                                        AbortCause::QueryFailed,
-                                    ),
-                                    deadline,
-                                )
-                                .await
-                        }
-                        _ => {
-                            control
-                                .quiesce(
-                                    novarocks_execution_types::QuiesceParticipation::new(
-                                        novarocks_execution_types::testkit::task_operation_id(),
-                                        participation,
-                                    ),
-                                    deadline,
-                                )
-                                .await
-                        }
+                        ReceiverStop::Abort => control
+                            .abort(
+                                novarocks_execution_types::AbortParticipation::new(
+                                    novarocks_execution_types::testkit::task_operation_id(),
+                                    participation,
+                                    AbortCause::QueryFailed,
+                                ),
+                                deadline,
+                            )
+                            .await
+                            .map(drop),
+                        _ => control
+                            .release(
+                                ReleaseParticipation::new(
+                                    novarocks_execution_types::testkit::task_operation_id(),
+                                    participation,
+                                ),
+                                deadline,
+                            )
+                            .await
+                            .map(drop),
                     }
                 });
                 let mut started = Some(control_started);
@@ -7316,7 +7314,7 @@ pub(crate) mod tests {
         if let Some(commit_gate) = commit_gate {
             control_polled
                 .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
-                .expect("the original Quiesce future was actually polled");
+                .expect("the original Release future was actually polled");
             // Close shares the original group with this active callback. Its
             // actual return must precede the cancellation publication.
             drop(commit_gate);
@@ -7337,7 +7335,7 @@ pub(crate) mod tests {
             port.snapshot(key).is_some(),
             "actual runtime stop does not retire ingress"
         );
-        if matches!(stop, ReceiverStop::Quiesce)
+        if matches!(stop, ReceiverStop::Release)
             && let Some(payload) = &payload
         {
             let delivered = deliver(receiver_unit_frame(stream, payload.clone(), false));
@@ -7354,14 +7352,12 @@ pub(crate) mod tests {
         });
         drop(retirement_pause);
         if let Some(reply) = control_reply {
-            drop(
-                reply
-                    .join()
-                    .expect("original control waiter")
-                    .expect("original control delivery"),
-            );
+            reply
+                .join()
+                .expect("original control waiter")
+                .expect("original control delivery");
         }
-        if matches!(stop, ReceiverStop::QuiesceThenAbort) {
+        if matches!(stop, ReceiverStop::ReleaseThenAbort) {
             while port.snapshot(key).is_some() {
                 assert!(
                     std::time::Instant::now() < until,
@@ -7369,26 +7365,22 @@ pub(crate) mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(1));
             }
-            drop(
-                await_original(node.control.abort(
-                    novarocks_execution_types::AbortParticipation::new(
-                        novarocks_execution_types::testkit::task_operation_id(),
-                        participation,
-                        AbortCause::QueryFailed,
-                    ),
-                    node.deadline(),
-                ))
-                .unwrap(),
+            let reply = await_original(node.control.abort(
+                novarocks_execution_types::AbortParticipation::new(
+                    novarocks_execution_types::testkit::task_operation_id(),
+                    participation,
+                    AbortCause::QueryFailed,
+                ),
+                node.deadline(),
+            ))
+            .unwrap();
+            let novarocks_worker::WorkerAbortDelivery::Hosted(delivery) = reply else {
+                panic!("original host retained")
+            };
+            assert!(
+                matches!(delivery.body(),novarocks_worker::WorkerParticipationReplyBody::Participation(ack) if ack.outcome==OperationOutcome::ParticipationTerminalReceipt && ack.termination_cause.is_none())
             );
-            // The RPC acknowledges the logical close decision. The original
-            // host delegate's return is the physical admission-close receipt.
-            while !host.participation_abort_returned.load(Ordering::Acquire) {
-                assert!(
-                    std::time::Instant::now() < until,
-                    "the original Participation abort admission callback did not return"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            assert!(!host.participation_abort_returned.load(Ordering::Acquire));
         }
         let until = std::time::Instant::now() + Duration::from_secs(5);
         while port.snapshot(key).is_some() {
@@ -7405,8 +7397,8 @@ pub(crate) mod tests {
         let normal = matches!(
             stop,
             ReceiverStop::Success
-                | ReceiverStop::Quiesce
-                | ReceiverStop::QuiesceThenAbort
+                | ReceiverStop::Release
+                | ReceiverStop::ReleaseThenAbort
                 | ReceiverStop::DuringActivationCallback
         );
         if !matches!(stop, ReceiverStop::Rollback) {
@@ -7426,14 +7418,14 @@ pub(crate) mod tests {
             source.sender_ordinal(),
             1,
         );
-        if normal && !matches!(stop, ReceiverStop::QuiesceThenAbort) {
+        if normal {
             assert!(matches!(claim, InboundFrameClaim::NormallyClosed(_)));
-        } else if matches!(stop, ReceiverStop::Abort | ReceiverStop::QuiesceThenAbort) {
+        } else if matches!(stop, ReceiverStop::Abort) {
             assert_eq!(claim, InboundFrameClaim::FailureStopped { sender_count: 1 });
         } else {
             assert_eq!(claim, InboundFrameClaim::NotHeld);
         }
-        if normal && !matches!(stop, ReceiverStop::QuiesceThenAbort) {
+        if normal {
             assert!(
                 matches!(
                     host.inner.capabilities.claim_frame(
@@ -7650,9 +7642,6 @@ pub(crate) mod tests {
         fn cancel(&self, reason: CancelReason) {
             self.inner.cancel(reason);
         }
-        fn quiesce(&self) {
-            self.inner.quiesce();
-        }
         fn abort(&self, cause: AbortCause) {
             self.inner.abort(cause);
         }
@@ -7772,10 +7761,10 @@ pub(crate) mod tests {
                 request.participation().query_execution_id(),
             )
         }
-        fn release(&self, participation: ParticipationRef) -> ReleasedParticipationEvidence {
+        fn release(&self, participation: ParticipationRef) -> FinalParticipationEvidence {
             self.facts
                 .release_query_context_for_test(participation.query_execution_id());
-            ReleasedParticipationEvidence::none()
+            FinalParticipationEvidence::none()
         }
         fn advance_shared_domain(
             &self,
@@ -7948,18 +7937,19 @@ pub(crate) mod tests {
                     self.participation,
                     novarocks_execution_types::testkit::task_operation_id(),
                     self.node.deadline(),
-                    1,
+                    self.node.next_subscription_generation(),
                     0,
                 )
-                .expect("original Task convergence stream");
+                .expect("original Task final counters stream");
             let key = loop {
-                let frame = await_original(stream.next()).expect("original Task convergence frame");
+                let frame =
+                    await_original(stream.next()).expect("original Task final counters frame");
                 let key = match &frame.selected().frame {
-                    CoveredObservationFrame::CatchUp(CoveredObservationFact::TaskConvergence(
+                    CoveredObservationFrame::CatchUp(CoveredObservationFact::FinalCounters(
                         receipt,
                     ))
                     | CoveredObservationFrame::Live {
-                        fact: CoveredObservationFact::TaskConvergence(receipt),
+                        fact: CoveredObservationFact::FinalCounters(receipt),
                         ..
                     } if receipt.identity() == task => Some(receipt.final_info_key()),
                     _ => None,
@@ -8013,24 +8003,6 @@ pub(crate) mod tests {
                 request,
             )
         }
-        fn quiesce(&self) {
-            let original =
-                super::super::tests::node_fixture::await_original(self.node.control.quiesce(
-                    novarocks_execution_types::QuiesceParticipation::new(
-                        novarocks_execution_types::testkit::task_operation_id(),
-                        self.participation,
-                    ),
-                    self.node.deadline(),
-                ))
-                .unwrap();
-            assert!(matches!(
-                original.body(),
-                novarocks_worker::WorkerParticipationReplyBody::Quiesce {
-                    outcome: OperationOutcome::Accepted | OperationOutcome::Idempotent,
-                    ..
-                }
-            ));
-        }
         fn abort(&self) {
             let original =
                 super::super::tests::node_fixture::await_original(self.node.control.abort(
@@ -8042,42 +8014,32 @@ pub(crate) mod tests {
                     self.node.deadline(),
                 ))
                 .unwrap();
+            let novarocks_worker::WorkerAbortDelivery::Hosted(original) = original else {
+                panic!("original host retained")
+            };
             assert!(matches!(
                 original.body(),
                 novarocks_worker::WorkerParticipationReplyBody::Participation(_)
             ));
         }
         fn release(&self) {
-            let until = std::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                let original =
-                    super::super::tests::node_fixture::await_original(self.node.control.release(
-                        ReleaseParticipation::new(
-                            novarocks_execution_types::testkit::task_operation_id(),
-                            self.participation,
-                        ),
-                        self.node.deadline(),
-                    ))
-                    .unwrap();
-                match original.body() {
-                    novarocks_worker::WorkerParticipationReplyBody::Release {
-                        release:
-                            novarocks_execution_types::ReleaseOutcome::Released
-                            | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
-                        ..
-                    } => return,
-                    novarocks_worker::WorkerParticipationReplyBody::Release {
-                        release: novarocks_execution_types::ReleaseOutcome::NotReady,
-                        ..
-                    } => {}
-                    other => panic!("unexpected original Release: {other:?}"),
-                }
-                drop(original);
-                assert!(
-                    std::time::Instant::now() < until,
-                    "actual Participation release did not finish"
-                );
-                std::thread::sleep(Duration::from_millis(1));
+            let original =
+                super::super::tests::node_fixture::await_original(self.node.control.release(
+                    ReleaseParticipation::new(
+                        novarocks_execution_types::testkit::task_operation_id(),
+                        self.participation,
+                    ),
+                    self.node.deadline(),
+                ))
+                .unwrap();
+            match original.body() {
+                novarocks_worker::WorkerParticipationReplyBody::Release {
+                    release:
+                        novarocks_execution_types::ReleaseOutcome::Released
+                        | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
+                    ..
+                } => (),
+                other => panic!("unexpected original Release: {other:?}"),
             }
         }
 
@@ -8112,7 +8074,6 @@ pub(crate) mod tests {
                 novarocks_rpc_codec::operation::decode_operation(
                     &operation,
                     FieldPath::root("operation"),
-                    std::time::Instant::now(),
                 )
                 .expect("the codec admits the create")
             else {
@@ -8141,9 +8102,15 @@ pub(crate) mod tests {
         drop(original);
         assert!(fixture.manager.participation(query).is_some());
 
-        fixture.quiesce();
         fixture.release();
-        assert!(fixture.manager.participation(query).is_none());
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while fixture.manager.participation(query).is_some() {
+            assert!(
+                std::time::Instant::now() < until,
+                "accepted release must eventually retire its query context"
+            );
+            std::thread::yield_now();
+        }
     }
 
     /// A winning round interprets its body once; a replay of the same
@@ -8778,7 +8745,7 @@ pub(crate) mod tests {
         for (query, cause) in [
             (91_205, AbortCause::QueryFailed),
             (91_206, AbortCause::PeerTaskFailed),
-            (91_207, AbortCause::LeaseExpired),
+            (91_207, AbortCause::Abandoned),
         ] {
             let fixture = OwnerFixture::new(query);
             let pause = RootWorkerPause::new(&fixture.host.inner.root_producer_pool);
@@ -8823,10 +8790,11 @@ pub(crate) mod tests {
                     source.current()
                 );
             }
-            let (channel, original_session) = {
+            let (channel, connector, original_session) = {
                 let runtime = fixture.host.inner.task_runtime(root).unwrap();
                 (
                     runtime.root_channel.clone().unwrap(),
+                    runtime.stop.view(),
                     // Observe the actual Session before opening the producer gate.
                     // Its receiver can retire independently of the Stop callback.
                     runtime
@@ -8888,6 +8856,7 @@ pub(crate) mod tests {
             });
             let reached_fanout = receiver
                 .recv_timeout(abort_deadline.saturating_duration_since(std::time::Instant::now()));
+            let connector_stopped = connector.is_stopped();
             // The callback retains its entry sample while the original
             // physical Stop notification body remains held in the gate.
             pause.open();
@@ -8920,6 +8889,9 @@ pub(crate) mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             };
             let abort_result = abort.join().map(|original| {
+                let novarocks_worker::WorkerAbortDelivery::Hosted(original) = original else {
+                    panic!("original host retained")
+                };
                 let accepted = matches!(
                     original.body(),
                     novarocks_worker::WorkerParticipationReplyBody::Participation(ack)
@@ -8942,6 +8914,10 @@ pub(crate) mod tests {
                 "Worker must seal the real root before stop-notification fanout"
             );
             assert!(stopped, "the original stop flag precedes its notification");
+            assert!(
+                connector_stopped,
+                "the original connector must see Task stop while the Root producer is still held"
+            );
             let accepted = accepted.expect("the original conclusion precedes stop notification");
             assert_eq!(
                 accepted.neutral().conclusion(),
@@ -9074,41 +9050,30 @@ pub(crate) mod tests {
             .expect("participation cannot replay End");
         let replay = runtime.block_on(replay.read()).unwrap();
         assert_eq!(replay.reply(), &reply);
-        fixture.quiesce();
         let control = fixture.node.control.clone();
         let participation = fixture.participation;
         let deadline = fixture.node.deadline();
         let (sent, received) = std::sync::mpsc::sync_channel(1);
         let release = std::thread::spawn(move || {
-            loop {
-                let original = super::super::tests::node_fixture::await_original(control.release(
-                    ReleaseParticipation::new(
-                        novarocks_execution_types::testkit::task_operation_id(),
-                        participation,
-                    ),
-                    deadline,
-                ))
-                .unwrap();
-                match original.body() {
-                    novarocks_worker::WorkerParticipationReplyBody::Release {
-                        release: novarocks_execution_types::ReleaseOutcome::NotReady,
-                        ..
-                    } => {
-                        drop(original);
-                        std::thread::sleep(Duration::from_millis(1));
-                    }
-                    novarocks_worker::WorkerParticipationReplyBody::Release {
-                        release:
-                            novarocks_execution_types::ReleaseOutcome::Released
-                            | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
-                        ..
-                    } => {
-                        sent.send(original)
-                            .unwrap_or_else(|_| panic!("original Release receiver exited"));
-                        break;
-                    }
-                    other => panic!("unexpected original Release reply: {other:?}"),
+            let original = super::super::tests::node_fixture::await_original(control.release(
+                ReleaseParticipation::new(
+                    novarocks_execution_types::testkit::task_operation_id(),
+                    participation,
+                ),
+                deadline,
+            ))
+            .unwrap();
+            match original.body() {
+                novarocks_worker::WorkerParticipationReplyBody::Release {
+                    release:
+                        novarocks_execution_types::ReleaseOutcome::Released
+                        | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
+                    ..
+                } => {
+                    sent.send(original)
+                        .unwrap_or_else(|_| panic!("original Release receiver exited"));
                 }
+                other => panic!("unexpected original Release reply: {other:?}"),
             }
         });
 
@@ -9128,12 +9093,15 @@ pub(crate) mod tests {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
+        let released = received
+            .recv_timeout(Duration::from_secs(5))
+            .expect("logical release does not wait for the held End");
         assert!(
-            matches!(
-                received.try_recv(),
-                Err(std::sync::mpsc::TryRecvError::Empty)
-            ),
-            "End delivery remains an actual holder"
+            fixture
+                .manager
+                .participation(fixture.participation.query_execution_id())
+                .is_some(),
+            "held End keeps actual resources live"
         );
         let refused = fixture
             .begin_read(&read)
@@ -9152,9 +9120,6 @@ pub(crate) mod tests {
         );
         drop(refused);
         drop(replay);
-        let released = received
-            .recv_timeout(Duration::from_secs(5))
-            .expect("last delivery exit must release original R");
         assert!(matches!(
             released.body(),
             novarocks_worker::WorkerParticipationReplyBody::Release {
@@ -10293,9 +10258,9 @@ pub(crate) mod tests {
         // Normative regression: a normal stop does not revoke a sender's
         // already-authorized DATA path. The old empty-EOS coverage remains.
         #[test]
-        fn compiled_receiver_nonempty_data_remains_authorized_after_normal_quiesce() {
+        fn compiled_receiver_nonempty_data_remains_authorized_after_normal_release() {
             let (package, receiver) = sql_fragment("SELECT CAST(1 AS BIGINT)", false, true);
-            for (ordinal, stop) in [ReceiverStop::Success, ReceiverStop::Quiesce]
+            for (ordinal, stop) in [ReceiverStop::Success, ReceiverStop::Release]
                 .into_iter()
                 .enumerate()
             {
@@ -10334,7 +10299,7 @@ pub(crate) mod tests {
         #[test]
         fn compiled_receiver_nonempty_data_stops_on_true_abort() {
             let (package, receiver) = sql_fragment("SELECT CAST(1 AS BIGINT)", false, true);
-            for (ordinal, stop) in [ReceiverStop::Abort, ReceiverStop::QuiesceThenAbort]
+            for (ordinal, stop) in [ReceiverStop::Abort, ReceiverStop::ReleaseThenAbort]
                 .into_iter()
                 .enumerate()
             {
@@ -10374,7 +10339,7 @@ pub(crate) mod tests {
         fn compiled_receiver_retirement_waits_for_the_original_inbound_gate() {
             for (ordinal, stop) in [
                 ReceiverStop::Success,
-                ReceiverStop::Quiesce,
+                ReceiverStop::Release,
                 ReceiverStop::DuringActivationCallback,
                 ReceiverStop::Abort,
                 ReceiverStop::Rollback,

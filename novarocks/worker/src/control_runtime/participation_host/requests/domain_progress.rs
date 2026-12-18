@@ -1579,7 +1579,7 @@ impl ParticipationHostRecord {
             }
             _ => return Err(reject(ParticipationRequestError::WrongRequest, ticket)),
         };
-        let Some(&work) = self.request_inputs.get(&token) else {
+        let Some(&work) = self.request_inputs.get(&input_id(token)) else {
             return Err(reject(ParticipationRequestError::UnknownRequest, ticket));
         };
         let Some(mut domain) = self
@@ -1767,11 +1767,27 @@ impl ParticipationRequestCustody {
         let Some(request) = self.request else {
             return Err(ParticipationRequestError::WrongRequest);
         };
-        let matches = matches!(&refused.message, WorkerMessage::Participation(ParticipationMessage::Command {
-            work, request: Some(metadata), command: ParticipationInput::Request(command),
-        }) if *work==self.work && request.author==self.work
-            && metadata.operation==request.operation && metadata.deadline==request.deadline
-            && custody.matches_projection(command));
+        let projection = match &refused.message {
+            WorkerMessage::Participation(ParticipationMessage::Command {
+                work,
+                request: Some(metadata),
+                command: ParticipationInput::Request(command),
+            }) => Some((work, metadata, command)),
+            #[cfg(novarocks_dev_controls)]
+            WorkerMessage::Participation(ParticipationMessage::TestOwnerPanicOnRequest {
+                work,
+                request: metadata,
+                command: ParticipationInput::Request(command),
+            }) => Some((work, metadata, command)),
+            _ => None,
+        };
+        let matches = projection.is_some_and(|(work, metadata, command)| {
+            *work == self.work
+                && request.author == self.work
+                && metadata.operation == request.operation
+                && metadata.deadline == request.deadline
+                && custody.matches_projection(command)
+        });
         if !matches {
             return Err(ParticipationRequestError::WrongRequest);
         }
@@ -2012,3 +2028,5 @@ impl ParticipationHostRecord {
         settled_without_another_event
     }
 }
+
+use crate::control_runtime::request_endpoint::input_id;

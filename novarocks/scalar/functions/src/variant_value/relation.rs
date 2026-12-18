@@ -178,6 +178,15 @@ impl Part<'_> {
     }
 }
 
+mod probe;
+pub(crate) use probe::probe_hash;
+
+enum Item<'a> {
+    Scalar(Primitive<'a>),
+    Field(&'a [u8]),
+    Container { object: bool, len: usize },
+}
+
 struct Frame<'a> {
     collection: Collection<'a>,
     index: usize,
@@ -201,6 +210,20 @@ impl<'a, A: Allocator> KeyCursor<'a, A> {
     }
 
     fn next<E>(&mut self, work: &mut Work<'_, E>) -> Result<Option<Part<'a>>, ValueFailure<E>> {
+        Ok(match self.next_item(work)? {
+            Some(Item::Scalar(value)) => Some(primitive(value, work)?),
+            Some(Item::Field(name)) => Some(Part::Bytes(FIELD, name)),
+            Some(Item::Container { object, len }) => Some(Part::Word(Word::new(
+                if object { OBJECT } else { ARRAY },
+                &(len as u64).to_le_bytes(),
+            ))),
+            None => None,
+        })
+    }
+    fn next_item<E>(
+        &mut self,
+        work: &mut Work<'_, E>,
+    ) -> Result<Option<Item<'a>>, ValueFailure<E>> {
         work(1).map_err(ValueFailure::Caller)?;
         if let Some(value) = self.initial.take() {
             return self.start(value, work).map(Some);
@@ -219,7 +242,7 @@ impl<'a, A: Allocator> KeyCursor<'a, A> {
                     .map_err(ValueError::Variant)?;
                 let name = self.dictionary.key_bytes(id).map_err(ValueError::Variant)?;
                 validate_text(name, work)?;
-                return Ok(Some(Part::Bytes(FIELD, name)));
+                return Ok(Some(Item::Field(name)));
             }
             let child = frame
                 .collection
@@ -239,9 +262,9 @@ impl<'a, A: Allocator> KeyCursor<'a, A> {
         &mut self,
         value: Value<'a>,
         work: &mut Work<'_, E>,
-    ) -> Result<Part<'a>, ValueFailure<E>> {
+    ) -> Result<Item<'a>, ValueFailure<E>> {
         let (collection, object) = match value.kind() {
-            ValueKind::Primitive(value) => return primitive(value, work),
+            ValueKind::Primitive(value) => return Ok(Item::Scalar(value)),
             ValueKind::Object(collection) => (collection, true),
             ValueKind::Array(collection) => (collection, false),
         };
@@ -260,11 +283,10 @@ impl<'a, A: Allocator> KeyCursor<'a, A> {
                 field_pending: object,
             });
         }
-        let tag = if object { OBJECT } else { ARRAY };
-        Ok(Part::Word(Word::new(
-            tag,
-            &(collection.len() as u64).to_le_bytes(),
-        )))
+        Ok(Item::Container {
+            object,
+            len: collection.len(),
+        })
     }
 }
 

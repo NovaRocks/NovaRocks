@@ -400,7 +400,7 @@ impl WorkerLocalWork {
 
     /// A Participation waiting only for original Task/Root exits keeps the
     /// initial timestamp but does not count the children's work again.
-    pub(crate) fn set_own_activity(&self, active: bool, children_finished: bool) {
+    pub(crate) fn set_own_activity(&self, active: bool, unblocked_by_child: bool) {
         let mut schedule = self
             .role
             .0
@@ -417,11 +417,11 @@ impl WorkerLocalWork {
         row.own = active;
         let first = row.first.unwrap();
         if active && row.detached.is_none() {
-            // A late Task's receipt can first permit the host release and
+            // A late Task stop can first permit RF sealing, host release and
             // destructor to run. Charge only a stall of that new work. A
             // concurrent callback or unresolved original keeps its first cut.
             let now = self.role.now();
-            if children_finished && !row.exit_unknown && now >= self.role.deadline(first) {
+            if unblocked_by_child && !row.exit_unknown && now >= self.role.deadline(first) {
                 row.after_child.get_or_insert(now);
             }
             let start = row.after_child.unwrap_or(first);

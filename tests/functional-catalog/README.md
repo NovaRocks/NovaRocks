@@ -1469,6 +1469,7 @@ Admission limits for compiled plan packages and constant payloads
 
 - `system-scenario:task-creation/default-optional-fold` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
 - `system-scenario:task-creation/default-static-values` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
+- `system-scenario:task-creation/header-only-response-boundary` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
 - `system-scenario:task-creation/large-static-values` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
 - `system-scenario:task-creation/oversize-fragment-refusal` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
 
@@ -1492,6 +1493,7 @@ Query concurrency, capacity, and Work admission
 - `system-scenario:query-concurrency/16-64-256-governance` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/257-admitted-statements` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/full-queue-management` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+- `system-scenario:query-concurrency/success-before-release-ack` · [definition](../system-test-runner/src/scenarios/query_concurrency/success_before_release.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/warehouse-admission` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 
@@ -1718,6 +1720,7 @@ Runtime filter generation, delivery, and safe application
 - `system-scenario:runtime-filter/cancel-terminal-ack-replay` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/feedback-contract-digest-corrupt` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/feedback-unavailable` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:runtime-filter/final-participation-diagnostics` · [definition](../system-test-runner/src/scenarios/runtime_filter/final_participation.rs)
 - `system-scenario:runtime-filter/foreign-attempt-rejection` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/partitioned-feedback-pruning` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 
@@ -2046,9 +2049,9 @@ Native Task creation, progress, retry, and closure
 
 **SQL primary**
 
-- `sql-case:query-lifecycle/task-context-establish-ack-loss`
 - `sql-case:query-lifecycle/task-create-ack-loss`
-- `sql-case:query-lifecycle/task-lease-renewal-ack-loss`
+- `sql-case:query-lifecycle/task-creation-header-ack-loss`
+- `sql-case:query-lifecycle/task-status-subscription-recovery`
 - `sql-case:query-lifecycle/task-update-ack-loss`
 
 **System primary**
@@ -2058,8 +2061,9 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:execution-failure/participation-owner-panic-held-prepared-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:execution-failure/participation-owner-panic-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:execution-failure/participation-owner-panic-retained-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
-- `system-scenario:query-concurrency/late-participation-lease-expiry` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+- `system-scenario:query-concurrency/late-participation-abandonment` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/remote-cleanup-retires` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+- `system-scenario:query-concurrency/subscription-liveness` · [definition](../system-test-runner/src/scenarios/query_concurrency/subscription_liveness.rs)
 - `system-scenario:rpc-ingress/registry-contention-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:rpc-ingress/unused-create-disposal-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:task-creation/accepted-preparation-control-races` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
@@ -2075,6 +2079,7 @@ Native Task creation, progress, retry, and closure
 
 **System secondary**
 
+- `system-scenario:query-concurrency/success-before-release-ack` · [definition](../system-test-runner/src/scenarios/query_concurrency/success_before_release.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 
 ### `task.preparation`
@@ -2140,6 +2145,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 - `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
 - `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
+- `system-scenario:query-concurrency/success-before-release-ack` · [definition](../system-test-runner/src/scenarios/query_concurrency/success_before_release.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)

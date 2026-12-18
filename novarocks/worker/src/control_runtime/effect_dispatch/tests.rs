@@ -17,14 +17,10 @@
 
 use super::*;
 use crate::control_runtime::actors::tests::{Fixture, actor, initial_establishment, operation};
-use novarocks_control_runtime_core::{
-    identity::{InputId, Tick},
-    mailbox::InputClass,
-};
+use novarocks_control_runtime_core::{identity::Tick, mailbox::InputClass};
 use novarocks_worker_decisions::{
-    creation::RequestReplyTag,
-    lease::MonotonicInstant,
-    participation::{EstablishReplayRequest, EstablishReplayResult, ParticipationInput},
+    participation::{HeaderReplayRequest, HeaderReplayResult, ParticipationInput},
+    retention::MonotonicInstant,
 };
 use std::time::Duration;
 
@@ -34,25 +30,18 @@ fn participation_control_handoffs_keep_core_order_across_batches_and_reverse_req
     let initial = initial_establishment();
     // These are correlation values from the requesting actor, not Participation
     // inputs or Participation Work authority. Their numeric order is irrelevant.
-    // This component has no Root actor: its two Root R references are plain
-    // monotonically issued correlation facts, never runtime author proofs.
-    let requests = [(900, 1), (100, 2)].map(|(token, root_work)| EstablishReplayRequest {
-        request: RequestReplyTag {
-            token: InputId::new(token).unwrap(),
-            author: novarocks_control_runtime_core::identity::ScopedWorkRef {
-                scope: novarocks_control_runtime_core::identity::ScopeId::new(7001).unwrap(),
-                work: novarocks_control_runtime_core::identity::WorkId::new(root_work).unwrap(),
-            },
+    let requests = [900, 100].map(|token| HeaderReplayRequest {
+        request: novarocks_worker_decisions::creation::RequestReplyTag {
+            token: std::num::NonZeroU64::new(token).unwrap(),
             operation: operation(2),
             deadline: MonotonicInstant::from_origin(Duration::from_secs(10)),
         },
-        ticket: initial.ticket,
         payload: initial.payload,
         semantics: initial.semantics,
     });
     let inputs = requests.map(|request| {
         f.send(
-            ParticipationInput::ProbeEstablish {
+            ParticipationInput::ProbeHeader {
                 participation: f.identity,
                 request,
                 comparison: None,
@@ -76,9 +65,9 @@ fn participation_control_handoffs_keep_core_order_across_batches_and_reverse_req
         action: first.descriptor.id,
     };
     let first_request = match &first.effect {
-        WorkerAction::Participation(ParticipationEffect::EstablishProbed {
+        WorkerAction::Participation(ParticipationEffect::HeaderProbed {
             request,
-            result: EstablishReplayResult::Decided(_),
+            result: HeaderReplayResult::Decided(_),
             ..
         }) => *request,
         _ => panic!("actual first Participation owner verdict"),
@@ -97,9 +86,7 @@ fn participation_control_handoffs_keep_core_order_across_batches_and_reverse_req
         action: second.descriptor.id,
     };
     let second_request = match &second.effect {
-        WorkerAction::Participation(ParticipationEffect::EstablishProbed { request, .. }) => {
-            *request
-        }
+        WorkerAction::Participation(ParticipationEffect::HeaderProbed { request, .. }) => *request,
         _ => panic!("actual second Participation owner verdict"),
     };
     f.runtime.effect_completed(second).unwrap();
@@ -190,21 +177,8 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
         2,
     );
     f.runtime.poll_one(Tick(2)).unwrap();
-    let request_effects = f
-        .runtime
-        .effect_inventory(
-            actor(),
-            request,
-            None,
-            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-        )
-        .unwrap()
-        .len();
-    let mut dispatch = EffectDispatch::participation(
-        f.runtime.clone(),
-        actor(),
-        crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS * 4,
-    );
+    let request_effects = f.runtime.committed_effects(actor(), request).unwrap().len();
+    let mut dispatch = EffectDispatch::runtime_owned_participation(f.runtime.clone(), actor());
     dispatch.index_committed(&f.runtime, 64).unwrap();
     let publication = dispatch.take_ready(&f.runtime, 16).unwrap().unwrap();
     let snapshot = match &publication.effect {
@@ -224,15 +198,7 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
         let input = ticket.input;
         let predecessor = ticket.descriptor.id;
         f.runtime.effect_completed(ticket).unwrap();
-        let inventory = f
-            .runtime
-            .effect_inventory(
-                actor(),
-                input,
-                None,
-                crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-            )
-            .unwrap();
+        let inventory = f.runtime.committed_effects(actor(), input).unwrap();
         let exited = inventory.iter().any(|(descriptor, state)| {
             descriptor.id == predecessor && *state == EffectState::Completed
         });
@@ -290,12 +256,7 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
         .collect();
     let publication_still_held = f
         .runtime
-        .effect_inventory(
-            actor(),
-            publishing,
-            None,
-            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-        )
+        .committed_effects(actor(), publishing)
         .unwrap()
         .iter()
         .any(|(descriptor, state)| {
@@ -443,37 +404,22 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
     );
     f.runtime.poll_one(Tick(2)).unwrap();
 
-    let read_effects = f
-        .runtime
-        .effect_inventory(
-            actor(),
-            read,
-            None,
-            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-        )
-        .unwrap()
-        .len();
-    let mut dispatch = EffectDispatch::participation(
-        f.runtime.clone(),
-        actor(),
-        crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS * 4,
-    );
+    let read_effects = f.runtime.committed_effects(actor(), read).unwrap().len();
+    let mut dispatch = EffectDispatch::runtime_owned_participation(f.runtime.clone(), actor());
     dispatch.index_committed(&f.runtime, 64).unwrap();
     let prepare = dispatch.take_ready(&f.runtime, 16).unwrap().unwrap();
     let exact_prepare = matches!(&prepare.effect,
         WorkerAction::Participation(ParticipationEffect::PrepareReadPayload {
             request, task: same_task, version, payload,
-        }) if *request == read && *same_task == task
+        }) if request.get() == read.get() && *same_task == task
             && *version == DomainVersion::FIRST && *payload == PayloadId(82));
     let prepare_ref = EffectRef {
         input: prepare.input,
         action: prepare.descriptor.id,
     };
-    let rejected_early = dispatch
-        .task_preparation_completed(task, prepare_ref)
-        .is_err();
+    let rejected_early = dispatch.task_effect_completed(task, prepare_ref).is_err();
     let rejected_wrong_task = dispatch
-        .task_preparation_completed(
+        .task_effect_completed(
             crate::control_runtime::actors::tests::task(f.identity, 2),
             prepare_ref,
         )
@@ -481,12 +427,8 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
     let overtaken = dispatch.take_ready(&f.runtime, 32).unwrap();
     let blocked = overtaken.is_none();
     f.runtime.effect_completed(prepare).unwrap();
-    let released = dispatch
-        .task_preparation_completed(task, prepare_ref)
-        .is_ok();
-    let stale_rejected = dispatch
-        .task_preparation_completed(task, prepare_ref)
-        .is_err();
+    let released = dispatch.task_effect_completed(task, prepare_ref).is_ok();
+    let stale_rejected = dispatch.task_effect_completed(task, prepare_ref).is_err();
 
     let status = PublishedSnapshot::new(&f.scope, Arc::new(TaskStatus::created(task)));
     let conclusion = PublishedSnapshot::new(&f.scope, Arc::new(None::<TaskConclusion>));

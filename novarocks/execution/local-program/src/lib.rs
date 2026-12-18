@@ -15,14 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#![cfg_attr(
-    test,
-    expect(
-        clippy::disallowed_methods,
-        reason = "Unit tests exercise thread/task mechanics under their original test owners; see ADR-0218."
-    )
-)]
-
 //! Pure, task-independent facts used while compiling a local fragment program.
 //!
 //! This crate deliberately has no execution, transport, worker, connector SPI,
@@ -134,11 +126,14 @@ pub use novarocks_result_types::{
     SummaryField, SummaryKind, SummaryValue, SummaryWireType,
 };
 
-#[cfg(test)]
-mod test_support;
+#[cfg(any(
+    all(novarocks_dev_controls, not(debug_assertions)),
+    all(not(novarocks_dev_controls), debug_assertions)
+))]
+compile_error!("novarocks_dev_controls must match debug_assertions");
 
-#[cfg(test)]
-mod unit_properties;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
 
 pub mod arrow_metadata_owner;
 mod slot_id;

@@ -1,0 +1,292 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Share the plan vocabulary, literal and scan inputs used by independent model checks.
+
+use crate::testkit::unit_fixture::DefinitionFixture;
+use crate::*;
+use arrow_schema::DataType;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+    ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+};
+
+pub fn version() -> PlanVersionId {
+    PlanVersionId::try_new([7; 16]).unwrap()
+}
+
+pub fn write_route_id(byte: u8) -> ConnectorWriteRouteId {
+    ConnectorWriteRouteId::from_bytes([byte; 32])
+}
+
+pub fn write_target_ordinal(value: u32) -> WriteTargetOrdinal {
+    WriteTargetOrdinal::try_new(value).expect("test write target ordinal is bounded")
+}
+
+pub fn ty(data_type: DataType, nullable: bool) -> ValueType {
+    ValueType::new(data_type, nullable)
+}
+
+pub fn unconstrained() -> PhysicalProperties {
+    PhysicalProperties {
+        distribution: Distribution::Unconstrained,
+        row_multiplicity: RowMultiplicity::SingleCopy,
+        ordering: Box::default(),
+    }
+}
+
+pub fn singleton() -> PhysicalProperties {
+    PhysicalProperties {
+        distribution: Distribution::Singleton,
+        row_multiplicity: RowMultiplicity::SingleCopy,
+        ordering: Box::default(),
+    }
+}
+
+pub fn hash_properties(value: ValueId) -> PhysicalProperties {
+    PhysicalProperties {
+        distribution: Distribution::Hash {
+            keys: Box::from([value]),
+            scheme: hash_scheme(41),
+        },
+        row_multiplicity: RowMultiplicity::SingleCopy,
+        ordering: Box::default(),
+    }
+}
+
+pub fn hash_scheme(seed: u8) -> HashPartitionScheme {
+    HashPartitionScheme {
+        space: PartitionSpaceId::try_new([seed; 32]).unwrap(),
+        count: PartitionCountParameter {
+            id: PartitionCountParameterId::try_new([seed.wrapping_add(1); 32]).unwrap(),
+            admissible: PartitionCountDomain {
+                min: 1,
+                max: 64,
+                requires_power_of_two: true,
+            },
+        },
+        definition: HashDefinition::exchange(),
+    }
+}
+
+pub fn dop() -> PipelineDopDomain {
+    PipelineDopDomain {
+        min: 1,
+        max: 8,
+        requires_power_of_two: true,
+    }
+}
+
+/// The binding slice a fragment carries when it is its plan's only fragment:
+/// its local endpoints numbered from 1 in attachment order, producers before
+/// consumers.
+pub fn single_fragment_runtime_filter_bindings(
+    fragment: FragmentId,
+    filters: &[RuntimeFilter],
+) -> Box<[RuntimeFilterBindingCut]> {
+    let mut bindings = Vec::new();
+    for filter in filters {
+        let producers = filter
+            .producers
+            .iter()
+            .enumerate()
+            .filter(|(_, producer)| producer.endpoint.fragment == fragment)
+            .map(|(index, _)| RuntimeFilterBindingRole::Producer(index));
+        let consumers = filter
+            .consumers
+            .iter()
+            .enumerate()
+            .filter(|(_, consumer)| consumer.endpoint.fragment == fragment)
+            .map(|(index, _)| RuntimeFilterBindingRole::Consumer(index));
+        for role in producers.chain(consumers) {
+            bindings.push(RuntimeFilterBindingCut {
+                binding_id: u32::try_from(bindings.len() + 1).unwrap(),
+                filter: filter.id,
+                role,
+            });
+        }
+    }
+    bindings.into_boxed_slice()
+}
+
+pub fn literal_fragment(
+    fragment_id: FragmentId,
+    sink: FragmentSink,
+    nullable: bool,
+    fixture_constants: &mut crate::testkit::constant_fixture::ConstantFixture,
+) -> (Fragment, ValueId) {
+    let mut builder = FragmentBuilder::new(fragment_id);
+    let node = builder.reserve_node_id().unwrap();
+    let value_type = ty(DataType::Int64, nullable);
+    let expression = builder
+        .define(
+            node,
+            (value_type.clone()).clone(),
+            fixture_constants.i64(11, &(value_type.clone())),
+        )
+        .unwrap();
+    let expression = builder.root_definition(
+        node,
+        expression,
+        novarocks_scalar_types::EvaluationDemand::Value,
+        novarocks_expression_types::RootScope::AllPorts,
+    );
+    let value = builder
+        .add_value(
+            value_type,
+            ValueOrigin::NodeOutput {
+                node,
+                output_ordinal: 0,
+            },
+        )
+        .unwrap();
+    builder
+        .insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: node,
+            inputs: Box::default(),
+            required_inputs: Box::default(),
+            output_properties: singleton(),
+            output: OutputPort {
+                node,
+                columns: Box::from([value]),
+            },
+            kind: NodeKind::Values {
+                rows: Box::from([Box::from([expression])]),
+            },
+        })
+        .unwrap();
+    crate::testkit::unit_fixture::seal_pure_unit(&mut builder, node);
+    (
+        builder
+            .finish_fixture_definition(node, sink, dop(), crate::StagePlacementPolicy::Singleton)
+            .unwrap(),
+        value,
+    )
+}
+
+pub fn connector_binding() -> ConnectorReadBinding {
+    connector_binding_for("lakehouse")
+}
+
+pub fn connector_binding_for(instance: &str) -> ConnectorReadBinding {
+    let provider_id = ConnectorProviderId::parse("iceberg").unwrap();
+    let instance_id = ConnectorInstanceId::parse(instance).unwrap();
+    ConnectorReadBinding::new(
+        ConnectorInstanceDescriptor {
+            provider_id,
+            instance_id: instance_id.clone(),
+        },
+        CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
+    )
+}
+
+pub fn encoded(
+    binding: &ConnectorReadBinding,
+    category: ConnectorCodecCategory,
+    byte: u8,
+) -> ConnectorEncodedPayload {
+    ConnectorEncodedPayload::new(
+        ConnectorEnvelopeHeader::new(
+            binding.descriptor().provider_id.clone(),
+            binding.catalog_handle().clone(),
+            category,
+        ),
+        vec![byte].into(),
+    )
+}
+
+pub fn metadata_relation(
+    binding: &ConnectorReadBinding,
+    column: ProviderColumnReference,
+) -> Relation {
+    Relation::Metadata(MetadataRelation {
+        kind: MetadataRelationKind::try_new("iceberg.manifest.entries").unwrap(),
+        read: ProviderReadReference {
+            binding: binding.clone(),
+            input_version: ExactInputVersion::try_new(vec![9]).unwrap(),
+            relation: ConnectorReadRelationPayload::new(
+                ConnectorReadRelationKind::SystemTable,
+                encoded(binding, ConnectorCodecCategory::ReadTable, 1),
+                encoded(binding, ConnectorCodecCategory::ReadView, 2),
+            ),
+        },
+
+        selection_digest: [8; 32],
+        schema: Box::from([RelationField {
+            column,
+            ty: ty(DataType::Int64, false),
+        }]),
+        predicate_guarantees: Box::default(),
+        provided_properties: unconstrained(),
+        coverage_evidence: Box::from([4]),
+    })
+}
+
+pub fn finish_scan_relation(relation: Relation) -> Result<Fragment, ValidationErrors> {
+    finish_scan_relation_at(
+        relation,
+        FragmentId::new(91),
+        ProviderReadOccurrenceId::new(0),
+    )
+}
+
+pub fn finish_scan_relation_at(
+    relation: Relation,
+    fragment_id: FragmentId,
+    occurrence: ProviderReadOccurrenceId,
+) -> Result<Fragment, ValidationErrors> {
+    let column = relation.schema()[0].column.clone();
+    let output_properties = relation.provided_properties().clone();
+    let mut builder = FragmentBuilder::new(fragment_id);
+    let scan = builder.reserve_node_id().unwrap();
+    let value = builder
+        .add_value(
+            relation.schema()[0].ty.clone(),
+            ValueOrigin::ProviderField {
+                scan_node: scan,
+                field: column.clone(),
+            },
+        )
+        .unwrap();
+    builder
+        .insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: scan,
+            inputs: Box::default(),
+            required_inputs: Box::default(),
+            output_properties,
+            output: OutputPort {
+                node: scan,
+                columns: Box::from([value]),
+            },
+            kind: NodeKind::Scan {
+                occurrence,
+                relation: Box::new(relation),
+                provider_outputs: Box::from([(column, value)]),
+                residuals: Box::default(),
+            },
+        })
+        .unwrap();
+    builder.finish_fixture_definition(
+        scan,
+        FragmentSink::Noop,
+        dop(),
+        crate::StagePlacementPolicy::Singleton,
+    )
+}

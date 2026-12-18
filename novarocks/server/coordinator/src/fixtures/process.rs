@@ -21,7 +21,7 @@ use crate::control_runtime::{
     CoordinatorAttemptRuntime, actor::CoordinatorClock, membership::MembershipRegistry,
     metrics::CoordinatorHostObservations,
 };
-use crate::rpc::transport_capacity::RpcTransportCapacity;
+
 use crate::task_execution::host::observations::{
     ObservationBudget, backing::ObservationBackingQuote,
 };
@@ -57,22 +57,20 @@ impl Process {
         // Identical original registration/ledger/Host assembly to
         // installed_subscription_tests::manual_process. This first backend has
         // no RPC I/O; P12 replaces it behind the same four fixture methods.
-        let layout = RpcTransportCapacity::from_transport(TransportBudget::DEFAULT).unwrap();
         let clock = Arc::new(crate::task_execution::clock::ManualClock::new());
         let host_clock: Arc<dyn Clock> = Arc::new(CoordinatorClock(clock.clone()));
         let history = HistoryCapture::new(1_000_000);
         let observation = RuntimeObservation::new(Some(host_clock.clone()));
         let budget = ObservationBudget::for_task_attempt();
         let limit = NonZeroUsize::new(8).unwrap();
-        let limits = layout
-            .process_limits()
-            .checked_add(&budget.byte_windows(limit).unwrap())
+        let limits = budget
+            .byte_windows(limit)
             .unwrap()
             .checked_add(&ObservationBackingQuote::process_limit(budget, limit).unwrap())
             .unwrap();
         let ledger = RuntimeLedger::with_keyed_families_and_observation(
             limits,
-            layout.keyed_families(),
+            [],
             [],
             Some(history.clone()),
             observation.clone(),
@@ -110,7 +108,7 @@ impl Process {
                 registration_open: Mutex::new(true),
                 runtime,
                 ledger,
-                layout,
+                transport_budget: TransportBudget::DEFAULT,
                 host,
                 members: Arc::new(MembershipRegistry::new()),
                 worker_processes: Arc::new(ScriptTopology),

@@ -714,7 +714,7 @@ async fn successful_backend_output_survives_original_activation_future_drop_pani
     let mut registry = crate::coordination::LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();
     let (registration, issued, scripted_exit) =
-        crate::coordination::runtime_registry::runtime_tests::install_backend_component_runtime(
+        crate::coordination::runtime_registry::install_backend_component_runtime(
             &handle,
             execution(1),
             schedule.participations().to_vec(),
@@ -2140,9 +2140,13 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
         let mut registry = std::mem::ManuallyDrop::new(
             crate::coordination::LogicalExecutionRuntimeRegistry::new(),
         );
-        let (registration, issued, scripted_exit) = crate::coordination::runtime_registry::runtime_tests::install_backend_component_runtime_for_original(
-            &registry.handle(), execution(1), schedule.participations().to_vec(), Some(source.clone()),
-        );
+        let (registration, issued, scripted_exit) =
+            crate::coordination::runtime_registry::install_backend_component_runtime_for_original(
+                &registry.handle(),
+                execution(1),
+                schedule.participations().to_vec(),
+                Some(source.clone()),
+            );
         let initial_activation =
             AttemptActivationIdentity::from_parts(issued.actor().get(), execution(1), 23);
         let backend = BackendExecutor::new(
@@ -2456,8 +2460,12 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
     let registry = crate::coordination::LogicalExecutionRuntimeRegistry::new();
     let source = OriginalLogicalExit::new();
     let initial_schedule = schedule();
-    let (registration, issued, scripted_exit) = crate::coordination::runtime_registry::runtime_tests::install_backend_component_runtime_for_original(
-            &registry.handle(), execution(1), initial_schedule.participations().to_vec(), Some(source.clone()),
+    let (registration, issued, scripted_exit) =
+        crate::coordination::runtime_registry::install_backend_component_runtime_for_original(
+            &registry.handle(),
+            execution(1),
+            initial_schedule.participations().to_vec(),
+            Some(source.clone()),
         );
     // One initial Registry registration; the second return has the SAME
     // logical actor/query and its distinct original attempt/generation.

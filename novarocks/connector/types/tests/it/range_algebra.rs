@@ -16,9 +16,12 @@
 // under the License.
 
 use novarocks_connector_types::{
-    Bound, ConnectorErrorKind, ConnectorValue, ConnectorValueType, Domain,
-    MAX_TUPLE_DOMAIN_COLUMNS, MAX_VALUE_SET_RANGES, Range, TupleDomain, ValueSet,
+    Bound, ConnectorErrorKind, ConnectorValue, ConnectorValueRef, ConnectorValueType, Domain,
+    MAX_CONNECTOR_VALUE_BYTES, MAX_TUPLE_DOMAIN_COLUMNS, MAX_VALUE_SET_RANGES, Range, TupleDomain,
+    ValueSet,
 };
+use novarocks_scalar_types::{PICOS_PER_MINUTE, TemporalPrecision, TemporalType, TemporalValue};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 fn big_int(value: i64) -> ConnectorValue {
@@ -240,6 +243,7 @@ fn sorted_ranges_preserve_open_ends_gaps_and_unbounded_intervals() {
         for b in &cases {
             let intersection = a.intersect(b).unwrap();
             let union = a.union(b).unwrap();
+            assert_eq!(a.overlaps(b).unwrap(), !intersection.is_none());
             assert_eq!(intersection, b.intersect(a).unwrap());
             assert_eq!(union, b.union(a).unwrap());
             for x in -6..=6 {
@@ -311,5 +315,258 @@ fn point_probes_keep_exact_types_and_comparison_errors() {
             .unwrap_err()
             .kind(),
         ConnectorErrorKind::InvalidRequest
+    );
+}
+
+#[test]
+fn borrowed_and_owned_values_follow_the_exact_declared_order() {
+    use ConnectorValue as V;
+    use ConnectorValueRef as R;
+    let check = |a: V, b: V, expected: Option<Ordering>| {
+        assert_eq!(a.try_compare_same_type(&b), expected);
+        assert_eq!(
+            a.as_value_ref().try_compare_same_type(&b.as_value_ref()),
+            expected
+        );
+        assert_eq!(a.as_value_ref().into_owned(), a);
+        assert_eq!(b.as_value_ref().into_owned(), b);
+    };
+    let decimal = |precision, scale| V::try_decimal(10, precision, scale).unwrap();
+    check(decimal(4, 1), decimal(5, 1), None);
+    check(decimal(4, 1), decimal(4, 2), None);
+    check(V::Fixed([0].into()), V::Fixed([0, 1].into()), None);
+    check(
+        V::Varchar("é".into()),
+        V::Varchar("中".into()),
+        Some(Ordering::Less),
+    );
+    check(
+        V::Varbinary([0].into()),
+        V::Varbinary([0, 255].into()),
+        Some(Ordering::Less),
+    );
+    check(V::Date(-1), V::Integer(-1), None);
+    check(V::TimestampMicros(1), V::TimestampNanos(1), None);
+    check(V::TimestampMicros(1), V::TimestampTzMicros(1), None);
+    check(V::Double(f64::NAN), V::Double(0.0), None);
+    check(V::Real(1.0), V::Real(f32::NAN), None);
+    check(V::Double(-0.0), V::Double(0.0), Some(Ordering::Equal));
+    assert_ne!(V::Double(-0.0), V::Double(0.0));
+
+    let time = |precision, minutes, offset_minutes| V::Temporal {
+        data_type: TemporalType::TimeWithTimeZone(precision),
+        value: TemporalValue::TimeWithTimeZone {
+            picos: minutes * PICOS_PER_MINUTE,
+            offset_minutes,
+        },
+    };
+    let us = TemporalPrecision::MICROSECONDS;
+    // 01:00+01:00 compares as midnight, before 00:01 UTC.
+    check(time(us, 60, 60), time(us, 1, 0), Some(Ordering::Less));
+    check(time(us, 60, 60), time(us, 0, 0), Some(Ordering::Equal));
+    check(
+        time(us, 60, 60),
+        time(TemporalPrecision::NANOSECONDS, 60, 60),
+        None,
+    );
+    assert_eq!(
+        R::Varbinary(&[0xff]).try_compare_same_type(&R::Varbinary(&[1])),
+        Some(Ordering::Greater)
+    );
+}
+
+fn bigint_domain(ranges: Vec<Range>, nullable: bool) -> Domain {
+    Domain::new(
+        ValueSet::of_ranges(ConnectorValueType::BigInt, ranges).unwrap(),
+        nullable,
+    )
+}
+
+#[test]
+fn intersection_at_a_shared_endpoint_requires_both_sides_closed() {
+    let bound = Some(ConnectorValueRef::BigInt(2));
+    for left_closed in [true, false] {
+        for right_closed in [true, false] {
+            let left = bigint_domain(vec![range(1, true, 2, left_closed)], false);
+            let right = bigint_domain(vec![range(2, right_closed, 3, true)], false);
+            let point = Domain::single_value(big_int(2)).unwrap();
+            let expected = left_closed && right_closed;
+            assert_eq!(left.overlaps(&right).unwrap(), expected);
+            assert_eq!(right.overlaps(&left).unwrap(), expected);
+            assert_eq!(point.overlaps_three(&left, &right).unwrap(), expected);
+            assert_eq!(
+                left.overlaps_bounds(false, true, bound, None).unwrap(),
+                left_closed
+            );
+            assert_eq!(
+                right.overlaps_bounds(false, true, None, bound).unwrap(),
+                right_closed
+            );
+        }
+    }
+}
+
+#[test]
+fn overlap_checks_types_before_nulls_and_reports_unordered_bounds() {
+    let ty = ConnectorValueType::BigInt;
+    let null = Domain::only_null(ty);
+    let other = Domain::only_null(ConnectorValueType::Integer);
+    assert!(null.values().overlaps(other.values()).is_err());
+    assert!(null.overlaps(&other).is_err());
+    assert!(null.overlaps_three(&null, &other).is_err());
+    assert!(
+        null.overlaps_bounds(true, true, None, Some(ConnectorValueRef::Integer(1)))
+            .is_err()
+    );
+    assert!(null.overlaps_bounds(true, false, None, None).unwrap());
+    assert!(!null.overlaps_bounds(false, true, None, None).unwrap());
+    assert!(
+        !Domain::not_null(ty)
+            .overlaps_bounds(true, false, None, None)
+            .unwrap()
+    );
+    assert!(!Domain::none(ty).overlaps(&Domain::all(ty)).unwrap());
+    assert!(Domain::all(ty).overlaps(&null).unwrap());
+    let nan = Domain::single_value(ConnectorValue::Double(f64::NAN)).unwrap();
+    let point = Domain::single_value(ConnectorValue::Double(0.0)).unwrap();
+    assert!(point.overlaps(&nan).is_err());
+    assert!(
+        point
+            .overlaps_bounds(false, true, Some(ConnectorValueRef::Double(f64::NAN)), None)
+            .is_err()
+    );
+}
+
+#[test]
+fn three_domains_require_one_shared_value_or_three_null_permissions() {
+    let a = bigint_domain(
+        vec![Range::equal(big_int(1)), Range::equal(big_int(3))],
+        true,
+    );
+    let b = bigint_domain(vec![range(1, true, 2, true)], true);
+    let c = bigint_domain(
+        vec![Range::equal(big_int(2)), Range::equal(big_int(3))],
+        false,
+    );
+    for (left, right) in [(&a, &b), (&b, &c), (&a, &c)] {
+        assert!(left.values().overlaps(right.values()).unwrap());
+    }
+    assert!(!a.overlaps_three(&b, &c).unwrap());
+    assert!(
+        a.overlaps_three(&b, &Domain::new(c.values().clone(), true))
+            .unwrap()
+    );
+    let widened = bigint_domain(vec![range(1, true, 3, true)], false);
+    assert!(a.overlaps_three(&widened, &c).unwrap());
+}
+
+#[test]
+fn tuple_overlap_only_requires_common_columns_to_match() {
+    let tuple = |pairs: &[(i32, i64)]| {
+        TupleDomain::with_column_domains(
+            pairs
+                .iter()
+                .map(|&(id, x)| (id, Domain::single_value(big_int(x)).unwrap()))
+                .collect(),
+        )
+        .unwrap()
+    };
+    let left = tuple(&[(1, 5), (2, 8)]);
+    assert!(left.overlaps(&TupleDomain::all()).unwrap());
+    assert!(!TupleDomain::none().overlaps(&left).unwrap());
+    assert!(left.overlaps(&tuple(&[(3, 4)])).unwrap());
+    assert!(left.overlaps(&tuple(&[(2, 8), (3, 9)])).unwrap());
+    assert!(!left.overlaps(&tuple(&[(1, 5), (2, 7)])).unwrap());
+    let mismatch = TupleDomain::with_column_domains(BTreeMap::from([(
+        1,
+        Domain::only_null(ConnectorValueType::Date),
+    )]))
+    .unwrap();
+    assert!(left.overlaps(&mismatch).is_err());
+}
+
+#[test]
+fn borrowed_statistics_keep_the_full_variable_length_bound() {
+    let text = "é".repeat(MAX_CONNECTOR_VALUE_BYTES);
+    let binary = vec![0; MAX_CONNECTOR_VALUE_BYTES + 1];
+    for (small, long) in [
+        (
+            ConnectorValue::Varchar("é".into()),
+            ConnectorValueRef::Varchar(&text),
+        ),
+        (
+            ConnectorValue::Varbinary([0].into()),
+            ConnectorValueRef::Varbinary(&binary),
+        ),
+    ] {
+        assert!(long.payload_bytes() > MAX_CONNECTOR_VALUE_BYTES);
+        let query = Domain::single_value(small).unwrap();
+        assert!(
+            !query
+                .overlaps_bounds(false, true, Some(long), None)
+                .unwrap()
+        );
+        assert!(
+            query
+                .overlaps_bounds(false, true, None, Some(long))
+                .unwrap()
+        );
+    }
+}
+
+#[test]
+fn sorted_discrete_overlap_covers_boundaries_gaps_and_disjoint_sets() {
+    let ty = ConnectorValueType::BigInt;
+    let n = MAX_VALUE_SET_RANGES as i64;
+    let points = |offset| {
+        ValueSet::of_values(ty, (0..n).map(|i| big_int(i * 2 + offset)).collect()).unwrap()
+    };
+    let evens = Domain::new(points(0), false);
+    assert!(!evens.values().overlaps(&points(1)).unwrap());
+    assert!(!evens.values().overlaps(&points(2 * n)).unwrap());
+    assert!(evens.values().overlaps(&points(2 * n - 2)).unwrap());
+    for (x, expected) in [
+        (-1, false),
+        (0, true),
+        (1, false),
+        (2 * n - 3, false),
+        (2 * n - 2, true),
+        (2 * n, false),
+    ] {
+        let bound = Some(ConnectorValueRef::BigInt(x));
+        let probe = Domain::single_value(big_int(x)).unwrap();
+        assert_eq!(
+            evens.overlaps_bounds(false, true, bound, bound).unwrap(),
+            expected
+        );
+        assert_eq!(evens.overlaps(&probe).unwrap(), expected);
+        assert_eq!(probe.overlaps(&evens).unwrap(), expected);
+    }
+}
+
+#[test]
+fn overlap_needs_no_capacity_for_the_materialized_intersection() {
+    let intervals = |offset| {
+        bigint_domain(
+            (0..MAX_VALUE_SET_RANGES as i64)
+                .map(|i| {
+                    let low = 4 * i + offset;
+                    range(low, true, low + 2, true)
+                })
+                .collect(),
+            false,
+        )
+    };
+    let a = intervals(0);
+    let b = intervals(2);
+    // Each interval touches the next input on both sides except at the ends.
+    assert_eq!(
+        a.intersect(&b).unwrap_err().kind(),
+        ConnectorErrorKind::ResourceExhausted
+    );
+    assert!(a.overlaps(&b).unwrap());
+    assert!(
+        a.overlaps_three(&b, &Domain::single_value(big_int(2)).unwrap())
+            .unwrap()
     );
 }

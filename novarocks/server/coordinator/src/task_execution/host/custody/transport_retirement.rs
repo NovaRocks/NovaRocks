@@ -21,9 +21,7 @@ use super::{
 use crate::task_execution::host::transport::{
     SendReportRetirement, SendReportRetirementStep, SendReportReturn,
 };
-use novarocks_control_runtime::{
-    actor_turn::ActorTurnError, obligation::ReservationObligation, transaction::ScopeHandle,
-};
+use novarocks_control_runtime::{actor_turn::ActorTurnError, transaction::ScopeHandle};
 use std::task::{Context, Poll};
 use tokio::runtime::Handle;
 
@@ -45,12 +43,12 @@ pub(crate) enum TransportRetirementStep {
     Retired,
 }
 
-/// Drive the actual Join, physical queue release and report retirement independently.
+/// Drive the actual Join, send results and report retirement independently.
 #[must_use = "drive or retain the original transport and cleanup custody"]
 pub(crate) struct TransportRetirement {
     original: OriginalTransportJoinObligation,
     joining: bool,
-    queue: Option<ReservationObligation>,
+
     reports: Option<SendReportRetirement>,
     report_scan_remaining: usize,
     failed: bool,
@@ -62,7 +60,7 @@ impl TransportRetirement {
         Self {
             original,
             joining: true,
-            queue: None,
+
             reports: None,
             report_scan_remaining: 0,
             failed: false,
@@ -128,25 +126,8 @@ impl TransportRetirement {
         use TransportRetirementError as Error;
         use TransportRetirementStep::{Advanced, Retired};
         if self.joining {
-            self.queue = std::task::ready!(self.original.poll_shared_completion(cx))
-                .map_err(Error::Custody)?;
+            std::task::ready!(self.original.poll_shared_completion(cx)).map_err(Error::Custody)?;
             self.joining = false;
-            return Poll::Ready(Ok(Advanced));
-        }
-        if let Some(queue) = &mut self.queue {
-            let remaining = queue
-                .resources()
-                .map_err(CustodyError::from)
-                .map_err(Error::Custody)?;
-            queue
-                .release_quota_with_keyed(&remaining.quota, remaining.keyed.as_ref())
-                .map_err(CustodyError::from)
-                .map_err(Error::Custody)?;
-            queue
-                .finish()
-                .map_err(CustodyError::from)
-                .map_err(Error::Custody)?;
-            self.queue = None;
             return Poll::Ready(Ok(Advanced));
         }
         if let Some(reports) = &mut self.reports {

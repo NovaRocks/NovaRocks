@@ -61,8 +61,7 @@ service NovaRocksGrpc {
   // Complete pool and live query balances from one Worker process.
   rpc GetMemoryInfo(GetMemoryInfoRequest) returns (GetMemoryInfoResponse);
 
-  // Task protocol. One batched mutation entry, two typed observation
-  // reads, one status subscription, and the root result data plane.
+  // Task mutations, observation reads, status subscription and Root results.
   //
   // The batch is a transport convenience only: each item carries its own
   // identity and deadline and gets its own receipt, and a partial failure
@@ -70,12 +69,12 @@ service NovaRocksGrpc {
   rpc ApplyTaskOperations(ApplyTaskOperationsRequest)
       returns (ApplyTaskOperationsResponse);
   // The small control lane is a distinct method and a closed input schema;
-  // it cannot carry Create, Establish, or a large domain advance.
+  // it cannot carry a creation header, Create, or a large domain advance.
   rpc ApplyTaskControlOperations(ApplyTaskControlOperationsRequest)
       returns (ApplyTaskOperationsResponse);
   // One logical query-by-worker subscription. Observation only: it creates
   // nothing, freezes no task set, and owns no admission or cancel authority.
-  // A dropped stream is resubscribed by cursor and never abandons a task.
+  // Losing the current stream starts the local abandonment interval.
   rpc SubscribeTaskStatus(SubscribeTaskStatusRequest)
       returns (stream TaskStatusStreamEvent);
   // Dynamic filter payloads travel here rather than in a status, so a large
@@ -84,6 +83,8 @@ service NovaRocksGrpc {
       returns (FetchTaskDynamicFiltersResponse);
   rpc GetFinalTaskInfo(GetFinalTaskInfoRequest)
       returns (GetFinalTaskInfoResponse);
+  rpc GetFinalParticipationInfo(GetFinalParticipationInfoRequest)
+      returns (GetFinalParticipationInfoResponse);
   // Retired wire tombstone. Root reads use FetchRootResult.
   rpc FetchTaskResult(FetchTaskResultRequest) returns (FetchResultResponse) {
     option deprecated = true;
@@ -675,15 +676,14 @@ message HeartbeatResponse {
   uint32 num_cores = 3;    // available cores for scheduling
   WorkerProcessDescriptor descriptor = 5;
   WorkerReportedState reported_state = 6;
-  AdmissionEpochCapability admission_epoch_capability = 7;
+  reserved 7;
+  reserved "admission_epoch_capability";
 }
 
 // ============================================================================
 // Task protocol.
 //
-// Eight typed operations plus one logical status subscription are the whole
-// control and observation surface of a task; the root result keeps its own
-// data plane. Every operation carries its own identity and deadline and
+// Each operation carries its own identity and deadline and
 // produces its own receipt, so batching several onto one wire request never
 // gives them shared atomicity, a shared revision, or a shared success.
 //
@@ -692,34 +692,16 @@ message HeartbeatResponse {
 // ============================================================================
 
 // Process-lifetime identity of one coordinator process. It fences query context
-// ownership across coordinator restarts. It is not a health proof: application
-// liveness is carried by ParticipationLeaseGrant.
+// ownership across coordinator restarts. Liveness follows the current subscription.
 message CoordinatorProcessId {
   bytes value = 1;  // exactly 16 non-nil UUID-v7 bytes
 }
 
 // Identity of one protocol operation. An unknown transport outcome is resolved
-// by replaying the exact same immutable request under the same id. What an
-// operation id decides depends on the operation: an admission grant or an
-// establish is a server-side decision recovered by its operation id, while a
-// task creation is recovered by the task identity it names, and its operation
-// id only correlates one send with its receipt.
+// by replaying the same immutable request. Creation is deduplicated by
+// participation and Task identity. Operation ids correlate individual receipts.
 message TaskOperationId {
   bytes value = 1;  // exactly 16 non-nil UUID-v7 bytes
-}
-
-// Opaque identity of one worker-local query-context admission grant. Capacity,
-// ownership, and expiry are bound by the acquisition receipt, not encoded in
-// the identity.
-message AdmissionTicketId {
-  bytes value = 1;  // exactly 16 nonzero unpredictable nonce bytes
-}
-
-// Opaque worker-local admission issuance epoch. It is published by the
-// authenticated heartbeat and rotated whenever retired acquisition history is
-// reclaimed. A sealed epoch permits retained exact replay only.
-message AdmissionEpochCapability {
-  bytes value = 1;  // exactly 16 nonzero unpredictable nonce bytes
 }
 
 // The indivisible wire identity of one task. Every component is compared
@@ -734,8 +716,8 @@ message TaskIdentity {
 }
 
 // Exact reference to the shared execution context of one query on one worker
-// process. A worker holds at most one context per reference, and a worker
-// carrying no task never establishes one.
+// process. A worker holds at most one context per reference, including
+// while its creation header is the only accepted work.
 message ParticipationRef {
   QueryExecutionId query_execution_id = 1;
   CoordinatorProcessId coordinator_process_id = 2;
@@ -985,26 +967,6 @@ message ParticipationDomainUpdate {
   }
 }
 
-// One grant of the query execution lease. The sequence is zero for the initial
-// grant carried by EstablishParticipation and exactly one higher for every
-// renewal, so a gap fails closed. valid_for is a duration: the worker clamps
-// it into its accepted range and computes expiry from its own monotonic clock.
-message ParticipationLeaseGrant {
-  uint64 sequence = 1;
-  uint64 valid_for_millis = 2;  // nonzero, <= 3600000; clamped to 1000..=30000
-}
-
-// Ask one worker to reserve the capacity needed to establish an exact query
-// context. The duration is part of the immutable request and is echoed by the
-// receipt; it is never a cross-host absolute deadline.
-message AcquireParticipationAdmissionTicketRequest {
-  ParticipationRef participation = 1;
-  uint64 valid_for_millis = 2;  // nonzero, <= 3600000
-  reserved 3;
-  reserved "native_compatibility_id";
-  AdmissionEpochCapability admission_epoch_capability = 4;
-}
-
 // Create one task from a static fragment and task-local metadata. Both byte
 // fields are required by the task codec. The first creation of an identity
 // validates and applies them; a later request for an identity that already
@@ -1041,17 +1003,18 @@ message ParticipationBackgroundIdentity {}
 // digest. ReleaseParticipation is the coordinator's explicit closure statement
 // instead, so a worker never has to guess whether its local task set is
 // closed.
-message EstablishParticipationRequest {
+message ParticipationCreationHeader {
   ParticipationRef participation = 1;
   reserved 2;
   reserved "catalog_set";
   RuntimeFilterContribution initial_runtime_filter = 3;
   ParticipationCredentialDomain initial_credential = 4;
-  ParticipationLeaseGrant initial_lease = 5;  // sequence must be 0
+  reserved 5, 8;
+  reserved "initial_lease", "admission_ticket_id";
   QueryOptions query_options = 6;
   reserved 7;
   reserved "native_compatibility_id";
-  AdmissionTicketId admission_ticket_id = 8;
+  TaskOperationEnvelope envelope = 13;
   novarocks.catalog.ParticipationCatalogAssignment catalog_assignment = 9;
   // Mutable transport budget, separate from the immutable query options.
   optional fixed64 query_deadline_remaining_ms = 10;
@@ -1062,28 +1025,16 @@ message EstablishParticipationRequest {
 }
 
 // Advance one shared domain of an existing query context. It cannot create
-// one: a worker that receives it against a genuinely absent context with no
-// retirement fence fails closed.
+// one. The worker refuses an advance for an absent context.
 message AdvanceParticipationDomainRequest {
   ParticipationRef participation = 1;
   ParticipationDomainUpdate domain = 2;
 }
 
-// Renew the application lease. Only the single coordinator query context owner
-// sends this. No status stream, keepalive, or process announce may stand in
-// for it.
-message RenewParticipationLeaseRequest {
-  ParticipationRef participation = 1;
-  ParticipationLeaseGrant lease = 2;
-}
-
-// The closed command set of UpdateParticipation.
 message UpdateParticipationRequest {
-  oneof command {
-    EstablishParticipationRequest establish = 1;
-    AdvanceParticipationDomainRequest advance_domain = 2;
-    RenewParticipationLeaseRequest renew_lease = 3;
-  }
+  reserved 1, 3;
+  reserved "establish", "renew_lease";
+  AdvanceParticipationDomainRequest advance_domain = 2;
 }
 
 // The only normal cancellation reason this release recognises. A closed
@@ -1101,12 +1052,14 @@ message CancelTaskRequest {
 }
 
 // Why a query context and all its tasks are being forced down. Client
-// cancellation, query failure, and lease expiry all take this path and produce
+// cancellation, query failure, and local abandonment all take this path and produce
 // ABORTED, never a success-compatible CANCELED.
 enum ParticipationAbortCause {
   PARTICIPATION_ABORT_CAUSE_UNSPECIFIED = 0;
   PARTICIPATION_ABORT_CAUSE_QUERY_FAILED = 1;
-  PARTICIPATION_ABORT_CAUSE_LEASE_EXPIRED = 2;
+  reserved 2;
+  reserved "PARTICIPATION_ABORT_CAUSE_LEASE_EXPIRED";
+  PARTICIPATION_ABORT_CAUSE_ABANDONED = 4;
   PARTICIPATION_ABORT_CAUSE_PEER_TASK_FAILED = 3;
 }
 
@@ -1115,19 +1068,13 @@ message AbortParticipationRequest {
   ParticipationAbortCause cause = 2;
 }
 
-// Declare that no legal create can follow and close the shared context. It
-// carries no task manifest and no digest: the worker verifies only what it
-// can observe locally, and answers NOT_READY while anything still drains.
+// Close admission and assume cleanup responsibility. The acknowledgement
+// does not wait for local work, final counters or diagnostics.
 message ReleaseParticipationRequest {
   ParticipationRef participation = 1;
 }
 
-message QuiesceParticipationRequest {
-  ParticipationRef participation = 1;
-}
-
-// Read one task's dynamic filter domains. This is an observation read: it
-// creates nothing, advances no status, and renews no lease.
+// Read one task's dynamic filter domains without changing task status.
 message FetchTaskDynamicFiltersRequest {
   TaskIdentity identity = 1;
   uint64 acknowledged_version = 2;  // 0 means nothing acknowledged yet
@@ -1145,6 +1092,20 @@ message GetFinalTaskInfoRequest {
   uint64 actual_stop_version = 2;  // nonzero
 }
 
+// One bounded observation of the shared RF effects of a closed participation.
+message GetFinalParticipationInfoRequest {
+  ParticipationRef participation = 1;
+  uint64 max_wait_millis = 2;
+  uint64 response_max_bytes = 3;
+}
+
+message GetFinalParticipationInfoResponse {
+  ParticipationRef participation = 1;
+  oneof result {
+    QueryTerminalProfileContributionTelemetry runtime_filter = 2;
+    TaskOperationOutcome unavailable = 3;
+  }
+}
 // One operation inside a per-worker batch.
 message TaskOperation {
   TaskOperationEnvelope envelope = 1;
@@ -1155,9 +1116,9 @@ message TaskOperation {
     CancelTaskRequest cancel_task = 5;
     AbortParticipationRequest abort_participation = 6;
     ReleaseParticipationRequest release_participation = 7;
-    AcquireParticipationAdmissionTicketRequest acquire_participation_admission_ticket = 8;
-    QuiesceParticipationRequest quiesce_participation = 9;
   }
+  reserved 8, 9;
+  reserved "acquire_participation_admission_ticket", "quiesce_participation";
 }
 
 // A per-worker batch of operations. The batch is a transport convenience and
@@ -1165,8 +1126,11 @@ message TaskOperation {
 // batch-global success. A partial failure leaves every other item exactly as
 // its own receipt reports.
 message ApplyTaskOperationsRequest {
-  repeated TaskOperation operations = 1;  // 1..=32; bytes follow the configured RPC method limit
+  repeated TaskOperation operations = 1;
   uint64 response_max_bytes = 2;  // coordinator's decoded-message limit for this method
+  // With a header, only creates for that participation are legal.
+  // The header may travel alone when no ready Task fits alongside it.
+  ParticipationCreationHeader creation_header = 3;
 }
 
 // Only bounded control mutations may use the small RPC method.
@@ -1180,17 +1144,17 @@ message CloseExchangeDestinationsRequest {
 message TaskControlOperation {
   TaskOperationEnvelope envelope = 1;
   oneof control {
-    RenewParticipationLeaseRequest renew_lease = 2;
     CancelTaskRequest cancel_task = 3;
     AbortParticipationRequest abort_participation = 4;
     ReleaseParticipationRequest release_participation = 5;
-    QuiesceParticipationRequest quiesce_participation = 6;
     CloseExchangeDestinationsRequest close_exchange_destinations = 7;
   }
+  reserved 2, 6;
+  reserved "renew_lease", "quiesce_participation";
 }
 
 message ApplyTaskControlOperationsRequest {
-  repeated TaskControlOperation operations = 1;  // 1..=32; method has its own frame limit
+  repeated TaskControlOperation operations = 1;  // nonempty
   uint64 response_max_bytes = 2;  // coordinator's decoded-message limit for this method
 }
 
@@ -1210,8 +1174,8 @@ enum TaskOperationOutcome {
   TASK_OPERATION_OUTCOME_PARTICIPATION_NOT_ESTABLISHED = 6;
   TASK_OPERATION_OUTCOME_PARTICIPATION_CONFLICT = 7;
   TASK_OPERATION_OUTCOME_DOMAIN_CONFLICT = 8;
-  TASK_OPERATION_OUTCOME_LEASE_EXPIRED = 9;
-  TASK_OPERATION_OUTCOME_RELEASE_NOT_READY = 10;
+  reserved 9, 10;
+  reserved "TASK_OPERATION_OUTCOME_LEASE_EXPIRED", "TASK_OPERATION_OUTCOME_RELEASE_NOT_READY";
   TASK_OPERATION_OUTCOME_PARTICIPATION_TERMINAL_RECEIPT = 11;
   TASK_OPERATION_OUTCOME_INVALID_STATE_OR_REQUEST = 12;
   TASK_OPERATION_OUTCOME_TERMINAL_REJECTED = 13;
@@ -1223,9 +1187,8 @@ enum TaskOperationOutcome {
   reserved "TASK_OPERATION_OUTCOME_RETRYABLE_TRANSPORT_UNKNOWN";
   reserved 17;
   reserved "TASK_OPERATION_OUTCOME_COMPATIBILITY_MISMATCH";
-  // Admission found an older unredeemed ticket for the same context. The new
-  // operation created no grant and may retry after bounded backoff.
-  TASK_OPERATION_OUTCOME_ADMISSION_TICKET_STILL_ACTIVE = 18;
+  reserved 18;
+  reserved "TASK_OPERATION_OUTCOME_ADMISSION_TICKET_STILL_ACTIVE";
   TASK_OPERATION_OUTCOME_NOT_READY = 19;
   reserved 20;
   reserved "TASK_OPERATION_OUTCOME_PREPARATION_BUSY";
@@ -1305,27 +1268,7 @@ message ParticipationCredentialReceipt {
   uint64 accepted_epoch = 2;
 }
 
-message ParticipationLeaseReceipt {
-  uint64 sequence = 1;
-  uint64 requested_valid_for_millis = 2;
-  uint64 effective_valid_for_millis = 3;  // the only duration the coordinator may
-                                          // schedule its next renewal from
-}
-
-// The exact admission grant produced for one acquisition request. Repeating
-// context and validity lets the receiver prove that the opaque id belongs to
-// the request it sent.
-message ParticipationAdmissionTicketAck {
-  AdmissionTicketId ticket_id = 1;
-  ParticipationRef participation = 2;
-  uint64 valid_for_millis = 3;  // nonzero, <= 3600000
-}
-
-// Acknowledgement of a task creation. Receiving it proves the task, its
-// receiver, and its inbound capability are installed and the task was
-// submitted as runnable: there is no separate ready state or registry. It
-// carries the current status, which closes the window between creating a task
-// and observing it.
+// Accepted transfers ownership of preparation. Installation is a separate fact.
 message CreateTaskAck {
   TaskIdentity identity = 1;
   repeated TaskDomainReceipt accepted_domains = 2;  // <= 256
@@ -1347,22 +1290,15 @@ enum ParticipationState {
   PARTICIPATION_STATE_ABORTING = 4;
   PARTICIPATION_STATE_TERMINAL_RETAINED = 5;
   PARTICIPATION_STATE_GONE = 6;
-  PARTICIPATION_STATE_QUIESCING = 7;
-}
-
-message QuiesceParticipationAck {
-  ParticipationRef participation = 1;
-  reserved 2, 3;
-  reserved "fence_version", "accepted_tasks";
-  ParticipationState state = 4;
-  uint64 fence_revision = 5;  // nonzero revision of the original Quiesce fact
-  uint64 accepted_count = 6;  // count at that cut, including retired Tasks
+  reserved 7;
+  reserved "PARTICIPATION_STATE_QUIESCING";
 }
 
 message ParticipationAck {
   ParticipationRef participation = 1;
   ParticipationState state = 2;
-  optional ParticipationLeaseReceipt lease = 3;
+  reserved 3;
+  reserved "lease";
   repeated ParticipationDomainReceipt accepted_domains = 4;  // <= 16
   // Present once the context is terminal. It reports the shared-resource
   // lifecycle cause only; it is never a second authority over a task terminal.
@@ -1372,10 +1308,8 @@ message ParticipationAck {
 enum ReleaseParticipationOutcome {
   RELEASE_PARTICIPATION_OUTCOME_UNSPECIFIED = 0;
   RELEASE_PARTICIPATION_OUTCOME_RELEASED = 1;
-  // Local tasks, output, reads, or operations are still draining. Nothing was
-  // applied and this does not occupy the first-wins position, so the identical
-  // request may be retried once state advances.
-  RELEASE_PARTICIPATION_OUTCOME_NOT_READY = 2;
+  reserved 2;
+  reserved "RELEASE_PARTICIPATION_OUTCOME_NOT_READY";
   RELEASE_PARTICIPATION_OUTCOME_ALREADY_TERMINAL = 3;
 }
 
@@ -1384,20 +1318,8 @@ message ReleaseParticipationAck {
   ReleaseParticipationOutcome outcome = 2;
   ParticipationState state = 3;
   optional ParticipationAbortCause termination_cause = 4;
-  // This worker's terminal runtime-filter observation for this query
-  // context, sealed by the release that took the participant down.
-  //
-  // The release is the only point at which this is a complete fact: it is the
-  // worker's own statement that every local task is a terminal record and
-  // nothing further will be observed. It is carried here rather than on a
-  // task's final info because the participant is the context's, not any one
-  // task's, and it is the same message the query terminal report carries so
-  // one shape of these facts exists on the wire.
-  //
-  // Absent means this release installed no participant to seal -- a release
-  // that found one and could not seal it reports the unavailable variant with
-  // its stage and code, never an empty contribution.
-  optional QueryTerminalProfileContributionTelemetry runtime_filter = 5;
+  reserved 5;
+  reserved "runtime_filter";
 }
 
 // A producer-authored operation failure, not a Task conclusion.
@@ -1420,9 +1342,9 @@ message TaskOperationVerdict {
     ParticipationAck participation = 7;
     ReleaseParticipationAck release_participation = 8;
     TaskStatus cancel_task = 9;
-    ParticipationAdmissionTicketAck participation_admission_ticket = 10;
-    QuiesceParticipationAck quiesce_participation = 11;
   }
+  reserved 10, 11;
+  reserved "participation_admission_ticket", "quiesce_participation";
 }
 // Exactly one mandatory result per request. No Task acceptance is inferred from failure.
 message TaskOperationReceipt {
@@ -1434,8 +1356,8 @@ message TaskOperationReceipt {
 }
 
 message ApplyTaskOperationsResponse {
-  repeated TaskOperationReceipt receipts = 1;  // exactly one per request item,
-                                               // in request order
+  repeated TaskOperationReceipt receipts = 1;  // one per operation, in request order
+  TaskOperationReceipt header_receipt = 2;  // present exactly when the request has a header
 }
 
 // Lifecycle state of one task. The families are kept distinct on purpose: a
@@ -1623,18 +1545,6 @@ message TaskStatus {
   repeated SplitProgress split_progress = 12;
 }
 
-enum ParticipationConvergenceState {
-  PARTICIPATION_CONVERGENCE_STATE_UNSPECIFIED = 0;
-  PARTICIPATION_CONVERGENCE_STATE_WORKER_STOPPED_AND_PARTICIPATION_FENCED = 1;
-}
-
-// One immutable worker-owned convergence observation for an exact context.
-message ParticipationConvergenceReceipt {
-  ParticipationRef participation = 1;
-  uint64 version = 2;  // nonzero
-  ParticipationConvergenceState state = 3;
-}
-
 // One logical query-by-worker subscription. It is an observation channel only:
 // it creates no task and no context, freezes no task set, and owns no
 // admission, edge-open, terminal, or cancel authority. A new task joins it
@@ -1649,19 +1559,10 @@ message SubscribeTaskStatusRequest {
   uint64 resume_revision = 8;  // applied source prefix, zero for the first subscription
 }
 
-message TaskConvergenceReceipt {
+message TaskFinalCounters {
   TaskIdentity identity = 1;
   uint64 version = 2;  // nonzero actual-stopped fact
   TaskExecutionCounters final_counters = 3;  // required even when all counters are unknown
-}
-
-message QuiesceParticipationObservation {
-  ParticipationRef participation = 1;
-  reserved 2, 3;
-  reserved "fence_version", "accepted_tasks";
-  ParticipationState state = 4;
-  uint64 fence_revision = 5;  // nonzero revision of the original Quiesce fact
-  uint64 accepted_count = 6;  // count at that cut, including retired Tasks
 }
 
 message CatchUpComplete {
@@ -1680,11 +1581,11 @@ message ObservationBookmark {
 message TaskStatusStreamEvent {
   reserved 2, 6, 7, 8;
   reserved "task_gone", "task_status_unchanged", "task_convergence_unchanged", "task_unknown";
+  reserved 3, 4, 5;
+  reserved "participation_convergence", "task_convergence", "quiesce";
   oneof event {
     TaskStatus task_status = 1;
-    ParticipationConvergenceReceipt participation_convergence = 3;
-    TaskConvergenceReceipt task_convergence = 4;
-    QuiesceParticipationObservation quiesce = 5;
+    TaskFinalCounters final_counters = 12;
     CatchUpComplete catch_up_complete = 9;
     ObservationBookmark bookmark = 10;
   }
@@ -1720,7 +1621,7 @@ message TaskOperatorStatistics {
 }
 
 // The bounded, redacted operator observation frozen at first actual stop.
-// TaskStatus and task convergence receipts are published independently.
+// TaskStatus and final counters are published independently.
 //
 // It carries no result payload, no raw split, no credential, and no commit
 // fragment: each of those has its own owner and data plane.

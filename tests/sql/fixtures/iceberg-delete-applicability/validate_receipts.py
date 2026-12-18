@@ -402,6 +402,55 @@ def validate(log: pathlib.Path, output: pathlib.Path, mode: str,
             sources = {case["manifest_list"], *by_path(case)}
             if sources - artifact_paths:
                 raise ValueError(f"{case['case']}: descriptor evidence is incomplete")
+
+        # Freeze object labels from the writer's live entries, before any engine query.
+        field_id = str(current["id_field_id"])
+
+        def id_bound(bounds):
+            raw = base64.b64decode(bounds[field_id], validate=True)
+            if len(raw) != 8:
+                raise ValueError("Expected an Iceberg Long bound for id")
+            return int.from_bytes(raw, "little", signed=True)
+
+        # The record counts include rows removed by the equality and position deletes.
+        data = {
+            (11, 12, 3): ("data-keep", "kept"),
+            (13, 13, 1): ("data-later", "kept"),
+            (21, 22, 2): ("data-other", "prunable"),
+        }
+        deletes = {"EQUALITY_DELETES": "equality-delete", "POSITION_DELETES": "position-delete"}
+        paths = set()
+        historical = by_path(old)
+        for entry in current["files"]:
+            path = entry["path"]
+            if not path or path in paths or path in artifact_paths:
+                raise ValueError(f"Missing or ambiguous content file path: {path}")
+            paths.add(path)
+            manifest = with_summary[entry["manifest_path"]]
+            if entry["spec_id"] != manifest["spec_id"]:
+                raise ValueError(f"File and manifest have different partition specs: {path}")
+            count = entry["record_count"]
+            if entry["content"] == "DATA":
+                low = id_bound(entry["lower_bounds_base64"])
+                high = id_bound(entry["upper_bounds_base64"])
+                expected = data.pop((low, high, count), None)
+                if (expected is None or entry["value_counts"][field_id] != count
+                        or entry["null_value_counts"][field_id] != 0):
+                    raise ValueError(f"Unexpected or repeated id metrics for {path}: {low}, {high}, {count}")
+                role, kind = expected
+                appended = manifest["path"] not in historical
+                if manifest["kind"] != kind or appended != (role == "data-later"):
+                    raise ValueError(f"Wrong data manifest for {role}: {path}")
+                entry.update(id_lower=low, id_upper=high)
+            else:
+                role = deletes.pop(entry["content"], None)
+                if role is None or count != 1 or manifest["kind"] != "delete":
+                    raise ValueError(f"Unexpected or repeated delete file: {path}")
+                if role == "equality-delete" and entry["equality_ids"] != [current["id_field_id"]]:
+                    raise ValueError(f"Expected equality deletion on id: {path}")
+            entry["role"] = role
+        if data or deletes:
+            raise ValueError(f"Missing live files in the current snapshot: {data}, {deletes}")
         receipt["phase_controls"] = visits
     if mode == "lineage":
         receipt["lineage_phase"] = lineage_phase

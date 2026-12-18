@@ -174,6 +174,9 @@ impl ConnectorTurnObservation {
 
 /// Timing, notification identity and local work pages for a single driver turn.
 pub struct DriverTurn {
+    // All outstanding growth and intake waits of this Task share one source.
+    // A weak reference keeps neither a registration nor a Task alive.
+    pub(super) memory_source: std::sync::Weak<crate::runtime::node_memory::TaskWakeSource>,
     runtime: Option<Arc<crate::runtime::runtime_state::RuntimeState>>,
     #[cfg(novarocks_dev_controls)]
     growth: Vec<std::sync::Weak<GrowthTrace>>,
@@ -223,6 +226,7 @@ impl DriverTurn {
         let (connector_control, connector_turn) = ConnectorTurnControl::new();
         Self {
             runtime: None,
+            memory_source: std::sync::Weak::new(),
             #[cfg(novarocks_dev_controls)]
             growth: Vec::new(),
             generation,
@@ -549,6 +553,7 @@ impl<'a> DriverStep<'a> {
             } else {
                 None
             };
+            self.work.memory_source = Arc::downgrade(wait.source());
             *saved = Some(GrowthWait {
                 wait,
                 #[cfg(novarocks_dev_controls)]

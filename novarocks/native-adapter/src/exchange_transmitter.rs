@@ -1388,7 +1388,7 @@ pub(crate) mod tests {
             novarocks_cluster_types::testkit::coordinator_process_id(),
             stream.destination().worker_process_id(),
         );
-        // Missing metadata and normal quiesce provide no retirement proof.
+        // Missing metadata and normal release provide no retirement proof.
         assert!(matches!(
             call(stream, ExchangeDemandOperation::StopSender),
             ExchangeDemandCallOutcome::NotProcessed(_)

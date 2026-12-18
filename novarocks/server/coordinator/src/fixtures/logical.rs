@@ -57,7 +57,7 @@ use novarocks_coordination_types::{
 };
 use novarocks_logical_execution::{effect::LogicalEffectBody, start::LogicalStart};
 use novarocks_query::coordination::executor::{GovernanceExecutor, GovernanceObligationSnapshot};
-pub(crate) use scripts::{LogicalScript, participations};
+pub(crate) use scripts::LogicalScript;
 use std::{
     sync::{
         Arc, Mutex,
@@ -135,7 +135,6 @@ pub(crate) struct LogicalObservation {
     pub(crate) error: Option<QueryExecutionError>,
     pub(crate) registration: ActorRegistration,
     pub(crate) scope: ScopeId,
-    pub(crate) request_occupied: bool,
     pub(crate) fact_occupied: bool,
     pub(crate) cleanup: Vec<novarocks_logical_execution::effect::BackendEffect>,
 }
@@ -433,7 +432,6 @@ impl CoordinatorFixture {
     fn observe_script(&self, logical: &LogicalCase) -> LogicalObservation {
         let script = &logical.script;
         let mut received = Vec::new();
-        let mut request_occupied = false;
         let mut fact_occupied = false;
         for a in self
             .state()
@@ -443,8 +441,7 @@ impl CoordinatorFixture {
         {
             received.extend(a.script.received());
             let occupied = a.occupied();
-            request_occupied |= occupied.0;
-            fact_occupied |= occupied.1;
+            fact_occupied |= occupied;
         }
         let failed = logical.parts.failure.failed();
         LogicalObservation {
@@ -463,7 +460,6 @@ impl CoordinatorFixture {
             error: failed.then(|| logical.parts.failure.error()),
             registration: logical.registration.clone(),
             scope: logical.parts.scope.id(),
-            request_occupied,
             fact_occupied,
             cleanup: script.cleanup(),
         }

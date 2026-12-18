@@ -1300,8 +1300,7 @@ impl LoweredSqlPhysicalDraft {
 }
 
 #[cfg(test)]
-#[path = "lowered_draft_publication_tests.rs"]
-mod publication_tests;
+mod tests;
 
 impl SqlLogicalSourceJournal {
     pub(super) fn new() -> Self {

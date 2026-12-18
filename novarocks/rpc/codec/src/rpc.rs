@@ -19,7 +19,7 @@
 //! physical owners and share this method classification.
 // Design: ADR-0297 (docs/adr/ADR-0297-name-engine-concepts-by-responsibility.md)
 
-use novarocks_execution_types::operation::OperationShape;
+use novarocks_execution_types::operation::OperationKind;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum CoordinatorRpcLane {
@@ -61,6 +61,7 @@ pub enum RpcMethod {
     SubscribeTaskStatus,
     FetchTaskDynamicFilters,
     GetFinalTaskInfo,
+    GetFinalParticipationInfo,
     Heartbeat,
     GetMemoryInfo,
     FetchCatalogManifestPage,
@@ -95,7 +96,7 @@ macro_rules! contract {
 }
 use CoordinatorRpcLane::{LifecycleControl, Observation, ResultData, Submission};
 use RpcTrafficClass::Coordinator;
-pub const RPC_METHODS: [RpcMethodContract; 17] = [
+pub const RPC_METHODS: [RpcMethodContract; 18] = [
     contract!(
         RetiredFetchTaskResult,
         "FetchTaskResult",
@@ -147,6 +148,14 @@ pub const RPC_METHODS: [RpcMethodContract; 17] = [
     contract!(
         GetFinalTaskInfo,
         "GetFinalTaskInfo",
+        Coordinator(Observation),
+        WorkerData,
+        CoordinatorToWorker,
+        Unary
+    ),
+    contract!(
+        GetFinalParticipationInfo,
+        "GetFinalParticipationInfo",
         Coordinator(Observation),
         WorkerData,
         CoordinatorToWorker,
@@ -264,24 +273,27 @@ impl RpcMethod {
 /// The caller proves a nonempty UpdateTask contains only closed destination
 /// facts. Mixed or ordinary domain updates remain intact on Submission; a
 /// frozen operation identity is never split into two different requests.
-pub fn operation_method(kind: OperationShape, only_close_destinations: bool) -> RpcMethod {
+pub fn operation_method(kind: OperationKind, only_close_destinations: bool) -> RpcMethod {
     use RpcMethod::{ApplyTaskControlOperations, ApplyTaskOperations};
     match kind {
-        OperationShape::RenewParticipationLease
-        | OperationShape::CancelTask
-        | OperationShape::AbortParticipation
-        | OperationShape::QuiesceParticipation
-        | OperationShape::ReleaseParticipation => ApplyTaskControlOperations,
-        OperationShape::UpdateTask if only_close_destinations => ApplyTaskControlOperations,
-        OperationShape::AcquireParticipationAdmissionTicket
-        | OperationShape::EstablishParticipation
-        | OperationShape::CreateTask
-        | OperationShape::UpdateTask
-        | OperationShape::AdvanceParticipationDomain => ApplyTaskOperations,
-        OperationShape::FetchTaskDynamicFilters => RpcMethod::FetchTaskDynamicFilters,
-        OperationShape::GetFinalTaskInfo => RpcMethod::GetFinalTaskInfo,
+        OperationKind::CancelTask
+        | OperationKind::AbortParticipation
+        | OperationKind::ReleaseParticipation => ApplyTaskControlOperations,
+        OperationKind::UpdateTask if only_close_destinations => ApplyTaskControlOperations,
+        OperationKind::CreationHeader
+        | OperationKind::CreateTask
+        | OperationKind::UpdateTask
+        | OperationKind::UpdateParticipation => ApplyTaskOperations,
+        OperationKind::FetchTaskDynamicFilters => RpcMethod::FetchTaskDynamicFilters,
+        OperationKind::GetFinalTaskInfo => RpcMethod::GetFinalTaskInfo,
+        OperationKind::GetFinalParticipationInfo => RpcMethod::GetFinalParticipationInfo,
     }
 }
+
+/// HTTP/2 probes detect a broken connection. They provide no evidence of
+/// progress on any particular subscription.
+pub const SUBSCRIPTION_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+pub const SUBSCRIPTION_KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[cfg(test)]
 mod tests {
@@ -403,11 +415,10 @@ mod tests {
     #[test]
     fn new_work_and_mixed_updates_never_use_urgent_control() {
         for kind in [
-            OperationShape::AcquireParticipationAdmissionTicket,
-            OperationShape::EstablishParticipation,
-            OperationShape::CreateTask,
-            OperationShape::UpdateTask,
-            OperationShape::AdvanceParticipationDomain,
+            OperationKind::CreationHeader,
+            OperationKind::CreateTask,
+            OperationKind::UpdateTask,
+            OperationKind::UpdateParticipation,
         ] {
             assert_eq!(
                 operation_method(kind, false),
@@ -415,11 +426,11 @@ mod tests {
             );
         }
         assert_eq!(
-            operation_method(OperationShape::UpdateTask, true),
+            operation_method(OperationKind::UpdateTask, true),
             RpcMethod::ApplyTaskControlOperations
         );
         assert_eq!(
-            operation_method(OperationShape::AbortParticipation, false),
+            operation_method(OperationKind::AbortParticipation, false),
             RpcMethod::ApplyTaskControlOperations
         );
     }

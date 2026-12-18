@@ -105,7 +105,7 @@ fn concluded_request_refusal_preserves_terminal_error_without_hiding_core_servic
                 )
             }
         };
-        let result = f.core.handle(f.now, input, &mut Budget(32), &mut NoEffects);
+        let result = f.core.handle(f.now, input, &mut NoEffects);
         assert_eq!(result, Err(expected), "invalid service input {invalid}");
         assert_eq!(
             f.core.facts().conclusion(),
@@ -152,8 +152,7 @@ fn assert_original_failure(r: &AttemptFixture, original: &ExecutionFailure) {
 fn protocol_closed_startup_and_original_ap_failure_conclude_in_both_arrival_orders() {
     for startup_first in [true, false] {
         let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
-        let issued =
-            r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+        let issued = r.dispatch_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
         assert_eq!(issued.len(), roster(1).len());
         let original = backend_failure(1, "original admitted backend lost before any visible row");
         let run = r.f.run.take().unwrap();
@@ -194,7 +193,7 @@ fn protocol_closed_startup_and_original_ap_failure_conclude_in_both_arrival_orde
 #[test]
 fn independent_drop_failure_is_retained_with_the_same_original_backend_report() {
     let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
-    r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+    r.dispatch_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
     let original = backend_failure(
         1,
         "original AP error retained across an independent Drop failure",
@@ -237,7 +236,7 @@ fn independent_drop_failure_is_retained_with_the_same_original_backend_report() 
 fn ordinary_backend_loss_retains_the_exact_reported_process_across_all_three_failure_ingresses() {
     for ingress in 0..3 {
         let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
-        r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+        r.dispatch_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
         let process = participant(1, 2).worker_process_id();
         assert_ne!(process, root(1).worker_process_id());
         let original = ExecutionFailure::from_input(ExecutionFailureInput::new(
@@ -284,7 +283,7 @@ fn coordinator_root_read_and_task_reports_cannot_guess_a_worker_process() {
         },
     ] {
         let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
-        r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+        r.dispatch_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
         let original = ExecutionFailure::from_input(ExecutionFailureInput::new(
             QueryFailureReason::BackendLost.failure_fact(),
             SafeDetail::truncating("original dependency report without a backend-process author"),
@@ -305,15 +304,15 @@ fn coordinator_root_read_and_task_reports_cannot_guess_a_worker_process() {
 }
 
 #[test]
-fn backend_transport_and_lease_failures_retain_their_own_causes() {
+fn backend_transport_and_abandonment_failures_retain_their_own_causes() {
     for reason in [
         QueryFailureReason::TransportDeadline,
         QueryFailureReason::TransportRefused,
         QueryFailureReason::ObservationLost,
-        QueryFailureReason::TaskLeaseExpired,
+        QueryFailureReason::TaskAbandoned,
     ] {
         let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
-        r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+        r.dispatch_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
         let original = ExecutionFailure::from_input(ExecutionFailureInput::new(
             reason.failure_fact(),
             SafeDetail::truncating("original bounded transport or lease failure"),

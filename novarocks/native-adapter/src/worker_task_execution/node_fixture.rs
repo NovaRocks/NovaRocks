@@ -25,21 +25,18 @@ use novarocks_execution::runtime::{
     execution_health::ExecutionHealth, task::ExecutionFailure, task_control::TaskExecutionControl,
 };
 use novarocks_execution_types::{
-    AbortCause, AbortParticipation, AcquireParticipationAdmissionTicket, AdmissionEpochCapability,
-    AdmissionTicketId, CancelReason, CancelTask, CodecOwnedContent, ConfidentialContent,
-    ContentFingerprint, CreateTask, CreationContent, CredentialDomainId, CredentialEpoch,
-    CredentialUpdate, EstablishParticipation, ExchangeTopology, FrozenBytes, LeaseValidFor,
-    OperationOutcome, ParticipationRef, TaskCreationInput, TaskDescriptor, TaskDomainUpdate,
-    TaskFailureCategory, TaskIdentity, TaskOperationId,
+    AbortCause, AbortParticipation, CancelReason, CancelTask, CodecOwnedContent,
+    ConfidentialContent, ContentFingerprint, CreateTask, CreationContent, CredentialDomainId,
+    CredentialEpoch, CredentialUpdate, ExchangeTopology, FrozenBytes, OperationOutcome,
+    ParticipationCreationHeader, ParticipationRef, TaskCreationInput, TaskDescriptor,
+    TaskDomainUpdate, TaskFailureCategory, TaskIdentity, TaskOperationId,
 };
 use novarocks_worker::{
-    HostRejection, LeaseBounds, ManualClock, NODE_CONTROL_STEP_BUDGET,
-    NODE_PARTICIPATION_STEP_BUDGET, NodeAdmissionTicketConfig, NodeControlConfig, NodeGeometry,
+    FinalParticipationEvidence, HostRejection, ManualClock, NodeControlConfig, NodeGeometry,
     NodeGeometryInputs, NodeParticipationCoreConfig, NodeWorkers, ParticipationHostFactory,
-    ParticipationHostInstance, PreparationControlLoan, PreparedTaskInstallation,
-    ReleasedParticipationEvidence, RequestHorizon, RunnableTask, SharedFactsRequest,
-    TaskExecutionHost, TaskIngressRetirement, TaskPreparationContext, TaskPreparationView,
-    TaskStatusReporter, WorkerAdmissionEpochAuthority, WorkerControlReplyBody, WorkerCreateReply,
+    ParticipationHostInstance, PreparationControlLoan, PreparedTaskInstallation, RunnableTask,
+    SharedFactsRequest, TaskExecutionHost, TaskIngressRetirement, TaskPreparationContext,
+    TaskPreparationView, TaskStatusReporter, WorkerControlReplyBody, WorkerCreateReply,
     WorkerNodeConfig, WorkerNodeRuntime, WorkerParticipationReplyBody, WorkerTaskControl,
     control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits},
 };
@@ -96,6 +93,7 @@ struct ComponentIngressBacking {
 impl novarocks_worker::WorkerIngressBacking for ComponentIngressBacking {}
 
 pub struct RpcNodeFixture {
+    subscription_generation: std::sync::atomic::AtomicU64,
     owner: Option<WorkerNodeRuntime>,
     pub control: WorkerTaskControl,
     clock: Arc<ManualClock>,
@@ -124,14 +122,8 @@ impl RpcNodeFixture {
         let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
             ordinary_running: 1,
             ordinary_waiting: 1,
-            max_batch_items: 1,
             root_read_holders: 2,
         })
-        .unwrap();
-        let tickets = NodeAdmissionTicketConfig::new(
-            Duration::from_secs(10),
-            RequestHorizon::DEFAULT.total(),
-        )
         .unwrap();
         let geometry = NodeGeometry::try_new(NodeGeometryInputs {
             policy,
@@ -142,7 +134,6 @@ impl RpcNodeFixture {
         let config = WorkerNodeConfig {
             observation: crate::worker_node_projection::observation_projection(),
             backend,
-            initial_admission_epoch: AdmissionEpochCapability::try_from_bytes([1; 16]).unwrap(),
             clock: clock.clone(),
             participation_factory: factory,
             execution,
@@ -157,15 +148,13 @@ impl RpcNodeFixture {
                 None,
             ),
             control: NodeControlConfig {
-                step_budget: NODE_CONTROL_STEP_BUDGET,
+                info_max_age: Duration::from_secs(300),
             },
             participation: NodeParticipationCoreConfig {
-                request_horizon: RequestHorizon::DEFAULT,
-                step_budget: NODE_PARTICIPATION_STEP_BUDGET,
-                lease_bounds: LeaseBounds::DEFAULT,
+                client_timeout: Duration::from_secs(120),
+                info_max_age: Duration::from_secs(300),
                 metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
             },
-            tickets,
             geometry,
             workers: NodeWorkers {
                 pollers: nz(1),
@@ -193,6 +182,7 @@ impl RpcNodeFixture {
         .expect("production Node fixture startup");
         Self {
             control: owner.task_control(),
+            subscription_generation: std::sync::atomic::AtomicU64::new(1),
             owner: Some(owner),
             clock,
             ingress: Arc::new(tokio::sync::Semaphore::new(
@@ -245,6 +235,10 @@ impl RpcNodeFixture {
     ) -> novarocks_execution_types::TaskStatus {
         self.wait_status(participation, task, Duration::from_secs(10), |_| true)
     }
+    pub fn next_subscription_generation(&self) -> u64 {
+        self.subscription_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
     pub fn wait_status(
         &self,
         participation: ParticipationRef,
@@ -259,7 +253,7 @@ impl RpcNodeFixture {
                 participation,
                 novarocks_execution_types::testkit::task_operation_id(),
                 self.deadline(),
-                1,
+                self.next_subscription_generation(),
                 0,
             )
             .expect("the original covered subscription");
@@ -307,34 +301,14 @@ impl RpcNodeFixture {
         );
     }
     pub fn establish_with(&self, participation: ParticipationRef, contents: ParticipationContents) {
-        let ticket = AdmissionTicketId::try_from_bytes(
-            novarocks_execution_types::testkit::task_operation_id().to_bytes(),
-        )
-        .unwrap();
-        let request = AcquireParticipationAdmissionTicket::new(
-            novarocks_execution_types::testkit::task_operation_id(),
-            participation,
-            LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-            self.control.admission_epoch_capability(),
-        );
-        let admitted =
-            await_original(self.control.acquire(request, ticket, self.deadline())).unwrap();
-        assert!(
-            matches!(admitted.body(), WorkerControlReplyBody::Admission(Ok(_))),
-            "{:?}",
-            admitted.body()
-        );
-        drop(admitted);
         let result = await_original(self.control.establish(
-            EstablishParticipation::new(
+            ParticipationCreationHeader::new(
                 novarocks_execution_types::testkit::task_operation_id(),
                 participation,
-                ticket,
                 contents.catalog,
                 contents.filters,
                 contents.options,
                 contents.credential,
-                LeaseValidFor::new(LeaseBounds::INITIAL_REQUEST).unwrap(),
                 novarocks_execution_types::OperationIdentity::Background,
             ),
             self.deadline(),
@@ -458,7 +432,7 @@ pub fn factory_from_host(
             assert_eq!(request.participation(), self.participation);
             self.original.materialize(request)
         }
-        fn release(&self) -> ReleasedParticipationEvidence {
+        fn release(&self) -> FinalParticipationEvidence {
             self.original.release(self.participation)
         }
         fn advance_shared_domain(
@@ -497,8 +471,8 @@ impl ParticipationHostInstance for MetadataParticipationHost {
         assert_eq!(request.participation(), self.0);
         Ok(())
     }
-    fn release(&self) -> ReleasedParticipationEvidence {
-        ReleasedParticipationEvidence::none()
+    fn release(&self) -> FinalParticipationEvidence {
+        FinalParticipationEvidence::none()
     }
     fn advance_shared_domain(
         &self,
@@ -793,22 +767,6 @@ impl RpcNodePreparation {
         let first = originals
             .first()
             .expect("the original Participation members");
-        let quiesce = await_original(first.node.control.quiesce(
-            novarocks_execution_types::QuiesceParticipation::new(
-                novarocks_execution_types::testkit::task_operation_id(),
-                first.participation,
-            ),
-            first.node.deadline(),
-        ))
-        .unwrap();
-        assert!(matches!(
-            quiesce.body(),
-            WorkerParticipationReplyBody::Quiesce {
-                outcome: OperationOutcome::Accepted | OperationOutcome::Idempotent,
-                ..
-            }
-        ));
-        drop(quiesce);
         for original in originals {
             assert_eq!(original.participation, first.participation);
             assert!(Rc::ptr_eq(&original.node, &first.node));
@@ -816,35 +774,22 @@ impl RpcNodePreparation {
             state.2 = true;
             original.gate.changed.notify_all();
         }
-        let until = Instant::now() + Duration::from_secs(10);
-        loop {
-            let release = await_original(first.node.control.release(
-                novarocks_execution_types::ReleaseParticipation::new(
-                    novarocks_execution_types::testkit::task_operation_id(),
-                    first.participation,
-                ),
-                first.node.deadline(),
-            ))
-            .unwrap();
-            match release.body() {
-                WorkerParticipationReplyBody::Release {
-                    release:
-                        novarocks_execution_types::ReleaseOutcome::Released
-                        | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
-                    ..
-                } => return,
-                WorkerParticipationReplyBody::Release {
-                    release: novarocks_execution_types::ReleaseOutcome::NotReady,
-                    ..
-                } => {}
-                other => panic!("unexpected original Release: {other:?}"),
-            }
-            drop(release);
-            assert!(
-                Instant::now() < until,
-                "original Task/Participation did not release"
-            );
-            std::thread::sleep(Duration::from_millis(1));
+        let release = await_original(first.node.control.release(
+            novarocks_execution_types::ReleaseParticipation::new(
+                novarocks_execution_types::testkit::task_operation_id(),
+                first.participation,
+            ),
+            first.node.deadline(),
+        ))
+        .unwrap();
+        match release.body() {
+            WorkerParticipationReplyBody::Release {
+                release:
+                    novarocks_execution_types::ReleaseOutcome::Released
+                    | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
+                ..
+            } => {}
+            other => panic!("unexpected original Release: {other:?}"),
         }
     }
     pub fn loan(&self) -> PreparationControlLoan<'_> {

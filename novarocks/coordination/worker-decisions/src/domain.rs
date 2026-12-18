@@ -334,30 +334,30 @@ pub struct TaskDomains {
     edges: ExchangeEdgeDomain,
     closed_destinations: ExchangeDestinationClosureDomain,
 }
+
+/// Final applied positions survive the frozen shape and host resources.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TaskWatermarks {
+    pub splits: BTreeMap<PlanNodeId, SplitWatermark>,
+    pub filter: Option<DomainVersion>,
+    pub open: Option<EdgeOpenVersion>,
+    pub close: Option<DomainVersion>,
+}
 impl TaskDomains {
-    /// Retire at most one original neutral member or empty nested row. False
-    /// means one real member/row was removed; true means every owned dynamic
-    /// collection is empty and dropping the outer value performs no traversal.
-    pub(crate) fn retire_one(&mut self) -> bool {
-        if self.split_members.pop_first().is_some()
-            || self.destinations.pop_first().is_some()
-            || self.splits.nodes.pop_first().is_some()
-            || self.edges.members.pop_first().is_some()
-            || self.edges.opened.pop_first().is_some()
-        {
-            return false;
+    pub(crate) fn into_watermarks(self) -> TaskWatermarks {
+        TaskWatermarks {
+            splits: self
+                .splits
+                .nodes
+                .into_iter()
+                .map(|(node, watermark)| (node, watermark.receipt()))
+                .collect(),
+            filter: self.dynamic_filter.accepted_version(),
+            open: self.edges.accepted_version(),
+            close: self.closed_destinations.accepted_version(),
         }
-        if let Some(mut row) = self.edges.opened_sets.first_entry() {
-            if row.get_mut().pop_first().is_none() {
-                // The nested original set is already empty, so removing this
-                // version row cannot hide another member traversal in Drop.
-                row.remove();
-            }
-            return false;
-        }
-        self.closed_destinations.accepted.pop_first().is_none()
-            && self.closed_destinations.closed.pop_first().is_none()
     }
+
     pub fn new(
         split_nodes: impl IntoIterator<Item = PlanNodeId>,
         edges: impl IntoIterator<Item = ExchangeEdgeId>,
@@ -415,8 +415,7 @@ impl TaskDomains {
             }
         }
     }
-    /// The caller invokes this only after the corresponding bounded host
-    /// effect has been accepted into the step batch, before external publish.
+    /// Apply to the private journal. The host result determines publication.
     pub fn apply(&mut self, update: &TaskDomainInput) -> Result<DomainProgression, DomainConflict> {
         let progression = self.classify(update);
         if let DomainProgression::Conflict(conflict) = progression {
@@ -639,506 +638,106 @@ impl ParticipationDomains {
         }
     }
 }
-/// An owned projection journal. It borrows no host and visits at most one
-/// frozen domain member per `advance`. Other operations for the Task queue
-/// behind it until its host result commits or its journal rolls back.
-/// The journal owns only unpublished speculative tokens of this request. It
-/// never rewinds a previously committed request. Partially executed host work
-/// keeps its original WorkObligation and Task cleanup obligations after rollback;
-/// restoring pure tokens is not evidence of host exit or physical convergence.
+
+/// Only speculative changes from this request are reversible. The host owns
+/// any external effects until actual exit even when this journal rolls back.
 #[derive(Debug)]
-pub struct TaskDomainTransaction {
+pub(crate) struct TaskDomainTransaction {
     domains: TaskDomains,
-    updates: std::collections::VecDeque<TaskDomainInput>,
-    projection_index: usize,
+    updates: Vec<TaskDomainInput>,
     progressions: std::sync::Arc<Vec<DomainProgression>>,
-    building_progressions: Vec<DomainProgression>,
     undo: Vec<DomainUndo>,
-    open: Option<OpenProjection>,
-    garbage: Vec<BTreeSet<ExchangeEdgeId>>,
-    failure: Option<DomainConflict>,
-    projected: bool,
-    applied: bool,
-    completion: Option<std::collections::VecDeque<Option<u64>>>,
-    receipts: Vec<TaskDomainReceipt>,
-    receipt_edges: Vec<ExchangeEdgeId>,
-    receipt_index: usize,
 }
 #[derive(Debug)]
 enum DomainUndo {
     Split(PlanNodeId, Option<AcceptedSplitWatermark>),
     Filter(ScalarDomain),
-    Permission(ExchangeEdgeId, EdgeSendPermission),
-    OpenSet(EdgeOpenVersion),
+    Open(EdgeOpenVersion),
     Close(DomainVersion, (ExchangeEdgeId, TaskIdentity)),
 }
-#[derive(Debug)]
-struct OpenProjection {
-    index: usize,
-    set: BTreeSet<ExchangeEdgeId>,
-    any_open: bool,
-    same_set: bool,
-    applying: bool,
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TaskDomainTransactionProgress {
-    Pending,
-    Ready,
-    RolledBack(DomainConflict),
-    Complete,
-}
 impl TaskDomainTransaction {
-    pub fn new(domains: TaskDomains, updates: Vec<TaskDomainInput>) -> Self {
+    pub(crate) fn new(domains: TaskDomains, updates: Vec<TaskDomainInput>) -> Self {
         Self {
             domains,
-            updates: updates.into(),
-            projection_index: 0,
-            progressions: std::sync::Arc::new(Vec::new()),
-            building_progressions: Vec::new(),
+            updates,
+            progressions: std::sync::Arc::default(),
             undo: Vec::new(),
-            open: None,
-            garbage: Vec::new(),
-            failure: None,
-            projected: false,
-            applied: false,
-            completion: None,
-            receipts: Vec::new(),
-            receipt_edges: Vec::new(),
-            receipt_index: 0,
         }
     }
-    pub fn progressions(&self) -> std::sync::Arc<Vec<DomainProgression>> {
-        self.progressions.clone()
-    }
-    /// Host failure requests rollback of the exact already-projected state.
-    pub fn rollback(&mut self, conflict: DomainConflict) {
-        self.failure = Some(conflict);
-        if let Some(open) = self.open.take() {
-            self.garbage.push(open.set);
-        }
-    }
-    pub fn begin_completion(&mut self, queued: Vec<Option<u64>>) -> bool {
-        if !self.projected || self.failure.is_some() || queued.len() != self.updates.len() {
-            return false;
-        }
-        self.completion = Some(queued.into());
-        true
-    }
-    /// Returns the restored or committed state without copying any full map.
-    pub fn into_result(self) -> (TaskDomains, Vec<TaskDomainReceipt>, bool) {
-        (self.domains, self.receipts, self.applied)
-    }
-    pub fn advance(&mut self) -> TaskDomainTransactionProgress {
-        // BTreeSet destruction visits every node; dispose scratch sets with
-        // this same cursor instead of hiding that traversal in one poller step.
-        if let Some(set) = self.garbage.last_mut() {
-            if set.pop_first().is_none() {
-                self.garbage.pop();
-            }
-            return TaskDomainTransactionProgress::Pending;
-        }
-        if let Some(conflict) = self.failure {
-            if let Some(undo) = self.undo.pop() {
-                match undo {
-                    DomainUndo::Split(node, old) => match old {
-                        Some(old) => {
-                            self.domains.splits.nodes.insert(node, old);
-                        }
-                        None => {
-                            self.domains.splits.nodes.remove(&node);
-                        }
-                    },
-                    DomainUndo::Filter(old) => self.domains.dynamic_filter = old,
-                    DomainUndo::Permission(edge, old) => {
-                        if old == EdgeSendPermission::Open {
-                            self.domains.edges.opened.insert(edge);
-                        } else {
-                            self.domains.edges.opened.remove(&edge);
-                        }
-                    }
-                    DomainUndo::OpenSet(version) => {
-                        if let Some(set) = self.domains.edges.opened_sets.remove(&version) {
-                            self.garbage.push(set);
-                        }
-                    }
-                    DomainUndo::Close(version, member) => {
-                        self.domains.closed_destinations.accepted.remove(&version);
-                        self.domains.closed_destinations.closed.remove(&member);
-                    }
-                }
-                return TaskDomainTransactionProgress::Pending;
-            }
-            if self.updates.pop_front().is_some() {
-                return TaskDomainTransactionProgress::Pending;
-            }
-            return TaskDomainTransactionProgress::RolledBack(conflict);
-        }
-        if self.completion.is_some() {
-            return self.advance_completion();
-        }
-        if self.projected {
-            return TaskDomainTransactionProgress::Ready;
-        }
-        let Some(update) = self.updates.get(self.projection_index) else {
-            self.progressions =
-                std::sync::Arc::new(std::mem::take(&mut self.building_progressions));
-            self.projected = true;
-            return TaskDomainTransactionProgress::Ready;
-        };
-        if let TaskDomainInput::Open { version, edges } = update {
-            let open = self.open.get_or_insert_with(|| OpenProjection {
-                index: 0,
-                set: BTreeSet::new(),
-                any_open: false,
-                same_set: self
-                    .domains
-                    .edges
-                    .opened_sets
-                    .get(version)
-                    .is_some_and(|set| set.len() == edges.len()),
-                applying: false,
-            });
-            if let Some(edge) = edges.get(open.index).copied() {
-                if open.applying {
-                    let old = self.domains.edges.permission(edge).expect("validated edge");
-                    self.domains.edges.opened.insert(edge);
-                    self.undo.push(DomainUndo::Permission(edge, old));
-                } else {
-                    let Some(permission) = self.domains.edges.permission(edge) else {
-                        self.rollback(DomainConflict::UnknownMember);
-                        return TaskDomainTransactionProgress::Pending;
-                    };
-                    if !open.set.insert(edge) {
-                        self.rollback(DomainConflict::SameTokenDifferentContent);
-                        return TaskDomainTransactionProgress::Pending;
-                    }
-                    open.any_open |= permission == EdgeSendPermission::Open;
-                    open.same_set &= self
-                        .domains
-                        .edges
-                        .opened_sets
-                        .get(version)
-                        .is_some_and(|set| set.contains(&edge));
-                }
-                open.index += 1;
-                return TaskDomainTransactionProgress::Pending;
-            }
-            if open.applying {
-                let open = self.open.take().expect("active open projection");
-                self.domains.edges.opened_sets.insert(*version, open.set);
-                self.undo.push(DomainUndo::OpenSet(*version));
-                self.building_progressions.push(DomainProgression::Apply);
-                self.applied = true;
-                self.projection_index += 1;
-                return TaskDomainTransactionProgress::Pending;
-            }
-            let progression = if edges.is_empty() {
-                DomainProgression::Conflict(DomainConflict::UnknownMember)
-            } else if self.domains.edges.opened_sets.contains_key(version) {
-                if open.same_set {
-                    DomainProgression::Idempotent
-                } else {
-                    DomainProgression::Conflict(DomainConflict::SameTokenDifferentContent)
-                }
-            } else if self
-                .domains
-                .edges
-                .accepted_version()
-                .is_some_and(|highest| *version < highest)
-            {
-                DomainProgression::Older
-            } else if open.any_open {
-                DomainProgression::Conflict(DomainConflict::SameTokenDifferentContent)
-            } else {
-                DomainProgression::Apply
-            };
-            match progression {
-                DomainProgression::Conflict(conflict) => self.rollback(conflict),
-                DomainProgression::Apply => {
-                    open.applying = true;
-                    open.index = 0;
-                }
-                progression => {
-                    self.garbage
-                        .push(self.open.take().expect("open projection").set);
-                    self.building_progressions.push(progression);
-                    self.projection_index += 1;
-                }
-            }
-            return TaskDomainTransactionProgress::Pending;
-        }
-        let progression = self.domains.classify(update);
-        if let DomainProgression::Conflict(conflict) = progression {
-            self.rollback(conflict);
-            return TaskDomainTransactionProgress::Pending;
-        }
-        if progression == DomainProgression::Apply {
-            self.applied = true;
-            self.undo.push(match update {
+    /// Prepare the complete domain batch without copying the original maps.
+    /// No other request for this Task may use the maps until commit or rollback.
+    pub(crate) fn project(&mut self) -> Result<(), DomainConflict> {
+        let mut progressions = Vec::with_capacity(self.updates.len());
+        for update in &self.updates {
+            let old = match update {
                 TaskDomainInput::Split { node, .. } => {
                     DomainUndo::Split(*node, self.domains.splits.nodes.get(node).copied())
                 }
                 TaskDomainInput::Filter { .. } => DomainUndo::Filter(self.domains.dynamic_filter),
+                TaskDomainInput::Open { version, .. } => DomainUndo::Open(*version),
                 TaskDomainInput::Close {
                     version,
                     edge,
                     destination,
                 } => DomainUndo::Close(*version, (*edge, *destination)),
-                TaskDomainInput::Open { .. } => unreachable!("open handled with a member cursor"),
-            });
-            self.domains.apply(update).expect("classified update");
-        }
-        self.building_progressions.push(progression);
-        self.projection_index += 1;
-        TaskDomainTransactionProgress::Pending
-    }
-    fn advance_completion(&mut self) -> TaskDomainTransactionProgress {
-        let Some(update) = self.updates.front() else {
-            // Undo records contain only IDs/scalars, so clearing this Vec has
-            // no member traversal or user destructor.
-            self.undo.clear();
-            return TaskDomainTransactionProgress::Complete;
-        };
-        let progression = self.progressions[self.receipts.len()];
-        if let TaskDomainInput::Open { edges, .. } = update {
-            if let Some(edge) = edges.get(self.receipt_index) {
-                if self.domains.edges.permission(*edge) == Some(EdgeSendPermission::Open) {
-                    self.receipt_edges.push(*edge);
-                }
-                self.receipt_index += 1;
-                return TaskDomainTransactionProgress::Pending;
+            };
+            let progression = self.domains.apply(update)?;
+            if progression == DomainProgression::Apply {
+                self.undo.push(old);
             }
-            self.receipts.push(TaskDomainReceipt::OpenExchangeEdges {
-                accepted_version: self
-                    .domains
-                    .edges
-                    .accepted_version()
-                    .expect("accepted open update"),
-                opened: std::mem::take(&mut self.receipt_edges),
-                progression,
-            });
-            self.receipt_index = 0;
-        } else {
-            let queued = self
-                .completion
-                .as_ref()
-                .expect("completion active")
-                .front()
-                .copied()
-                .flatten();
-            self.receipts
-                .push(self.domains.receipt(update, progression, queued));
+            progressions.push(progression);
         }
-        self.completion
-            .as_mut()
-            .expect("completion active")
-            .pop_front();
-        self.updates.pop_front();
-        TaskDomainTransactionProgress::Pending
+        self.progressions = std::sync::Arc::new(progressions);
+        Ok(())
+    }
+    pub(crate) fn progressions(&self) -> std::sync::Arc<Vec<DomainProgression>> {
+        self.progressions.clone()
+    }
+    pub(crate) fn rollback(mut self) -> TaskDomains {
+        for undo in self.undo.into_iter().rev() {
+            match undo {
+                DomainUndo::Split(node, Some(previous)) => {
+                    self.domains.splits.set_watermark(node, previous)
+                }
+                DomainUndo::Split(node, None) => {
+                    self.domains.splits.nodes.remove(&node);
+                }
+                DomainUndo::Filter(old) => self.domains.dynamic_filter = old,
+                DomainUndo::Open(version) => {
+                    // Applying an Open requires all requested members to be closed.
+                    if let Some(edges) = self.domains.edges.opened_sets.remove(&version) {
+                        for edge in edges {
+                            self.domains.edges.opened.remove(&edge);
+                        }
+                    }
+                }
+                DomainUndo::Close(version, member) => {
+                    self.domains.closed_destinations.accepted.remove(&version);
+                    self.domains.closed_destinations.closed.remove(&member);
+                }
+            }
+        }
+        self.domains
+    }
+    pub(crate) fn can_commit(&self, queued: &[Option<u64>]) -> bool {
+        self.progressions.len() == self.updates.len() && queued.len() == self.updates.len()
+    }
+    pub(crate) fn commit(
+        self,
+        queued: Vec<Option<u64>>,
+    ) -> (TaskDomains, Vec<TaskDomainReceipt>, bool) {
+        assert!(self.can_commit(&queued));
+        let applied = !self.undo.is_empty();
+        let receipts = self
+            .updates
+            .iter()
+            .zip(self.progressions.iter())
+            .zip(queued)
+            .map(|((update, &progression), depth)| self.domains.receipt(update, progression, depth))
+            .collect();
+        (self.domains, receipts, applied)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn scalar_replay_older_and_seal_are_independent() {
-        let a = ContentFingerprint::from_bytes([1; 16]);
-        let b = ContentFingerprint::from_bytes([2; 16]);
-        let d = ScalarDomain::empty().apply(DomainVersion::FIRST, a);
-        assert_eq!(
-            d.classify(DomainVersion::FIRST, a),
-            DomainProgression::Idempotent
-        );
-        assert_eq!(
-            d.classify(DomainVersion::FIRST, b),
-            DomainProgression::Conflict(DomainConflict::SameTokenDifferentContent)
-        );
-    }
-    #[test]
-    fn credential_equality_is_bound_to_the_exact_installed_resource() {
-        let state = CredentialState {
-            credential_domain_id: CredentialDomainId::new(3),
-            epoch: CredentialEpoch::FIRST,
-            resource: 7,
-        };
-        let input = CredentialInput {
-            credential_domain_id: state.credential_domain_id,
-            epoch: state.epoch,
-            current_resource: 7,
-            replacement_resource: 8,
-            same_material: true,
-        };
-        assert_eq!(state.classify(input), DomainProgression::Idempotent);
-        assert_eq!(
-            state.classify(CredentialInput {
-                current_resource: 9,
-                ..input
-            }),
-            DomainProgression::Conflict(DomainConflict::UnknownMember)
-        );
-        assert_eq!(
-            state.classify(CredentialInput {
-                same_material: false,
-                ..input
-            }),
-            DomainProgression::Conflict(DomainConflict::SameTokenDifferentContent)
-        );
-        assert_eq!(
-            state.classify(CredentialInput {
-                epoch: CredentialEpoch::new(2).unwrap(),
-                same_material: false,
-                ..input
-            }),
-            DomainProgression::Apply
-        );
-        assert_eq!(
-            state.classify(CredentialInput {
-                epoch: CredentialEpoch::new(3).unwrap(),
-                ..input
-            }),
-            DomainProgression::Conflict(DomainConflict::Gap)
-        );
-    }
-    #[test]
-    fn split_watermarks_do_not_hash_replayed_payloads() {
-        let one = SplitSequence::new(1).unwrap();
-        let two = SplitSequence::new(2).unwrap();
-        let d = AcceptedSplitWatermark::default();
-        let offer = SplitOffer::Batch {
-            first: one,
-            last: two,
-            no_more: false,
-        };
-        assert_eq!(d.classify(offer), DomainProgression::Apply);
-        let d = d.apply(offer);
-        assert_eq!(d.classify(offer), DomainProgression::Idempotent);
-        assert_eq!(d.classify(SplitOffer::Seal), DomainProgression::Apply);
-        assert_eq!(
-            d.apply(SplitOffer::Seal).classify(offer),
-            DomainProgression::Idempotent
-        );
-    }
-    fn projected(transaction: &mut TaskDomainTransaction) -> TaskDomainTransactionProgress {
-        for _ in 0..1000 {
-            let progress = transaction.advance();
-            if progress != TaskDomainTransactionProgress::Pending {
-                return progress;
-            }
-        }
-        panic!("bounded test transaction failed to advance");
-    }
-    #[test]
-    fn incremental_domain_projection_matches_single_step_and_builds_final_receipts() {
-        let node = PlanNodeId::new(1).unwrap();
-        let a = ExchangeEdgeId::new(1).unwrap();
-        let b = ExchangeEdgeId::new(2).unwrap();
-        let original = TaskDomains::new([node], [a, b], []);
-        let updates = vec![
-            TaskDomainInput::Split {
-                node,
-                offer: SplitOffer::Batch {
-                    first: SplitSequence::new(1).unwrap(),
-                    last: SplitSequence::new(3).unwrap(),
-                    no_more: false,
-                },
-            },
-            TaskDomainInput::Open {
-                version: EdgeOpenVersion::new(1).unwrap(),
-                edges: vec![a, b],
-            },
-            TaskDomainInput::Split {
-                node,
-                offer: SplitOffer::Seal,
-            },
-        ];
-        let mut expected = original.clone();
-        let expected_progressions: Vec<_> = updates
-            .iter()
-            .map(|update| expected.apply(update).unwrap())
-            .collect();
-        let expected_receipts: Vec<_> = updates
-            .iter()
-            .zip(&expected_progressions)
-            .map(|(update, progression)| expected.receipt(update, *progression, None))
-            .collect();
-        let mut transaction = TaskDomainTransaction::new(original, updates);
-        assert_eq!(
-            projected(&mut transaction),
-            TaskDomainTransactionProgress::Ready
-        );
-        assert_eq!(transaction.progressions().as_ref(), &expected_progressions);
-        assert!(transaction.begin_completion(vec![None; 3]));
-        assert_eq!(
-            projected(&mut transaction),
-            TaskDomainTransactionProgress::Complete
-        );
-        let (actual, receipts, applied) = transaction.into_result();
-        assert!(applied);
-        assert_eq!(receipts, expected_receipts);
-        assert_eq!(actual.splits, expected.splits);
-        assert_eq!(actual.edges, expected.edges);
-    }
-    #[test]
-    fn failed_projection_and_host_failure_restore_every_touched_domain_without_cloning_owner_maps()
-    {
-        let node = PlanNodeId::new(1).unwrap();
-        let a = ExchangeEdgeId::new(1).unwrap();
-        let b = ExchangeEdgeId::new(2).unwrap();
-        let mut original = TaskDomains::new([node], [a, b], []);
-        original
-            .apply(&TaskDomainInput::Split {
-                node,
-                offer: SplitOffer::Batch {
-                    first: SplitSequence::new(1).unwrap(),
-                    last: SplitSequence::new(2).unwrap(),
-                    no_more: false,
-                },
-            })
-            .unwrap();
-        // This is a previously committed request, outside the new journal.
-        for fail_during_projection in [false, true] {
-            let mut updates = vec![
-                TaskDomainInput::Split {
-                    node,
-                    offer: SplitOffer::Seal,
-                },
-                TaskDomainInput::Open {
-                    version: EdgeOpenVersion::new(1).unwrap(),
-                    edges: vec![a, b],
-                },
-            ];
-            if fail_during_projection {
-                updates.push(TaskDomainInput::Open {
-                    version: EdgeOpenVersion::new(2).unwrap(),
-                    edges: vec![a],
-                });
-            }
-            let mut transaction = TaskDomainTransaction::new(original.clone(), updates);
-            let first = projected(&mut transaction);
-            if !fail_during_projection {
-                assert_eq!(first, TaskDomainTransactionProgress::Ready);
-                transaction.rollback(DomainConflict::SameTokenDifferentContent);
-                assert_eq!(
-                    projected(&mut transaction),
-                    TaskDomainTransactionProgress::RolledBack(
-                        DomainConflict::SameTokenDifferentContent
-                    )
-                );
-            } else {
-                assert_eq!(
-                    first,
-                    TaskDomainTransactionProgress::RolledBack(
-                        DomainConflict::SameTokenDifferentContent
-                    )
-                );
-            }
-            let (restored, receipts, _) = transaction.into_result();
-            assert!(receipts.is_empty());
-            assert_eq!(restored.splits, original.splits);
-            assert_eq!(restored.edges, original.edges);
-            assert_eq!(restored.dynamic_filter, original.dynamic_filter);
-            assert_eq!(restored.closed_destinations, original.closed_destinations);
-        }
-    }
-}
+mod tests;

@@ -20,8 +20,9 @@ use novarocks_connector_types::{
     ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
 };
 use novarocks_execution_types::{
-    AttemptId, PlanNodeId, QueryExecutionId, QueryId, SplitAssignmentIntent, SplitOffer,
-    SplitSequence, StageId, TaskDomainUpdate, TaskId, TaskIdentity, UpdateTask,
+    AttemptId, MaxWait, OperationKind, PlanNodeId, QueryExecutionId, QueryId,
+    SplitAssignmentIntent, SplitOffer, SplitSequence, StageId, TaskDomainUpdate, TaskId,
+    TaskIdentity, UpdateTask,
     failure::{FailureClass, FailureProjection},
 };
 use novarocks_proto::{connector_read as dto, novarocks::ApplyTaskOperationsRequest};
@@ -72,7 +73,7 @@ fn item(sequence_id: u64) -> dto::ScheduledSplit {
     }
 }
 
-fn verify(identity: TaskIdentity, quoted: QuotedSplitAssignment) -> usize {
+fn verify(identity: TaskIdentity, quoted: QuotedSplitAssignment, wait: MaxWait) -> usize {
     let assignment = quoted.assignment;
     let offer = match (assignment.splits.first(), assignment.splits.last()) {
         (Some(first), Some(last)) => SplitOffer::batch(
@@ -97,9 +98,11 @@ fn verify(identity: TaskIdentity, quoted: QuotedSplitAssignment) -> usize {
         identity,
         vec![domain],
     )
-    .unwrap();
+    .unwrap()
+    .with_max_wait(wait);
     let response = NonZeroU64::new(64 << 20).unwrap();
     let request = ApplyTaskOperationsRequest {
+        creation_header: None,
         operations: vec![encode_update_task(&update, vec![encoded])],
         response_max_bytes: response.get(),
     };
@@ -115,11 +118,14 @@ fn verify(identity: TaskIdentity, quoted: QuotedSplitAssignment) -> usize {
 fn exact_prefix_prices_sequence_width_and_seal_without_allocating_an_identity() {
     let task = task();
     let node = PlanNodeId::new(12).unwrap();
+    let wait = MaxWait::default_for(OperationKind::UpdateTask);
+    let verify = |identity, quoted| verify(identity, quoted, wait);
     let quote = |seq: std::ops::Range<u64>, limit, terminal| {
         quote_target(
             task,
             node,
             limit,
+            wait,
             seq.map(|id| Ok(item(id))).collect::<Vec<_>>().into_iter(),
             terminal,
         )
@@ -142,7 +148,7 @@ fn exact_prefix_prices_sequence_width_and_seal_without_allocating_an_identity() 
     assert!(!prefix.assignment.no_more_splits);
     verify(task, prefix);
     let seal = verify(task, quote(129..129, first, true));
-    assert!(quote_target(task, node, seal - 1, std::iter::empty(), true).is_err());
+    assert!(quote_target(task, node, seal - 1, wait, std::iter::empty(), true).is_err());
 }
 
 #[test]
@@ -151,9 +157,36 @@ fn complete_public_split_and_operation_must_fit_even_when_private_bytes_do() {
     let node = PlanNodeId::new(12).unwrap();
     let split = item(1);
     for limit in [512, split.encoded_len()] {
-        let err =
-            quote_target(task, node, limit, std::iter::once(Ok(split.clone())), false).unwrap_err();
+        let err = quote_target(
+            task,
+            node,
+            limit,
+            MaxWait::default_for(OperationKind::UpdateTask),
+            std::iter::once(Ok(split.clone())),
+            false,
+        )
+        .unwrap_err();
         assert_eq!(err.protocol().kind(), &ProtocolErrorKind::Capacity);
         assert_eq!(err.failure_fact().class(), FailureClass::Resource);
     }
+}
+
+#[test]
+fn split_price_tracks_the_configured_wait_across_varint_boundaries() {
+    let identity = task();
+    let price = |millis| {
+        let wait = MaxWait::new(std::time::Duration::from_millis(millis)).unwrap();
+        let quote = quote_target(
+            identity,
+            PlanNodeId::new(12).unwrap(),
+            usize::MAX,
+            wait,
+            std::iter::once(Ok(item(1))),
+            false,
+        )
+        .unwrap();
+        verify(identity, quote, wait)
+    };
+    assert_eq!(price(128), price(127) + 1);
+    assert_eq!(price(16384), price(16383) + 1);
 }

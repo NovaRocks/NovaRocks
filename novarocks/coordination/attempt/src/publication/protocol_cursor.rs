@@ -26,8 +26,8 @@
 
 use super::{ProtocolMembership, ProtocolPublication, ProtocolTaskChange};
 use crate::{
-    capacity::StepContext, error::TaskExecutionError, execution::QueryTaskExecution,
-    failure::AttemptFailure, graph::TaskGraph,
+    error::TaskExecutionError, execution::QueryTaskExecution, failure::AttemptFailure,
+    graph::TaskGraph,
 };
 use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_types::TaskId;
@@ -37,7 +37,6 @@ use std::{collections::BTreeSet, sync::Arc};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PublicationProgress {
     Idle,
-    Yield,
     Ready,
     AwaitingApply,
     Failed,
@@ -102,22 +101,12 @@ impl ProtocolPublicationCursor {
     pub(crate) fn permits_protocol_turn(&self) -> bool {
         !self.has_pending_apply() && !self.failed
     }
+    #[cfg(test)]
     pub(crate) fn failed(&self) -> bool {
         self.failed
     }
     pub(crate) fn has_pending_apply(&self) -> bool {
         self.cut.is_some() || self.flight.is_some()
-    }
-    /// Only unfinished charged traversal can request an immediate continuation.
-    /// A ready batch waits for real Source credit; an in-flight batch waits for
-    /// its actual apply result. Neither is a reason to poll an idle actor.
-    #[cfg(test)]
-    pub(crate) fn needs_continuation(&self) -> bool {
-        !self.failed
-            && self
-                .cut
-                .as_ref()
-                .is_some_and(|cut| !cut.remaining.is_empty())
     }
     /// Call only at a real old publication point, including initial drive
     /// binding. A dormant/unbound drive must not call this method. No automatic
@@ -159,7 +148,6 @@ impl ProtocolPublicationCursor {
     pub(crate) fn advance(
         &mut self,
         execution: &QueryTaskExecution,
-        context: &mut dyn StepContext,
     ) -> Result<PublicationProgress, TaskExecutionError> {
         self.verify_execution(execution)?;
         if self.failed {
@@ -179,9 +167,6 @@ impl ProtocolPublicationCursor {
             ));
         }
         while let Some(&task_id) = cut.remaining.first() {
-            if !context.charge(1) {
-                return Ok(PublicationProgress::Yield);
-            }
             let task = execution
                 .task(task_id)
                 .ok_or_else(|| error("changed accepted Task is absent from its frozen graph"))?;
@@ -191,7 +176,7 @@ impl ProtocolPublicationCursor {
                 identity: task.identity(),
                 create_ownership_proven: task.create_ownership_proven(),
                 create_rejected: task.create_rejected(),
-                convergence: execution.accepted_task_convergence(task.identity()),
+                counters: execution.accepted_task_counters(task.identity()),
                 status: task.status().cloned(),
                 first_writer_witness: execution
                     .accepted_protocol_writer_witness(task_id)

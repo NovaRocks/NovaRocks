@@ -72,6 +72,8 @@ const TASK_FEEDBACK_UNAVAILABLE_MARKER: &str =
 const TASK_FEEDBACK_FOREIGN_ATTEMPT_MARKER: &str =
     novarocks_observation_markers::TASK_RUNTIME_FILTER_FEEDBACK_FOREIGN_ATTEMPT;
 
+mod final_participation;
+
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(AcceptedAfterAckDrop::default()),
@@ -80,6 +82,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(Ncp5FeedbackUnavailable::default()),
         Box::new(Nid2ForeignAttemptRejection::default()),
         Box::new(Ncp5PartitionedFeedbackPruning),
+        Box::new(final_participation::Diagnostics::default()),
     ]
 }
 
@@ -449,6 +452,7 @@ fn run_accepted_after_ack_drop(
                     candidate.deadline,
                 )?;
             assert_remote_contribution_candidate(&candidate_snapshot)?;
+            final_participation::verify_reads(context, &candidate_snapshot)?;
             context.action(
                 "typed terminal oracle verified a multi-backend Runtime Filter contribution candidate",
             );
@@ -1015,7 +1019,7 @@ fn candidate_spec() -> StatementSpec {
     StatementSpec {
         sql: runtime_filter_count_query(&runtime_filter_tables("retry")),
         faults: vec![],
-        observations: vec![],
+        observations: final_participation::observe_tasks(),
     }
 }
 fn retry_spec() -> StatementSpec {
@@ -1236,6 +1240,18 @@ fn create_runtime_filter_tables(
     RuntimeFilterTables,
     novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture,
 )> {
+    create_partitioned_tables(context, control, suffix, false)
+}
+
+fn create_partitioned_tables(
+    context: &mut ScenarioContext,
+    control: &mut SqlSession,
+    suffix: &str,
+    even_keys: bool,
+) -> Result<(
+    RuntimeFilterTables,
+    novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture,
+)> {
     let deadline = context.deadline();
     let warehouse =
         super::connector::create_warehouse(context, &format!("runtime-filter-{suffix}"))?;
@@ -1270,17 +1286,39 @@ fn create_runtime_filter_tables(
         deadline,
     )
     .context("create Runtime Filter build table")?;
-    rf_execute(control, format!(
+    if even_keys {
+        // Same 2,000-row probe and three build files as the distributed SQL case.
+        rf_execute(
+            control,
+            format!(
+                "INSERT INTO {}.{}.{} SELECT sequential_number, sequential_number % 200 FROM TABLE(sequence(1, 2000))",
+                tables.catalog, tables.database, tables.probe
+            ),
+            deadline,
+        )?;
+        for (first, last) in [(1, 67), (68, 134), (135, 200)] {
+            rf_execute(
+                control,
+                format!(
+                    "INSERT INTO {}.{}.{} SELECT sequential_number % 200, CASE WHEN (sequential_number % 200) % 2 = 0 THEN 'Y' ELSE 'N' END FROM TABLE(sequence({first}, {last}))",
+                    tables.catalog, tables.database, tables.build
+                ),
+                deadline,
+            )?;
+        }
+    } else {
+        rf_execute(control, format!(
             "INSERT INTO {}.{}.{} SELECT sequential_number, sequential_number % 600 FROM TABLE(sequence(1, 6000))",
             tables.catalog, tables.database, tables.probe
         ), deadline)
         .context("write Runtime Filter probe rows")?;
-    for partition in 0..REQUIRED_BACKENDS {
-        rf_execute(control, format!(
+        for partition in 0..REQUIRED_BACKENDS {
+            rf_execute(control, format!(
                 "INSERT INTO {}.{}.{} SELECT (sequential_number * 3 + {partition}) % 600, CASE WHEN sequential_number = 1 THEN 'Y' ELSE 'N' END FROM TABLE(sequence(1, 200))",
                 tables.catalog, tables.database, tables.build
             ), deadline)
             .with_context(|| format!("write Runtime Filter build partition {partition}"))?;
+        }
     }
     rf_execute(
         control,

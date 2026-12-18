@@ -72,17 +72,15 @@ fn test_data_runtime() -> WorkerDataRuntime {
 }
 
 /// The production timer, without another protocol request or a sweep,
-/// expires the original admission grant and returns its actual ticket fee.
+/// expires the original early abort record and returns its directory entry.
 #[test]
-fn the_production_timer_expires_the_original_admission_ticket() {
+fn the_production_timer_expires_the_original_early_abort() {
     use crate::worker_task_execution::tests::node_fixture::{
         RpcNodeFixture, await_original, factory_from_host,
     };
-    use novarocks_execution_types::{
-        AcquireParticipationAdmissionTicket, AdmissionTicketId, LeaseValidFor,
-    };
+    use novarocks_execution_types::{AbortCause, AbortParticipation, OperationOutcome};
     use novarocks_execution_types::{QueryExecutionId, QueryId};
-    use novarocks_worker::{WorkerAdmissionEpochAuthority, WorkerControlReplyBody};
+    use novarocks_worker::{WorkerAbortDelivery, WorkerControlReplyBody};
 
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let node = RpcNodeFixture::start(
@@ -101,49 +99,47 @@ fn the_production_timer_expires_the_original_admission_ticket() {
         novarocks_cluster_types::testkit::coordinator_process_id(),
         backend,
     );
-    let request = AcquireParticipationAdmissionTicket::new(
+    let request = AbortParticipation::new(
         novarocks_execution_types::testkit::task_operation_id(),
         participation,
-        LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-        node.control.admission_epoch_capability(),
+        AbortCause::QueryFailed,
     );
-    let ticket = AdmissionTicketId::try_from_bytes(
-        novarocks_execution_types::testkit::task_operation_id().to_bytes(),
-    )
-    .unwrap();
-    let delivery = await_original(node.control.acquire(request, ticket, node.deadline()))
-        .expect("original ticket delivery");
-    assert!(matches!(
-        delivery.body(),
-        WorkerControlReplyBody::Admission(Ok(_))
-    ));
+    let WorkerAbortDelivery::Directory(delivery) =
+        await_original(node.control.abort(request, node.deadline()))
+            .expect("original abort delivery")
+    else {
+        panic!("no host exists")
+    };
+    assert!(
+        matches!(delivery.body(),WorkerControlReplyBody::Participation(ack) if ack.outcome==OperationOutcome::Accepted && ack.termination_cause==Some(AbortCause::QueryFailed))
+    );
     drop(delivery);
     let initial_deadline = std::time::Instant::now() + Duration::from_secs(5);
     let initial = loop {
-        if let Some(sample) = node.control.try_admission_snapshot() {
+        if let Some(sample) = node.control.try_protocol_retention_snapshot() {
             break sample;
         }
         assert!(
             std::time::Instant::now() < initial_deadline,
-            "original grant snapshot remained unavailable"
+            "early abort snapshot remained unavailable"
         );
         std::thread::yield_now();
     };
-    assert_eq!(initial.logical_live_grants, 1);
+    assert_eq!(initial.control.directory_records, 1);
 
     node.advance_clock(Duration::from_secs(600));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         if node
             .control
-            .try_admission_snapshot()
-            .is_some_and(|sample| sample.logical_live_grants == 0)
+            .try_protocol_retention_snapshot()
+            .is_some_and(|sample| sample.control.directory_records == 0)
         {
             break;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "production timer did not expire the original ticket"
+            "production timer did not expire the original early abort"
         );
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -164,6 +160,9 @@ fn http_get(port: u16, path: &str) -> std::io::Result<String> {
 fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
     let control_grpc_port = unused_port();
     WorkerServerConfig {
+        wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
+        task_client_timeout: std::time::Duration::from_secs(30),
+        task_info_max_age: std::time::Duration::from_secs(60),
         build_identity: "fixture-backend-build".to_owned(),
         started_at: std::time::Instant::now(),
         #[cfg(novarocks_dev_controls)]
@@ -261,7 +260,7 @@ async fn connect_live_channel(grpc_port: u16) -> tonic::transport::Channel {
 /// that installed it.
 ///
 /// The task protocol installs its participant with
-/// `EstablishParticipation` and creates no `InitQuery` manifest, so the
+/// `ParticipationCreationHeader` and creates no `InitQuery` manifest, so the
 /// fragment query lifecycle holds nothing for such an attempt. With only
 /// that owner wired, every producer contribution and every materialized
 /// artifact is refused at the peer as query-unavailable. Nothing fails --
@@ -312,6 +311,9 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
             std::num::NonZeroUsize::new(32 * 1024 * 1024).unwrap(),
         ),
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        novarocks_execution_types::OperationWaitCaps::DEFAULT,
+        Duration::from_secs(30),
+        Duration::from_secs(60),
         super::RootProducerLimits::try_new(1, 64, 1024 * 1024)
             .expect("finite root producer limits"),
         novarocks_worker::TaskPreparationLimits::default(),
@@ -599,13 +601,9 @@ fn readiness_failure_stops_and_joins_started_listener() {
 #[test]
 fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
     use crate::worker_task_execution::tests::node_fixture::await_original;
-    use novarocks_execution_types::{
-        AcquireParticipationAdmissionTicket, AdmissionTicketId, LeaseValidFor,
-    };
+    use novarocks_execution_types::OperationOutcome;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-    use novarocks_worker::{
-        WorkerAdmissionEpochAuthority, WorkerControlReplyBody, WorkerRequestError,
-    };
+    use novarocks_worker::{WorkerControlReplyBody, WorkerRequestError};
     use std::time::Instant;
 
     let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
@@ -616,6 +614,7 @@ fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
         config.installation_id =
             novarocks_cluster_types::InstallationNodeId::try_new("be-deployment-id").unwrap();
         config.environment = "warehouse_a".into();
+        config.catalog_deployment = Some(super::BackendCatalogDeployment::Static(vec![]));
         let expected_node_version = config.node_version.clone();
         let metrics_port = config.primary_http.http_port.unwrap();
         let (request, stop) = crate::role_stop::role_stop_channel();
@@ -627,22 +626,21 @@ fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
             novarocks_cluster_types::testkit::coordinator_process_id(),
             host.process_descriptor().process_id(),
         );
-        let acquire = || {
-            let request = AcquireParticipationAdmissionTicket::new(
-                novarocks_execution_types::testkit::task_operation_id(),
-                participation,
-                LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-                worker.admission_epoch_capability(),
+        let establish = || {
+            let header = memory_info::creation_header(
+                &novarocks_rpc_codec::identity::encode_participation_ref(participation),
             );
-            let ticket = AdmissionTicketId::try_from_bytes(
-                novarocks_execution_types::testkit::task_operation_id().to_bytes(),
+            let request = novarocks_rpc_codec::operation::decode_creation_header(
+                &header,
+                novarocks_rpc_codec::FieldPath::root("creation_header"),
+                Instant::now(),
             )
+            .unwrap()
+            .as_neutral()
             .unwrap();
-            await_original(worker.acquire(
-                request,
-                ticket,
-                worker.now().saturating_add(Duration::from_secs(2)),
-            ))
+            await_original(
+                worker.establish(request, worker.now().saturating_add(Duration::from_secs(2))),
+            )
         };
         let info = || {
             let response = http_get(metrics_port, "/v1/info").expect("read backend info");
@@ -664,18 +662,18 @@ fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
         let uptime = initial["uptime"].as_str().unwrap();
         assert!(uptime.strip_suffix("ms").unwrap().parse::<u128>().unwrap() >= 1000);
         assert!(matches!(
-            acquire(),
+            establish(),
             Err(WorkerRequestError::StartupIncomplete)
         ));
 
         if startup_wins {
             assert_eq!(stop.before_stop(|| host.publish_ready()), Some(true));
             assert_eq!(info()["starting"], false);
-            let delivery = acquire().expect("the Worker opens only after local publication");
+            let delivery = establish().expect("the Worker opens only after local publication");
             assert!(matches!(
-                delivery.body(),
-                WorkerControlReplyBody::Admission(Ok(_))
-            ));
+                            delivery.body(),
+            WorkerControlReplyBody::Participation(ack) if ack.outcome==OperationOutcome::Accepted
+                        ));
         }
         request.request();
         assert_eq!(stop.before_stop(|| host.publish_ready()), None);
@@ -687,7 +685,7 @@ fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
         assert_eq!(stopping["starting"], !startup_wins);
         assert_eq!(stopping["state"], "SHUTTING_DOWN");
         assert!(
-            acquire().is_err(),
+            establish().is_err(),
             "fresh Work cannot pass the draining Worker"
         );
         host.shutdown().expect("join all backend owners");
@@ -777,11 +775,6 @@ async fn application_authenticates_complete_rpc_route_set_before_domain_or_fallb
         heartbeat.descriptor.as_ref().unwrap().node_id.as_deref(),
         Some("backend_test")
     );
-    let capability = heartbeat
-        .admission_epoch_capability
-        .expect("heartbeat publishes the current admission epoch capability");
-    assert_eq!(capability.value.len(), 16);
-    assert!(capability.value.iter().any(|byte| *byte != 0));
 
     let channel = connect_live_channel(grpc_port).await;
     let service = tonic::service::interceptor::InterceptedService::new(
@@ -951,6 +944,9 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
             std::num::NonZeroUsize::new(32 * 1024 * 1024).unwrap(),
         ),
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        novarocks_execution_types::OperationWaitCaps::DEFAULT,
+        Duration::from_secs(30),
+        Duration::from_secs(60),
         super::RootProducerLimits::try_new(1, 64, 1024 * 1024)
             .expect("finite root producer limits"),
         novarocks_worker::TaskPreparationLimits::default(),
@@ -1012,6 +1008,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
     // and its original arrival deadline, as the production handler does.
     use tower::ServiceExt;
     let raw = protocol::ApplyTaskOperationsRequest {
+        creation_header: None,
         response_max_bytes: novarocks_rpc_codec::TransportBudget::DEFAULT
             .message_limits()
             .ordinary_response_max_bytes as u64,

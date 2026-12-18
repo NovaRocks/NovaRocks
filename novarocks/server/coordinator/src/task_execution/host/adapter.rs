@@ -39,16 +39,11 @@ use crate::{
         host::{CoordinatorLanePolicy, EffectExecutor, EffectSource, HostBinding},
         membership::{FrozenMember, MembershipRegistration, MembershipTarget, membership_input},
     },
-    rpc::{
-        data_runtime::CoordinatorDataRuntime,
-        transport_capacity::{RpcTransportCapacity, TransportCapacityRefusal},
-    },
+    rpc::data_runtime::CoordinatorDataRuntime,
     task_execution::host::custody::TransportRetirements,
 };
 use novarocks_attempt::{
     AttemptCore, Core, InputSelection,
-    capacity::{QueueStage, ReservationToken, StepContext},
-    config::DispatchLane,
     effect::{AttemptEffect, EffectBody, EffectClass, PumpKind},
     failure::AttemptFailure,
     input::{
@@ -63,24 +58,20 @@ use novarocks_control_runtime::{
     actor_turn::{
         ActorRegistration, ActorRuntime, ActorTurnError, InputAuthor, StandingInputObligation,
     },
-    capacity_notification::CapacityRegistrant,
     causal_input::CausalInputObligation,
-    coalescing_input::{CoalescingInput, Merge},
-    obligation::{ReservationObligation, StepRegistration, WorkObligation},
-    transaction::{RuntimeError, RuntimeLedger, ScopeHandle},
+    coalescing_input::CoalescingInput,
+    obligation::{ReservationObligation, WorkObligation},
+    transaction::{RuntimeLedger, ScopeHandle},
 };
 use novarocks_control_runtime_core::{
     capacity::ReservationResources,
     effect::{EffectDescriptor, EffectKind},
-    identity::{
-        ActionId, ActorId, ConsumerId, Generation, InputId, ReservationId, ScopedWorkRef, Tick,
-    },
+    identity::{ActionId, ActorId, ConsumerId, Generation, InputId, ScopedWorkRef, Tick},
     mailbox::{InputClass, InputEnvelope},
     owned_storage::OwnedSlotNeed,
-    scope::WorkKind,
 };
 use novarocks_coordination_types::{LogicalToAttemptBody, MonotonicClock, MonotonicInstant};
-use novarocks_execution_types::{ParticipationRef, TaskOperationId};
+use novarocks_execution_types::ParticipationRef;
 use std::{
     collections::{BTreeMap, VecDeque},
     num::NonZeroU64,
@@ -89,31 +80,22 @@ use std::{
     time::Duration,
 };
 
-// The Core returns at most one primary effect, one Abort settlement and one
-// passive report. ActorStep charges their actual handoff separately.
-pub(super) const OUTPUT_UNITS: usize = 3;
-
 pub(crate) struct AttemptActor {
     actor: ActorId,
     owner: ActorId,
     core: Core,
-    scope: ScopeHandle,
-    capacity: RpcTransportCapacity,
     binding: Arc<OnceLock<AttemptBinding>>,
 }
 
 pub(crate) struct AttemptActorRegistration {
     pub(crate) original: ActorRegistration,
     scope: ScopeHandle,
-    transport_capacity: RpcTransportCapacity,
     backend_source: ActorId,
     transport_source: ActorId,
     subscription_source: ActorId,
-    qa_source: ActorId,
     owner_source: ActorId,
     process_source: ActorId,
     publication_source: ActorId,
-    capacity_source: ActorId,
     observation_source: ActorId,
     membership_source: ActorId,
     members: Option<Arc<[FrozenMember]>>,
@@ -154,8 +136,6 @@ struct AttemptBinding {
     root_control: RootControlBinding,
     authors: AttemptEffectAuthors,
     generation: Generation,
-    queue_parent: ReservationId,
-    capacity_registrant: Arc<CapacityRegistrant>,
 }
 
 #[must_use]
@@ -174,20 +154,20 @@ pub(crate) struct PreparedAttemptStartup {
 type AttemptHostPreparationRefusal = (
     AttemptRegistrationError,
     PreparedAttemptStartup,
-    AttemptCapacitySource,
     MembershipRegistration,
     Box<dyn EffectSource>,
     AttemptTransportBinding,
 );
 
 pub(crate) struct AttemptTransportBinding {
+    pub(crate) counter: super::transport::CounterWindow,
     pub(crate) retirement: TransportRetirements,
-    pub(crate) admission: super::transport::AdmissionSource,
+    pub(crate) payloads: super::transport::SendPayloads,
     pub(crate) ports:
         [super::transport::AttemptCallSource; super::port::facts::FactRole::ALL.len()],
     pub(crate) port_binding: AttemptPortSourceBinding,
     pub(crate) process: super::transport::AttemptCallSource,
-    pub(crate) publication: super::transport::AttemptCallSource,
+    pub(crate) publication: [super::transport::AttemptCallSource; 2],
     pub(crate) release: super::transport::AttemptCallSource,
     pub(crate) read_confirmation: super::transport::AttemptCallSource,
     pub(crate) subscription_control: super::transport::AttemptCallSource,
@@ -232,6 +212,7 @@ pub(crate) struct PreparedBackendSubscriptions {
 
 pub(crate) struct AttemptSendInputs<'a> {
     pub(crate) ledger: &'a RuntimeLedger,
+    pub(crate) parent: novarocks_control_runtime_core::identity::ReservationId,
     pub(crate) clock: Arc<dyn MonotonicClock>,
     pub(crate) observer: ConsumerId,
     pub(crate) result_counts: [usize; 2],
@@ -239,130 +220,8 @@ pub(crate) struct AttemptSendInputs<'a> {
 
 type TransportResultPositions = [VecDeque<CausalInputObligation<CoordinatorActor>>; 2];
 
-struct CapacityReleased;
-impl Merge for CapacityReleased {
-    fn merge(&mut self, _: Self) {}
-    fn unit() -> Self {
-        Self
-    }
-}
-
-/// The host retains the only standing input and cancels its real ledger
-/// wait before retiring it after the original holder exits.
-pub(crate) struct AttemptCapacitySource {
-    registration: ActorRegistration,
-    input: CoalescingInput<CoordinatorActor, CapacityReleased>,
-    registrant: Arc<CapacityRegistrant>,
-    indexed: Option<InputId>,
-    closing: bool,
-    closed: bool,
-}
-
-impl AttemptCapacitySource {
-    pub(crate) fn new(
-        registration: ActorRegistration,
-        standing: StandingInputObligation<CoordinatorActor>,
-        registrant: Arc<CapacityRegistrant>,
-    ) -> Self {
-        assert!(standing.matches_registration(&registration));
-        let input = CoalescingInput::new(standing, |_| CoordinatorInput::CapacityReleased);
-        registrant.update_waker(&input.waker());
-        Self {
-            registration,
-            input,
-            registrant,
-            indexed: None,
-            closing: false,
-            closed: false,
-        }
-    }
-
-    pub(crate) fn matches(&self, registration: &ActorRegistration) -> bool {
-        self.registration.same_registration(registration)
-    }
-
-    pub(crate) fn index_committed(&mut self, inputs: &[InputId]) -> Result<bool, ActorTurnError> {
-        if inputs.is_empty() {
-            return Ok(false);
-        }
-        let Some(input) = self
-            .input
-            .in_flight()?
-            .filter(|input| inputs.contains(input))
-        else {
-            return Ok(false);
-        };
-        assert!(self.indexed.replace(input).is_none());
-        Ok(true)
-    }
-
-    pub(crate) fn needs_progress(&self, failed: bool, closing: bool) -> bool {
-        self.indexed.is_some() || failed || closing
-    }
-
-    pub(crate) fn progress(&mut self, failed: bool, closing: bool) -> Result<bool, ActorTurnError> {
-        if (closing || failed) && !self.closing {
-            self.close();
-            self.closing = true;
-        }
-        if failed {
-            if let Some(payload) = self.input.take_failed_role_payload()? {
-                // This Source only ever fills a neutral CapacityReleased
-                // marker. The actual FIFO payload must still be disposed.
-                payload.dispose()?;
-                return Ok(true);
-            }
-            self.input.retire_failed_after_exit()?;
-            self.indexed = None;
-        } else if let Some(input) = self.indexed
-            && self.retire_indexed(input)?
-        {
-            self.indexed = None;
-            return Ok(self.closing);
-        }
-        if self.closing && self.input.in_flight()?.is_none() {
-            self.input.close_after_exit()?;
-            self.closed = true;
-        }
-        Ok(false)
-    }
-
-    pub(crate) fn is_closed(&self) -> bool {
-        self.closed
-    }
-
-    fn retire_indexed(&self, input: InputId) -> Result<bool, ActorTurnError> {
-        match self.input.retire_indexed_after_exit(input) {
-            Ok(retired) => Ok(retired),
-            Err(ActorTurnError::Closed | ActorTurnError::ActorFailed) => Ok(true),
-            Err(error) => Err(error),
-        }
-    }
-
-    #[cfg(test)]
-    fn retire_ready(&self) -> Result<bool, ActorTurnError> {
-        match self.input.in_flight()? {
-            Some(input) => self.retire_indexed(input),
-            None => Ok(false),
-        }
-    }
-
-    fn close(&self) {
-        self.input.close();
-        self.registrant.cancel();
-    }
-
-    #[cfg(test)]
-    fn close_after_exit(&self) -> Result<(), ActorTurnError> {
-        self.close();
-        self.input.close_after_exit()
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct AttemptNotice {
-    pub(crate) definitely_unsent_abort: Option<TaskOperationId>,
-    pub(crate) retired_authorization: Option<TaskOperationId>,
     pub(crate) diagnostic_failure: Option<AttemptFailure>,
     pub(crate) round_failure: Option<AttemptFailure>,
 }
@@ -463,10 +322,7 @@ impl AttemptActorRegistration {
             .ok_or(AttemptRegistrationError::InvalidConfig(
                 "port Sources require their original attempt binding",
             ))?;
-        if logical.actor() != self.qa_source
-            || logical.actor() != self.owner_source
-            || logical.same_registration(&self.original)
-        {
+        if logical.actor() != self.owner_source || logical.same_registration(&self.original) {
             return Err(AttemptRegistrationError::InvalidConfig(
                 "port result producer differs from the frozen original logical actor",
             ));
@@ -590,7 +446,6 @@ impl AttemptActorRegistration {
             .validate_registration(logical)
             .map_err(AttemptRegistrationError::Runtime)?;
         if logical.actor() != self.owner_source
-            || logical.actor() != self.qa_source
             || logical.matches_scope(&self.scope)
             || !self.scope.same_scope(work.scope())
         {
@@ -785,9 +640,9 @@ impl AttemptActorRegistration {
                 let context = super::transport::SendContext {
                     registration: self.original.clone(),
                     ledger: inputs.ledger.clone(),
+                    parent: inputs.parent,
                     scope: self.scope.clone(),
-                    layout: self.transport_capacity.clone(),
-                    transport: self.transport_capacity.transport_budget(),
+                    transport: subscriptions.data.transport_budget(),
                     client: endpoint.client.clone(),
                     apply: subscriptions.data.apply_send_port().clone(),
                     clock: inputs.clock.clone(),
@@ -854,41 +709,6 @@ impl AttemptActorRegistration {
             owner,
             position,
         ))
-    }
-
-    /// Pay the two independent admission result inventories against the
-    /// original Backend mailbox before opening the attempt. The Source may
-    /// later derive fresh per-generation Work from the same bound payer.
-    pub(crate) fn prepare_admission_source(
-        &self,
-        runtime: &ActorRuntime<CoordinatorActor>,
-        parent: &WorkObligation,
-        payer: &ReservationObligation,
-        observer: novarocks_control_runtime_core::identity::ConsumerId,
-        counts: [usize; 2],
-    ) -> Result<super::transport::AdmissionSource, AttemptRegistrationError> {
-        let binding = self
-            .binding
-            .get()
-            .ok_or(AttemptRegistrationError::InvalidConfig(
-                "admission Source requires its original attempt binding",
-            ))?;
-        if !self.scope.same_scope(parent.scope())
-            || !payer.belongs_to_bound_work(&self.scope, parent.id())
-        {
-            return Err(AttemptRegistrationError::InvalidConfig(
-                "admission Source payer belongs to another original Work",
-            ));
-        }
-        let positions = self.reserve_transport_results(runtime, parent, counts)?;
-        Ok(super::transport::AdmissionSource::new(
-            parent,
-            payer,
-            binding.generation,
-            observer,
-            positions,
-        )
-        .unwrap_or_else(|original| std::panic::resume_unwind(Box::new(original))))
     }
 
     fn reserve_transport_results(
@@ -965,7 +785,6 @@ impl AttemptActorRegistration {
         runtime: &ActorRuntime<CoordinatorActor>,
         startup_work: &WorkObligation,
         startup: PreparedAttemptStartup,
-        capacity: AttemptCapacitySource,
         membership: MembershipRegistration,
         source: Box<dyn EffectSource>,
         executor: &Arc<dyn EffectExecutor>,
@@ -977,20 +796,14 @@ impl AttemptActorRegistration {
             link,
             inputs: originals,
         } = originals;
-        let transient_calls = transport.ports.len() + 5;
+        let transient_calls = super::geometry::CALL_SOURCES;
         let required_joins = transport
-            .admission
-            .idle_positions()
-            .checked_add(
-                transport
-                    .send
-                    .idle
-                    .iter()
-                    .map(std::collections::VecDeque::len)
-                    .sum(),
-            )
+            .send
+            .idle
+            .iter()
+            .try_fold(0usize, |n, rows| n.checked_add(rows.len()))
             .and_then(|count| count.checked_add(transient_calls))
-            .and_then(|count| count.checked_add(transport.subscriptions.participants()))
+            .and_then(|count| count.checked_add(transport.subscriptions.result_positions()))
             .and_then(|count| count.checked_add(transport.pumps.capacity()));
         let endpoints = &transport.port_binding.endpoints;
         if !self.startup_reserved
@@ -1005,10 +818,6 @@ impl AttemptActorRegistration {
                 .target
                 .registration
                 .same_registration(&self.original)
-            || !capacity.matches(&self.original)
-            || !self.binding.get().is_some_and(|binding| {
-                Arc::ptr_eq(&binding.capacity_registrant, &capacity.registrant)
-            })
             || !self.scope.same_scope(startup_work.scope())
             || !logical.runtime.same_runtime(runtime)
             || !logical
@@ -1035,7 +844,6 @@ impl AttemptActorRegistration {
                     "attempt startup requires its original two-core Sources and Work",
                 ),
                 startup,
-                capacity,
                 membership,
                 source,
                 transport,
@@ -1047,12 +855,13 @@ impl AttemptActorRegistration {
             local_exit,
         } = startup;
         let AttemptTransportBinding {
+            counter,
             retirement,
-            admission,
+            payloads,
             ports,
             port_binding,
             process,
-            publication,
+            publication: [publication, successor],
             release,
             read_confirmation,
             subscription_control,
@@ -1088,7 +897,7 @@ impl AttemptActorRegistration {
                     .take()
                     .expect("original progress roles"),
             );
-        let [lifecycle, authorization] = ports;
+        let [lifecycle] = ports;
         // No typed preflight follows this move. The same pending M/Ready and
         // rich captures now belong to the actual Source, including on a later
         // whole HostBinding registration refusal.
@@ -1096,14 +905,14 @@ impl AttemptActorRegistration {
         let source = super::transport::AttemptTransportSource::new(
             runtime.clone(),
             self.original.clone(),
-            self.backend_source,
+            (self.backend_source, self.transport_source),
             self.scope.clone(),
-            admission,
+            payloads,
             [
                 Some(lifecycle),
-                Some(authorization),
                 Some(process),
                 Some(publication),
+                Some(successor),
                 Some(release),
                 Some(read_confirmation),
                 Some(subscription_control),
@@ -1126,6 +935,7 @@ impl AttemptActorRegistration {
             source,
         )
         .with_releases(actor_transport.0.clone(), retirement.host_waker())
+        .with_counter(counter)
         .with_pumps(pumps, diagnostics, next_payload)
         .with_failure_residual(residual, self.root_control.activation())
         .with_ports(endpoints, establish, receipts, reader, logical, link)
@@ -1140,9 +950,8 @@ impl AttemptActorRegistration {
                 registration: self.original.clone(),
                 kind: CoordinatorActorKind::Attempt,
                 config: self.config,
-                policy: CoordinatorLanePolicy::attempt(self.config.max_effects_per_step),
+                policy: CoordinatorLanePolicy::attempt(),
                 startup: Some(startup_source),
-                capacity: Some(capacity),
                 membership: None,
                 local_exit: Some(local_exit),
                 ordered_observations: Some(ordered_host),
@@ -1440,7 +1249,7 @@ impl AttemptActorRegistration {
         Ok(BackendReceiptInput::new(key, kind, position))
     }
 
-    fn reserve_standing(
+    pub(super) fn reserve_standing(
         &self,
         runtime: &ActorRuntime<CoordinatorActor>,
         source: ActorId,
@@ -1462,12 +1271,9 @@ impl AttemptActorRegistration {
     /// opening protocol ingress. The caller continues to own their custody.
     pub(crate) fn bind(
         &mut self,
-        runtime: &ActorRuntime<CoordinatorActor>,
         authors: AttemptEffectAuthors,
-        queue_parent: &ReservationObligation,
-        capacity_work: &WorkObligation,
-    ) -> Result<AttemptCapacitySource, AttemptRegistrationError> {
-        use AttemptRegistrationError::{InvalidConfig, Runtime};
+    ) -> Result<(), AttemptRegistrationError> {
+        use AttemptRegistrationError::InvalidConfig;
         if self.binding.get().is_some() {
             return Err(InvalidConfig(
                 "attempt effect authors were already installed",
@@ -1489,48 +1295,17 @@ impl AttemptActorRegistration {
                 ));
             }
         }
-        if !queue_parent.belongs_to(&self.scope) || queue_parent.is_released() {
-            return Err(InvalidConfig(
-                "attempt queue parent belongs to a different scope",
-            ));
-        }
-        if !self.scope.same_scope(capacity_work.scope()) {
-            return Err(InvalidConfig(
-                "attempt capacity Work belongs to a different scope",
-            ));
-        }
-        // Reserve the registrant id before taking the paid standing position.
-        // No wait can be installed until the real waker below is bound.
-        let registrant = Arc::new(
-            self.scope
-                .capacity_registrant(Waker::noop().clone())
-                .map_err(|error| Runtime(error.into()))?,
-        );
-        let standing = self
-            .reserve_standing(
-                runtime,
-                self.capacity_source,
-                InputClass::Ordinary,
-                capacity_work,
-            )
-            .map_err(Runtime)?;
         assert!(
             self.binding
                 .set(AttemptBinding {
                     root_control: self.root_control.clone(),
                     authors,
-                    generation: self.original.initial_epoch(),
-                    queue_parent: queue_parent.id(),
-                    capacity_registrant: registrant.clone(),
+                    generation: self.original.initial_epoch()
                 })
                 .is_ok(),
-            "the registration binds its Sources once"
+            "source authors bind once"
         );
-        Ok(AttemptCapacitySource::new(
-            self.original.clone(),
-            standing,
-            registrant,
-        ))
+        Ok(())
     }
 
     pub(crate) fn bind_source_parent(
@@ -1538,7 +1313,12 @@ impl AttemptActorRegistration {
         runtime: &ActorRuntime<CoordinatorActor>,
         work: &WorkObligation,
         payer: &ReservationObligation,
-    ) -> Result<AttemptCapacitySource, AttemptRegistrationError> {
+    ) -> Result<(), AttemptRegistrationError> {
+        if !payer.belongs_to_bound_work(&self.scope, work.id()) {
+            return Err(AttemptRegistrationError::InvalidConfig(
+                "source parent mismatch",
+            ));
+        }
         // An unused position establishes CR's exact registration/work
         // provenance. The author keeps that provenance after the position
         // is revoked. Work lifetime remains owned by AttemptHostFunding.
@@ -1555,18 +1335,13 @@ impl AttemptActorRegistration {
             .revoke_unused()
             .map_err(AttemptRegistrationError::Runtime)?;
         let author = author.map_err(AttemptRegistrationError::Runtime)?;
-        self.bind(
-            runtime,
-            AttemptEffectAuthors {
-                business: author.clone(),
-                publication: author.clone(),
-                reply: author.clone(),
-                cleanup: author.clone(),
-                settlement: author,
-            },
-            payer,
-            work,
-        )
+        self.bind(AttemptEffectAuthors {
+            business: author.clone(),
+            publication: author.clone(),
+            reply: author.clone(),
+            cleanup: author.clone(),
+            settlement: author,
+        })
     }
 }
 
@@ -1576,7 +1351,6 @@ impl AttemptActor {
         start: AttemptStart,
         members: &Arc<[FrozenMember]>,
         scope: ScopeHandle,
-        capacity: RpcTransportCapacity,
         config: ActorConfig,
         failure_work: &WorkObligation,
     ) -> Result<AttemptActorRegistration, AttemptRegistrationError> {
@@ -1585,7 +1359,6 @@ impl AttemptActor {
             start,
             members,
             scope,
-            capacity,
             config,
             failure_work,
             Core::new,
@@ -1598,7 +1371,6 @@ impl AttemptActor {
         start: AttemptStart,
         members: &Arc<[FrozenMember]>,
         scope: ScopeHandle,
-        capacity: RpcTransportCapacity,
         config: ActorConfig,
         failure_work: &WorkObligation,
         create_core: impl FnOnce(AttemptStart) -> Result<Core, AttemptFailure>,
@@ -1606,16 +1378,7 @@ impl AttemptActor {
         config
             .validate()
             .map_err(AttemptRegistrationError::InvalidConfig)?;
-        let minimum =
-            start
-                .minimum_core_step_units()
-                .ok_or(AttemptRegistrationError::InvalidConfig(
-                    "attempt step budget overflows",
-                ))?;
-        if config.mailbox != start.sources.mailbox
-            || config.max_effects_per_step < OUTPUT_UNITS
-            || config.max_step_work.saturating_sub(OUTPUT_UNITS) < minimum
-        {
+        if config.mailbox != start.sources.mailbox {
             return Err(AttemptRegistrationError::InvalidConfig(
                 "attempt config cannot fit its original input and output",
             ));
@@ -1625,16 +1388,14 @@ impl AttemptActor {
         let backend_source = runtime_source(start.sources.backend_source);
         let transport_source = runtime_source(start.sources.transport);
         let subscription_source = runtime_source(start.sources.subscription);
-        let qa_source = runtime_source(start.sources.qa);
         let process_source = runtime_source(start.sources.process);
         let publication_source = runtime_source(start.sources.publication);
-        let capacity_source = runtime_source(start.sources.capacity);
         let observation_source = runtime_source(start.sources.observation);
         let membership_source = runtime_source(start.sources.membership);
         if !members
             .iter()
             .map(|row| &row.participation)
-            .eq(start.plan.establish_material.keys())
+            .eq(start.plan.headers.keys())
         {
             return Err(AttemptRegistrationError::InvalidConfig(
                 "attempt membership roster differs from the frozen participations",
@@ -1658,14 +1419,13 @@ impl AttemptActor {
             .pumps
             .iter()
             .find_map(|(id, kind)| (*kind == PumpKind::SplitAssignment).then_some(*id));
-        let read_final_task_info = start.activation.policy.reads_final_task_info();
+        let read_final_task_info =
+            start.activation.policy.reads_final_task_info() || start.observe_lifecycle_diagnostics;
         let core = create_core(start).map_err(AttemptRegistrationError::Core)?;
         let adapter = Self {
             actor,
             owner,
             core,
-            scope: scope.clone(),
-            capacity: capacity.clone(),
             binding: binding.clone(),
         };
         let original = runtime
@@ -1689,15 +1449,12 @@ impl AttemptActor {
         Ok(AttemptActorRegistration {
             original,
             scope,
-            transport_capacity: capacity,
             backend_source,
             transport_source,
             subscription_source,
-            qa_source,
             owner_source: owner,
             process_source,
             publication_source,
-            capacity_source,
             observation_source,
             membership_source,
             members: Some(members.clone()),
@@ -1749,7 +1506,6 @@ impl AttemptActor {
             CoordinatorInput::AttemptStartup(StartupInput::StartProtocol) => {
                 AttemptInput::StartProtocol
             }
-            CoordinatorInput::CapacityReleased => AttemptInput::CapacityReleased,
             CoordinatorInput::Membership(view) => AttemptInput::Membership(view.0),
             CoordinatorInput::Attempt(input) => *input,
             CoordinatorInput::Logical(_)
@@ -1763,62 +1519,24 @@ impl AttemptActor {
         assert_eq!(
             class,
             input_class(&input),
-            "attempt input used the wrong paid mailbox class"
+            "attempt input used the wrong mailbox class"
         );
-        assert!(
-            !matches!(input, AttemptInput::StartProtocol) || self.binding.get().is_some(),
-            "attempt Sources are bound before starting protocol"
-        );
-        tracing::debug!(
-            actor = ?self.actor,
-            now = now.0,
-            control = ?self.core.control_phase(),
-            claim = ?claim,
-            input_kind = ?std::mem::discriminant(&input),
-            executor_kind = ?match &input {
-                AttemptInput::Executor(fact) => Some(std::mem::discriminant(fact)),
-                _ => None,
-            },
-            publication_result = ?match &input {
-                AttemptInput::Executor(novarocks_attempt::input::ExecutorFact::PublicationApplied { effect, result }) => Some((*effect, result.is_ok())),
-                _ => None,
-            },
-            port_kind = ?match &input {
-                AttemptInput::Port(port) => Some(std::mem::discriminant(&port.body)),
-                _ => None,
-            },
-            "attempt original control input"
-        );
-        let mut context = TurnContext {
-            step,
-            scope: &self.scope,
-            capacity: &self.capacity,
-            binding: self.binding.get(),
-            queue_work: None,
-        };
         let mut result = self
             .core
             .handle(
                 MonotonicInstant::from_origin(Duration::from_nanos(now.0)),
                 claim,
                 input,
-                &mut context,
             )
             .unwrap_or_else(|error| {
                 std::panic::panic_any(AttemptFailure::TaskProtocol(Box::new(error)))
             });
-        tracing::debug!(
-            actor = ?self.actor,
-            now = now.0,
-            control = ?self.core.control_phase(),
-            selection = ?result.selection,
-            next_deadline = ?self.core.next_deadline(),
-            stopped = result.stop_producing,
-            effect = ?result.effect.as_ref().map(|effect| (effect.id, effect.class, std::mem::discriminant(&effect.body))),
-            abort_settlement = ?result.abort_settlement.as_ref().map(|effect| effect.id),
-            notice_action = ?result.notice_action,
-            "attempt original control output"
-        );
+        let notices = step_notices(&mut result);
+        step.reserve_effect_batch(result.effects.len() + notices.iter().flatten().count());
+        let mut context = TurnContext {
+            step,
+            binding: self.binding.get(),
+        };
         if result.stop_producing {
             context.step.stop_producing();
         }
@@ -1831,44 +1549,31 @@ impl AttemptActor {
                 .prefer_input_source_with_owner(runtime_source(source), self.owner),
         }
 
-        // A late receipt can produce both a settlement and a cleanup. Commit
-        // them in the exact original action order, independent of field order.
-        if let (Some(primary), Some(settlement)) = (&result.effect, &result.abort_settlement)
-            && settlement.id.get() < primary.id.get()
-        {
-            std::mem::swap(&mut result.effect, &mut result.abort_settlement);
-        }
-        for effect in [result.effect, result.abort_settlement]
-            .into_iter()
-            .flatten()
-        {
-            context.emit(effect);
-        }
-        assert!(
-            context.queue_work.is_none(),
-            "an original queue guard must accompany its SendBatch"
-        );
-        if let Some(action) = result.notice_action {
-            let notice = AttemptNotice {
-                definitely_unsent_abort: result.definitely_unsent_abort,
-                retired_authorization: result.retired_authorization,
-                diagnostic_failure: result.diagnostic_failure,
-                round_failure: result.round_result.and_then(Result::err),
-            };
-            let metadata = if let Some(processed) = result.root_control_processed {
+        let mut headers = BTreeMap::new();
+        for effect in result.effects {
+            // The logical port must own the original dispatch record before
+            // its matching batch can reach the transport start fence.
+            if let EffectBody::Port(port) = &effect.body
+                && let novarocks_attempt::port_output::AttemptToLogicalBody::HeaderDispatch {
+                    send,
+                    settlement: novarocks_coordination_types::AttemptIssueSettlement::TransportOwned,
+                    ..
+                } = port.body
+            {
                 assert!(
-                    notice.definitely_unsent_abort.is_none()
-                        && notice.retired_authorization.is_none()
-                        && notice.diagnostic_failure.is_none()
-                        && notice.round_failure.is_none(),
-                    "the root-control turn owns only its original processing notice"
+                    headers
+                        .insert(send, ActionId::new(effect.id.get()).unwrap())
+                        .is_none()
                 );
-                CoordinatorEffect::AttemptRootControlProcessed(
-                    InputId::new(processed.0.get()).expect("original input id"),
-                )
-            } else {
-                CoordinatorEffect::AttemptNotice(Arc::new(notice))
-            };
+            }
+            let predecessor = headers.remove(&effect.id);
+            if matches!(&effect.body,EffectBody::SendBatch{batch} if batch.header().is_some()) {
+                assert!(predecessor.is_some());
+            }
+            context.emit(effect, predecessor);
+        }
+        assert!(headers.is_empty(), "unpaired header dispatch");
+        for (action, metadata) in notices.into_iter().flatten() {
             let binding = context
                 .binding
                 .expect("attempt notice uses its original Source");
@@ -1877,7 +1582,7 @@ impl AttemptActor {
                 .step
                 .effect_from_author(
                     author,
-                    descriptor(action.get(), author.work(), EffectKind::Settlement),
+                    descriptor(action, author.work(), EffectKind::Settlement),
                     metadata,
                 )
                 .unwrap();
@@ -1891,11 +1596,35 @@ impl AttemptActor {
     }
 }
 
+/// Processing the original ordered control releases its ingress barrier.
+/// A failure observed at that same instant keeps its own reporting action.
+fn step_notices(
+    step: &mut novarocks_attempt::AttemptStep,
+) -> [Option<(u64, CoordinatorEffect)>; 2] {
+    let root = step.root_control_processed.map(|(action, input)| {
+        (
+            action.get(),
+            CoordinatorEffect::AttemptRootControlProcessed(
+                InputId::new(input.0.get()).expect("original input id"),
+            ),
+        )
+    });
+    let reporting = step.notice_action.map(|action| {
+        (
+            action.get(),
+            CoordinatorEffect::AttemptNotice(Arc::new(AttemptNotice {
+                diagnostic_failure: step.diagnostic_failure.take(),
+                round_failure: step.round_result.take().and_then(Result::err),
+            })),
+        )
+    });
+    [root, reporting]
+}
+
 pub(crate) fn input_class(input: &AttemptInput) -> InputClass {
     match input {
         AttemptInput::Timer => InputClass::Timer,
-        AttemptInput::CapacityReleased
-        | AttemptInput::Membership(_)
+        AttemptInput::Membership(_)
         | AttemptInput::Executor(
             ExecutorFact::ReadProgress(_)
             | ExecutorFact::PumpTaskUpdate { .. }
@@ -1922,103 +1651,11 @@ pub(crate) fn input_class(input: &AttemptInput) -> InputClass {
 
 struct TurnContext<'step, 'runtime> {
     step: &'step mut ActorStep<'runtime, CoordinatorEffect>,
-    scope: &'step ScopeHandle,
-    capacity: &'step RpcTransportCapacity,
     binding: Option<&'step AttemptBinding>,
-    queue_work: Option<(ReservationToken, ScopedWorkRef)>,
-}
-
-impl StepContext for TurnContext<'_, '_> {
-    fn charge(&mut self, units: usize) -> bool {
-        units <= self.step.remaining().saturating_sub(OUTPUT_UNITS) && self.step.charge(units)
-    }
-
-    fn reserve_queue_stage(
-        &mut self,
-        _: DispatchLane,
-        control_progress: bool,
-        target: WorkerProcessId,
-        records: usize,
-        queued_bytes: usize,
-    ) -> QueueStage {
-        let binding = self
-            .binding
-            .expect("attempt queue author is installed before protocol start");
-        let guard = match binding.reserve_queue(
-            self.scope,
-            self.capacity,
-            control_progress,
-            target,
-            records,
-            queued_bytes,
-        ) {
-            Ok(guard) => guard,
-            Err(stage) => return stage,
-        };
-        let token = ReservationToken(positive(guard.reservation_id().get()));
-        let work = ScopedWorkRef {
-            scope: guard.scope().id(),
-            work: guard.work_id(),
-        };
-        assert!(
-            self.queue_work.replace((token, work)).is_none(),
-            "one Core queue guard per step"
-        );
-        assert!(
-            self.step.reservation(guard).is_ok(),
-            "original queue guard fits the same actor step"
-        );
-        QueueStage::Granted(token)
-    }
-}
-
-impl AttemptBinding {
-    fn reserve_queue(
-        &self,
-        scope: &ScopeHandle,
-        capacity: &RpcTransportCapacity,
-        control_progress: bool,
-        target: WorkerProcessId,
-        records: usize,
-        queued_bytes: usize,
-    ) -> Result<StepRegistration, QueueStage> {
-        assert!(
-            !control_progress,
-            "control operations bypass the ordinary queue"
-        );
-        let kind = WorkKind::Business;
-        let resources =
-            super::transport::send_queue_resources(capacity, target, records, queued_bytes)
-                .expect("Core queues only validated backend resources");
-        match scope.reserve_child_next_or_wait(
-            self.generation,
-            self.queue_parent,
-            resources,
-            kind,
-            &self.capacity_registrant,
-        ) {
-            Ok(guard) => Ok(guard),
-            Err(RuntimeError::CapacityDenied(denial)) => Err(
-                match RpcTransportCapacity::classify_denial(denial)
-                    .expect("queue denial belongs to the original transport dimensions")
-                {
-                    TransportCapacityRefusal::ProcessFull => QueueStage::ProcessFull,
-                    TransportCapacityRefusal::TargetFull(backend) => {
-                        QueueStage::TargetFull(backend)
-                    }
-                },
-            ),
-            Err(error) => panic!("original attempt queue reservation failed: {error}"),
-        }
-    }
 }
 
 impl TurnContext<'_, '_> {
-    fn emit(&mut self, effect: AttemptEffect) {
-        // A control preflight has no external grant to return.
-        if matches!(&effect.body, EffectBody::ReleaseQueuedInput {grant} if !grant.funded()) {
-            return;
-        }
+    fn emit(&mut self, effect: AttemptEffect, predecessor: Option<ActionId>) {
         let (kind, author) = {
             let binding = self
                 .binding
@@ -2041,40 +1678,19 @@ impl TurnContext<'_, '_> {
                 EffectClass::Settlement => (EffectKind::Settlement, &authors.settlement),
             }
         };
-        let id = effect.id.get();
-        if let EffectBody::SendBatch {
-            reservation: Some(reservation),
-            ..
-        } = &effect.body
-        {
-            let (token, work) = self
-                .queue_work
-                .take()
-                .expect("SendBatch has its original queue guard");
-            assert_eq!(token, *reservation);
-            self.step
-                .effect(
-                    descriptor(id, work, kind),
-                    CoordinatorEffect::Attempt(
-                        crate::control_runtime::transport_withdrawal::AttemptEffectEnvelope::new(
-                            effect,
-                        ),
+        let mut description = descriptor(effect.id.get(), author.work(), kind);
+        description.dependencies.extend(predecessor);
+        self.step
+            .effect_from_author(
+                author,
+                description,
+                CoordinatorEffect::Attempt(
+                    crate::control_runtime::transport_withdrawal::AttemptEffectEnvelope::new(
+                        effect,
                     ),
-                )
-                .unwrap();
-        } else {
-            self.step
-                .effect_from_author(
-                    author,
-                    descriptor(id, author.work(), kind),
-                    CoordinatorEffect::Attempt(
-                        crate::control_runtime::transport_withdrawal::AttemptEffectEnvelope::new(
-                            effect,
-                        ),
-                    ),
-                )
-                .unwrap();
-        }
+                ),
+            )
+            .expect("all original attempt effects fit the reserved batch");
     }
 }
 

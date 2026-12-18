@@ -228,7 +228,16 @@ impl GovernanceExecutor {
                 );
                 let mut state = self.lock();
                 state.registering = false;
-                let original = result.map_err(work_failure)?;
+                let original = match result {
+                    Ok(original) => original,
+                    Err(WorkError::Cancelled(reason)) => {
+                        return Ok(GovernanceFact::RegistrationCancelled {
+                            activation,
+                            reason: super::cancel::project_reason(reason),
+                        });
+                    }
+                    Err(error) => return Err(work_failure(error)),
+                };
                 state.obligation = Some(OriginalObligation {
                     original: Some(original),
                     ended: None,

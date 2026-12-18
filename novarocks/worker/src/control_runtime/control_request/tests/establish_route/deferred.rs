@@ -21,7 +21,7 @@ use super::*;
 
 // Two actual actors can be ready after the first backchannel fill. Observe
 // their real queues instead of assuming the next scheduler claim is Participation.
-fn probe_in_handoff_order(f: &mut RouteFixture, input: InputId) -> EstablishReplayResult {
+fn probe_in_handoff_order(f: &mut RouteFixture, input: InputId) -> HeaderReplayResult {
     let runtime = f.f.runtime.clone();
     for claimed in 0..=2 {
         let host_address = f.f.root.service().participation(f.f.participation).unwrap();
@@ -29,11 +29,11 @@ fn probe_in_handoff_order(f: &mut RouteFixture, input: InputId) -> EstablishRepl
         host.dispatch.index_committed(&runtime, 64).unwrap();
         if let Some(probe) = host.dispatch.take_ready(&runtime, 64).unwrap() {
             let result = match &probe.effect {
-                WorkerAction::Participation(ParticipationEffect::EstablishProbed {
+                WorkerAction::Participation(ParticipationEffect::HeaderProbed {
                     request,
                     result,
                     ..
-                }) if request.token == input => result.clone(),
+                }) if request.token.get() == input.get() => result.clone(),
                 _ => panic!("the next actual Participation probe follows route handoff order"),
             };
             drop(host);
@@ -164,7 +164,7 @@ fn a_deferred_route_releases_its_root_input_and_binds_only_after_real_participat
     assert_eq!(advance_route_bindings(&mut f.f.root, 1).unwrap(), 0);
     assert!(matches!(
         f.probe(input),
-        EstablishReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict
+        HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict
     ));
     assert!(
         f.f.root
@@ -197,8 +197,8 @@ fn cancelling_a_never_registered_target_clears_only_that_original_route_address(
     let timer_input = cancel.input;
     assert!(matches!(
         &cancel.effect,
-        WorkerAction::Control { effect: ControlEffect::CancelEstablishRoute { request, .. }, .. }
-            if request.token == input
+        WorkerAction::Control { effect: ControlEffect::CancelHeaderRoute { request, .. }, .. }
+            if request.token.get() == input.get()
     ));
     f.f.root.handoff_establish_route_cancel(cancel).unwrap();
     let disposal = early_disposal
@@ -284,10 +284,9 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
             gate: None,
         }) as Arc<dyn CodecOwnedContent>
     };
-    let raw = EstablishParticipation::new(
+    let raw = ParticipationCreationHeader::new(
         op(12),
         f.f.participation,
-        f.ticket,
         content(),
         content(),
         content(),
@@ -296,7 +295,6 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
             CredentialEpoch::FIRST,
             Arc::new(Credential(earlier_drops.clone())),
         ),
-        LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
         novarocks_execution_types::OperationIdentity::Background,
     );
     let earlier_job =
@@ -323,13 +321,12 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
     f.f.root
         .submit_request(
             earlier_token,
-            ControlInput::Establish {
+            ControlInput::CreationHeader {
                 request: projection.operation,
                 participation: projection.participation,
-                ticket: projection.ticket,
                 payload: projection.payload,
                 semantics: projection.semantics,
-                generation: generation(),
+                generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
         )
         .unwrap();
@@ -338,8 +335,8 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
     let route = f.f.root.take_control_effect(64).unwrap().unwrap();
     assert!(matches!(
         &route.effect,
-        WorkerAction::Control { effect: ControlEffect::RouteEstablish { request, .. }, .. }
-            if request.request.token == earlier_token
+        WorkerAction::Control { effect: ControlEffect::RouteHeader { request, .. }, .. }
+            if request.request.token.get() == earlier_token.get()
     ));
     f.f.root.handoff_establish_route(route).unwrap();
     assert_eq!(f.f.root.reap_ready_requests(32).unwrap(), 0);
@@ -390,7 +387,7 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
     }
     assert_eq!(advance_route_bindings(&mut f.f.root, 1).unwrap(), 0);
     assert!(
-        matches!(probe_in_handoff_order(&mut f, later_token), EstablishReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+        matches!(probe_in_handoff_order(&mut f, later_token), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
     );
     assert!(
         f.f.root
@@ -403,7 +400,7 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
             .unwrap()
     );
     assert!(
-        matches!(probe_in_handoff_order(&mut f, earlier_token), EstablishReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+        matches!(probe_in_handoff_order(&mut f, earlier_token), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
     );
     assert!(
         f.f.root
@@ -456,8 +453,8 @@ fn an_original_timeout_retires_an_unbound_transfer_and_late_bind_cannot_admit_pa
     let cancel = f.f.root.take_control_effect(64).unwrap().unwrap();
     let timer_input = cancel.input;
     assert!(matches!(&cancel.effect,
-        WorkerAction::Control { effect: ControlEffect::CancelEstablishRoute { request, .. }, .. }
-            if request.token == input));
+        WorkerAction::Control { effect: ControlEffect::CancelHeaderRoute { request, .. }, .. }
+            if request.token.get() == input.get()));
     f.f.root.handoff_establish_route_cancel(cancel).unwrap();
     let disposal =
         f.f.root
@@ -542,8 +539,8 @@ fn a_prepared_transfer_to_an_actually_removed_participation_parks_without_work_u
     let cancel = f.f.root.take_control_effect(64).unwrap().unwrap();
     let timer_input = cancel.input;
     assert!(matches!(&cancel.effect,
-        WorkerAction::Control { effect: ControlEffect::CancelEstablishRoute { request, .. }, .. }
-            if request.token == input));
+        WorkerAction::Control { effect: ControlEffect::CancelHeaderRoute { request, .. }, .. }
+            if request.token.get() == input.get()));
     f.f.root.handoff_establish_route_cancel(cancel).unwrap();
     let disposal = early_disposal
         .or_else(|| f.f.root.take_retired_route_disposal(input))

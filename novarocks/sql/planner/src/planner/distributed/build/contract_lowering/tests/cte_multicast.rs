@@ -14,7 +14,15 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-use super::*;
+
+use super::super::super::fixtures::{column, literal_int, stats, values};
+use super::super::*;
+use super::fixtures::{
+    assert_runtime_filter_attachments_match_endpoints, attach_singleton_join_runtime_filter,
+    finish_for_test, hash_join, literal_int32, redistribute,
+};
+use novarocks_physical_plan::{NodeKind, ValueOrigin};
+
 use crate::planner::payload::{PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode};
 
 fn cte_produce(

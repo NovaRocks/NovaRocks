@@ -1114,7 +1114,7 @@ impl QueryInitOptions {
 
     /// Takes the frozen credential table out of these options.
     ///
-    /// Used once, after an establish has copied the material into wire form,
+    /// Used once, after header creation has copied the material into wire form,
     /// so the attempt keeps exactly one owner of the secrets rather than two.
     pub(crate) fn take_credential_leases(&mut self) -> QueryCredentialLeases {
         std::mem::replace(&mut self.credential_leases, QueryCredentialLeases::empty())

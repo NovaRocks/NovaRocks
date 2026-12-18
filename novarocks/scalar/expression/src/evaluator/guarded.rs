@@ -415,6 +415,7 @@ impl<K> Frame<K> {
             ControlShape::Coalesce
                 | ControlShape::NullIf
                 | ControlShape::OrderedNull
+                | ControlShape::HigherOrder { .. }
                 | ControlShape::Let
                 | ControlShape::CandidateGroup
                 | ControlShape::Conjunction
@@ -556,6 +557,7 @@ impl<K> Frame<K> {
                 ControlShape::Coalesce
                     | ControlShape::NullIf
                     | ControlShape::OrderedNull
+                    | ControlShape::HigherOrder { .. }
                     | ControlShape::Let
                     | ControlShape::CandidateGroup
                     | ControlShape::Conjunction
@@ -628,6 +630,7 @@ impl<K> Frame<K> {
             ControlShape::Coalesce
             | ControlShape::NullIf
             | ControlShape::OrderedNull
+            | ControlShape::HigherOrder { .. }
             | ControlShape::Let
             | ControlShape::CandidateGroup
             | ControlShape::Conjunction
@@ -890,6 +893,9 @@ impl<K> Frame<K> {
                 return Err(invalid("candidate group has no selected membership owner"));
             };
             return self.attach_candidate_group(child, prepared, allocator, work);
+        }
+        if matches!(shape, ControlShape::HigherOrder { .. }) {
+            return self.attach_ordered_null(child, true, batch_rows, work);
         }
         if shape == ControlShape::OrderedNull {
             let Some(PreparedPureKernel::Scalar(prepared)) = recipes.prepared_call() else {
@@ -1976,62 +1982,68 @@ impl TreeDriver<'_, '_> {
         if let Some(host) = work.scalar_host.as_deref() {
             host.validate_frame_allocator(Some(allocator))?;
         }
-        let children = std::mem::take(&mut frame.children);
-        let mut values = Vec::with_capacity(children.len());
-        let mut inherited = BTreeMap::new();
-        for child in children {
-            let value = child.value.into_value_mapped(selection, work)?;
-            for error in value.errors() {
-                inherited
-                    .entry(error.selected_ordinal())
-                    .or_insert_with(|| error.clone());
-                work.step()?;
-            }
-            values.push(value);
-            work.step()?;
-        }
-        let _selection_scratch = if inherited.is_empty() {
-            None
-        } else {
+        let mut inherited = std::mem::take(&mut frame.errors);
+        let active_ordinals = std::mem::take(&mut frame.remaining);
+        let narrowed = active_ordinals.len() != selection.len();
+        let _selection_scratch = if narrowed {
             super::mapped::reserve(
                 Some(allocator),
-                super::mapped::bytes::<[usize; 2]>(selection.len())?,
+                super::mapped::bytes::<usize>(active_ordinals.len())?,
             )?
-        };
-        let active_rows;
-        let active_ordinals;
-        let call_selection = if inherited.is_empty() {
-            active_ordinals = Vec::new();
-            selection
         } else {
-            let mut rows = super::mapped::buffer(selection.len())?;
-            let mut ordinals = super::mapped::buffer(selection.len())?;
-            for (ordinal, row) in selection.iter().enumerate() {
-                if !inherited.contains_key(&ordinal) {
-                    rows.push(row);
-                    ordinals.push(ordinal);
-                }
+            None
+        };
+        let mut active_rows =
+            super::mapped::buffer(if narrowed { active_ordinals.len() } else { 0 })?;
+        let call_selection = if narrowed {
+            for &parent in &active_ordinals {
+                active_rows.push(
+                    selection
+                        .row(parent)
+                        .ok_or_else(|| internal("lambda parent outside selection"))?,
+                );
                 work.step()?;
             }
-            active_rows = rows;
-            active_ordinals = ordinals;
             Selection::try_sparse_observed(selection.batch_rows(), &active_rows, || work.step())?
+        } else {
+            selection
         };
+        if active_ordinals.is_empty() {
+            let mut errors = super::mapped::buffer(inherited.len())?;
+            for error in inherited.into_values() {
+                errors.push(error);
+                work.step()?;
+            }
+            return Ok(OwnedValue::Selected(
+                new_null_array(
+                    prepared.contract().result_type().data_type(),
+                    selection.len(),
+                ),
+                errors.into_boxed_slice(),
+            ));
+        }
+        let children = std::mem::take(&mut frame.children);
+        let mut values = Vec::with_capacity(children.len());
+        for child in children {
+            let value = if child.ordinals.len() == call_selection.len() {
+                child.value
+            } else {
+                ordered_null::project_argument(
+                    child.value,
+                    &child.ordinals,
+                    &active_ordinals,
+                    selection,
+                    &active_rows,
+                    work,
+                )?
+            };
+            values.push(value.into_value_mapped(call_selection, work)?);
+            work.step()?;
+        }
         let mut compact = Vec::with_capacity(values.len());
         for value in &values {
             let projected = match value.uncontinued() {
-                Value::Mapped(value) if inherited.is_empty() => {
-                    Some(value.materialize(0..selection.len(), work)?)
-                }
-                Value::Mapped(value) => {
-                    Some(value.materialize(active_ordinals.iter().copied(), work)?)
-                }
-                Value::Selected(value) if !inherited.is_empty() => Some(super::mapped::take_rows(
-                    value.values(),
-                    active_ordinals.iter().copied().map(Some),
-                    Some(allocator),
-                    work,
-                )?),
+                Value::Mapped(value) => Some(value.materialize(0..call_selection.len(), work)?),
                 _ => None,
             };
             compact.push(
@@ -2147,7 +2159,7 @@ impl TreeDriver<'_, '_> {
             }
         };
         instances.insert(use_id, higher);
-        if inherited.is_empty() {
+        if !narrowed {
             return Ok(OwnedValue::from_selected(output));
         }
         let (_, array, errors) = output.into_parts();
@@ -2335,10 +2347,20 @@ impl TreeDriver<'_, '_> {
                 };
                 let (rows, child_domain, child_activation) =
                     child_context(&frame, invocation.control, &ordinals, original_domain, work)?;
+                #[cfg(test)]
+                if matches!(invocation.control, ControlShape::HigherOrder { .. }) {
+                    super::lambda_observation::record(|| {
+                        super::lambda_observation::Event::Collection {
+                            ordinal: frame.next - 1,
+                            rows: rows.clone(),
+                        }
+                    });
+                }
                 let guarded_domain = matches!(
                     invocation.control,
                     ControlShape::OrderedRegexp
                         | ControlShape::OrderedNull
+                        | ControlShape::HigherOrder { .. }
                         | ControlShape::CandidateGroup
                 ) || invocation.control == ControlShape::Let
                     && frame.next == 2;

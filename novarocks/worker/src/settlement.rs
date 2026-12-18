@@ -261,7 +261,7 @@ impl SettlementCustody {
             || ticket.descriptor.work != self.work
             || !matches!(&ticket.effect,
                 WorkerAction::Participation(novarocks_worker_decisions::participation::ParticipationEffect::SettlementBarrier { task, work })
-                    if *task == self.identity && *work == self.work)
+                    if *task == self.identity && work.get()==self.work.work.get() && ticket.descriptor.work==self.work)
         {
             return Err(SettlementDispatchError::WrongRole);
         }

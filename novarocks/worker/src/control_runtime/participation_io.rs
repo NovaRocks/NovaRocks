@@ -40,11 +40,9 @@ pub(crate) const PARTICIPATION_IO_CALLBACKS: usize = 2;
 /// One actual Task host capture is retained by the same Context through R/H;
 /// physical release/forget borrow it without introducing a new Work or role.
 pub(crate) const PARTICIPATION_EXECUTION_HOST_CAPTURES: usize = 1;
-/// The Core can issue at most one Quiesce and one first-Abort close effect.
-/// Their concrete physical capture containers are prepaid at Context admission,
-/// not allocated new credit at close. Original batches retain this parent fee
-/// until both actual effects complete and the Context Scope really exits.
-pub(crate) const PARTICIPATION_ADMISSION_CLOSE_CAPTURES: usize = 2;
+/// The first Release or Abort closes admission once. Its original callback
+/// retains the prepaid capture until the real effect and Context Scope exit.
+pub(crate) const PARTICIPATION_ADMISSION_CLOSE_CAPTURES: usize = 1;
 /// Fixed capture containers, rather than one credit per Arc alias. The holder
 /// keeps the actual instance, credential and retained host sources separately
 /// from each call's body/report. U has not been included in this inventory.
@@ -52,7 +50,7 @@ pub(crate) const PARTICIPATION_IO_STORAGE: StorageNeed = StorageNeed {
     inputs: PARTICIPATION_IO_CALLBACKS,
     batches: PARTICIPATION_IO_CALLBACKS,
     effects: PARTICIPATION_IO_CALLBACKS
-        * crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+        * crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
     work: PARTICIPATION_IO_COMPLETIONS,
     completions: PARTICIPATION_IO_COMPLETIONS,
     captures: PARTICIPATION_IO_COMPLETIONS
@@ -138,7 +136,7 @@ impl ParticipationIoInventory {
                     inputs: callback,
                     batches: callback,
                     effects: callback
-                        * crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                        * crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
                     cuts: 0,
                     replies: 0,
                 }

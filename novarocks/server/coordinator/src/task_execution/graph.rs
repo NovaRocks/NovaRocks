@@ -430,6 +430,7 @@ impl TaskGraph {
     pub(crate) fn into_attempt_graph(
         mut self,
         next_payload: &mut NonZeroU64,
+        wait: novarocks_execution_types::MaxWait,
     ) -> Result<(FrozenTaskGraph, BTreeMap<PayloadRef, PricedTaskCreation>), TaskExecutionError>
     {
         let root = self.root_identity();
@@ -446,7 +447,7 @@ impl TaskGraph {
             next = next.checked_add(1).ok_or_else(|| {
                 TaskExecutionError::Schedule("attempt payload identity space exhausted".into())
             })?;
-            let (creation, original) = PricedTaskCreation::quote(seed, resource)?;
+            let (creation, original) = PricedTaskCreation::quote(seed, resource, wait)?;
             creations.insert(resource, original);
             stages
                 .entry(node.stage_id())

@@ -161,6 +161,18 @@ pub fn classify_observed_task_transition(
     }
 }
 
+/// The original graph supplies the expected contributors. A terminal status alone
+/// does not discharge a contributor's actual-stop counters.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CounterObservation {
+    Expected(std::sync::Arc<[TaskIdentity]>),
+    Stopped(novarocks_execution_types::TaskFinalCounters),
+    /// A late settlement proves this Task was never taken, including all
+    /// earlier dispatches. Remove it from this graph's expected contributors.
+    NotTaken(TaskIdentity),
+    Unavailable(TaskIdentity),
+}
+
 #[cfg(test)]
 mod accepted_cause_observation_tests {
     use super::*;
@@ -219,7 +231,7 @@ mod accepted_cause_observation_tests {
         let identity = identity();
         for first in [
             TerminationDetail::Canceled(CancelReason::UpstreamNoLongerNeeded),
-            TerminationDetail::Aborted(AbortCause::LeaseExpired),
+            TerminationDetail::Aborted(AbortCause::Abandoned),
             failure("original"),
         ] {
             let held = snapshot(identity, 2, Some(first.clone()), false);
@@ -275,7 +287,7 @@ mod accepted_cause_observation_tests {
                     Some(TerminationDetail::Canceled(
                         CancelReason::UpstreamNoLongerNeeded,
                     )),
-                    Some(TerminationDetail::Aborted(AbortCause::LeaseExpired)),
+                    Some(TerminationDetail::Aborted(AbortCause::Abandoned)),
                     None,
                 ] {
                     assert_eq!(

@@ -71,3 +71,107 @@ fn original_process_callback_is_unique_and_withdraws_without_inventing_execution
     let (host, retirement) = fixture.actual_model_refusal_retirement();
     fixture.finish_retired_participation(host, retirement);
 }
+
+#[test]
+fn loom_header_and_abort_share_one_directory_and_only_the_elected_host_can_receive_a_close() {
+    use loom::sync::{Arc as Shared, Mutex};
+    use novarocks_execution_types::{AbortCause, OperationOutcome};
+    use novarocks_worker_decisions::{
+        control::{ControlConfig, ControlCore, ControlEffect, ControlInput, ControlReplyBody},
+        creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal, RequestReplyTag},
+        retention::MonotonicInstant,
+    };
+    use std::num::NonZeroU64;
+    #[derive(Default)]
+    struct Reservations(usize);
+    impl AdmissionPort for Reservations {
+        fn try_reserve(&mut self, _need: AdmissionNeed) -> Result<NonZeroU64, AdmissionRefusal> {
+            self.0 += 1;
+            assert_eq!(self.0, 1);
+            Ok(NonZeroU64::MIN)
+        }
+    }
+    loom::model(|| {
+        use crate::control_runtime::actors::tests::{initial_establishment, participation};
+        let participant = participation();
+        let now = MonotonicInstant::ORIGIN;
+        let root = ControlCore::new(
+            participant.worker_process_id(),
+            ControlConfig {
+                info_max_age: std::time::Duration::from_secs(60),
+            },
+            now,
+        )
+        .unwrap();
+        // Directory order is the actual control actor's exclusion boundary.
+        let owner = Shared::new(Mutex::new((root, Reservations::default())));
+        let enter = owner.clone();
+        let header = initial_establishment();
+        let deadline = now.saturating_add(std::time::Duration::from_secs(10));
+        let create = loom::thread::spawn(move || {
+            let mut guard = enter.lock().unwrap();
+            let (root, capacity) = &mut *guard;
+            let request = RequestReplyTag {
+                token: NonZeroU64::MIN,
+                operation: header.operation,
+                deadline,
+            };
+            root.handle_request(
+                now,
+                request,
+                ControlInput::CreationHeader {
+                    request: request.operation,
+                    participation: participant,
+                    payload: header.payload,
+                    semantics: header.semantics,
+                    generation: NonZeroU64::MIN,
+                },
+                capacity,
+            )
+            .unwrap()
+        });
+
+        let leave = owner.clone();
+        let abort = loom::thread::spawn(move || {
+            let mut guard = leave.lock().unwrap();
+            let (root, capacity) = &mut *guard;
+            let request = RequestReplyTag {
+                token: NonZeroU64::new(2).unwrap(),
+                operation: operation(2),
+                deadline,
+            };
+            root.handle_request(
+                now,
+                request,
+                ControlInput::Abort {
+                    participation: participant,
+                    cause: AbortCause::QueryFailed,
+                },
+                capacity,
+            )
+            .unwrap()
+        });
+        let opened = create.join().unwrap();
+        let closed = abort.join().unwrap();
+        let (root, capacity) = &*owner.lock().unwrap();
+        assert_eq!(root.retention_inventory().directory_records, 1);
+        if capacity.0 == 0 {
+            assert!(
+                matches!(&opened.requests[0].body,ControlReplyBody::Participation(ack)
+            if ack.outcome==OperationOutcome::ParticipationTerminalReceipt&&ack.termination_cause==Some(AbortCause::QueryFailed))
+            );
+            assert!(
+                matches!(&closed.requests[0].body,ControlReplyBody::Participation(ack) if ack.outcome==OperationOutcome::Accepted)
+            );
+            assert!(opened.effects.is_empty() && closed.effects.is_empty());
+        } else {
+            assert!(opened.requests.is_empty() && closed.requests.is_empty());
+            assert!(
+                matches!(opened.effects.as_slice(),[ControlEffect::Materialize{participation,..}] if *participation==participant)
+            );
+            assert!(
+                matches!(closed.effects.as_slice(),[ControlEffect::RouteAbort{participation,cause:AbortCause::QueryFailed,..}] if *participation==participant)
+            );
+        }
+    });
+}

@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_worker::{
-    RuntimeFilterReleaseObservation, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolEvent,
+    RuntimeFilterSealObservation, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolEvent,
     TaskProtocolObserver, TaskResultLifecycle,
 };
 
@@ -207,7 +207,7 @@ fn emit(
         TaskProtocolEvent::ParticipationEstablishApplied { participation }
         | TaskProtocolEvent::ParticipationEstablishIdempotent { participation }
         | TaskProtocolEvent::ParticipationEstablishConflict { participation }
-        | TaskProtocolEvent::LeaseRenewed { participation, .. }
+        | TaskProtocolEvent::RuntimeFiltersSealed { participation, .. }
         | TaskProtocolEvent::ParticipationReleaseApplied { participation, .. }
         | TaskProtocolEvent::ParticipationAbortApplied { participation } => (
             participation.query_execution_id(),
@@ -224,39 +224,23 @@ fn emit(
         TaskProtocolEvent::ParticipationEstablishApplied { participation } => {
             emit_participation(
                 observer.as_ref(),
-                novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED,
+                novarocks_observation_markers::PARTICIPATION_HEADER_APPLIED,
                 participation,
             );
         }
         TaskProtocolEvent::ParticipationEstablishIdempotent { participation } => {
             emit_participation(
                 observer.as_ref(),
-                novarocks_observation_markers::PARTICIPATION_ESTABLISH_IDEMPOTENT,
+                novarocks_observation_markers::PARTICIPATION_HEADER_IDEMPOTENT,
                 participation,
             );
         }
         TaskProtocolEvent::ParticipationEstablishConflict { participation } => {
             emit_participation(
                 observer.as_ref(),
-                novarocks_observation_markers::PARTICIPATION_ESTABLISH_CONFLICT,
+                novarocks_observation_markers::PARTICIPATION_HEADER_CONFLICT,
                 participation,
             );
-        }
-        TaskProtocolEvent::LeaseRenewed {
-            participation,
-            sequence,
-        } => {
-            let execution = participation.query_execution_id();
-            observer.observe(&format!(
-                "{} execution_id={}:{}:{} coordinator={} backend={} sequence={}",
-                novarocks_observation_markers::PARTICIPATION_LEASE_RENEWED,
-                execution.query_id().high(),
-                execution.query_id().low(),
-                execution.attempt_id().get(),
-                participation.coordinator_process_id(),
-                participation.worker_process_id(),
-                sequence.get(),
-            ));
         }
         TaskProtocolEvent::TaskCreateApplied { identity } => emit_task(
             observer.as_ref(),
@@ -268,18 +252,23 @@ fn emit(
             novarocks_observation_markers::TASK_CREATE_IDEMPOTENT,
             identity,
         ),
-        TaskProtocolEvent::ParticipationReleaseApplied {
+        TaskProtocolEvent::ParticipationReleaseApplied { participation } => emit_participation(
+            observer.as_ref(),
+            novarocks_observation_markers::PARTICIPATION_RELEASE_APPLIED,
+            participation,
+        ),
+        TaskProtocolEvent::RuntimeFiltersSealed {
             participation,
             runtime_filter,
         } => {
             let runtime_filter = match runtime_filter {
-                RuntimeFilterReleaseObservation::Absent => "absent",
-                RuntimeFilterReleaseObservation::Available => "available",
-                RuntimeFilterReleaseObservation::Unavailable => "unavailable",
+                RuntimeFilterSealObservation::Absent => "absent",
+                RuntimeFilterSealObservation::Available => "available",
+                RuntimeFilterSealObservation::Unavailable => "unavailable",
             };
             emit_participation_with(
                 observer.as_ref(),
-                novarocks_observation_markers::PARTICIPATION_RELEASE_APPLIED,
+                novarocks_observation_markers::PARTICIPATION_RUNTIME_FILTERS_SEALED,
                 participation,
                 &format!("runtime_filter={runtime_filter}"),
             );

@@ -96,7 +96,7 @@ impl LaunchGate {
             && runtime.input_retirement_status(actor, input) == Err(ActorTurnError::EffectsRemain)
         {
             // Real Source progress precedes the Host's handoff in this turn.
-            // The prior fully quiet pass completed both original fact roles.
+            // The prior fully quiet pass checked the original fact position.
             state.link_before_handoff = true;
         }
         if state.accepted != 0 && !state.released {
@@ -275,7 +275,7 @@ async fn actual_handoff_completion_returns_same_fact_credit_before_any_job_resul
     let nonempty = target.is_some_and(|input| {
         fixture
             .runtime()
-            .effect_inventory(logical.registration.actor(), input, None, 32)
+            .committed_effects(logical.registration.actor(), input)
             .is_ok_and(|effects| !effects.is_empty())
     });
     let mut blocked_quiet = false;
@@ -311,7 +311,7 @@ async fn actual_handoff_completion_returns_same_fact_credit_before_any_job_resul
             break;
         }
     }
-    let reusable = !attempt.occupied().1;
+    let reusable = !attempt.occupied();
     let (accepted, consumer, link_before, ready, retired, loanable, indices, frontier) = {
         let state = gate.state.lock().unwrap();
         (

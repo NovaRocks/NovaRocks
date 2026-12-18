@@ -42,8 +42,8 @@ use novarocks_execution_types::{
 use novarocks_worker_decisions::participation::ParticipationCommand;
 use novarocks_worker_decisions::{
     creation::{CreationCost, PayloadId},
-    lease::MonotonicInstant,
     participation::{ParticipationEffect, RequestResult},
+    retention::MonotonicInstant,
 };
 use std::{
     sync::{
@@ -188,7 +188,7 @@ impl Harness {
                         inputs: 2,
                         batches: 2,
                         effects: 2
-                            * crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                            * crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
                         replies: 1,
                         ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default()
                     },
@@ -423,7 +423,7 @@ fn ordinary_request_uses_its_frozen_deadline_and_actual_event_token() {
         .send_input(ParticipationInput::Request(
             ParticipationCommand::GetFinalInfo {
                 task: h.task,
-                stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
+                stop_version: novarocks_execution_types::TaskStopVersion::FIRST,
             },
         ))
         .unwrap();

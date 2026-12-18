@@ -79,24 +79,13 @@ pub enum FinalTaskInfoRead {
 /// whole attempt to chase a pruning optimization.
 const DYNAMIC_FILTER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// How much longer than the wait it asked for a task-addressed read may take
-/// before the backend is treated as having stopped answering.
-///
-/// A root result poll tells the backend how long it may block, so an answer
-/// that has not arrived by that wait plus this allowance is not a slow answer,
-/// it is no answer. Bounding it is not an optimization: the coordinator thread
-/// that makes this call is the same one that settles acknowledgements, folds
-/// status and opens exchange edges, so an unbounded call stops the whole
-/// attempt -- past its own statement deadline, silently, with no fact named.
-///
-/// The allowance is the transport's own coordinator queue residence rather than a
-/// number invented here. That is already how long this attempt lets a released
-/// operation sit before it calls it lost, and a second number would put two
-/// answers on one question.
+/// Extra time for a response after the original BE wait. Preserve the
+/// existing 15-second read allowance independently of Apply dispatch.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct TaskReadGrace(std::time::Duration);
 
 impl TaskReadGrace {
+    pub(crate) const DEFAULT: Self = Self::new(std::time::Duration::from_secs(15));
     pub(crate) const fn new(grace: std::time::Duration) -> Self {
         Self(grace)
     }
@@ -152,11 +141,20 @@ impl fmt::Display for DynamicFilterReadError {
     }
 }
 
-/// Reads the diagnostic summary at the exact Task actual-stop address.
-///
-/// Each read names the exact [`TaskIdentity`]; it creates no task, advances
-/// no status and renews no lease.
+use novarocks_execution_types::ParticipationRef;
+
+#[derive(Debug, Clone)]
+pub enum FinalParticipationInfoRead {
+    Available(novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry),
+    Unavailable(OperationOutcome),
+}
+
 pub trait TaskResultTransport: Send + Sync + 'static {
+    fn final_participation_info(
+        &self,
+        participation: ParticipationRef,
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'_, Result<FinalParticipationInfoRead, String>>;
     /// Reads one stopped task's bounded final info without blocking a turn.
     /// The caller keeps this future in its original local owner while pending;
     /// a read result is not a Task lifecycle or resource-exit receipt.
@@ -370,6 +368,57 @@ fn classify_fetch_root_result_rpc_status(
 }
 
 impl TaskResultTransport for RpcTaskResultTransport {
+    fn final_participation_info(
+        &self,
+        participation: ParticipationRef,
+        deadline: tokio::time::Instant,
+    ) -> BoxFuture<'_, Result<FinalParticipationInfoRead, String>> {
+        Box::pin(async move {
+            use novarocks_rpc_codec::operation::{
+                FinalParticipationRead, decode_final_participation_info,
+                encode_final_participation_read,
+            };
+            let client = self
+                .clients
+                .get(&participation.worker_process_id())
+                .ok_or("final participation read is outside the frozen roster")?;
+            let method = RpcMethod::GetFinalParticipationInfo;
+            // This is the single read for the entire participation. Do not
+            // retry or extend the diagnostic window after a late handshake.
+            let mut grpc = client
+                .grpc_for_short_read(method, deadline)
+                .await
+                .map_err(|err| err.to_string())?;
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let max_wait = novarocks_execution_types::MaxWait::new(remaining)
+                .map_err(|err| err.to_string())?;
+            let response_max_bytes =
+                std::num::NonZeroU64::new(client.method_message_limits(method).1 as u64)
+                    .ok_or("zero participation reply limit")?;
+            let request = encode_final_participation_read(FinalParticipationRead {
+                participation,
+                max_wait,
+                response_max_bytes,
+            });
+            let response =
+                tokio::time::timeout_at(deadline, grpc.get_final_participation_info(request))
+                    .await
+                    .map_err(|_| "final participation read expired")?
+                    .map_err(|err| format!("get_final_participation_info RPC failed: {err}"))?
+                    .into_inner();
+            match decode_final_participation_info(
+                &response,
+                participation,
+                FieldPath::root("final_participation_info"),
+            )
+            .map_err(|e| e.to_string())?
+            {
+                Ok(info) => Ok(FinalParticipationInfoRead::Available(info)),
+                Err(outcome) => Ok(FinalParticipationInfoRead::Unavailable(outcome)),
+            }
+        })
+    }
+
     fn final_task_info(
         &self,
         key: FinalTaskInfoKey,

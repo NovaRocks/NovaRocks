@@ -18,7 +18,7 @@
 //! Attempt cleanup consumes independent remote, relay and actual-exit facts.
 //! Neither Worker closure nor the end of finite tracking proves physical exit.
 
-use crate::{LogicalActionId, StepBudget, stand_down::RemoteProgress};
+use crate::{LogicalActionId, stand_down::RemoteProgress};
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptConvergenceMode, MonotonicInstant, QueryExecutionError,
 };
@@ -48,7 +48,6 @@ pub(crate) struct CleanupAction {
 pub(crate) enum CleanupPoll {
     Issued(CleanupAction),
     Idle,
-    Yielded,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -224,6 +223,10 @@ impl ConvergenceRecord {
         self.attempt_local_exited = true;
     }
 
+    pub(crate) fn running_work_registered(&self) -> bool {
+        self.running_work.registered
+    }
+
     pub fn observe_obligation_registered(&mut self) -> Result<(), ConvergenceError> {
         let obligation = &mut self.running_work;
         if !obligation.expected {
@@ -251,17 +254,16 @@ impl ConvergenceRecord {
         now: MonotonicInstant,
         remote: RemoteProgress,
         action: LogicalActionId,
-        budget: &mut dyn StepBudget,
     ) -> Result<CleanupPoll, ConvergenceError> {
         let deadline = self.remote_deadline.ok_or(ConvergenceError::NotStarted)?;
         if let Some((error, _)) = &self.failure {
             return Err(*error);
         }
-        if !remote.initialized || !remote.tracking_complete {
+        if !remote.tracking_complete {
             return Ok(CleanupPoll::Idle);
         }
         if self.selected.is_none() {
-            let path = if remote.positive_resource_closure {
+            let path = if remote.closure_confirmed {
                 CleanupPath::ResolveThenFinish
             } else if now >= deadline {
                 CleanupPath::EndTrackingThenAbandon
@@ -276,9 +278,6 @@ impl ConvergenceRecord {
             && self.running_work.completion.is_none()
         {
             self.check_fresh_action(action)?;
-            if !budget.charge(1) {
-                return Ok(CleanupPoll::Yielded);
-            }
             self.running_work.completion = Some(Completion::new(action));
             let intent = match path {
                 CleanupPath::ResolveThenFinish => CleanupIntent::ResolveObligation,
@@ -288,9 +287,6 @@ impl ConvergenceRecord {
         }
         if self.running_work.complete() && self.resources_present && self.resources.is_none() {
             self.check_fresh_action(action)?;
-            if !budget.charge(1) {
-                return Ok(CleanupPoll::Yielded);
-            }
             self.resources = Some(Completion::new(action));
             let intent = match path {
                 CleanupPath::ResolveThenFinish => CleanupIntent::FinishResources,
@@ -364,7 +360,6 @@ impl ConvergenceRecord {
         self.mode.is_some()
             && self.selected.is_some()
             && self.failure.is_none()
-            && remote.initialized
             && remote.tracking_complete
             && (!self.relay_expected || (self.relay_stopped && self.deliveries_settled))
             && self.attempt_local_exited

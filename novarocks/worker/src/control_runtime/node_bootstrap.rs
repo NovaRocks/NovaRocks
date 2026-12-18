@@ -38,12 +38,10 @@ use novarocks_control_runtime::{
     transaction::RuntimeLedger,
 };
 use novarocks_control_runtime_core::identity::{ActorId, Generation};
-use novarocks_execution_types::AdmissionEpochCapability;
 use novarocks_worker_decisions::{
-    admission::AdmissionTicketConfig,
     control::{ControlConfig, ControlCore},
-    lease::MonotonicInstant,
-    participation::{ParticipationConfig, ParticipationCore},
+    participation::ParticipationConfig,
+    retention::MonotonicInstant,
 };
 use std::{
     any::Any,
@@ -69,14 +67,12 @@ pub struct NodeWorkers {
 }
 
 /// All identities and clocks come from the actual role composition. The
-/// capability supplies this process's issuer; its later published epoch comes
-/// from the same Root's real committed projection, never this initial value.
+/// two decisions use the same information retention period.
 pub(crate) struct NodeBootstrapConfig {
     initial_serving: crate::WorkerServingState,
     pub observation: super::participation_host::observation::ObservationProjection,
     pub history: Option<novarocks_control_runtime::history::HistoryCapture>,
     pub backend: WorkerProcessId,
-    pub admission_epoch: AdmissionEpochCapability,
     pub root_actor: ActorId,
     pub next_actor: NonZeroU64,
     pub generation: Generation,
@@ -86,7 +82,6 @@ pub(crate) struct NodeBootstrapConfig {
     pub execution_ports: TaskExecutionPorts,
     pub control: ControlConfig,
     pub participation: ParticipationConfig,
-    pub tickets: AdmissionTicketConfig,
     pub geometry: NodeGeometry,
     pub workers: NodeWorkers,
 }
@@ -314,8 +309,8 @@ impl OwnedNodeRuntime {
             pollers: None,
             refused: None,
         };
-        let invalid = if state.config.control.step_budget != ControlCore::MAX_STEP_WORK
-            || state.config.participation.step_budget != ParticipationCore::MAX_STEP_WORK
+        let invalid = if state.config.participation.info_max_age
+            != state.config.control.info_max_age
             || state.config.next_actor.get() <= state.config.root_actor.get()
         {
             Some("Node configuration differs from its checked geometry")
@@ -338,13 +333,7 @@ impl OwnedNodeRuntime {
             }
         };
         let now = MonotonicInstant::from_origin(Duration::from_nanos(state.config.clock.now().0));
-        let core = match ControlCore::new(
-            state.config.backend,
-            state.config.control,
-            state.config.tickets,
-            state.config.admission_epoch.issuer(),
-            now,
-        ) {
+        let core = match ControlCore::new(state.config.backend, state.config.control, now) {
             Ok(core) => core,
             Err(error) => {
                 return Err(state.refuse(
@@ -377,12 +366,12 @@ impl OwnedNodeRuntime {
         state.runtime = Some(runtime.clone());
         state.ledger = Some(ledger.clone());
         let root_config = (|| -> Result<ActorConfig, NodeGeometryError> {
-            let step = ControlActor::MAX_STEP_WORK;
+            let step = ControlActor::BATCH_COST;
             Ok(ActorConfig {
                 mailbox: [1; 4],
                 max_batches: 4,
-                max_effects_per_step: ControlActor::MAX_STEP_ACTIONS,
-                max_dependencies_per_effect: ControlActor::MAX_STEP_ACTIONS,
+                max_effects_per_step: ControlActor::BATCH_SLOTS,
+                max_dependencies_per_effect: ControlActor::BATCH_SLOTS,
                 turn_budget: mul(add(step, 1)?, 4)?,
                 max_step_work: step,
             })
@@ -653,26 +642,20 @@ impl OwnedNodeRuntime {
 // Runtime configuration uses neutral protocol values, never Common identities,
 // runtime registrations or a caller-created ledger.
 pub use novarocks_worker_decisions::{
-    admission::AdmissionTicketConfig as NodeAdmissionTicketConfig,
     control::ControlConfig as NodeControlConfig,
     participation::ParticipationConfig as NodeParticipationCoreConfig,
 };
-pub const NODE_CONTROL_STEP_BUDGET: usize = ControlCore::MAX_STEP_WORK;
-pub const NODE_PARTICIPATION_STEP_BUDGET: usize = ParticipationCore::MAX_STEP_WORK;
-
 /// The actual role composition supplies its original clock and foreign ports.
 /// Checked geometry carries no runtime authority and is revalidated at start.
 pub struct WorkerNodeConfig {
     pub observation: super::participation_host::observation::ObservationProjection,
     pub backend: WorkerProcessId,
-    pub initial_admission_epoch: AdmissionEpochCapability,
     pub clock: Arc<dyn crate::WorkerMonotonicClock>,
     pub participation_factory: Arc<dyn ParticipationHostFactory>,
     pub execution: Arc<dyn TaskExecutionHost>,
     pub execution_ports: TaskExecutionPorts,
     pub control: NodeControlConfig,
     pub participation: NodeParticipationCoreConfig,
-    pub tickets: NodeAdmissionTicketConfig,
     pub geometry: NodeGeometry,
     pub workers: NodeWorkers,
 }
@@ -820,7 +803,6 @@ impl WorkerNodeRuntime {
             observation: config.observation,
             history,
             backend: config.backend,
-            admission_epoch: config.initial_admission_epoch,
             // This owner creates a fresh actual runtime and ledger. The first
             // Root and generation, and its next-ID source, belong to it.
             root_actor: ActorId::new(1).expect("fresh Root identity"),
@@ -832,7 +814,6 @@ impl WorkerNodeRuntime {
             execution_ports: config.execution_ports,
             control: config.control,
             participation: config.participation,
-            tickets: config.tickets,
             geometry,
             workers: config.workers,
         })

@@ -24,20 +24,18 @@ use super::*;
 #[derive(Debug)]
 pub(super) enum TaskDomainWaiter {
     Request {
-        request: InputId,
+        request: NonZeroU64,
         payload: PayloadId,
         updates: Vec<TaskDomainInput>,
     },
-    // A separate bounded continuation emits the source's completion notice.
-    // It cannot add an output to the journal's existing maximum-sized step.
     Completed {
-        request: InputId,
+        request: NonZeroU64,
         payload: PayloadId,
     },
 }
 #[derive(Debug)]
 pub(super) struct ParticipationDomainWaiter {
-    pub(super) request: InputId,
+    pub(super) request: NonZeroU64,
     pub(super) payload: PayloadId,
     pub(super) update: ParticipationDomainInput,
 }
@@ -47,7 +45,7 @@ pub(super) struct ParticipationDomainComparison {
     expected: CredentialState,
 }
 
-impl LiveParticipationCore {
+impl ParticipationCore {
     pub(super) fn participation_domain_runnable(&self) -> bool {
         self.pending_participation_update.is_none()
             && self.participation_domain_comparison.is_none()
@@ -67,7 +65,7 @@ impl LiveParticipationCore {
     pub(super) fn complete_task_domain_source(
         &mut self,
         task: TaskIdentity,
-        request: InputId,
+        request: NonZeroU64,
         payload: PayloadId,
     ) {
         self.task_domain_waiters
@@ -128,10 +126,7 @@ impl LiveParticipationCore {
             .participation_domain_waiters
             .pop_front()
             .expect("original Participation domain waiter");
-        if !matches!(
-            self.state,
-            ParticipationState::Active | ParticipationState::Quiescing
-        ) {
+        if !matches!(self.state, ParticipationState::Active) {
             step.reply(
                 request,
                 ParticipationReplyBody::Verdict(RequestResult::Outcome(self.closed_outcome())),
@@ -148,7 +143,7 @@ impl LiveParticipationCore {
     }
     pub(super) fn recompare_participation_credential(
         &mut self,
-        request: InputId,
+        request: NonZeroU64,
         payload: PayloadId,
         update: ParticipationDomainInput,
         step: &mut ParticipationStep,
@@ -186,7 +181,7 @@ impl LiveParticipationCore {
     }
     pub(super) fn participation_credential_compared(
         &mut self,
-        request: InputId,
+        request: NonZeroU64,
         expected: CredentialState,
         result: Result<bool, DomainRefusal>,
         step: &mut ParticipationStep,
@@ -207,10 +202,7 @@ impl LiveParticipationCore {
             mut update,
             ..
         } = original.original;
-        if !matches!(
-            self.state,
-            ParticipationState::Active | ParticipationState::Quiescing
-        ) {
+        if !matches!(self.state, ParticipationState::Active) {
             step.reply(
                 request,
                 ParticipationReplyBody::Verdict(RequestResult::Outcome(self.closed_outcome())),

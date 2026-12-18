@@ -798,6 +798,9 @@ impl LogicalHostPorts for BoundLogicalPorts {
                 return Ok(());
             }
             let row = self.observation(original.activation)?;
+            if !row.observes_lifecycle() {
+                return Ok(());
+            }
             let detached = {
                 let mut state = row.state.lock().unwrap_or_else(|e| e.into_inner());
                 let detached = state.lifecycle.as_ref().ok_or_else(|| {

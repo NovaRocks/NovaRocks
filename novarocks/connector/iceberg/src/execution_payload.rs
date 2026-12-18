@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::metadata_batch_reader::MetadataTableType;
-use crate::scan_model::{IcebergDataFileInfo, IcebergPhysicalPredicate};
+use crate::scan_model::IcebergDataFileInfo;
 
 pub const ICEBERG_SPLIT_V5: u16 = 5;
 
@@ -47,8 +47,6 @@ pub struct SplitPayload {
     pub units: Vec<IcebergFrozenScanUnitPayload>,
     pub projection: Vec<usize>,
     pub limit: Option<u64>,
-    #[serde(default)]
-    pub physical_predicates: Vec<IcebergPhysicalPredicate>,
     #[serde(default)]
     pub fact_columns: Vec<IcebergScanFactColumnV1>,
     #[serde(default)]

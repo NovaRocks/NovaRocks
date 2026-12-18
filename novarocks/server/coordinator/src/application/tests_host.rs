@@ -225,14 +225,13 @@ async fn role_metrics_sample_the_installed_control_ledger_and_omit_it_after_exit
     host.shutdown().await.unwrap();
     drop(host);
     let exited = render_metrics(&registry).unwrap();
-    let availability =
-        r#"novarocks_control_runtime_observation_available{source="transport_process"}"#;
+    let availability = r#"novarocks_control_runtime_observation_available{source="waits"}"#;
     assert!(running.contains(&format!("{availability} 1")));
-    assert!(running.contains(
-        r#"novarocks_control_runtime_transport_process{dimension="1",resource="used"} 0"#
-    ));
+    assert!(
+        running.contains(r#"novarocks_control_runtime_capacity_waits{resource="logical_waits"} 0"#)
+    );
     assert!(exited.contains(&format!("{availability} 0")));
-    assert!(!exited.contains("novarocks_control_runtime_transport_process{"));
+    assert!(!exited.contains("novarocks_control_runtime_capacity_waits{"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -336,8 +335,8 @@ async fn host_shares_transport_budget_and_closes_control_runtime() {
     assert!(!running.pollers_joined && !running.membership_joined);
     let attempts = control.attempts();
     assert_eq!(
-        attempts.transport_capacity().transport_budget(),
-        host.data_runtime.transport_capacity().transport_budget()
+        attempts.transport_budget(),
+        host.data_runtime.transport_budget()
     );
 
     host.shutdown()

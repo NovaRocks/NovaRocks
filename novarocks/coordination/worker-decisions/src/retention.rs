@@ -15,12 +15,41 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Neutral facts retained after the original execution custody retires.
-use crate::lease::MonotonicInstant;
+use std::time::Duration;
+
+/// A reading on the opaque monotonic timeline owned by this worker process.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct MonotonicInstant(Duration);
+
+impl MonotonicInstant {
+    pub const ORIGIN: Self = Self(Duration::ZERO);
+
+    pub const fn from_origin(elapsed: Duration) -> Self {
+        Self(elapsed)
+    }
+
+    pub const fn since_origin(self) -> Duration {
+        self.0
+    }
+
+    pub fn saturating_add(self, delta: Duration) -> Self {
+        Self(self.0.saturating_add(delta))
+    }
+
+    pub fn saturating_duration_since(self, earlier: Self) -> Duration {
+        self.0.saturating_sub(earlier.0)
+    }
+
+    pub fn has_reached(self, deadline: Self) -> bool {
+        self >= deadline
+    }
+}
+
 use crate::participation::{ParticipationReplyBody, RequestResult};
 use novarocks_execution_types::{
-    FinalTaskInfo, FinalTaskInfoKey, OperationOutcome, TaskConvergenceVersion,
+    FinalTaskInfo, FinalTaskInfoKey, OperationOutcome, TaskStopVersion,
 };
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 /// The first actual-stop version also owns an explicit unavailable verdict.
@@ -34,7 +63,7 @@ pub(crate) struct FrozenFinalTaskInfo {
 impl FrozenFinalTaskInfo {
     pub(crate) fn answer(
         frozen: Option<&Self>,
-        stop_version: TaskConvergenceVersion,
+        stop_version: TaskStopVersion,
     ) -> ParticipationReplyBody {
         let outcome = match frozen {
             Some(original) if original.key.stop_version() == stop_version => {
@@ -53,10 +82,11 @@ impl FrozenFinalTaskInfo {
 /// It owns no live input, reservation, queue, source object or callback.
 #[derive(Debug)]
 pub struct DecidedTask {
+    /// No positions are inferred for a Task that never bound a domain shape.
+    pub applied_watermarks: Option<crate::domain::TaskWatermarks>,
     pub(crate) custody_payload: crate::creation::PayloadId,
-    pub(crate) custody_epoch: novarocks_control_runtime_core::identity::Generation,
+    pub(crate) custody_epoch: NonZeroU64,
     pub(crate) status: novarocks_execution_types::TaskStatus,
-    pub(crate) output: novarocks_execution_types::TaskOutputFacts,
     pub(crate) initial_domains: std::sync::Arc<Vec<novarocks_execution_types::TaskDomainReceipt>>,
     pub(crate) final_info: Option<FrozenFinalTaskInfo>,
     pub(crate) diagnostics: crate::proposal_summary::Diagnostics,
@@ -64,26 +94,6 @@ pub struct DecidedTask {
     pub(crate) source: Option<crate::proposal_summary::SourceId>,
 }
 impl DecidedTask {
-    pub(crate) fn compose_status(
-        &self,
-    ) -> Result<novarocks_execution_types::TaskStatus, crate::participation::CoreError> {
-        let status = crate::task::compose_status(
-            self.status.identity(),
-            self.status.version().get(),
-            self.status.state(),
-            self.status.termination().cloned(),
-            self.output,
-            self.status.installed(),
-            self.status.resources(),
-            self.status.writer(),
-            self.status.dynamic_filters(),
-        )?;
-        let status = status.with_split_progress(self.status.split_progress().clone());
-        Ok(match self.status.execution_counters() {
-            Some(counters) => status.with_execution_counters(counters),
-            None => status,
-        })
-    }
     pub fn status(&self) -> &novarocks_execution_types::TaskStatus {
         &self.status
     }
@@ -113,55 +123,26 @@ pub struct RetainedParticipationInventory {
     pub metadata_bytes_estimate: Option<usize>,
 }
 
-/// The immutable original execution-retirement fact fixes the whole request
-/// horizon. Sharing this plain value never admits Work or starts another TTL.
+/// The first closure owns the retention deadline, even when work exits later.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RetentionOrigin {
-    retired_at: MonotonicInstant,
+    closed_at: MonotonicInstant,
     expires_at: MonotonicInstant,
 }
 impl RetentionOrigin {
-    pub fn new(retired_at: MonotonicInstant, horizon: crate::lease::RequestHorizon) -> Self {
+    pub fn new(closed_at: MonotonicInstant, max_age: Duration) -> Self {
         Self {
-            retired_at,
-            expires_at: horizon.retention_deadline(retired_at),
+            closed_at,
+            expires_at: closed_at.saturating_add(max_age),
         }
     }
-    pub const fn retired_at(&self) -> MonotonicInstant {
-        self.retired_at
+    pub const fn closed_at(self) -> MonotonicInstant {
+        self.closed_at
     }
-    pub const fn expires_at(&self) -> MonotonicInstant {
+    pub const fn expires_at(self) -> MonotonicInstant {
         self.expires_at
     }
-    pub fn has_expired(&self, now: MonotonicInstant) -> bool {
-        now.has_reached(self.expires_at)
-    }
-}
-
-/// Provenance of the original Participation retirement, independent of its time.
-/// These plain identities grant no Work, failure, input or publication right.
-/// Worker constructs OwnerFailure only from the actual ActorFailureProof.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ParticipationRetirementIdentity {
-    Protocol {
-        close_epoch: novarocks_control_runtime_core::identity::Generation,
-    },
-    OwnerFailure {
-        actor: novarocks_control_runtime_core::identity::ActorId,
-        initial_epoch: novarocks_control_runtime_core::identity::Generation,
-        failed_epoch: novarocks_control_runtime_core::identity::Generation,
-    },
-}
-impl ParticipationRetirementIdentity {
-    /// This checks neutral chronology only; it does not authenticate a runtime.
-    pub fn is_valid(self) -> bool {
-        match self {
-            Self::Protocol { .. } => true,
-            Self::OwnerFailure {
-                initial_epoch,
-                failed_epoch,
-                ..
-            } => failed_epoch.get() > initial_epoch.get(),
-        }
+    pub fn has_expired(self, now: MonotonicInstant) -> bool {
+        now >= self.expires_at
     }
 }

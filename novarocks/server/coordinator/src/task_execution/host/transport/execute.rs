@@ -25,7 +25,7 @@ use crate::rpc::{
         RpcCallSource,
         wire::{self, EncodedMethodRequest},
     },
-    transport::{ChannelAcquisitionError, Client},
+    transport::Client,
 };
 use crate::task_execution::{
     host::failure_lifecycle::LifecycleStarts, operation::OperationDispatchResult,
@@ -33,12 +33,6 @@ use crate::task_execution::{
 use novarocks_coordination_types::MonotonicClock;
 use novarocks_rpc_codec::rpc::RpcMethod;
 
-pub(super) fn classify_channel_error(error: &ChannelAcquisitionError) -> OperationDispatchResult {
-    wire::classify_channel_failure(match error {
-        ChannelAcquisitionError::Fatal(_) => wire::ChannelFailureClass::Fatal,
-        ChannelAcquisitionError::RetryableNetwork(_) => wire::ChannelFailureClass::RetryableNetwork,
-    })
-}
 fn classify_apply_status(status: &tonic::Status) -> OperationDispatchResult {
     wire::classify_apply_status(status)
 }
@@ -63,12 +57,33 @@ pub(crate) async fn send_operations_in(
         call: reserved,
         acquired,
     } = source;
+    #[cfg(novarocks_dev_controls)]
+    let cleanup_probe = client
+        .control_rpc()
+        .and_then(|control| control.subscription_scope())
+        .and_then(|scope| match &request {
+            EncodedMethodRequest::Control(batch) => Some((
+                scope,
+                batch
+                    .operations
+                    .iter()
+                    .map(|operation| operation.envelope.as_ref().map(|e| e.max_wait_millis))
+                    .collect::<Vec<_>>(),
+            )),
+            EncodedMethodRequest::Ordinary(_) => None,
+        });
     let call = async {
         let mut grpc = client.grpc_for_submission(reserved, &acquired, method, expires_at, || {
             if let Some(starts) = lifecycle {
                 receipts.record_lifecycle_starts(starts);
             }
             receipts.report_submission(clock);
+            #[cfg(novarocks_dev_controls)]
+            if let Some((scope, waits)) = &cleanup_probe
+                && scope.is_active()
+            {
+                receipts.record_cleanup_submissions(waits);
+            }
         });
         match request {
             EncodedMethodRequest::Ordinary(request) => {
@@ -123,12 +138,17 @@ pub(crate) async fn send_operations_in(
     };
     match outcome {
         Ok(response) => {
-            receipts.response(response, || {
-                // A stale target can already have occupied a lane on the
-                // replacement listener. Retire this cache generation while
-                // the exact Worker verdict continues to its original owner.
-                client.invalidate_channel_if_current(method, &acquired);
-            });
+            receipts.response(
+                response,
+                #[cfg(novarocks_dev_controls)]
+                client.control_rpc(),
+                || {
+                    // A stale target can already have occupied a lane on the
+                    // replacement listener. Retire this cache generation while
+                    // the exact Worker verdict continues to its original owner.
+                    client.invalidate_channel_if_current(method, &acquired);
+                },
+            );
             Ok(())
         }
         Err(dispatch) => {

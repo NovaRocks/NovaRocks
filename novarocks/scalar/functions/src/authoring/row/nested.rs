@@ -36,7 +36,7 @@ pub use conversion::{ConversionNode, ConversionStep, RecursiveConversion};
 pub use input::{ArgumentValues, NestedArguments};
 use input::{Column, Element, Fields, Node};
 pub(crate) use operations::PreparedOperations;
-pub use operations::{KeyColumn, RowKeys};
+pub use operations::{CollectionKeyWork, KeyColumn, RowKeys};
 pub use output::{NestedWriter, SeriesValue, TemporaryColumn};
 
 /// A single ARRAY argument. Its elements may themselves be containers.

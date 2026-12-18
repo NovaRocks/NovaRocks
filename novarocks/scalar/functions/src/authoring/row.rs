@@ -159,9 +159,9 @@ mod specialized;
 pub use specialized::{ByteWord, LikePattern};
 mod nested;
 pub use nested::{
-    ArgumentValues, Array, ArrayView, ConversionNode, ConversionStep, KeyColumn, Map, MapView,
-    Nested, NestedArguments, NestedValue, NestedWriter, RecursiveConversion, Row, RowKeys, RowView,
-    SeriesValue, TemporaryColumn,
+    ArgumentValues, Array, ArrayView, CollectionKeyWork, ConversionNode, ConversionStep, KeyColumn,
+    Map, MapView, Nested, NestedArguments, NestedValue, NestedWriter, RecursiveConversion, Row,
+    RowKeys, RowView, SeriesValue, TemporaryColumn,
 };
 mod runtime;
 pub use runtime::boolean_rows;

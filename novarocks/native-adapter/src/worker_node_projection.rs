@@ -19,7 +19,7 @@
 //! No clock, I/O, opaque getter or captured application owner enters this port.
 
 use novarocks_proto::novarocks as proto;
-use novarocks_rpc_codec::operation::wire_size::revision_quiesce_fact_size_bound;
+
 use novarocks_rpc_codec::operation::{
     CoveredCatchUpComplete, CoveredStatusStreamEvent, CoveredStatusStreamFact,
     RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, encode_revision_status_event,
@@ -42,19 +42,11 @@ pub(crate) fn observation_projection() -> ObservationProjection {
 fn stream_fact(fact: &Fact) -> CoveredStatusStreamFact {
     match fact {
         Fact::Status(value) => CoveredStatusStreamFact::Status(value.clone()),
-        Fact::TaskConvergence(value) => CoveredStatusStreamFact::TaskConvergence(*value),
-        Fact::ParticipationConvergence(value) => {
-            CoveredStatusStreamFact::ParticipationConvergence(*value)
-        }
-        Fact::Quiesce(value) => CoveredStatusStreamFact::Quiesce(value.as_ref().clone()),
+        Fact::FinalCounters(value) => CoveredStatusStreamFact::FinalCounters(*value),
     }
 }
 
 fn fact_bytes(fact: &Fact) -> Result<usize, ObservationProjectionError> {
-    if let Fact::Quiesce(receipt) = fact {
-        return revision_quiesce_fact_size_bound(receipt)
-            .ok_or(ObservationProjectionError::InvalidFact);
-    }
     // Live revision occupies its largest legal varint. This is an explicit
     // conservative cost from the same encoder, not a guessed per-record size.
     encode_revision_status_event(&CoveredStatusStreamEvent {

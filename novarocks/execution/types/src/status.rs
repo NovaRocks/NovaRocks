@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use crate::task_execution::domain::DomainVersion;
 use crate::task_execution::identity::TaskIdentity;
-use crate::task_execution::task_convergence::FinalTaskInfoKey;
+use crate::task_execution::task_stop::FinalTaskInfoKey;
 
 /// Largest human-readable detail carried by a failure or rejection.
 pub const SAFE_DETAIL_MAX_BYTES: usize = novarocks_failure_types::DIAGNOSTIC_MAX_BYTES;
@@ -350,7 +350,7 @@ impl fmt::Display for TaskFailure {
 ///
 /// A closed single-reason enum is deliberate: it is what keeps a real failure
 /// from being dressed up as a success-compatible cancellation. Client
-/// cancellation, query failure, and lease expiry all take the abort path
+/// cancellation, query failure, and abandonment all take the abort path
 /// instead and produce `ABORTED`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum CancelReason {
@@ -377,8 +377,8 @@ impl fmt::Display for CancelReason {
 pub enum AbortCause {
     /// The client or the query itself failed, including an explicit kill.
     QueryFailed,
-    /// The query execution lease expired on this backend.
-    LeaseExpired,
+    /// The participation lost contact with its coordinator.
+    Abandoned,
     /// Another task of the same query failed.
     PeerTaskFailed,
 }
@@ -387,7 +387,7 @@ impl AbortCause {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::QueryFailed => "QUERY_FAILED",
-            Self::LeaseExpired => "LEASE_EXPIRED",
+            Self::Abandoned => "ABANDONED",
             Self::PeerTaskFailed => "PEER_TASK_FAILED",
         }
     }

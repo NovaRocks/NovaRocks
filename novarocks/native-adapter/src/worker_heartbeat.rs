@@ -17,7 +17,7 @@
 
 //! RPC wire adapter for one Backend process heartbeat.
 //!
-//! Worker owns drain and admission-epoch facts. This adapter validates the
+//! Worker owns drain and readiness facts. This adapter validates the
 //! RPC request and projects those facts into the generated heartbeat DTO;
 //! it does not decide membership or task admission.
 
@@ -26,7 +26,7 @@ use std::sync::Arc;
 use novarocks_cluster_types::WorkerProcessId as DomainWorkerProcessId;
 use novarocks_execution_types::WorkerProcessDescriptor;
 use novarocks_proto::novarocks as proto;
-use novarocks_worker::{WorkerAdmissionEpochAuthority, WorkerDrainState, WorkerServingState};
+use novarocks_worker::{WorkerDrainState, WorkerServingState};
 
 /// The RPC response adapter for one immutable Backend process identity.
 #[derive(Clone)]
@@ -34,21 +34,15 @@ pub struct WorkerHeartbeatResponder {
     process_id: DomainWorkerProcessId,
     descriptor: WorkerProcessDescriptor,
     drain: Arc<WorkerDrainState>,
-    admission_epoch: Arc<dyn WorkerAdmissionEpochAuthority>,
 }
 
 impl WorkerHeartbeatResponder {
-    pub fn new(
-        descriptor: WorkerProcessDescriptor,
-        drain: Arc<WorkerDrainState>,
-        admission_epoch: Arc<dyn WorkerAdmissionEpochAuthority>,
-    ) -> Self {
+    pub fn new(descriptor: WorkerProcessDescriptor, drain: Arc<WorkerDrainState>) -> Self {
         let process_id = descriptor.process_id();
         Self {
             process_id,
             descriptor,
             drain,
-            admission_epoch,
         }
     }
 
@@ -78,13 +72,6 @@ impl WorkerHeartbeatResponder {
                 .clone(),
             ),
             reported_state: reported_state as i32,
-            admission_epoch_capability: Some(proto::AdmissionEpochCapability {
-                value: self
-                    .admission_epoch
-                    .admission_epoch_capability()
-                    .to_bytes()
-                    .to_vec(),
-            }),
         })
     }
 }
@@ -109,18 +96,7 @@ mod tests {
     use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
     use novarocks_proto::novarocks as proto;
-    use novarocks_worker::{
-        AdmissionEpochCapability, WorkerAdmissionEpochAuthority, WorkerDrainState,
-    };
-
-    struct Epoch(AdmissionEpochCapability);
-
-    impl WorkerAdmissionEpochAuthority for Epoch {
-        fn admission_epoch_capability(&self) -> AdmissionEpochCapability {
-            self.0
-        }
-    }
-
+    use novarocks_worker::WorkerDrainState;
     fn responder(drain: Arc<WorkerDrainState>) -> (WorkerHeartbeatResponder, WorkerProcessId) {
         let process_id = novarocks_cluster_types::testkit::worker_process_id();
         let descriptor = WorkerProcessDescriptor::try_new(
@@ -133,11 +109,7 @@ mod tests {
             Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-west").unwrap()),
         )
         .expect("descriptor");
-        let epoch = AdmissionEpochCapability::try_from_bytes([9; 16]).expect("epoch");
-        (
-            WorkerHeartbeatResponder::new(descriptor, drain, Arc::new(Epoch(epoch))),
-            process_id,
-        )
+        (WorkerHeartbeatResponder::new(descriptor, drain), process_id)
     }
 
     #[test]
@@ -160,13 +132,6 @@ mod tests {
         assert_eq!(
             response.reported_state,
             proto::WorkerReportedState::Running as i32
-        );
-        assert_eq!(
-            response
-                .admission_epoch_capability
-                .expect("admission epoch")
-                .value,
-            vec![9; 16]
         );
     }
 

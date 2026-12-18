@@ -64,11 +64,11 @@ impl StaticPackageAdmission {
     /// carrier bound does, so no item of it reaches its owner.
     pub(crate) fn admit_ordinary_batch(
         &self,
-        operations: &[Option<DecodedOperation>],
+        operations: &[DecodedOperation],
         path: FieldPath,
     ) -> Result<(), ProtocolError> {
         for (index, operation) in operations.iter().enumerate() {
-            let Some(DecodedOperation::CreateTask(create)) = operation else {
+            let DecodedOperation::CreateTask(create) = operation else {
                 continue;
             };
             self.admit_create(

@@ -18,18 +18,8 @@
 //! Public-contract fixtures for the two part-three behavior axes. No legacy
 //! reducer, permit, host owner or private core state is manufactured here.
 use crate::support::*;
-use novarocks_coordination_types::{
-    AttemptAuthorizationDecision, AttemptAuthorizationRef, AttemptIssueSettlement,
-    ExecutionFailure,
-    logical_port::{AttemptAuthorization, AttemptAuthorizationFailure},
-};
-use novarocks_execution_types::{
-    AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
-    CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, CredentialUpdate, EstablishParticipation, LeaseValidFor, OperationOutcome,
-    ParticipationAdmissionTicketReceipt, ParticipationRef, TaskOperationId,
-};
-use std::{num::NonZeroU64, sync::Arc, time::Duration};
+use novarocks_coordination_types::AttemptIssueSettlement;
+use novarocks_execution_types::{ParticipationRef, TaskOperationId};
 
 pub(crate) fn operation(tag: u64) -> TaskOperationId {
     OperationIds::new(IdSeed::new(u128::from(tag) + 1000, 100)).issue()
@@ -47,168 +37,18 @@ pub(crate) fn with_roster(count: u8) -> (Fixture, Vec<ParticipationRef>) {
     f.begin();
     (f, participants)
 }
-pub(crate) fn request(
-    p: ParticipationRef,
-    tag: u8,
-    valid_for: Duration,
-) -> AcquireParticipationAdmissionTicket {
-    AcquireParticipationAdmissionTicket::new(
-        operation(u64::from(tag)),
-        p,
-        LeaseValidFor::new(valid_for).unwrap(),
-        AdmissionEpochCapability::try_from_bytes([4; 16]).unwrap(),
-    )
-}
-pub(crate) fn authorize(
-    f: &mut Fixture,
-    request: AttemptAuthorization,
-) -> Result<AttemptAuthorizationDecision, AttemptAuthorizationFailure> {
-    let token = AttemptRequestToken::new(NonZeroU64::new(10_000 + f.steps as u64).unwrap());
-    f.port(AttemptToLogicalBody::AuthorizationRequest { token, request });
-    let reply = f.take(|body| matches!(body, LogicalEffectBody::AttemptPort(p) if matches!(&p.body, LogicalToAttemptBody::AuthorizationReply { token: found, .. } if *found == token)));
-    let LogicalEffectBody::AttemptPort(reply) = reply.body else {
-        unreachable!()
-    };
-    let LogicalToAttemptBody::AuthorizationReply {
-        token: found,
-        decision,
-    } = reply.body
-    else {
-        unreachable!()
-    };
-    assert_eq!(found, token);
-    assert_eq!(reply.activation, activation(1));
-    decision
-}
-pub(crate) fn begin(
-    f: &mut Fixture,
-    request: AcquireParticipationAdmissionTicket,
-) -> AttemptAuthorizationRef {
-    let AttemptAuthorizationDecision::AdmissionStarted(reference) =
-        authorize(f, AttemptAuthorization::BeginAdmission(request)).unwrap()
-    else {
-        panic!("expected original admission identity")
-    };
-    reference
-}
-pub(crate) fn grant(
+pub(crate) fn header(
     f: &mut Fixture,
     p: ParticipationRef,
-    tag: u8,
-    valid_for: Duration,
-) -> ParticipationAdmissionTicketReceipt {
-    let request = request(p, tag, valid_for);
-    let issue = begin(f, request);
-    let receipt = ParticipationAdmissionTicketReceipt::new(
-        AdmissionTicketId::try_from_bytes([tag; 16]).unwrap(),
-        p,
-        request.valid_for(),
-    );
-    assert_eq!(
-        authorize(
-            f,
-            AttemptAuthorization::SettleAdmission {
-                issue,
-                participation: p,
-                operation_id: request.envelope().operation_id(),
-                outcome: Some(OperationOutcome::Accepted),
-                receipt: Some(receipt),
-                prior_transport_unknown: false
-            }
-        )
-        .unwrap(),
-        AttemptAuthorizationDecision::AdmissionGranted
-    );
-    receipt
-}
-#[derive(Debug)]
-struct Metadata(ContentFingerprint);
-impl CodecOwnedContent for Metadata {
-    fn fingerprint(&self) -> ContentFingerprint {
-        self.0
-    }
-    fn encoded_len(&self) -> usize {
-        1
-    }
-}
-struct Secret;
-impl ConfidentialContent for Secret {
-    fn encoded_len(&self) -> usize {
-        1
-    }
-    fn matches(&self, other: &dyn ConfidentialContent) -> bool {
-        other.encoded_len() == 1
-    }
-}
-pub(crate) fn issue(
-    f: &mut Fixture,
-    p: ParticipationRef,
-    receipt: ParticipationAdmissionTicketReceipt,
-    tag: u8,
-) -> (AttemptAuthorizationRef, TaskOperationId) {
-    let metadata = |offset| {
-        Arc::new(Metadata(ContentFingerprint::from_bytes([tag + offset; 16])))
-            as Arc<dyn CodecOwnedContent>
-    };
-    let original = EstablishParticipation::new(
-        operation(100 + u64::from(tag)),
-        p,
-        receipt.ticket_id(),
-        metadata(0),
-        metadata(1),
-        metadata(2),
-        CredentialUpdate::new(
-            CredentialDomainId::new(u64::from(tag)),
-            CredentialEpoch::new(1).unwrap(),
-            Arc::new(Secret),
-        ),
-        LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
-        novarocks_execution_types::OperationIdentity::Background,
-    );
-    let op = original.envelope().operation_id();
-    let AttemptAuthorizationDecision::EstablishAuthorized(reference) = authorize(
-        f,
-        AttemptAuthorization::Establish {
-            participation: p,
-            operation_id: op,
-            ticket_id: receipt.ticket_id(),
-            semantics: original.semantic_identity(),
-        },
-    )
-    .unwrap() else {
-        panic!("expected original Establish identity")
-    };
-    (reference, op)
-}
-pub(crate) fn settle(
-    f: &mut Fixture,
-    reference: AttemptAuthorizationRef,
-    p: ParticipationRef,
-    operation_id: TaskOperationId,
+    tag: u64,
     settlement: AttemptIssueSettlement,
-) -> Result<(), ExecutionFailure> {
-    let token = AttemptRequestToken::new(NonZeroU64::new(100_000 + f.steps as u64).unwrap());
-    f.port(AttemptToLogicalBody::EstablishSettlement {
-        token,
-        authorization: reference,
+) {
+    f.port(AttemptToLogicalBody::HeaderDispatch {
+        send: AttemptActionId::new(tag.try_into().unwrap()),
         participation: p,
-        operation_id,
+        operation_id: operation(tag),
         settlement,
     });
-    let reply = f.take(|body| matches!(body,LogicalEffectBody::AttemptPort(p) if matches!(&p.body,LogicalToAttemptBody::EstablishSettlementReply{token:found,..} if *found==token)));
-    let LogicalEffectBody::AttemptPort(reply) = reply.body else {
-        unreachable!()
-    };
-    let LogicalToAttemptBody::EstablishSettlementReply {
-        authorization,
-        result,
-        ..
-    } = reply.body
-    else {
-        unreachable!()
-    };
-    assert_eq!(authorization, reference);
-    result
 }
 pub(crate) fn no_finish(f: &Fixture) {
     assert!(!f.effects.iter().any(|e| matches!(

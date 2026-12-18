@@ -21,8 +21,8 @@
 
 use crate::query_execution::internal_result_cpu::InternalResultCpu;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::rpc::transport_capacity::TransportCapacityFacts;
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
+use novarocks_rpc_codec::TransportBudget;
 use novarocks_workload_control::{WorkError, WorkloadConfig};
 
 #[derive(Clone, Debug)]
@@ -73,7 +73,7 @@ impl CoordinatorCapacityInputs {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ProcessCapacitySources {
-    pub(crate) transport: TransportCapacityFacts,
+    pub(crate) transport: TransportBudget,
 }
 
 #[cfg(test)]

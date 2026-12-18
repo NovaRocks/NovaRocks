@@ -365,16 +365,19 @@ impl Actor for SnapshotActor {
         _value: (),
         step: &mut ActorStep<'_, ()>,
     ) {
-        step.effect(
-            novarocks_control_runtime_core::effect::EffectDescriptor {
-                id: ActionId::new(1).unwrap(),
-                work: self.work,
-                kind: novarocks_control_runtime_core::effect::EffectKind::Publication,
-                dependencies: vec![],
-            },
-            (),
-        )
-        .unwrap();
+        step.reserve_effect_batch(2);
+        for id in 1..=2 {
+            step.effect(
+                novarocks_control_runtime_core::effect::EffectDescriptor {
+                    id: ActionId::new(id).unwrap(),
+                    work: self.work,
+                    kind: novarocks_control_runtime_core::effect::EffectKind::Publication,
+                    dependencies: vec![],
+                },
+                (),
+            )
+            .unwrap();
+        }
     }
     fn next_deadline(&self) -> Option<Tick> {
         None
@@ -433,6 +436,10 @@ fn snapshot_commit_and_scope_failure_have_one_publication_order_with_two_preempt
             .fill(())
             .unwrap();
         runtime.poll_one(Tick(1)).unwrap();
+        assert_eq!(runtime.committed_effects(aid(1), input).unwrap().len(), 2);
+        let sibling = runtime
+            .take_effect(aid(1), input, ActionId::new(2).unwrap())
+            .unwrap();
         let ticket = runtime
             .take_effect(aid(1), input, ActionId::new(1).unwrap())
             .unwrap();
@@ -461,6 +468,11 @@ fn snapshot_commit_and_scope_failure_have_one_publication_order_with_two_preempt
         failure.join().unwrap();
         assert_eq!(*snapshot.read(), usize::from(committed));
         runtime.effect_completed(ticket).unwrap();
+        runtime.effect_completed(sibling).unwrap();
+        assert_eq!(
+            runtime.input_all_header_authors(aid(1), input).unwrap(),
+            [work.reference()]
+        );
         work.body_exited().unwrap();
         work.captures_exited().unwrap();
         assert!(!header.is_retired());

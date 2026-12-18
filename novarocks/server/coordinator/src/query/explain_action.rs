@@ -749,9 +749,13 @@ impl ExplainStatementAction {
                     drop(self.profile.take());
                 }
                 drop(self.capacity.take());
-                match tail.poll_business_exit(cx) {
-                    Poll::Pending | Poll::Ready(Err(_)) => return Poll::Pending,
-                    Poll::Ready(Ok(())) => {}
+                // A launched profile hands the same read tail to residual cleanup.
+                // Its final counter window can depend on publication of this result.
+                if self.error.is_some() || !tail.read_stage.is_launched() {
+                    match tail.poll_business_exit(cx) {
+                        Poll::Pending | Poll::Ready(Err(_)) => return Poll::Pending,
+                        Poll::Ready(Ok(())) => {}
+                    }
                 }
                 if let Some(error) = tail.services.io().original().and_then(|io| io.failure()) {
                     self.error.get_or_insert_with(|| {

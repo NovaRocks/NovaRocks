@@ -64,6 +64,5 @@ pub struct ParticipationFacts {
     pub closure: ParticipationClosureState,
     pub abort_operation: Option<TaskOperationId>,
     pub abort_issue_state: Option<AbortParticipationIssueState>,
-    pub abort_authorizations: usize,
     pub current_abort_action: Option<novarocks_coordination_types::AttemptActionId>,
 }

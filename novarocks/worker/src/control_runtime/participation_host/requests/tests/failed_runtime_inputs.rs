@@ -80,7 +80,7 @@ fn queued_submitted_request_is_woken_by_actual_failed_input_take_and_stays_paid_
         .unwrap()
         .lock()
         .unwrap()
-        .submit_request(work, renew())
+        .submit_request(work, rejected_subscription())
         .unwrap();
     f.runtime.poll_one(Tick(9)).unwrap();
     assert!(f.runtime.snapshot(participation_actor()).unwrap().failed);

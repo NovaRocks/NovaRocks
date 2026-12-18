@@ -379,17 +379,17 @@ impl Scenario for G1 {
             .collect::<Result<Vec<_>>>()?;
         let mut replay_grant = None;
         if self.mode == Mode::Provider {
-            let root = plan.reserve_transport("g1-establish")?;
+            let root = plan.reserve_transport("g1-header")?;
             let token = plan.fresh_domain_secret()?;
             let target = &workers[REPLAY_WORKER];
-            let action = "establish-participation-ack-drop";
+            let action = "participation-creation-header-ack-drop";
             let mut parameters = json!({
                 "action":action, "root":root, "backend_index":REPLAY_WORKER,
                 "statement_run_token":token, "target_session_id":target.session_id
             });
             replay_grant = Some(DomainGrant {
                 domain: "native".into(),
-                grant_id: "drop-established-ack".into(),
+                grant_id: "drop-header-ack".into(),
                 parameters: parameters.clone(),
             });
             parameters["action"] = json!(format!("bind-{action}"));
@@ -401,7 +401,7 @@ impl Scenario for G1 {
             };
             let bind = DomainGrant {
                 domain: "native".into(),
-                grant_id: "bind-established-ack".into(),
+                grant_id: "bind-header-ack".into(),
                 parameters,
             };
             plan.authorize_launch(
@@ -442,7 +442,7 @@ impl Scenario for G1 {
                     grants.push(
                         replay_grant
                             .take()
-                            .context("missing selected Establish fault")?,
+                            .context("missing selected creation header fault")?,
                     );
                 }
                 grants.push(identity());

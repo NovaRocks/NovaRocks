@@ -73,6 +73,7 @@ pub enum ArgumentControl {
     TemporalSource(crate::TemporalSourceKind),
     SimpleCase,
     SearchedCase,
+    /// Ordinary collections preceding the body are strict in source order.
     /// The exact overload owner declares the lambda argument and the body's
     /// consumption context. Boolean-returning bodies are not automatically
     /// TruthOnly: map/materialization and truth filtering have different uses.

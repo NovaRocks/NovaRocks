@@ -88,13 +88,32 @@ impl BoundPumpWork {
                     .await
                     .map(Some)
             }
-            Self::Collect(effect, original) => {
-                let EffectBody::CollectDiagnostics { request, task, .. } = effect.protocol.body
-                else {
-                    unreachable!("bound diagnostic read");
-                };
-                original.run_admitted_read(request, task).await.map(Some)
-            }
+            Self::Collect(effect, original) => match effect.protocol.body {
+                EffectBody::CollectDiagnostics {
+                    request,
+                    task,
+                    deadline,
+                    ..
+                } => original
+                    .run_admitted_read(request, task, deadline)
+                    .await
+                    .map(Some),
+                EffectBody::CollectParticipationInfo {
+                    request,
+                    participation,
+                    deadline,
+                } => {
+                    let failure = novarocks_attempt::failure::HostFailureRef(
+                        std::num::NonZeroU64::new(effect.protocol.id.get())
+                            .expect("original diagnostic action"),
+                    );
+                    original
+                        .run_participation_read(request, participation, deadline, failure)
+                        .await
+                        .map(Some)
+                }
+                _ => unreachable!("bound diagnostic read"),
+            },
             _ => unreachable!("bound asynchronous pump work"),
         }
     }

@@ -16,15 +16,13 @@
 // under the License.
 
 //! Real Root Materialize/ScopeParent and direct Participation R custody. The fixture
-//! has not run materialization: Renew returns the actual Establishing
-//! Participation acknowledgement. These tests prove neither RF loans nor full S8 recovery.
+//! uses a rejected subscription to isolate a genuine original reply from
+//! long-lived observation custody. Physical RF work has its own tests.
 
-#[path = "tests/task_prefix.rs"]
 mod task_prefix;
-#[path = "tests/task_routing.rs"]
 mod task_routing;
 
-use super::*;
+use super::super::{tests::*, *};
 use crate::control_runtime::{
     actors::ParticipationMessage,
     participation_host::requests::{ParticipationRequestError, ParticipationRequestPublishRefusal},
@@ -38,7 +36,6 @@ use novarocks_control_runtime_core::{
     completion::{ConsumerKind, Consumption},
     identity::{ConsumerId, ScopedWorkRef},
 };
-use novarocks_execution_types::LeaseSequence;
 use novarocks_worker_decisions::participation::{
     ParticipationCommand, ParticipationEffect, ParticipationInput, ParticipationReplyBody,
 };
@@ -87,19 +84,19 @@ fn admit(
         )
         .unwrap()
 }
-fn renew() -> ParticipationCommand {
-    ParticipationCommand::Renew {
-        sequence: LeaseSequence::new(1),
-        valid_for: LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
+fn rejected_subscription() -> ParticipationCommand {
+    ParticipationCommand::Subscribe {
+        generation: 0,
+        resume_revision: 0,
     }
 }
-fn submit_renew(f: &mut Harness, work: ScopedWorkRef) {
+fn submit_rejected_subscription(f: &mut Harness, work: ScopedWorkRef) {
     f.service
         .participation(f.identity)
         .unwrap()
         .lock()
         .unwrap()
-        .submit_request(work, renew())
+        .submit_request(work, rejected_subscription())
         .unwrap();
     f.runtime.poll_one(Tick(2)).unwrap();
 }
@@ -109,7 +106,10 @@ fn reply(f: &Harness, input: InputId) -> EffectTicket<WorkerAction> {
         .ready_effects(
             participation_actor(),
             input,
-            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+            f.runtime
+                .committed_effects(participation_actor(), input)
+                .unwrap()
+                .len(),
         )
         .unwrap();
     let mut reply = None;
@@ -142,7 +142,6 @@ impl ParticipationHostRecord {
     fn publish_fixture_reply(
         &mut self,
         ticket: EffectTicket<WorkerAction>,
-        fence: Option<std::num::NonZeroU64>,
     ) -> Result<(), ParticipationRequestPublishRefusal> {
         // These fixtures take the ticket directly from the actor runtime and
         // advance its dependencies themselves. There is no indexed lane
@@ -151,7 +150,7 @@ impl ParticipationHostRecord {
             self.dispatch.is_empty(),
             "direct reply fixture has no ordering owner"
         );
-        self.publish_request_reply(ticket, fence).map(drop)
+        self.publish_request_reply(ticket).map(drop)
     }
 }
 
@@ -210,7 +209,7 @@ fn original_delivery_keeps_shared_r_until_its_actual_drop_and_core_receipt_survi
     let ready = ready(&f, 1);
     let (work, mut handle) = admit(&mut f, &ready, operation(71));
     let request = handle.request();
-    submit_renew(&mut f, work);
+    submit_rejected_subscription(&mut f, work);
     let core_committed = f
         .runtime
         .input_custody(participation_actor(), request.token)
@@ -236,17 +235,15 @@ fn original_delivery_keeps_shared_r_until_its_actual_drop_and_core_receipt_survi
         .unwrap()
         .lock()
         .unwrap()
-        .publish_fixture_reply(ticket, None)
+        .publish_fixture_reply(ticket)
         .unwrap();
     let delivery = handle.try_take().unwrap();
     let same_body = delivery.body() == decided.as_ref() && delivery.request() == request;
-    let establishing_acknowledgement = matches!(
+    let refused_subscription = matches!(
         decided.as_ref(),
-        ParticipationReplyBody::Participation(ack)
-            if ack.outcome == OperationOutcome::ParticipationTerminalReceipt
-                && ack.receipt.participation() == f.identity
-                && ack.receipt.state() == novarocks_execution_types::ParticipationState::Establishing
-                && ack.receipt.lease().is_some_and(|lease| lease.sequence() == LeaseSequence::INITIAL)
+        ParticipationReplyBody::Verdict(RequestResult::Outcome(
+            OperationOutcome::InvalidStateOrRequest
+        ))
     );
     drop(handle); // Actual delivery, not the old wait handle, now owns the leg.
     let while_delivering = f
@@ -273,7 +270,7 @@ fn original_delivery_keeps_shared_r_until_its_actual_drop_and_core_receipt_survi
     finish(f);
 
     assert!(core_committed && !before_reply);
-    assert!(same_body && establishing_acknowledgement && !while_delivering && input_retired);
+    assert!(same_body && refused_subscription && !while_delivering && input_retired);
     assert_eq!(charged, 1);
     assert!(retired && refunded);
 }
@@ -289,7 +286,7 @@ fn canceled_external_wait_does_not_revoke_the_already_owned_core_command() {
         .unwrap()
         .lock()
         .unwrap()
-        .submit_request(work, renew())
+        .submit_request(work, rejected_subscription())
         .unwrap();
     drop(handle);
     let before_core = f
@@ -311,7 +308,7 @@ fn canceled_external_wait_does_not_revoke_the_already_owned_core_command() {
         .unwrap()
         .lock()
         .unwrap()
-        .publish_fixture_reply(ticket, None)
+        .publish_fixture_reply(ticket)
         .unwrap();
     let retired = advance(&mut f, work);
     finish(f);
@@ -332,8 +329,8 @@ fn matching_numeric_participation_work_and_input_cannot_publish_a_foreign_runtim
     let (aw, mut ah) = admit(&mut a, &ar, operation(74));
     let (bw, mut bh) = admit(&mut b, &br, operation(74));
     let same_numbers = aw == bw && ah.request().token == bh.request().token;
-    submit_renew(&mut a, aw);
-    submit_renew(&mut b, bw);
+    submit_rejected_subscription(&mut a, aw);
+    submit_rejected_subscription(&mut b, bw);
     let at = reply(&a, ah.request().token);
     let bt = reply(&b, bh.request().token);
     let original_a = match &at.effect {
@@ -350,7 +347,7 @@ fn matching_numeric_participation_work_and_input_cannot_publish_a_foreign_runtim
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(at, None)
+        .publish_request_reply(at)
     {
         Err(ParticipationRequestPublishRefusal::Publication { ticket, .. }) => ticket,
         Err(ParticipationRequestPublishRefusal::Rejected { ticket, .. }) => ticket,
@@ -362,7 +359,7 @@ fn matching_numeric_participation_work_and_input_cannot_publish_a_foreign_runtim
         .unwrap()
         .lock()
         .unwrap()
-        .publish_request_reply(bt, None)
+        .publish_request_reply(bt)
     {
         Err(ParticipationRequestPublishRefusal::Publication { ticket, .. }) => ticket,
         Err(ParticipationRequestPublishRefusal::Rejected { ticket, .. }) => ticket,
@@ -374,28 +371,30 @@ fn matching_numeric_participation_work_and_input_cannot_publish_a_foreign_runtim
         .unwrap()
         .lock()
         .unwrap()
-        .publish_fixture_reply(at, None)
+        .publish_fixture_reply(at)
         .unwrap();
     b.service
         .participation(b.identity)
         .unwrap()
         .lock()
         .unwrap()
-        .publish_fixture_reply(bt, None)
+        .publish_fixture_reply(bt)
         .unwrap();
     let ad = ah.try_take().unwrap();
     let bd = bh.try_take().unwrap();
-    // Participation acknowledgements carry their own exact Participation identity.
-    // Each returned foreign ticket must preserve its own first decision.
+    // Both original intake rejections remain on their own exact R.
     let same_decisions = ad.body() == original_a.as_ref()
         && bd.body() == original_b.as_ref()
-        && matches!((ad.body(), bd.body()),
-            (ParticipationReplyBody::Participation(a_ack), ParticipationReplyBody::Participation(b_ack))
-                if a_ack.outcome == OperationOutcome::ParticipationTerminalReceipt
-                    && b_ack.outcome == OperationOutcome::ParticipationTerminalReceipt
-                    && a_ack.receipt.participation() == a.identity
-                    && b_ack.receipt.participation() == b.identity
-                    && a_ack.receipt.state() == b_ack.receipt.state());
+        && ad.request() == ah.request()
+        && bd.request() == bh.request()
+        && [ad.body(), bd.body()].into_iter().all(|body| {
+            matches!(
+                body,
+                ParticipationReplyBody::Verdict(RequestResult::Outcome(
+                    OperationOutcome::InvalidStateOrRequest
+                ))
+            )
+        });
     drop((ad, bd, ah, bh));
     let retired = advance(&mut a, aw) && advance(&mut b, bw);
     finish(a);
@@ -461,7 +460,7 @@ fn unused_input_parcel(
         work: 1,
         inputs: 1,
         batches: 1,
-        effects: crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+        effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
         ..StorageNeed::default()
     };
     let (mut work, capacity) = f
@@ -584,14 +583,14 @@ fn exhausted_original_report_parcel_does_not_borrow_the_independent_request_posi
     let ready = ready(&f, 1);
     let (work, mut handle) = admit(&mut f, &ready, operation(77));
     let request = handle.request();
-    submit_renew(&mut f, work);
+    submit_rejected_subscription(&mut f, work);
     let ticket = reply(&f, request.token);
     f.service
         .participation(f.identity)
         .unwrap()
         .lock()
         .unwrap()
-        .publish_fixture_reply(ticket, None)
+        .publish_fixture_reply(ticket)
         .unwrap();
     let delivered = handle
         .try_take()
@@ -605,8 +604,9 @@ fn exhausted_original_report_parcel_does_not_borrow_the_independent_request_posi
 }
 
 #[test]
-fn delayed_quiesce_reply_uses_its_original_token_after_the_initial_input_retires() {
+fn one_release_batch_replies_on_its_original_token_and_charges_until_actual_drop() {
     let mut f = original_participation(1);
+    failure_publications::activate(&mut f);
     let ready = ready(&f, 1);
     let (work, mut handle) = admit(&mut f, &ready, operation(78));
     let request = handle.request();
@@ -615,96 +615,91 @@ fn delayed_quiesce_reply_uses_its_original_token_after_the_initial_input_retires
         .unwrap()
         .lock()
         .unwrap()
-        .submit_request(work, ParticipationCommand::Quiesce)
+        .submit_request(work, ParticipationCommand::Release)
         .unwrap();
     f.runtime.poll_one(Tick(2)).unwrap();
-    let mut continue_seen = false;
-    for action in f
+    let batch = f
         .runtime
-        .ready_effects(
-            participation_actor(),
-            request.token,
-            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-        )
-        .unwrap()
-    {
-        let ticket = f
-            .runtime
-            .take_effect(participation_actor(), request.token, action)
-            .unwrap();
-        match &ticket.effect {
-            WorkerAction::Participation(ParticipationEffect::WakeInternal) => {
-                continue_seen = true;
-                f.service
-                    .participation(f.identity)
-                    .unwrap()
-                    .lock()
-                    .unwrap()
-                    .handoff_internal_wake(ticket)
-                    .unwrap();
-                continue;
-            }
-            WorkerAction::Participation(ParticipationEffect::CloseExternalAdmission { .. }) => {
-                f.runtime
-                    .close_actor_admission(participation_actor())
-                    .unwrap();
-            }
-            _ => panic!("original Quiesce handoffs"),
+        .committed_effects(participation_actor(), request.token)
+        .unwrap();
+    assert!(batch.len() > crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS);
+    complete_model_effects(&mut f, request.token);
+    let delivery = handle
+        .try_take()
+        .expect("the original release batch supplies its receipt");
+    assert_eq!(delivery.request(), request);
+    assert!(matches!(
+        delivery.body(),
+        ParticipationReplyBody::Release {
+            release: novarocks_execution_types::ReleaseOutcome::Released,
+            ..
         }
-        f.runtime.effect_completed(ticket).unwrap();
+    ));
+    assert!(!advance(&mut f, work));
+    assert!(
+        f.runtime
+            .input_custody(participation_actor(), request.token)
+            .unwrap()
+            .is_none()
+    );
+
+    // A committed Release also owes its actual protocol observer.
+    // Exercise the original job while holding the delivery open.
+    struct ReleaseObserver(std::sync::Mutex<Option<crate::TaskProtocolEvent>>);
+    impl crate::TaskProtocolObserver for ReleaseObserver {
+        fn observe(&self, event: crate::TaskProtocolEvent) {
+            assert!(self.0.lock().unwrap().replace(event).is_none());
+        }
     }
-    let waiting = !f
-        .service
-        .participation(f.identity)
-        .unwrap()
-        .lock()
-        .unwrap()
-        .advance_request(work)
-        .unwrap();
-    let original_input_retired = f
-        .runtime
-        .input_custody(participation_actor(), request.token)
-        .unwrap()
-        .is_none();
-    // The actual Wake fills the Participation's original prepaid self-source. It
-    // neither reserves another position nor borrows a second Work identity.
-    let continuation = match f
-        .service
-        .participation(f.identity)
-        .unwrap()
-        .lock()
-        .unwrap()
-        .advance_internal()
-        .unwrap()
-    {
-        crate::control_runtime::participation_host::ParticipationInternalAdvance::Submitted(
-            input,
-        ) => input,
-        other => panic!("the original quiesce continuation is ready: {other:?}"),
+    impl crate::TaskResultLifecycle for ReleaseObserver {
+        fn discard_task(&self, _: TaskIdentity) {
+            panic!("no Task in this release");
+        }
+        fn retire_task_result(&self, _: TaskIdentity) {
+            panic!("no Task in this release");
+        }
+    }
+    impl crate::TaskExecutionMetrics for ReleaseObserver {
+        fn record_task_created(&self) {
+            panic!("no Task in this release");
+        }
+    }
+    let observer = Arc::new(ReleaseObserver(std::sync::Mutex::new(None)));
+    use novarocks_execution::runtime::termination::Termination;
+    let ports = crate::TaskExecutionPorts::new(
+        Termination::worker(Termination::DEFAULT_TIMEOUT),
+        observer.clone(),
+        observer.clone(),
+        observer.clone(),
+        Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
+    );
+    let job = {
+        let address = f.service.participation(f.identity).unwrap();
+        let mut host = address.lock().unwrap();
+        let original = host.resources.requests.get_mut(&work).unwrap();
+        original
+            .protocol_observation
+            .take_job(
+                &ports,
+                work.scope,
+                work.work,
+                crate::control_runtime::request_endpoint::RequestNotice(
+                    original.endpoint.external().slot().clone(),
+                ),
+            )
+            .expect("the original release observation")
     };
-    f.runtime.poll_one(Tick(2)).unwrap();
-    let ticket = reply(&f, continuation);
-    let late_original_reply = matches!(&ticket.effect,
-        WorkerAction::Reply(reply) if reply.request == request
-            && matches!(reply.body.as_ref(), ParticipationReplyBody::Quiesce { .. }));
-    f.service
-        .participation(f.identity)
-        .unwrap()
-        .lock()
-        .unwrap()
-        .publish_fixture_reply(ticket, Some(std::num::NonZeroU64::MIN))
-        .unwrap();
-    f.runtime
-        .retire_input(participation_actor(), continuation)
-        .unwrap();
-    let delivery = handle.try_take().unwrap();
+    job.run();
+    assert!(
+        matches!(observer.0.lock().unwrap().take(), Some(crate::TaskProtocolEvent::ParticipationReleaseApplied{participation}) if participation==f.identity)
+    );
+    assert!(!advance(&mut f, work));
     let charged = ready.registered() == 1;
     drop((delivery, handle));
     let retired = advance(&mut f, work);
     finish(f);
 
-    assert!(continue_seen && waiting && original_input_retired);
-    assert!(continuation != request.token && late_original_reply && charged && retired);
+    assert!(charged && retired);
 }
 
 fn task_funding_participation() -> Harness {
@@ -910,7 +905,11 @@ struct RpcTaskPending;
 impl crate::task_port::TaskPendingNotice for RpcTaskPending {
     fn pending(&self) {}
 }
-pub(super) fn model_fact(f: &mut Harness, fact: ParticipationInput, at: u64) -> InputId {
+pub(in crate::control_runtime::participation_host) fn model_fact(
+    f: &mut Harness,
+    fact: ParticipationInput,
+    at: u64,
+) -> InputId {
     let work = f
         .service
         .participation(f.identity)
@@ -946,7 +945,10 @@ pub(super) fn model_fact(f: &mut Harness, fact: ParticipationInput, at: u64) -> 
     f.runtime.poll_one(Tick(at)).unwrap();
     input
 }
-pub(super) fn complete_model_effects(f: &mut Harness, input: InputId) {
+pub(in crate::control_runtime::participation_host) fn complete_model_effects(
+    f: &mut Harness,
+    input: InputId,
+) {
     complete_model_effects_with_preparation(f, input, None);
 }
 fn complete_model_effects_with_preparation(
@@ -958,12 +960,7 @@ fn complete_model_effects_with_preparation(
     loop {
         let inventory = f
             .runtime
-            .effect_inventory(
-                participation_actor(),
-                input,
-                None,
-                crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
-            )
+            .committed_effects(participation_actor(), input)
             .unwrap();
         for (action, phase) in &inventory {
             if *phase == EffectState::Pending {
@@ -988,7 +985,10 @@ fn complete_model_effects_with_preparation(
             .ready_effects(
                 participation_actor(),
                 input,
-                crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                f.runtime
+                    .committed_effects(participation_actor(), input)
+                    .unwrap()
+                    .len(),
             )
             .unwrap();
         if ready.is_empty() {
@@ -1009,7 +1009,10 @@ fn complete_model_effects_with_preparation(
                     .expect("the fixture must retain the actual preparation guard");
                 let guard = f
                     .runtime
-                    .take_step_reservation(&ticket, *reservation)
+                    .take_step_reservation(
+                        &ticket,
+                        crate::control_runtime::request_endpoint::runtime_reservation(*reservation),
+                    )
                     .unwrap();
                 let (work, capacity) = guard.bind(WorkKind::Business).unwrap();
                 assert!(
@@ -1017,7 +1020,7 @@ fn complete_model_effects_with_preparation(
                         .is_none()
                 );
                 f.runtime.effect_completed(ticket).unwrap();
-            } else if let WorkerAction::Participation(ParticipationEffect::EstablishmentDecided {
+            } else if let WorkerAction::Participation(ParticipationEffect::HeaderDecided {
                 participation,
                 decision,
                 ..
@@ -1033,7 +1036,7 @@ fn complete_model_effects_with_preparation(
                 f.runtime.effect_completed(ticket).unwrap();
                 assert!(
                     f.command(
-                        ControlInput::EstablishmentDecided {
+                        ControlInput::HeaderDecided {
                             participation: f.identity,
                             decision
                         },
@@ -1051,7 +1054,8 @@ fn complete_model_effects_with_preparation(
                     .lock()
                     .unwrap()
                     .resources
-                    .execution_close_epoch = Some(*generation);
+                    .execution_close_epoch =
+                    Some(crate::control_runtime::request_endpoint::runtime_generation(*generation));
                 f.runtime.effect_completed(ticket).unwrap();
             } else if matches!(ticket.effect, WorkerAction::Reply(_)) {
                 f.service
@@ -1059,7 +1063,7 @@ fn complete_model_effects_with_preparation(
                     .unwrap()
                     .lock()
                     .unwrap()
-                    .publish_fixture_reply(ticket, None)
+                    .publish_fixture_reply(ticket)
                     .unwrap();
             } else {
                 // Neutral component publications only. Never use this helper
@@ -1147,7 +1151,10 @@ fn pending_loading_task_fixture_with_submit(
         .ready_effects(
             participation_actor(),
             input,
-            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+            f.runtime
+                .committed_effects(participation_actor(), input)
+                .unwrap()
+                .len(),
         )
         .unwrap()[0];
     let load = f
@@ -1373,7 +1380,7 @@ fn actual_task_r_repeats_at_r_one_and_retains_the_original_delivery_and_real_del
                 work,
                 ParticipationCommand::GetFinalInfo {
                     task,
-                    stop_version: novarocks_execution_types::TaskConvergenceVersion::FIRST,
+                    stop_version: novarocks_execution_types::TaskStopVersion::FIRST,
                 },
             )
             .unwrap();
@@ -1403,7 +1410,7 @@ fn actual_task_r_repeats_at_r_one_and_retains_the_original_delivery_and_real_del
             .unwrap()
             .lock()
             .unwrap()
-            .publish_fixture_reply(ticket, None)
+            .publish_fixture_reply(ticket)
             .unwrap();
         let delivered = handle.try_take().unwrap();
         assert!(matches!(
@@ -1599,7 +1606,7 @@ fn accepted_task_request_retires_its_own_r_without_refunding_the_still_queued_pr
         .unwrap()
         .lock()
         .unwrap()
-        .publish_fixture_reply(ticket, None)
+        .publish_fixture_reply(ticket)
         .unwrap();
     let delivered = handle.try_take().unwrap();
     assert!(matches!(
@@ -1644,7 +1651,7 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             load.actor,
             load.input,
             None,
-            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
         )
         .unwrap();
     assert!(
@@ -1683,7 +1690,7 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             load.actor,
             load.input,
             None,
-            crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
         )
         .unwrap()
         == before;
@@ -1889,7 +1896,7 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 participation_actor(),
                 failed_input,
                 None,
-                crate::control_runtime::actors::ParticipationActor::MAX_STEP_ACTIONS,
+                crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
             )
             .unwrap();
         assert!(guard_before.is_empty());
@@ -2123,19 +2130,14 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
     }
 }
 
-#[path = "tests/source_slot_lifetime.rs"]
 mod source_slot_lifetime;
 
-#[path = "tests/failure_publications.rs"]
 mod failure_publications;
 
-#[path = "tests/failed_runtime_inputs.rs"]
 mod failed_runtime_inputs;
 
-#[path = "tests/task_host_calls.rs"]
 mod task_host_calls;
 
-#[path = "tests/internal.rs"]
 mod internal;
 
 #[test]

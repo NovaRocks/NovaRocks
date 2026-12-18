@@ -95,10 +95,10 @@ impl<'a> LogicalFacts<'a> {
             participations: &attempt.participations,
             accepted_failure: core.state.accepted_failure(),
             backend_run_failure: attempt.backend_run_failure.as_ref(),
-            authority_open: !core.business_closed() && attempt.establish.authority_open(),
+            authority_open: !core.business_closed() && attempt.closing.is_none(),
             activated: attempt.activated,
             relay_started: attempt.relay_started,
-            all_participations_closed: attempt.stand_down.residual_resource_settled(),
+            all_participations_closed: attempt.stand_down.closure_confirmed(),
             remote_tracking_ended: attempt.stand_down.remote_tracking_ended(),
             cleanup_complete: attempt
                 .convergence
@@ -124,7 +124,6 @@ impl<'a> LogicalFacts<'a> {
             closure: snapshot.closure,
             abort_operation: snapshot.identity.map(|i| i.operation_id),
             abort_issue_state: snapshot.issue_state,
-            abort_authorizations: snapshot.authorizations,
             current_abort_action: snapshot.current_action,
         })
     }

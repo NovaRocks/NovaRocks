@@ -20,7 +20,6 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::disallowed_methods, clippy::disallowed_types)]
 
-pub mod admission;
 pub mod conclusion;
 pub mod control;
 pub mod creation;
@@ -34,4 +33,3 @@ pub mod retention;
 pub mod task;
 
 pub mod convergence;
-pub mod lease;

@@ -46,7 +46,7 @@ pub(crate) mod host;
 pub(crate) mod membership;
 pub(crate) mod metrics;
 
-use crate::rpc::{data_runtime::CoordinatorDataRuntime, transport_capacity::RpcTransportCapacity};
+use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::task_execution::host::adapter::{
     AttemptActorRegistration, AttemptRegistrationError, PreparedAttemptHost,
 };
@@ -70,6 +70,7 @@ use novarocks_control_runtime::{
 };
 use novarocks_coordination_types::MonotonicClock;
 use novarocks_query::api::WorkerProcessObservationPort;
+use novarocks_rpc_codec::TransportBudget;
 use prometheus::Registry;
 use std::{
     num::NonZeroUsize,
@@ -128,7 +129,7 @@ pub(crate) struct CoordinatorAttemptRuntime {
     registration_open: Mutex<bool>,
     runtime: ActorRuntime<CoordinatorActor>,
     ledger: RuntimeLedger,
-    layout: RpcTransportCapacity,
+    transport_budget: TransportBudget,
     host: Arc<HostRegistry>,
     members: Arc<MembershipRegistry>,
     worker_processes: Arc<dyn WorkerProcessObservationPort>,
@@ -212,12 +213,11 @@ impl CoordinatorControlRuntime {
         data: &CoordinatorDataRuntime,
         worker_processes: Arc<dyn WorkerProcessObservationPort>,
     ) -> Result<Self, CoordinatorControlStartError> {
-        let layout = data.transport_capacity().clone();
         let clock: Arc<dyn Clock> = Arc::new(CoordinatorClock(config.clock));
         let observation = RuntimeObservation::new(Some(clock.clone()));
         let ledger = RuntimeLedger::with_measured_dimensions(
-            layout.process_limits(),
-            layout.keyed_families(),
+            Default::default(),
+            [],
             [OBSERVATION_WINDOW_BYTES, OBSERVATION_BACKING_BYTES],
             config.history.clone(),
             observation.clone(),
@@ -252,7 +252,7 @@ impl CoordinatorControlRuntime {
             registration_open: Mutex::new(true),
             runtime,
             ledger,
-            layout,
+            transport_budget: data.transport_budget(),
             host,
             members,
             worker_processes,
@@ -308,8 +308,8 @@ impl CoordinatorAttemptRuntime {
     pub(crate) fn ledger(&self) -> &RuntimeLedger {
         &self.ledger
     }
-    pub(crate) fn transport_capacity(&self) -> &RpcTransportCapacity {
-        &self.layout
+    pub(crate) fn transport_budget(&self) -> TransportBudget {
+        self.transport_budget
     }
     pub(crate) fn metrics(&self, registry: &Registry) -> Result<CoordinatorRuntimeMetrics, String> {
         CoordinatorRuntimeMetrics::new(
@@ -317,7 +317,6 @@ impl CoordinatorAttemptRuntime {
             self.observation.clone(),
             self.host_observation.clone(),
             &self.host,
-            self.layout.clone(),
         )
     }
     fn drained(&self) -> bool {

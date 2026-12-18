@@ -43,7 +43,6 @@ use super::{
 use crate::compiler::SqlFunctionCatalog;
 
 #[cfg(test)]
-#[path = "physical_aggregate_occurrences_tests.rs"]
 mod tests;
 
 #[derive(Debug)]
@@ -438,7 +437,3 @@ pub(crate) fn prepare_physical_aggregate_merge_occurrence_observed(
         preparation,
     })
 }
-
-#[cfg(test)]
-#[path = "physical_aggregate_merge_tests.rs"]
-mod merge_tests;

@@ -590,7 +590,7 @@ fn distinct_checks_identity_across_hash_collisions_and_map_permutations() {
     }
 }
 
-struct JsonInput;
+pub(super) struct JsonInput;
 impl json_value::JsonWork for JsonInput {
     type Reservation = ();
     fn step(&mut self) -> Result<(), KernelFailure> {

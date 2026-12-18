@@ -53,8 +53,6 @@ pub enum EffectRelease {
 pub trait EffectLanePolicy<A: Actor> {
     type LaneKey: Copy + Ord;
     fn classify(&self, effect: &A::Effect) -> Option<(Self::LaneKey, EffectRelease)>;
-    /// The actor's admitted maximum effect inventory for one atomic step.
-    fn effect_inventory_limit(&self) -> usize;
 }
 #[derive(Clone, Copy)]
 struct Entry {
@@ -222,13 +220,15 @@ where
             else {
                 break;
             };
-            let records = runtime.effect_inventory(
-                self.actor,
-                input,
-                None,
-                self.policy.effect_inventory_limit(),
-            )?;
-            let units = 1 + records.len();
+            let records = runtime.committed_effects(self.actor, input)?;
+            // For a runtime-owned index the original decision is already
+            // admitted. Visit a whole batch even when it alone spans a turn.
+            // The host still dispatches and settles each member separately.
+            let units = if self.limit.is_none() {
+                1
+            } else {
+                1 + records.len()
+            };
             if units > budget - result.units {
                 break;
             }
@@ -572,21 +572,7 @@ where
         // Application adapters declare these edges as publication conditions.
         // Satisfy them from the actual runtime fact, independently of slow
         // notification, capture destruction or final effect completion.
-        for (descriptor, state) in runtime.effect_inventory(
-            self.actor,
-            ticket.input,
-            None,
-            self.policy.effect_inventory_limit(),
-        )? {
-            if state == EffectState::Pending && descriptor.dependencies.contains(&effect.action) {
-                runtime.acknowledge_dependency(
-                    self.actor,
-                    ticket.input,
-                    descriptor.id,
-                    effect.action,
-                )?;
-            }
-        }
+        runtime.release_effect_dependents(self.actor, ticket.input, effect.action)?;
         self.pop_lane(key, effect);
         Ok(())
     }
@@ -697,21 +683,7 @@ where
         }
         // The actual completed predecessor, not caller-supplied success,
         // acknowledges the same committed batch's original reply dependency.
-        for (descriptor, state) in runtime.effect_inventory(
-            self.actor,
-            effect.input,
-            None,
-            self.policy.effect_inventory_limit(),
-        )? {
-            if state == EffectState::Pending && descriptor.dependencies.contains(&effect.action) {
-                runtime.acknowledge_dependency(
-                    self.actor,
-                    effect.input,
-                    descriptor.id,
-                    effect.action,
-                )?;
-            }
-        }
+        runtime.release_effect_dependents(self.actor, effect.input, effect.action)?;
         self.pop_lane(key, effect);
         Ok(())
     }
