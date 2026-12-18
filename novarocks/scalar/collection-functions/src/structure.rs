@@ -466,7 +466,9 @@ impl StatefulRowFunction for Shuffle {
             return Ok(RowResult::Null);
         };
         if array.len() < 2 {
-            append_range(out, &array, 0..array.len(), work)?;
+            if !array.is_empty() {
+                out.element(|slot| slot.copy_layout_from(array.get(0)?))?;
+            }
             return Ok(RowResult::Value(()));
         }
         out.check_append(array.len())?;

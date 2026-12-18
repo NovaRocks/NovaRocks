@@ -25,7 +25,10 @@ use novarocks_scalar_types::KeyComparison;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, KeyRelation, PureCompileControl};
 use novarocks_value_arrays::{
     ValueFailure,
-    hash_eq::{BoundKeyArray, KeyPreparationFailure, KeyRows, PreparedKeyOperations},
+    hash_eq::{
+        BoundKeyArray, ByteHashAlgorithm, JsonKeyStorage, KeyPreparationFailure, KeyRows,
+        PreparedKeyOperations,
+    },
 };
 
 use super::{ArrayView, Element, MapView, Nested, NestedValue, RowWork};
@@ -42,6 +45,10 @@ use crate::{
     kernel_control::{compile_failure, invalid},
 };
 
+const KEY_HASH: ByteHashAlgorithm = ByteHashAlgorithm::Fnv1a64 {
+    seed: 0xcbf2_9ce4_8422_2325,
+};
+
 struct KeyDeclaration {
     path: TypePath,
     prepared: PreparedKeyOperations,
@@ -53,6 +60,7 @@ pub(crate) struct PreparedOperations {
     keys: Vec<KeyDeclaration>,
     order: Option<ExtremaOrder>,
     projection: bool,
+    project_in_input_order: bool,
     pub(super) text: Option<ElementCast>,
 }
 
@@ -80,7 +88,22 @@ impl PreparedOperations {
                     .resolve(&arguments, &mut work)
                     .map_err(preparation_error)?;
                 match op {
-                    Op::ProjectionOrder => prepared.projection = true,
+                    Op::ProjectionOrder => {
+                        use novarocks_scalar_types::{ValueKind, ValueLogicalType};
+                        prepared.projection = true;
+                        // A typed key identity need not define a natural ordering.
+                        prepared.project_in_input_order = matches!(
+                            ty.value_type().kind(),
+                            ValueKind::List(_)
+                                | ValueKind::Struct(_)
+                                | ValueKind::Map { .. }
+                                | ValueKind::Nominal(
+                                    ValueLogicalType::Json
+                                        | ValueLogicalType::Variant
+                                        | ValueLogicalType::Number
+                                )
+                        );
+                    }
                     Op::NaturalOrder => {
                         let order = ExtremaOrder::prepare(ty.value_type(), ty.data_type(), || {
                             work.step().map_err(compile_failure)
@@ -105,10 +128,11 @@ impl PreparedOperations {
                     Op::Equal
                     | Op::Identical
                     | Op::Hash
+                    | Op::CollectionIndex
                     | Op::MapEqual
                     | Op::MapIdentical
                     | Op::MapHash => {
-                        let hash = matches!(op, Op::Hash | Op::MapHash);
+                        let hash = matches!(op, Op::Hash | Op::MapHash | Op::CollectionIndex);
                         let relation = if matches!(op, Op::Equal | Op::MapEqual) {
                             KeyRelation::Equal
                         } else {
@@ -126,14 +150,22 @@ impl PreparedOperations {
                             }
                             Ok::<_, KernelFailure>(())
                         };
-                        let keys = if matches!(op, Op::MapEqual | Op::MapIdentical | Op::MapHash) {
-                            PreparedKeyOperations::prepare_observed(&ty, relation, &mut observe)
-                        } else {
-                            PreparedKeyOperations::prepare_with_json_observed(
+                        let keys = match op {
+                            Op::MapIdentical | Op::MapHash => {
+                                PreparedKeyOperations::prepare_observed(&ty, relation, &mut observe)
+                            }
+                            Op::CollectionIndex | Op::MapEqual => {
+                                PreparedKeyOperations::prepare_collection_key_observed(
+                                    &ty,
+                                    relation,
+                                    &mut observe,
+                                )
+                            }
+                            _ => PreparedKeyOperations::prepare_with_json_observed(
                                 &ty,
                                 relation,
                                 &mut observe,
-                            )
+                            ),
                         }
                         .map_err(|failure| match failure {
                             KeyPreparationFailure::Caller(error) => error,
@@ -276,6 +308,27 @@ impl<'a> RowKeys<'a, '_> {
             values.range.clone(),
         )
     }
+    /// Bind one declared field of an ARRAY(ROW(...)) over this parent's range.
+    /// The caller must check entry nulls before reading any field.
+    pub fn array_field<'v>(
+        &self,
+        path: TypePath,
+        values: &ArrayView<'v, '_, super::Row>,
+    ) -> Result<KeyColumn<'v>, KernelFailure>
+    where
+        'a: 'v,
+    {
+        use crate::authoring::TypeStep;
+        let [TypeStep::Element, TypeStep::Field(index)] = path.steps else {
+            return Err(invalid("expected an array field key path"));
+        };
+        let field = values.value.children[0]
+            .children
+            .get(*index)
+            .ok_or_else(|| invalid("missing array field"))?;
+        self.bind(path, field.column.array, values.range.clone())
+    }
+
     pub fn map<'v, V: Element>(
         &self,
         path: TypePath,
@@ -320,24 +373,21 @@ impl<'a> RowKeys<'a, '_> {
         let rows = (left.position(i)?, right.position(j)?);
         let keys = &left.declaration.prepared;
         let mut observe = |units| self.work.observe_key(units);
-        let result = if let Some(json) = &mut self.json {
-            keys.compare_with_json_in_observed(
-                &left.bound,
-                &right.bound,
-                rows,
-                self.allocator,
-                json,
-                &mut observe,
-            )
-        } else {
-            keys.compare_in_observed(
-                &left.bound,
-                &right.bound,
-                rows,
-                self.allocator,
-                &mut observe,
-            )
-        };
+        let allocator = self.allocator;
+        let result = keys.compare_collection_keys(
+            &left.bound,
+            &right.bound,
+            rows,
+            allocator,
+            self.json
+                .as_mut()
+                .map(|json| json as &mut dyn JsonKeyStorage<_>),
+            &mut observe,
+            &mut |a, b, work| crate::variant_value::relation::equal_in(a, b, allocator, work),
+            &mut |value, work| {
+                crate::variant_value::relation::hash_in(value, KEY_HASH, allocator, work)
+            },
+        );
         result.map_err(|error| {
             self.allocator
                 .take_recorded_failure()
@@ -351,14 +401,24 @@ impl<'a> RowKeys<'a, '_> {
         }
         let keys = &values.declaration.prepared;
         let mut observe = |units| self.work.observe_key(units);
-        if let Some(json) = &mut self.json {
-            keys.prepare_json_leaves_observed(&values.bound, row, json, &mut observe)
-                .map_err(failure)?;
-            keys.hash_prepared_json_observed(&values.bound, row, json, &mut observe)
-        } else {
-            keys.hash_observed(&values.bound, row, &mut observe)
-        }
-        .map_err(failure)
+        let allocator = self.allocator;
+        keys.hash_collection_key(
+            &values.bound,
+            row,
+            self.json
+                .as_mut()
+                .map(|json| json as &mut dyn JsonKeyStorage<_>),
+            &mut observe,
+            &mut |value, work| {
+                crate::variant_value::relation::hash_in(value, KEY_HASH, allocator, work)
+            },
+        )
+        .map(|key| key.hash)
+        .map_err(|error| {
+            allocator
+                .take_recorded_failure()
+                .unwrap_or_else(|| failure(error))
+        })
     }
 }
 
@@ -388,6 +448,14 @@ impl<T: Element> ArrayView<'_, '_, T> {
     }
 }
 impl<K: Element, V: Element> MapView<'_, '_, K, V> {
+    pub fn project_in_input_order(&self) -> Result<bool, KernelFailure> {
+        let operations = self.value.work.operations()?;
+        if !operations.projection {
+            return Err(invalid("undeclared projection"));
+        }
+        Ok(operations.project_in_input_order)
+    }
+
     pub fn unordered_key(&self, index: usize) -> Result<bool, KernelFailure> {
         if !self.value.work.operations()?.projection || index >= self.len() {
             return Err(invalid("invalid projection key"));

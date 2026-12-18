@@ -111,8 +111,9 @@ pub enum TypeSpec {
         precision: &'static str,
         interval: &'static str,
     },
-    /// Anonymous result fields, each nullable independently of the ROW itself.
-    AnonymousRow(Vec<TypeSpec>),
+    /// Match input fields by ordinal. A result produced by this template has
+    /// anonymous, independently nullable fields.
+    Row(Vec<TypeSpec>),
     /// Decimal128 with unspecified precision/scale. Strict match accepts any
     /// `DataType::Decimal128(_, _)` without binding an argument variable.
     #[allow(
@@ -350,6 +351,7 @@ impl TypeSpec {
             | Self::Timestamp(_)
             | Self::TimestampWithTimeZone(_)
             | Self::MapWithUninhabitedKey { .. } => true,
+            Self::Row(fields) => fields.iter().any(Self::is_generic),
             Self::List(item) => item.is_generic(),
             Self::Map(key, value) => key.is_generic() || value.is_generic(),
             _ => false,
@@ -387,7 +389,7 @@ impl TypeSpec {
                 output.push_str(precision);
                 output.push_str(",r))");
             }
-            Self::AnonymousRow(fields) => {
+            Self::Row(fields) => {
                 output.push_str("row(");
                 for (i, field) in fields.iter().enumerate() {
                     if i > 0 {
@@ -502,7 +504,7 @@ impl TypeSpec {
                 output.push_str(interval);
                 output.push('>');
             }
-            Self::AnonymousRow(fields) => {
+            Self::Row(fields) => {
                 output.push_str("row<");
                 for (i, field) in fields.iter().enumerate() {
                     if i > 0 {
@@ -649,6 +651,13 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
             true
         }
         (TypeSpec::AnyType, _) => true,
+        (TypeSpec::Row(specs), DataType::Struct(fields)) => {
+            fields.len() == specs.len()
+                && specs
+                    .iter()
+                    .zip(fields)
+                    .all(|(spec, field)| anchor_matches(spec, field.data_type()))
+        }
         (TypeSpec::List(inner_spec), DataType::List(field)) => {
             anchor_matches(inner_spec, field.data_type())
         }
@@ -684,6 +693,11 @@ fn bind_nothing_with_construction<E>(
         TypeSpec::Character(_, CharacterWidth::Argument(name)) => {
             bindings.bind_character_width(name, Some(0), BindMode::TrinoCoercion, creation)?;
         }
+        TypeSpec::Row(fields) => {
+            for field in fields {
+                bind_nothing_with_construction(field, bindings, creation)?;
+            }
+        }
         TypeSpec::List(inner) => bind_nothing_with_construction(inner, bindings, creation)?,
         TypeSpec::Map(key, value) => {
             bind_nothing_with_construction(key, bindings, creation)?;
@@ -703,6 +717,7 @@ fn names_a_type(spec: &TypeSpec) -> bool {
         // A wildcard stands for no type in particular, so a NULL literal at
         // this position decides nothing either.
         TypeSpec::AnyType => false,
+        TypeSpec::Row(fields) => fields.iter().all(names_a_type),
         TypeSpec::List(inner) => names_a_type(inner),
         TypeSpec::Map(key, value) => names_a_type(key) && names_a_type(value),
         _ => true,
@@ -761,7 +776,7 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataTy
         | TypeSpec::TimeWithTimeZone(_)
         | TypeSpec::Interval(..)
         | TypeSpec::IntervalDifference(_)
-        | TypeSpec::AnonymousRow(_)
+        | TypeSpec::Row(_)
         | TypeSpec::TimestampWithStep { .. }
         | TypeSpec::Comparison(_)
         | TypeSpec::Extrema(_)
@@ -1426,7 +1441,6 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
         }
         TypeSpec::DecimalResult(_)
         | TypeSpec::IntervalDifference(_)
-        | TypeSpec::AnonymousRow(_)
         | TypeSpec::TimestampWithStep { .. } => {
             return Err(ConstructionFailure::Rule(
                 "a derived result cannot be a parameter".into(),
@@ -1513,6 +1527,27 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
                         | (TypeSpec::Decimal256Of(_), DataType::Decimal256(..))
                 )
                 && bindings.bind_value_with_construction(name, ty, mode, creation)?
+        }
+        TypeSpec::Row(_) if ty.data_type() == &DataType::Null => {
+            bind_nothing_with_construction(spec, bindings, creation)?;
+            true
+        }
+        TypeSpec::Row(fields) => {
+            let ValueKind::Struct(actual) = ty.value_type().kind() else {
+                return Ok(false);
+            };
+            if fields.len() != actual.len() {
+                return Ok(false);
+            }
+            for (index, field) in fields.iter().enumerate() {
+                let Some(child) = creation.child(ty, index)? else {
+                    return Ok(false);
+                };
+                if !unify_value_with_construction(field, &child, bindings, mode, creation)? {
+                    return Ok(false);
+                }
+            }
+            true
         }
         TypeSpec::List(inner) if ty.data_type() == &DataType::Null => {
             bind_nothing_with_construction(inner, bindings, creation)?;

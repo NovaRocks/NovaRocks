@@ -24,9 +24,9 @@ use novarocks_functions::{
         NestedOperation as Op, PureCompileControl, ScalarResultType, Signature, TypePath, TypeSpec,
         TypeStep,
         row::{
-            Array, ArrayView, BigInt, Boolean, KeyColumn, KeyComparison, Nested, NestedValue,
-            NestedWriter, RowFailure, RowFunction, RowIndex, RowInputs, RowKeys, RowResult,
-            RowWork, kernel_reason,
+            Array, ArrayView, BigInt, Boolean, KeyColumn, KeyComparison, Map, Nested, NestedValue,
+            NestedWriter, RowBuffer, RowFailure, RowFunction, RowIndex, RowInputs, RowKeys,
+            RowResult, RowWork, kernel_reason,
         },
     },
 };
@@ -95,6 +95,35 @@ pub(super) fn register(
         builder,
         Public,
         vec![intersect.row(indexed(array.clone()), NoRowError, Intersect)],
+    )?;
+
+    for (name, operation) in [
+        ("array_except", SetOperation::Except),
+        ("array_union", SetOperation::Union),
+    ] {
+        let entry = profile(name)?;
+        let input = TypeSpec::List(Box::new(TypeSpec::Any("E")));
+        let signature = Signature::new(vec![input.clone(), input.clone()], input)
+            .with_operation(LEFT, Op::CollectionIndex)
+            .with_operation(RIGHT, Op::CollectionIndex);
+        entry.install(
+            builder,
+            Public,
+            vec![entry.row(signature, NoRowError, operation)],
+        )?;
+    }
+
+    let histogram = profile("array_histogram")?;
+    let counts = Signature::new(
+        vec![array.clone()],
+        TypeSpec::Map(Box::new(element.clone()), Box::new(TypeSpec::Int64)),
+    )
+    .with_direct_array_input(0)
+    .with_operation(LEFT, Op::CollectionIndex);
+    histogram.install(
+        builder,
+        Public,
+        vec![histogram.row(counts, NoRowError, Histogram)],
     )?;
 
     let distinct = profile("array_distinct")?;
@@ -475,6 +504,115 @@ impl RowFunction for Intersect {
                 },
             )?;
         }
+        Ok(RowResult::Value(()))
+    }
+}
+
+// Design: ADR-0347 (docs/adr/ADR-0347-use-typed-collection-keys-and-host-admission.md)
+enum SetOperation {
+    Except,
+    Union,
+}
+
+impl RowFunction for SetOperation {
+    type Inputs = (Array<Nested>, Array<Nested>);
+    type Output = Array<Nested>;
+    stateless!();
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        (left, right): <Self::Inputs as RowInputs>::Values<'batch, 'row, 'control>,
+        out: &mut NestedWriter<'row, 'control, Self::Output>,
+        work: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        let (Some(left), Some(right)) = (left, right) else {
+            return Ok(RowResult::Null);
+        };
+        let except = matches!(self, Self::Except);
+        // Trino returns the original left side, including duplicates, for either empty input.
+        if except && (left.is_empty() || right.is_empty()) {
+            out.check_append(left.len())?;
+            for i in 0..left.len() {
+                out.element(|slot| slot.copy_layout_from(left.get(i)?))?;
+            }
+            return Ok(RowResult::Value(()));
+        }
+        work.with_keys(|keys| {
+            let columns = [keys.array(LEFT, &left)?, keys.array(RIGHT, &right)?];
+            let inputs = [left, right];
+            // Seed EXCEPT with the right side. UNION emits first occurrences from both sides.
+            work.with_index(|index| {
+                for side in if except { [1, 0] } else { [0, 1] } {
+                    for i in 0..inputs[side].len() {
+                        let hash = keys.hash(&columns[side], i)?;
+                        if index
+                            .find(hash, |(prior, j): (usize, usize)| {
+                                identical(keys.compare(&columns[prior], j, &columns[side], i)?)
+                            })?
+                            .is_some()
+                        {
+                            continue;
+                        }
+                        index.insert(hash, (side, i))?;
+                        if !except || side == 0 {
+                            out.element(|slot| slot.copy_layout_from(inputs[side].get(i)?))?;
+                        }
+                    }
+                }
+                Ok(())
+            })
+        })?;
+        Ok(RowResult::Value(()))
+    }
+}
+
+struct Histogram;
+impl RowFunction for Histogram {
+    type Inputs = Array<Nested>;
+    type Output = Map<Nested, BigInt>;
+    stateless!();
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        input: Option<ArrayView<'row, 'control, Nested>>,
+        out: &mut NestedWriter<'row, 'control, Self::Output>,
+        work: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        let Some(input) = input else {
+            return Ok(RowResult::Null);
+        };
+        work.with_keys(|keys| {
+            let column = keys.array(LEFT, &input)?;
+            work.with_buffer(|counts: &mut RowBuffer<'_, '_, (usize, i64)>| {
+                work.with_index(|index| {
+                    for i in 0..input.len() {
+                        if input.get(i)?.is_null() {
+                            continue;
+                        }
+                        let hash = keys.hash(&column, i)?;
+                        if let Some(j) = index.find(hash, |j: usize| {
+                            identical(keys.compare(&column, counts.as_slice()[j].0, &column, i)?)
+                        })? {
+                            counts.as_mut_slice()[j].1 += 1;
+                        } else {
+                            index.insert(hash, counts.as_slice().len())?;
+                            counts.push((i, 1))?;
+                        }
+                    }
+                    Ok(())
+                })?;
+                out.check_append(counts.as_slice().len())?;
+                for &(i, count) in counts.as_slice() {
+                    out.entry(|key, value| {
+                        key.copy_layout_from(input.get(i)?)?;
+                        value.write(count)
+                    })?;
+                }
+                Ok(())
+            })
+        })?;
         Ok(RowResult::Value(()))
     }
 }

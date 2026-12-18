@@ -136,7 +136,8 @@ impl KeyRelation {
         ty: &ValueTypeRef,
         observe: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<(), UnsupportedKeyType>, E> {
-        validate_relation_type_observed(ty, false, false, observe).map(|result| result.map(|_| ()))
+        validate_relation_type_observed(ty, false, false, false, observe)
+            .map(|result| result.map(|_| ()))
     }
 
     /// Admit Variant value leaves while retaining the original MAP key domain.
@@ -146,7 +147,7 @@ impl KeyRelation {
         variant_leaves: bool,
         observe: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<(), UnsupportedKeyType>, E> {
-        validate_relation_type_observed(ty, false, variant_leaves, observe)
+        validate_relation_type_observed(ty, false, variant_leaves, false, observe)
             .map(|result| result.map(|_| ()))
     }
 
@@ -157,7 +158,7 @@ impl KeyRelation {
         ty: &ValueTypeRef,
         observe: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<bool, UnsupportedKeyType>, E> {
-        validate_relation_type_observed(ty, true, false, observe)
+        validate_relation_type_observed(ty, true, false, false, observe)
     }
 
     /// SQL comparison has independent authors for JSON and Variant value leaves.
@@ -166,7 +167,17 @@ impl KeyRelation {
         ty: &ValueTypeRef,
         observe: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<bool, UnsupportedKeyType>, E> {
-        validate_relation_type_observed(ty, true, true, observe)
+        validate_relation_type_observed(ty, true, true, false, observe)
+    }
+
+    /// Collection kernels supply both comparison and hashing for nominal leaves,
+    /// including the keys of a MAP used as an element.
+    pub fn validate_collection_key_observed<E>(
+        self,
+        ty: &ValueTypeRef,
+        observe: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<bool, UnsupportedKeyType>, E> {
+        validate_relation_type_observed(ty, true, true, true, observe)
     }
 }
 
@@ -174,12 +185,14 @@ fn validate_relation_type_observed<E>(
     ty: &ValueTypeRef,
     admits_json: bool,
     admits_variant: bool,
+    nested_keys: bool,
     mut observe: impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Result<bool, UnsupportedKeyType>, E> {
     fn visit<E>(
         ty: &ValueTypeRef,
         admits_json: bool,
         admits_variant: bool,
+        nested_keys: bool,
         observe: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<bool, UnsupportedKeyType>, E> {
         observe(1)?;
@@ -191,11 +204,12 @@ fn validate_relation_type_observed<E>(
         }
         let mut has_json = false;
         for index in 0..ty.child_count() {
-            let map_key = index == 0 && matches!(ty.kind(), ValueKind::Map { .. });
+            let map_key = !nested_keys && index == 0 && matches!(ty.kind(), ValueKind::Map { .. });
             let result = visit(
                 ty.child_type_at(index).expect("declared child"),
                 admits_json && !map_key,
                 admits_variant && !map_key,
+                nested_keys,
                 observe,
             )?;
             match result {
@@ -206,7 +220,7 @@ fn validate_relation_type_observed<E>(
         Ok(Ok(has_json))
     }
 
-    visit(ty, admits_json, admits_variant, &mut observe)
+    visit(ty, admits_json, admits_variant, nested_keys, &mut observe)
 }
 
 /// Compare the complete value domains consumed by an already selected
@@ -534,6 +548,10 @@ mod tests {
         assert_eq!(
             KeyRelation::Identical.validate_type_with_json_observed(&map, |_| Ok::<(), &str>(())),
             Ok(Err(UnsupportedKeyType::Json))
+        );
+        assert_eq!(
+            KeyRelation::Identical.validate_collection_key_observed(&map, |_| Ok::<(), &str>(())),
+            Ok(Ok(true))
         );
         assert_eq!(
             KeyRelation::Identical.validate_type_observed(&map, |_| Err("original work")),

@@ -151,7 +151,7 @@ impl<'a> ScalarTypeRecipe<'a> {
                     p.max(step.fractional_precision()),
                 ))
             }
-            TypeSpec::AnonymousRow(fields) => RealizationRule::Row(fields),
+            TypeSpec::Row(fields) => RealizationRule::Row(fields),
             TypeSpec::List(item) => RealizationRule::List(item),
             TypeSpec::Map(key, value) => RealizationRule::Map(key, value),
             spec => RealizationRule::Scalar(

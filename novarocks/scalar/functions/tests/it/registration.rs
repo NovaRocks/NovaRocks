@@ -2323,6 +2323,61 @@ mod collections {
     }
 
     #[test]
+    fn entry_signatures_preserve_named_fields_and_bind_each_position_independently() {
+        let entry = TypeSpec::Row(vec![TypeSpec::Any("K"), TypeSpec::Any("V")]);
+        let sig = fixed(TypeSpec::List(Box::new(entry)), map_spec())
+            .with_direct_array_input(0)
+            .with_operation(
+                TypePath::new(
+                    0,
+                    &[Element, novarocks_functions::authoring::TypeStep::Field(0)],
+                ),
+                Op::CollectionIndex,
+            );
+        let catalog = catalogue(&[sig]);
+        let row = |fields: Vec<Field>| {
+            list(
+                &FunctionValueType::new(DataType::Struct(fields.into()), true),
+                true,
+            )
+        };
+        for names in [["key_name", "payload"], ["", ""]] {
+            let input = row(vec![
+                Field::new(names[0], DataType::Int32, false),
+                Field::new(names[1], DataType::Int64, true),
+            ]);
+            let selected = bind_types(&catalog, std::slice::from_ref(&input)).unwrap();
+            assert_eq!(formal(&selected, 0), &input);
+            assert_eq!(
+                result(&selected).child_at(0).unwrap().data_type(),
+                &DataType::Int32
+            );
+            assert_eq!(
+                result(&selected).child_at(1).unwrap().data_type(),
+                &DataType::Int64
+            );
+            replay(&catalog, &selected);
+        }
+        for width in [1, 3] {
+            let input = row(vec![Field::new("", DataType::Int32, true); width]);
+            assert!(matches!(
+                bind_types(&catalog, &[input]),
+                Err(FunctionBindingError::NoMatchingOverload)
+            ));
+        }
+        for input in [unknown(), list(&unknown(), true)] {
+            let selected = bind_types(&catalog, &[input]).unwrap();
+            for i in 0..2 {
+                assert_eq!(
+                    result(&selected).child_at(i).unwrap().data_type(),
+                    &DataType::Null
+                );
+            }
+            replay(&catalog, &selected);
+        }
+    }
+
+    #[test]
     fn anonymous_rows_keep_order_and_only_the_fields_are_nullable() {
         let signature = Signature::array_of_rows(&["T1", "T2"]);
         let catalog = catalogue(&[signature]);

@@ -960,3 +960,149 @@ mod unnest {
         );
     }
 }
+
+#[test]
+fn union_except_and_histogram_keep_the_first_key_and_distinguish_empty_from_null() {
+    let left = lists(vec![
+        vec![Some(1), Some(1)],
+        vec![None, Some(2), None, Some(2), Some(3)],
+        vec![],
+        vec![Some(3), Some(3)],
+    ]);
+    let right = lists(vec![
+        vec![],
+        vec![Some(2), Some(4), None],
+        vec![None],
+        vec![Some(1)],
+    ]);
+    let rows = [Value, Value, Value, Value];
+    run(
+        "array_union",
+        &[left.clone(), right.clone()],
+        &lists(vec![
+            vec![Some(1)],
+            vec![None, Some(2), Some(3), Some(4)],
+            vec![None],
+            vec![Some(3), Some(1)],
+        ]),
+        &rows,
+        &[(0, 1), (1, 1)],
+    );
+    check(
+        "array_except",
+        &[left.clone(), right],
+        lists(vec![
+            vec![Some(1), Some(1)],
+            vec![Some(3)],
+            vec![],
+            vec![Some(3)],
+        ]),
+        &rows,
+    );
+    check(
+        "array_histogram",
+        &[left],
+        maps(
+            integers(vec![Some(1), Some(2), Some(3), Some(3)]),
+            integers(vec![Some(2), Some(2), Some(1), Some(2)]),
+            &[0, 1, 3, 3, 4],
+            None,
+            false,
+        ),
+        &rows,
+    );
+}
+
+#[test]
+fn histogram_combines_json_canonicalization_and_variant_identity_in_one_row() {
+    let columns = [
+        ("j", ValueLogicalType::Json),
+        ("v", ValueLogicalType::Variant),
+    ];
+    let fields = columns.map(|(name, logical)| {
+        ValueField::new(
+            name,
+            FunctionValueType::try_with_logical_type(DataType::LargeBinary, true, logical)
+                .unwrap()
+                .value_type()
+                .clone(),
+            ValueTypeStorageLifetime::pure(),
+        )
+    });
+    let a = [4, 0, 0, 0, 1, 0, 0, 4];
+    let b = [4, 0, 0, 0, 1, 0, 0, 8];
+    let json = ["1", "1", "2", "1.0"].map(|s| json_value::parse(s, &mut JsonInput).unwrap());
+    let keys: ArrayRef = Arc::new(StructArray::new(
+        vec![
+            Field::new("j", DataType::LargeBinary, true),
+            Field::new("v", DataType::LargeBinary, true),
+        ]
+        .into(),
+        vec![
+            Arc::new(LargeBinaryArray::from_iter_values(json.iter())),
+            Arc::new(LargeBinaryArray::from(vec![a.as_slice(), &b, &a, &a])),
+        ],
+        None,
+    ));
+    let key = json_shape(ValueKind::Struct(Box::new(fields)), &keys);
+    let input = list(keys.clone(), &[0, 4], None);
+    let array = json_shape(ValueKind::List(key.value_type().clone()), &input);
+    let args = [EvaluatedArgument::Column(&input)];
+    for kernel in kernels(&prepare("array_histogram", &[array])) {
+        assert!(!kernel.permits_selected_row_reuse());
+        assert!(!kernel.supports_scalar_broadcast(0));
+        let output = instance(kernel)
+            .evaluate(
+                Selection::all(1),
+                &args,
+                &EvaluationRecorder::new(false, None),
+            )
+            .unwrap();
+        assert!(output.errors().is_empty());
+        assert_eq!(
+            output.values().to_data(),
+            maps(
+                keys.slice(0, 3),
+                integers(vec![Some(2), Some(1), Some(1)]),
+                &[0, 3],
+                None,
+                false
+            )
+            .to_data()
+        );
+    }
+}
+
+#[test]
+fn expansion_shuffle_and_indexes_observe_cancellation_and_host_refusal() {
+    let input = lists(vec![vec![Some(2); 4096]]);
+    for name in ["array_histogram", "shuffle"] {
+        cancel_long_row(name, std::slice::from_ref(&input), 1024);
+    }
+    let n = Arc::new(arrow_array::Int32Array::from(vec![1])) as ArrayRef;
+    for name in ["combinations", "ngrams"] {
+        cancel_long_row(name, &[input.clone(), n.clone()], 1024);
+    }
+    let arrays = [input.clone(), input];
+    for name in ["array_union", "array_except"] {
+        cancel_long_row(name, &arrays, 1024);
+    }
+    let args = arrays.each_ref().map(EvaluatedArgument::Column);
+    for kernel in kernels(&prepare("array_union", &arrays.each_ref().map(ty))) {
+        let host = Arc::new(CountingAllocator::new(0));
+        let mut call =
+            ScalarEvaluationInstance::instantiate_with_allocator(kernel, Some(host.clone()))
+                .unwrap();
+        assert_eq!(
+            call.evaluate(
+                Selection::all(1),
+                &args,
+                &EvaluationRecorder::new(false, None)
+            )
+            .unwrap_err(),
+            KernelFailure::ResourceExhausted
+        );
+        drop(call);
+        assert_eq!(host.outstanding(), 0);
+    }
+}
