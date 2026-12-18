@@ -7,3 +7,33 @@ map_size_v	map_cardinality	value_b
 -- types	map(varchar, array(varchar))	bigint	array(varchar)	array(varchar)	map(varchar, array(varchar))
 grouped	empty_map	overlapping	empty_value	malformed
 {"a":["1","2","2"]}	0	["a"]	[""]	NULL
+
+-- query 5
+-- types	array(integer)	array(integer)	bigint	bigint	boolean
+grouped	nested_null	named_value	empty_count	null_entries
+[2,null,3]	[7]	2	0	true
+
+-- query 6
+-- types	bigint	bigint	integer
+ones	twos	nested_value
+2	1	7
+
+-- query 7
+-- types	array(integer)	integer	boolean
+grouped	nested_value	duplicate
+[3,4]	7	true
+
+-- query 8
+-- types	bigint	bigint	bigint
+repeated	singleton	distinct_keys
+2	1	2
+
+-- query 9
+-- types	boolean	boolean	boolean	boolean
+json_first	json_second	variant_first	variant_second
+true	true	true	true
+
+-- query 10
+-- types	bigint	bigint
+numeric_count	nested_count
+2	2
