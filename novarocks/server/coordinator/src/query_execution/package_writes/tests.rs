@@ -34,9 +34,9 @@ use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteTargetPlan, TypedConnectorWriteRuntime, WriteRuntimeAdapter,
 };
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteFieldBinding,
-    ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    ConnectorWriteInputShape,
 };
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_physical_plan as p;
@@ -49,8 +49,7 @@ use super::*;
 
 /// A connector that owns nothing but a marker recipe.
 struct MarkerConnector {
-    descriptor: CatalogConnectorBinding,
-    catalog_handle: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorWriteBinding,
 }
 
 impl TypedConnectorWriteRuntime for MarkerConnector {
@@ -58,25 +57,17 @@ impl TypedConnectorWriteRuntime for MarkerConnector {
     type WriterHandle = ();
     type CommitFragment = ();
 
-    fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog_handle
+    fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+        &self.binding
     }
 }
 
 fn adapter() -> WriteRuntimeAdapter<MarkerConnector> {
     let selected_catalog_name = CatalogName::parse("lake").expect("instance");
     WriteRuntimeAdapter::new(Arc::new(MarkerConnector {
-        descriptor: CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("alpha").expect("connector"),
-            catalog_name: selected_catalog_name.clone(),
-        },
-        catalog_handle: CatalogHandle::new(
-            selected_catalog_name,
-            CatalogVersion::from_bytes([3; 32]),
+        binding: novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+            ConnectorName::parse("alpha").expect("connector"),
         ),
     }))
 }
@@ -138,7 +129,7 @@ impl WriteRecipeSession for SealedSession {
     ) -> Result<ConnectorEncodedPayload, String> {
         Ok(ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                handle.binding().descriptor().connector_name.clone(),
+                handle.binding().connector_name().clone(),
                 self.catalog.clone(),
                 ConnectorCodecCategory::WriteHandle,
             ),
@@ -766,7 +757,7 @@ fn a_handle_payload_foreign_to_its_binding_is_refused_by_the_draft_law() {
             let selected_catalog_name = CatalogName::parse("other").expect("instance");
             Ok(ConnectorEncodedPayload::new(
                 ConnectorEnvelopeHeader::new(
-                    handle.binding().descriptor().connector_name.clone(),
+                    handle.binding().connector_name().clone(),
                     CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([5; 32])),
                     ConnectorCodecCategory::WriteHandle,
                 ),

@@ -24,12 +24,12 @@ use arrow::datatypes::{DataType, FieldRef, Schema as ArrowSchema};
 use novarocks_connector_api::connector::read_stack::{ConnectorTableHandle as _, SchemaTableName};
 use novarocks_connector_api::{ConnectorReadProgramCompileError, ConnectorReadProgramRecipe};
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader,
-    ConnectorErrorKind, ConnectorExpression, ConnectorName, ConnectorReadBinding,
-    ConnectorReadDistribution, ConnectorReadInputVersion, ConnectorReadMetadataKind,
-    ConnectorReadProperties, ConnectorReadPublicFacts, ConnectorReadRelationKind,
-    ConnectorReadRelationPayload, ConnectorReadStaticFacts, ConnectorValue, ConnectorValueType,
-    FrozenConnectorScan, ScanColumnId, StaticScanAssignment, StaticScanDynamicFilter, TupleDomain,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader, ConnectorErrorKind,
+    ConnectorExpression, ConnectorName, ConnectorReadBinding, ConnectorReadDistribution,
+    ConnectorReadInputVersion, ConnectorReadMetadataKind, ConnectorReadProperties,
+    ConnectorReadPublicFacts, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+    ConnectorReadStaticFacts, ConnectorValue, ConnectorValueType, FrozenConnectorScan,
+    ScanColumnId, StaticScanAssignment, StaticScanDynamicFilter, TupleDomain,
     connector_type_for_value_type,
 };
 use novarocks_scalar_types::{CompileControlError, FunctionValueType};
@@ -271,17 +271,14 @@ impl Fixture {
     ) -> FrozenConnectorRead {
         let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
         let binding = ConnectorReadBinding::new(
-            CatalogConnectorBinding {
-                connector_name: ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
-                catalog_name: selected_catalog_name.clone(),
-            },
             CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
+            ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
         );
         let codecs = IcebergReadTypes::wire_codecs();
         let payload = |category, bytes| {
             ConnectorEncodedPayload::new(
                 ConnectorEnvelopeHeader::new(
-                    binding.descriptor().connector_name.clone(),
+                    binding.connector_name().clone(),
                     binding.catalog_handle().clone(),
                     category,
                 ),

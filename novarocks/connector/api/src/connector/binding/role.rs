@@ -154,7 +154,7 @@ impl ConnectorReadAttemptAccess {
         let encoder = Arc::clone(&self.encoder);
         Box::pin(async move {
             let binding = generation.binding();
-            if binding.descriptor() != source.frozen().binding().descriptor()
+            if binding.descriptor() != &source.frozen().binding().catalog_binding()
                 || binding.catalog_handle()? != source.frozen().binding().catalog_handle()
             {
                 return Err(ConnectorError::new(
@@ -505,8 +505,7 @@ impl ConnectorExecutionRoleBinding {
         if let Some(read) = &read {
             let binding = read.binding();
             if binding.catalog_handle() != properties.handle()
-                || &binding.descriptor().connector_name != properties.connector_name()
-                || binding.descriptor().catalog_name != *properties.handle().catalog_name()
+                || binding.connector_name() != properties.connector_name()
             {
                 return Err(ConnectorError::new(
                     crate::connector::ConnectorErrorKind::InvalidRequest,

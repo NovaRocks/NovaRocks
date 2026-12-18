@@ -1657,10 +1657,10 @@ mod tests {
         VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry,
     };
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogCredentialBinding, CatalogCredentialMode,
-        CatalogCredentialPurpose, CatalogHandle, CatalogName, CatalogProperties, CatalogVersion,
-        ConnectorName, CredentialConsumerRole, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, StorageCredentialScopePrefix,
+        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
+        CatalogName, CatalogProperties, CatalogVersion, ConnectorName, CredentialConsumerRole,
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        StorageCredentialScopePrefix,
     };
     use novarocks_execution_types::{AttemptId, QueryId};
     use novarocks_secret::SecretValue;
@@ -1771,14 +1771,11 @@ mod tests {
         let selected_catalog_name =
             CatalogName::try_from_canonical("attempt-initializer").expect("canonical catalog name");
         ConnectorReadBinding::new(
-            CatalogConnectorBinding {
-                connector_name: ConnectorName::parse("initializer-test").expect("connector name"),
-                catalog_name: selected_catalog_name.clone(),
-            },
             CatalogHandle::new(
                 selected_catalog_name,
                 CatalogVersion::from_bytes([version; 32]),
             ),
+            ConnectorName::parse("initializer-test").expect("connector name"),
         )
     }
 

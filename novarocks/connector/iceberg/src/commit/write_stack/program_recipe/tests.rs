@@ -28,9 +28,9 @@ use novarocks_connector_api::{
     PureConnectorProgramCatalog, PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteBinding,
-    ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteBinding, ConnectorWriteFieldBinding,
+    ConnectorWriteFieldToken,
 };
 use novarocks_scalar_types::CompileControlError;
 use parquet::{arrow::PARQUET_FIELD_ID_META_KEY, basic::Compression};
@@ -208,13 +208,7 @@ fn draft_with(
     let id = CatalogName::try_from_canonical("lake").unwrap();
     let catalog = CatalogHandle::new(id.clone(), CatalogVersion::from_bytes([7; 32]));
     let connector = ConnectorName::parse(connector).unwrap();
-    let binding = ConnectorWriteBinding::new(
-        CatalogConnectorBinding {
-            connector_name: connector.clone(),
-            catalog_name: id,
-        },
-        catalog.clone(),
-    );
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
         bytes::Bytes::from(bytes),

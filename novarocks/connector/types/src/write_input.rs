@@ -18,8 +18,7 @@
 //! Pure connector-issued input identities and role-preserving field shapes.
 use crate::owned_copy::{OwnedCopy, PlainCopy};
 use crate::{
-    CatalogConnectorBinding, CatalogHandle, ConnectorError, ConnectorErrorKind,
-    ConnectorWriteFieldToken,
+    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorName, ConnectorWriteFieldToken,
 };
 use arrow_schema::Field;
 use novarocks_scalar_types::owned_resources::hashmap;
@@ -28,24 +27,31 @@ use std::collections::HashSet;
 /// The exact connector generation a write value belongs to.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorWriteBinding {
-    descriptor: CatalogConnectorBinding,
-    catalog_handle: CatalogHandle,
+    catalog: CatalogHandle,
+    connector_name: ConnectorName,
 }
 
 impl ConnectorWriteBinding {
-    pub const fn new(descriptor: CatalogConnectorBinding, catalog_handle: CatalogHandle) -> Self {
+    pub const fn new(catalog: CatalogHandle, connector_name: ConnectorName) -> Self {
         Self {
-            descriptor,
-            catalog_handle,
+            catalog,
+            connector_name,
         }
     }
 
-    pub const fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
+    pub const fn connector_name(&self) -> &ConnectorName {
+        &self.connector_name
+    }
+
+    pub fn catalog_binding(&self) -> crate::CatalogConnectorBinding {
+        crate::CatalogConnectorBinding {
+            catalog_name: self.catalog.catalog_name().clone(),
+            connector_name: self.connector_name.clone(),
+        }
     }
 
     pub const fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog_handle
+        &self.catalog
     }
 }
 

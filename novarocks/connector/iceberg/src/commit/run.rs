@@ -708,9 +708,11 @@ mod keyed_publication_trace_tests {
         fixture: &Fixture,
     ) -> crate::commit::write_stack::control::IcebergWriteSessionControl {
         crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-            fixture.connector.descriptor().clone(),
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                fixture.catalog_handle.clone(),
+                fixture.connector.descriptor().connector_name.clone(),
+            ),
             fixture.connector.incarnation(),
-            fixture.catalog_handle.clone(),
             Arc::clone(fixture.connector.runtime()),
         )
     }
@@ -720,8 +722,10 @@ mod keyed_publication_trace_tests {
         plan: &'a novarocks_connector_api::connector::write_stack::session::ConnectorWriteSessionPlan,
     ) -> &'a crate::commit::write_stack::domain::IcebergWriteCommitSession {
         crate::commit::write_stack::runtime::build_write_adapter(
-            fixture.connector.descriptor().clone(),
-            fixture.catalog_handle.clone(),
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                fixture.catalog_handle.clone(),
+                fixture.connector.descriptor().connector_name.clone(),
+            ),
         )
         .commit_session(plan.commit_session())
         .expect("Iceberg commit session")

@@ -1682,8 +1682,7 @@ mod tests {
             ConnectorWriteTargetRef,
         };
         use novarocks_connector_types::{
-            CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorName,
-            ConnectorWriteFieldRequest,
+            CatalogHandle, CatalogName, CatalogVersion, ConnectorName, ConnectorWriteFieldRequest,
         };
         let response = serde_json::json!({
             "metadata-location": "file:///tmp/novarocks-insert-admission/metadata.json",
@@ -1726,12 +1725,11 @@ mod tests {
         );
         let catalog_name = CatalogName::parse("ice").expect("instance");
         let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-            CatalogConnectorBinding {
-                connector_name: ConnectorName::parse("iceberg").expect("connector"),
-                catalog_name: catalog_name.clone(),
-            },
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([1; 32])),
+                ConnectorName::parse("iceberg").expect("connector"),
+            ),
             novarocks_connector_types::testkit::local_connector_binding_epoch(),
-            CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([1; 32])),
             runtime,
         );
         let result = control.begin_write(ConnectorWriteBeginRequest {

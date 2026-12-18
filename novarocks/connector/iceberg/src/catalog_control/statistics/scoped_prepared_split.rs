@@ -29,7 +29,7 @@ use crate::typed_read::prepared_source_proof::{
     validate_prepared_endpoint, validate_referenced_specs, validate_window_lineage,
 };
 use novarocks_connector_api::connector::read_stack::adapter::{
-    TypedConnectorReadRuntime, TypedConnectorSplitOpenRequest, TypedConnectorSplitSource,
+    TypedConnectorSplitOpenRequest, TypedConnectorSplitSource,
 };
 use novarocks_connector_api::connector::{
     ConnectorMetadataCpuPort, ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard,
@@ -220,9 +220,9 @@ pub(crate) fn validate_prepared_split_request(
     request: &TypedConnectorSplitOpenRequest<IcebergTypedBoundary>,
     receipt: &PreparedSourceAccess,
 ) -> Result<ConnectorRequestContext, ConnectorError> {
-    if receipt.source.owner.catalog_name != boundary.descriptor().catalog_name
+    if receipt.source.owner.catalog_name != *boundary.binding().catalog_handle().catalog_name()
         || receipt.source.owner.incarnation != boundary.incarnation()
-        || &receipt.source.catalog != boundary.catalog_handle()
+        || &receipt.source.catalog != boundary.binding().catalog_handle()
     {
         return Err(invalid(
             "prepared split source has a foreign exact read binding",
@@ -320,7 +320,7 @@ impl IcebergMetadataCpuOriginal {
             .take()
             .expect("checked original preparation");
         Ok(Self::new(
-            boundary.descriptor().clone(),
+            boundary.binding().catalog_binding(),
             boundary.incarnation(),
             CpuBody::PreparedSplit(Box::new(Work {
                 boundary,
@@ -425,7 +425,7 @@ impl IcebergMetadataCpuOriginal {
                 let domain = Arc::clone(body.domains[index].as_ref().unwrap());
                 let id = domain.endpoint().snapshot_id();
                 let source = Self::read_snapshot_source_for_generation(
-                    body.boundary.descriptor().clone(),
+                    body.boundary.binding().catalog_binding(),
                     body.boundary.incarnation(),
                     body.frozen.table.clone(),
                     id,

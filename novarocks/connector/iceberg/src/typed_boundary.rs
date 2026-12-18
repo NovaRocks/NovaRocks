@@ -71,8 +71,8 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::ConnectorReadChangeWindow;
 use novarocks_connector_types::ConnectorReadRelationVersion;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorPinnedFileSet,
-    ConnectorTableObjectId, LocalConnectorBindingEpoch,
+    ConnectorError, ConnectorErrorKind, ConnectorPinnedFileSet, ConnectorTableObjectId,
+    LocalConnectorBindingEpoch,
 };
 use novarocks_connector_types::{
     ConnectorExpression, ConnectorReadMetadataRequest, ConnectorReadMetadataVersion,
@@ -205,9 +205,9 @@ type PreparedSourceAccesses = Arc<Mutex<Vec<PreparedSourceAccess>>>;
 /// it.
 #[derive(Clone)]
 pub struct IcebergTypedBoundary {
-    descriptor: CatalogConnectorBinding,
+    binding: novarocks_connector_types::ConnectorReadBinding,
     incarnation: LocalConnectorBindingEpoch,
-    catalog_handle: novarocks_connector_types::CatalogHandle,
+
     transaction: HiveTransactionHandle,
     runtime: Arc<IcebergMetadataContext>,
     /// Query-attempt-local control capability. The installed control template
@@ -245,16 +245,16 @@ impl IcebergTypedBoundary {
     /// [`crate::metadata::IcebergMetadata`] holds, so both paths
     /// observe one catalog client and one physical-table cache.
     pub fn new(
-        descriptor: CatalogConnectorBinding,
+        binding: novarocks_connector_types::ConnectorReadBinding,
         incarnation: LocalConnectorBindingEpoch,
-        catalog_handle: novarocks_connector_types::CatalogHandle,
+
         transaction: HiveTransactionHandle,
         runtime: Arc<IcebergMetadataContext>,
     ) -> Self {
         Self {
-            descriptor,
+            binding,
             incarnation,
-            catalog_handle,
+
             transaction,
             runtime,
             request_context: None,
@@ -269,9 +269,8 @@ impl IcebergTypedBoundary {
     /// handle, codec payload, or wire value.
     fn for_request(&self, request_context: ConnectorRequestContext) -> Self {
         Self {
-            descriptor: self.descriptor.clone(),
+            binding: self.binding.clone(),
             incarnation: self.incarnation,
-            catalog_handle: self.catalog_handle.clone(),
             transaction: self.transaction,
             runtime: Arc::clone(&self.runtime),
             request_context: Some(request_context),
@@ -289,9 +288,8 @@ impl IcebergTypedBoundary {
     ) -> Self {
         let tables = Arc::new(Mutex::new(HashMap::from([(name, table)])));
         Self {
-            descriptor: self.descriptor.clone(),
+            binding: self.binding.clone(),
             incarnation: self.incarnation,
-            catalog_handle: self.catalog_handle.clone(),
             transaction: self.transaction,
             runtime: Arc::clone(&self.runtime),
             request_context: Some(request_context),
@@ -322,7 +320,7 @@ impl IcebergTypedBoundary {
         selector: OriginalTargetSnapshot,
     ) -> Result<(&'a IcebergObservedSourceReadFacts, SchemaRef), ConnectorError> {
         let owner = novarocks_connector_types::LocalConnectorBindingKey {
-            catalog_name: self.descriptor.catalog_name.clone(),
+            catalog_name: self.binding.catalog_handle().catalog_name().clone(),
             incarnation: self.incarnation,
         };
         original_source.validate_owner(&owner)?;
@@ -637,8 +635,8 @@ impl IcebergTypedBoundary {
         self
     }
 
-    pub const fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
+    pub const fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
 
     pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
@@ -1089,7 +1087,7 @@ impl std::fmt::Debug for IcebergTypedBoundary {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("IcebergTypedBoundary")
-            .field("catalog_name", &self.descriptor.catalog_name)
+            .field("catalog_name", self.binding.catalog_handle().catalog_name())
             .field("runtime", &self.runtime)
             .field("split_enumerator_options", &self.split_enumerator_options)
             .finish()
@@ -1404,7 +1402,12 @@ impl ConnectorReadAttemptAccessSealer for IcebergAttemptAccessSealer {
             let retention = context.retain_owned_metadata()?;
             self.boundary.check_request_active()?;
             let owner = novarocks_connector_types::LocalConnectorBindingKey {
-                catalog_name: self.boundary.descriptor.catalog_name.clone(),
+                catalog_name: self
+                    .boundary
+                    .binding
+                    .catalog_handle()
+                    .catalog_name()
+                    .clone(),
                 incarnation: self.boundary.incarnation,
             };
             let payload = novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
@@ -1452,7 +1455,12 @@ impl ConnectorReadAttemptAccessSealer for IcebergAttemptAccessSealer {
             table.unenforced_predicate(),
         )?;
         let owner = novarocks_connector_types::LocalConnectorBindingKey {
-            catalog_name: self.boundary.descriptor.catalog_name.clone(),
+            catalog_name: self
+                .boundary
+                .binding
+                .catalog_handle()
+                .catalog_name()
+                .clone(),
             incarnation: self.boundary.incarnation,
         };
         Ok(
@@ -1577,7 +1585,7 @@ impl ConnectorReadAttemptAccessReacquirer for IcebergAttemptAccessReacquirer {
             let cache = request
                 .request_scope_extension_or_insert_with(AttemptReacquiredTableCache::default);
             let key = AttemptReacquiredTableKey {
-                catalog: self.template.catalog_handle.clone(),
+                catalog: self.template.binding.catalog_handle().clone(),
                 table: self.name.clone(),
                 metadata_identity: self.access.access().request_cache_identity(),
                 table_changes_metadata: self.table_changes_metadata,
@@ -1653,12 +1661,8 @@ impl TypedConnectorReadRuntime for IcebergTypedBoundary {
     type Transaction = HiveTransactionHandle;
     type Split = crate::typed_read::IcebergReadSplit;
 
-    fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
-        &self.catalog_handle
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
 
     fn transaction(&self) -> Self::Transaction {
@@ -1743,13 +1747,13 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
                 return Err(invalid("source preparation owner slot is occupied"));
             }
             let source = crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal::prepared_source(
-                self.descriptor.clone(), self.incarnation, self.catalog_handle.clone(),
+                self.binding.clone(), self.incarnation,
                 Arc::clone(&self.runtime), request.clone(), context.clone(), original.clone(),
             );
             *owner = Some(
                 novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
                     novarocks_connector_types::LocalConnectorBindingKey {
-                        catalog_name: self.descriptor.catalog_name.clone(),
+                        catalog_name: self.binding.catalog_handle().catalog_name().clone(),
                         incarnation: self.incarnation,
                     },
                     Arc::clone(&source),
@@ -1768,11 +1772,11 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
         projection: ConnectorReadSourceProjection,
     ) -> Result<Self::Table, ConnectorError> {
         let owner = novarocks_connector_types::LocalConnectorBindingKey {
-            catalog_name: self.descriptor.catalog_name.clone(),
+            catalog_name: self.binding.catalog_handle().catalog_name().clone(),
             incarnation: self.incarnation,
         };
         if source.owner != owner
-            || source.catalog != self.catalog_handle
+            || &source.catalog != self.binding.catalog_handle()
             || request.name() != source.request.name()
             || request.object_id() != source.request.object_id()
             || request.selection() != source.request.selection()
@@ -1788,13 +1792,17 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
         request.observed_source_facts().validate_owner(&owner)?;
         let supplied = request
             .observed_source_facts()
-            .value::<IcebergObservedSourceReadFacts>(self.descriptor.catalog_name.as_str())?;
+            .value::<IcebergObservedSourceReadFacts>(
+                self.binding.catalog_handle().catalog_name().as_str(),
+            )?;
         if supplied.access.request_cache_identity() != source.access.request_cache_identity()
             || supplied.snapshots
                 != source
                     .request
                     .observed_source_facts()
-                    .value::<IcebergObservedSourceReadFacts>(self.descriptor.catalog_name.as_str())?
+                    .value::<IcebergObservedSourceReadFacts>(
+                        self.binding.catalog_handle().catalog_name().as_str(),
+                    )?
                     .snapshots
         {
             return Err(invalid(
@@ -3028,7 +3036,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSpli
         *original_owner = Some(
             novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
                 novarocks_connector_types::LocalConnectorBindingKey {
-                    catalog_name: self.descriptor.catalog_name.clone(),
+                    catalog_name: self.binding.catalog_handle().catalog_name().clone(),
                     incarnation: self.incarnation,
                 },
                 Arc::clone(&source),
@@ -5196,13 +5204,11 @@ mod public_read_schema_tests {
         );
         let catalog_id = CatalogName::parse("ice").expect("catalog ID");
         Arc::new(IcebergTypedBoundary::new(
-            CatalogConnectorBinding {
-                connector_name: ConnectorName::parse(crate::CONNECTOR_NAME)
-                    .expect("connector name"),
-                catalog_name: catalog_id.clone(),
-            },
+            novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
+                ConnectorName::parse(crate::CONNECTOR_NAME).expect("connector name"),
+            ),
             novarocks_connector_types::testkit::local_connector_binding_epoch(),
-            CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
             HiveTransactionHandle::new(true, [2; 16]),
             metadata_context,
         ))
@@ -5465,12 +5471,11 @@ mod attempt_access_tests {
         ));
         let catalog_id = CatalogName::parse("ice").unwrap();
         let template = IcebergTypedBoundary::new(
-            CatalogConnectorBinding {
-                connector_name: ConnectorName::parse("iceberg").unwrap(),
-                catalog_name: catalog_id.clone(),
-            },
+            novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
+                ConnectorName::parse("iceberg").unwrap(),
+            ),
             incarnation,
-            CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
             HiveTransactionHandle::new(true, [2; 16]),
             context.clone(),
         );
@@ -5700,12 +5705,11 @@ mod attempt_access_tests {
         );
         let catalog_id = CatalogName::parse("ice").expect("catalog ID");
         let template = IcebergTypedBoundary::new(
-            CatalogConnectorBinding {
-                connector_name: ConnectorName::parse("iceberg").expect("connector name"),
-                catalog_name: catalog_id.clone(),
-            },
+            novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
+                ConnectorName::parse("iceberg").expect("connector name"),
+            ),
             novarocks_connector_types::testkit::local_connector_binding_epoch(),
-            CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
             HiveTransactionHandle::new(true, [2; 16]),
             Arc::clone(&metadata_context),
         );
@@ -5742,7 +5746,7 @@ mod attempt_access_tests {
         let cache =
             attempt.request_scope_extension_or_insert_with(AttemptReacquiredTableCache::default);
         let key = AttemptReacquiredTableKey {
-            catalog: template.catalog_handle.clone(),
+            catalog: template.binding.catalog_handle().clone(),
             table: name.clone(),
             metadata_identity: access.request_cache_identity(),
             table_changes_metadata: None,
@@ -6290,7 +6294,7 @@ mod prepared_source_relation_tests {
             )
             .unwrap(),
         );
-        let descriptor = CatalogConnectorBinding {
+        let descriptor = novarocks_connector_types::CatalogConnectorBinding {
             connector_name: novarocks_connector_types::ConnectorName::parse(crate::CONNECTOR_NAME)
                 .unwrap(),
             catalog_name: novarocks_connector_types::CatalogName::parse("ice").unwrap(),
@@ -6402,9 +6406,11 @@ mod prepared_source_relation_tests {
         });
         let boundary = Arc::new(
             IcebergTypedBoundary::new(
-                descriptor,
+                novarocks_connector_types::ConnectorReadBinding::new(
+                    catalog,
+                    descriptor.connector_name,
+                ),
                 incarnation,
-                catalog,
                 HiveTransactionHandle::new(true, [0x72; 16]),
                 runtime,
             )
@@ -6516,7 +6522,7 @@ mod prepared_source_relation_tests {
                 adapter.wrap_table(crate::typed_read::IcebergRuntimeRelation::Table(optimized));
             let fact = request_control.rewritten_target_fact(&rewritten).unwrap();
             let owner = novarocks_connector_types::LocalConnectorBindingKey {
-                catalog_name: boundary.descriptor.catalog_name.clone(),
+                catalog_name: boundary.binding.catalog_handle().catalog_name().clone(),
                 incarnation: boundary.incarnation,
             };
             fact.validate_owner(&owner).unwrap();

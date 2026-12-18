@@ -195,7 +195,7 @@ pub(super) fn prepare_in(
         .check_active()
         .map_err(|e| crate::distributed_rewrite::async_plan::formation_failure(e.into()))?;
     let original = Arc::new(RewriteBeginOriginal {
-        descriptor: control.descriptor.clone(),
+        descriptor: control.adapter.binding().catalog_binding(),
         incarnation: control.key.incarnation,
         _capture: capture.clone(),
         body: Mutex::new(Some(BeginBody {

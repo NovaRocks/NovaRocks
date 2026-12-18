@@ -804,8 +804,8 @@ fn sql_authored_statistics_materializer(
     use novarocks_connector_types::ConnectorReadBinding;
     use novarocks_connector_types::StatisticsScanColumn;
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
-        ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
         ConnectorReadRelationPayload,
     };
     use novarocks_functions::{ConstantValidation, EngineFunctionCatalogBuilder};
@@ -896,13 +896,7 @@ fn sql_authored_statistics_materializer(
             sql_binding,
             request: ConnectorReadRequestBinding::from_need(&need),
             read: ConnectorReadReference {
-                binding: ConnectorReadBinding::new(
-                    CatalogConnectorBinding {
-                        connector_name: connector.clone(),
-                        catalog_name: selected_catalog_name,
-                    },
-                    catalog_handle.clone(),
-                ),
+                binding: ConnectorReadBinding::new(catalog_handle.clone(), connector.clone()),
                 input_version: ExactInputVersion::try_new([9]).unwrap(),
                 relation: ConnectorReadRelationPayload::new(
                     need.relation().relation_kind(),

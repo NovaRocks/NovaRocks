@@ -22,9 +22,9 @@ use arrow::datatypes::{Field, Schema};
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_connector_types::ConnectorReadBinding;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadRelationPayload,
-    ConnectorReadSelector, ConnectorTablePlanningFacts,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadRelationPayload, ConnectorReadSelector,
+    ConnectorTablePlanningFacts,
 };
 use novarocks_physical_plan::{
     ConnectorColumnReference, ConnectorReadReference, ExactInputVersion, PredicateGuaranteeKind,
@@ -331,11 +331,8 @@ fn connector_binding() -> ConnectorReadBinding {
     let connector_name = ConnectorName::parse("iceberg").expect("connector name");
     let catalog_name = CatalogName::parse("lakehouse").expect("catalog name");
     ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name,
-            catalog_name: catalog_name.clone(),
-        },
         CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
+        connector_name,
     )
 }
 
@@ -345,7 +342,7 @@ fn encoded(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),

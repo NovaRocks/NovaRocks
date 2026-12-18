@@ -20,10 +20,9 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding,
-    ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft, ConnectorValue, Domain,
-    ValueSet,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationPayload,
+    ConnectorReadRelationRecipeDraft, ConnectorValue, Domain, ValueSet,
 };
 
 use arrow_schema::{DataType, Field, Schema};
@@ -40,16 +39,13 @@ use std::sync::Arc;
 fn recipe(bytes: usize) -> ConnectorReadRelationRecipeDraft {
     let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
     let binding = ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([1; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let payload = |category, byte| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().connector_name.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),

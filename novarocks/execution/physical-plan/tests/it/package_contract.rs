@@ -497,8 +497,8 @@ fn writer_package_requires_the_exact_public_input_recipe() {
     };
     let read_binding = connector_binding();
     let binding = ConnectorWriteBinding::new(
-        read_binding.descriptor().clone(),
         read_binding.catalog_handle().clone(),
+        read_binding.connector_name().clone(),
     );
     let fields = target
         .target_fields

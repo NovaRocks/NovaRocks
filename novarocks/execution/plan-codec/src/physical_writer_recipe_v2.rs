@@ -886,7 +886,7 @@ pub fn encode_writer_recipes_observed(
     let _index = BindingIndex::prepare(sources.len(), |i| sources[i].node.get(), work)?;
     let mut output = reserve(sources.len(), work)?;
     for recipe in sources {
-        let connector = context
+        let connector_binding_id = context
             .bindings
             .write_source_id_observed(recipe.recipe.binding(), work)?;
         let payload = context
@@ -910,7 +910,7 @@ pub fn encode_writer_recipes_observed(
         )?;
         output.push(wire::FrozenWriterRecipe {
             node_id: Some(recipe.node.get()),
-            connector_binding_id: Some(connector),
+            connector_binding_id: Some(connector_binding_id),
             handle_payload_id: Some(payload),
             input: Some(wire_shape(shape, first, second)),
         });

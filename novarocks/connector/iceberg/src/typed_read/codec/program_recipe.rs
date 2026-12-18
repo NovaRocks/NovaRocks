@@ -62,7 +62,7 @@ fn compile(
 ) -> Result<ConnectorReadRelationRecipeDraft, Failure> {
     let scan = frozen.scan();
     let draft = scan.recipe();
-    if draft.binding().descriptor().connector_name.as_str() != crate::CONNECTOR_NAME {
+    if draft.binding().connector_name().as_str() != crate::CONNECTOR_NAME {
         return Err(invalid(
             "binding",
             "Iceberg read has another connector identity",
@@ -233,7 +233,7 @@ fn decode<T>(
     payload
         .header()
         .validate_expected::<ConnectorCodecError>(
-            &binding.descriptor().connector_name,
+            binding.connector_name(),
             binding.catalog_handle(),
             category,
         )

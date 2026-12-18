@@ -195,13 +195,13 @@ impl PartialOrd for ConnectorReadColumnHandle {
 impl Ord for ConnectorReadColumnHandle {
     fn cmp(&self, other: &Self) -> Ordering {
         (
-            self.binding.descriptor().connector_name.as_str(),
-            self.binding.descriptor().catalog_name.as_str(),
+            self.binding.connector_name().as_str(),
+            self.binding.catalog_handle().catalog_name().as_str(),
             self.binding.catalog_handle().version().as_bytes(),
         )
             .cmp(&(
-                other.binding.descriptor().connector_name.as_str(),
-                other.binding.descriptor().catalog_name.as_str(),
+                other.binding.connector_name().as_str(),
+                other.binding.catalog_handle().catalog_name().as_str(),
                 other.binding.catalog_handle().version().as_bytes(),
             ))
             .then_with(|| {

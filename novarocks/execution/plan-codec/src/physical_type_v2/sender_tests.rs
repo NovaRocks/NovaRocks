@@ -91,13 +91,7 @@ pub(super) fn draft(input: c::ConnectorWriteInputShape) -> c::ConnectorWriteReci
         c::CatalogVersion::from_bytes([7; 32]),
     );
     let connector = c::ConnectorName::parse("iceberg").unwrap();
-    let binding = c::ConnectorWriteBinding::new(
-        c::CatalogConnectorBinding {
-            connector_name: connector.clone(),
-            catalog_name: selected_catalog_name,
-        },
-        catalog.clone(),
-    );
+    let binding = c::ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let payload = c::ConnectorEncodedPayload::new(
         c::ConnectorEnvelopeHeader::new(connector, catalog, c::ConnectorCodecCategory::WriteHandle),
         vec![7u8].into(),

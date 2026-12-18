@@ -74,7 +74,7 @@ enum InitialSourceSchema {
 pub(super) struct SourceFixture {
     descriptor: CatalogConnectorBinding,
     epoch: LocalConnectorBindingEpoch,
-    catalog: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorReadBinding,
     projection: MvKeyedDocumentProjection,
     current: MvKeyedObservedCurrentDocuments,
     target_names: BTreeMap<FieldIdentity, String>,
@@ -162,7 +162,10 @@ impl SourceFixture {
                 catalog_name: CatalogName::parse("ice").unwrap(),
             },
             epoch: current.view.owner.incarnation,
-            catalog,
+            binding: novarocks_connector_types::ConnectorReadBinding::new(
+                catalog,
+                ConnectorName::parse("iceberg").unwrap(),
+            ),
             projection,
             current,
             target_names,
@@ -184,7 +187,8 @@ impl SourceFixture {
         }
         let facts = source.bind_original_projection();
         let source_mut = Arc::get_mut(&mut source).unwrap();
-        source_mut.current = observed_current_keyed(&facts, source_mut.catalog.clone());
+        source_mut.current =
+            observed_current_keyed(&facts, source_mut.binding.catalog_handle().clone());
         source_mut.projection = facts;
         *source_mut.schema_projections.get_mut() = 0;
         source
@@ -674,7 +678,7 @@ impl SourceFixture {
         .unwrap()
         .with_catalog_properties(
             CatalogProperties::new(
-                self.catalog.clone(),
+                self.binding.catalog_handle().clone(),
                 self.descriptor.connector_name.clone(),
                 1,
                 vec![],
@@ -946,11 +950,8 @@ impl TypedConnectorReadRuntime for SourceFixture {
     type Column = Column;
     type Transaction = ();
     type Split = Split;
-    fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
-    }
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
     fn transaction(&self) {}
 }
@@ -1536,7 +1537,7 @@ impl ConnectorDocumentStorageObservation for SourceFixture {
         assert_eq!(request.target, self.current.view.table);
         assert_eq!(request.owner, self.current.view.owner);
         assert_eq!(request.object_id, self.current.view.object_id);
-        assert_eq!(request.catalog_handle, self.catalog);
+        assert_eq!(&request.catalog_handle, self.binding.catalog_handle());
         Ok(self.current.view.clone())
     }
     fn observe_keyed_documents_async(
@@ -1552,7 +1553,7 @@ impl ConnectorDocumentStorageObservation for SourceFixture {
     ) -> Result<KeyedDocumentView, KeyedDocumentReadError> {
         assert_eq!(request.target, self.current.view.table);
         assert_eq!(request.owner, self.current.view.owner);
-        assert_eq!(request.catalog_handle, self.catalog);
+        assert_eq!(&request.catalog_handle, self.binding.catalog_handle());
         assert_eq!(table.identity, request.target);
         assert_eq!(table.table.payload().as_ref(), b"original-target-11");
         Ok(self.current.view.clone())

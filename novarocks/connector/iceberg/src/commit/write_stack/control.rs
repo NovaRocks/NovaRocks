@@ -69,10 +69,9 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::StatisticsScanColumn;
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, ConnectorError, ConnectorErrorKind,
-    ConnectorMutationOperationId, ConnectorWriteFieldBinding, ConnectorWriteFieldRequest,
-    ConnectorWriteFieldToken, ConnectorWriteInputShape, LocalConnectorBindingEpoch,
-    LocalConnectorBindingKey,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldRequest, ConnectorWriteFieldToken,
+    ConnectorWriteInputShape, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -239,7 +238,6 @@ pub struct IcebergWriteSessionControl {
     #[cfg(novarocks_dev_controls)]
     observation_slot: Option<crate::test_observation::IcebergObservationSlot>,
     key: LocalConnectorBindingKey,
-    descriptor: CatalogConnectorBinding,
     adapter: IcebergWriteAdapter,
     runtime: Arc<IcebergMetadataContext>,
 }
@@ -293,24 +291,19 @@ impl IcebergWriteSessionControl {
     }
 
     pub fn new(
-        descriptor: CatalogConnectorBinding,
+        binding: novarocks_connector_types::ConnectorWriteBinding,
         incarnation: LocalConnectorBindingEpoch,
-        catalog_handle: CatalogHandle,
         runtime: Arc<IcebergMetadataContext>,
     ) -> Self {
         let key = LocalConnectorBindingKey {
-            catalog_name: descriptor.catalog_name.clone(),
+            catalog_name: binding.catalog_handle().catalog_name().clone(),
             incarnation,
         };
-        let adapter = crate::commit::write_stack::runtime::build_write_adapter(
-            descriptor.clone(),
-            catalog_handle,
-        );
+        let adapter = crate::commit::write_stack::runtime::build_write_adapter(binding);
         Self {
             #[cfg(novarocks_dev_controls)]
             observation_slot: None,
             key,
-            descriptor,
             adapter,
             runtime,
         }
@@ -1124,7 +1117,9 @@ impl IcebergWriteSessionControl {
         evidence: &ExternalMutationEvidence,
     ) -> Result<IcebergWriteSessionEvidenceV5, ConnectorError> {
         if evidence.schema_version() != ICEBERG_WRITE_SESSION_EVIDENCE_VERSION
-            || evidence.descriptor() != &self.descriptor
+            || evidence.descriptor().connector_name != *self.adapter.binding().connector_name()
+            || &evidence.descriptor().catalog_name
+                != self.adapter.binding().catalog_handle().catalog_name()
             || evidence.incarnation() != self.key.incarnation
             || evidence.operation_kind() != ICEBERG_WRITE_SESSION_OPERATION_KIND
         {
@@ -1140,7 +1135,11 @@ impl IcebergWriteSessionControl {
         let payload: IcebergWriteSessionEvidenceV5 =
             serde_json::from_slice(evidence.connector_payload().as_ref())
                 .map_err(|error| corrupt(error.to_string()))?;
-        payload.validate(&self.descriptor, self.key.incarnation, handle)?;
+        payload.validate(
+            &self.adapter.binding().catalog_binding(),
+            self.key.incarnation,
+            handle,
+        )?;
         if handle.recovery_evidence()? != *evidence {
             return Err(corrupt(
                 "Iceberg recovery evidence differs from the exact checked send carrier",

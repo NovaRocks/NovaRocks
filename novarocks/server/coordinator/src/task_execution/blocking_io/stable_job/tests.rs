@@ -20,9 +20,7 @@ use novarocks_connector_api::connector::read_stack::adapter::{
     ReadRuntimeAdapter, TypedConnectorReadRuntime,
 };
 use novarocks_connector_api::connector::read_stack::{ColumnHandle, ConnectorSplit};
-use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorName,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
 use std::thread::ThreadId;
 
 use std::{
@@ -538,8 +536,7 @@ impl Drop for CanarySplit {
 }
 
 struct CanaryConnector {
-    descriptor: CatalogConnectorBinding,
-    catalog: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorReadBinding,
 }
 impl TypedConnectorReadRuntime for CanaryConnector {
     type Table = ();
@@ -548,11 +545,8 @@ impl TypedConnectorReadRuntime for CanaryConnector {
     type Transaction = ();
     type Split = CanarySplit;
 
-    fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
-    }
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
     fn transaction(&self) -> Self::Transaction {}
 }
@@ -579,11 +573,10 @@ async fn unclaimed_original_opaque_split_drop_is_retired_off_the_waiter_thread()
     });
     let selected_catalog_name = CatalogName::parse("drop.canary").unwrap();
     let adapter = ReadRuntimeAdapter::new(Arc::new(CanaryConnector {
-        descriptor: CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("drop-canary").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
-        catalog: CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
+        binding: novarocks_connector_types::ConnectorReadBinding::new(
+            CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
+            ConnectorName::parse("drop-canary").unwrap(),
+        ),
     }));
     let split = adapter.wrap_split(CanarySplit {
         entered: entered_tx,

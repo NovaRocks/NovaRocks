@@ -290,7 +290,7 @@ impl<E: Error + 'static> PureConnectorProgramCatalog<E> {
     ) -> Result<ConnectorReadProgramRecipe, PureConnectorProgramError<E>> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         let result = (|| {
-            let id = &frozen.scan().recipe().binding().descriptor().connector_name;
+            let id = frozen.scan().recipe().binding().connector_name();
             let definition = self.definitions.get(id);
             work.step()?;
             let definition = definition
@@ -316,7 +316,7 @@ impl<E: Error + 'static> PureConnectorProgramCatalog<E> {
         draft: &ConnectorWriteLayoutRecipeDraft,
         control: &dyn PureCompileControl,
     ) -> Result<ConnectorWriteLayoutRecipe, PureConnectorProgramError<E>> {
-        let id = &draft.binding().descriptor().connector_name;
+        let id = draft.binding().connector_name();
         let definition = self
             .definitions
             .get(id)
@@ -335,7 +335,7 @@ impl<E: Error + 'static> PureConnectorProgramCatalog<E> {
     ) -> Result<ConnectorWriteRecipe, PureConnectorProgramError<E>> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         let result = (|| {
-            let id = &draft.binding().descriptor().connector_name;
+            let id = draft.binding().connector_name();
             let definition = self.definitions.get(id);
             work.step()?;
             let definition = definition

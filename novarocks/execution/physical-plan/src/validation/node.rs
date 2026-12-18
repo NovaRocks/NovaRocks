@@ -3451,14 +3451,6 @@ pub(crate) fn validate_read_reference(
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    let descriptor = reference.binding.descriptor();
-    let catalog = reference.binding.catalog_handle();
-    if &descriptor.catalog_name != catalog.catalog_name() {
-        errors.push(ValidationError::new(
-            path,
-            "connector instance and catalog handle identify different bindings",
-        ));
-    }
     validate_encoded_payload(
         Some(reference),
         reference.relation.table(),
@@ -3510,7 +3502,7 @@ pub(crate) fn validate_encoded_payload(
         ));
     }
     if let Some(relation) = relation
-        && (payload.header().connector_name() != &relation.binding.descriptor().connector_name
+        && (payload.header().connector_name() != relation.binding.connector_name()
             || payload.header().catalog() != relation.binding.catalog_handle())
     {
         errors.push(ValidationError::new(

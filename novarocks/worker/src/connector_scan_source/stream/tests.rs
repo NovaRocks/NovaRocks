@@ -190,8 +190,8 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
     use novarocks_connector_types::ConnectorReadRelationKind;
     use novarocks_connector_types::ConnectorValueType;
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorErrorKind,
-        ConnectorName, ConnectorRangeScope,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorErrorKind, ConnectorName,
+        ConnectorRangeScope,
     };
     use novarocks_execution::connector::{SplitQueueKey, SplitQueueRegistry};
     use novarocks_execution::exec::chunk::ChunkSlotSchema;
@@ -226,8 +226,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
     }
 
     struct ReadRuntime {
-        descriptor: CatalogConnectorBinding,
-        catalog: CatalogHandle,
+        binding: novarocks_connector_types::ConnectorReadBinding,
     }
     impl TypedConnectorReadRuntime for ReadRuntime {
         type Table = ();
@@ -236,11 +235,8 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
         type Transaction = ();
         type Split = Split;
 
-        fn descriptor(&self) -> &CatalogConnectorBinding {
-            &self.descriptor
-        }
-        fn catalog_handle(&self) -> &CatalogHandle {
-            &self.catalog
+        fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+            &self.binding
         }
         fn transaction(&self) {}
     }
@@ -387,14 +383,10 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
     );
     let selected_catalog_name = CatalogName::try_from_canonical("test.carriers").unwrap();
     let fixture = Arc::new(ReadRuntime {
-        catalog: CatalogHandle::new(
-            selected_catalog_name.clone(),
-            CatalogVersion::from_bytes([1; 32]),
+        binding: novarocks_connector_types::ConnectorReadBinding::new(
+            CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([1; 32])),
+            ConnectorName::parse("fixture").unwrap(),
         ),
-        descriptor: CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("fixture").unwrap(),
-            catalog_name: selected_catalog_name,
-        },
     });
     let session =
         ConnectorSession::try_new("q", "u", "UTC", "en_US", SystemTime::UNIX_EPOCH).unwrap();

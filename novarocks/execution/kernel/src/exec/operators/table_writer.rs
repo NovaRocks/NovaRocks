@@ -1556,9 +1556,8 @@ pub(crate) mod tests {
     };
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorError,
-        ConnectorErrorKind, ConnectorName, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorError, ConnectorErrorKind,
+        ConnectorName, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
     use novarocks_local_program::SlotId;
     use tokio::sync::Notify;
@@ -2118,21 +2117,16 @@ pub(crate) mod tests {
     /// A minimal connector that owns nothing but a marker payload, so the tests
     /// exercise the operator contract rather than a connector implementation.
     pub(crate) struct TestWriteRuntime {
-        descriptor: CatalogConnectorBinding,
-        catalog_handle: CatalogHandle,
+        binding: novarocks_connector_types::ConnectorWriteBinding,
     }
 
     impl TestWriteRuntime {
         fn new() -> Arc<Self> {
             let catalog_name = CatalogName::parse("test_connector").expect("catalog name");
             Arc::new(Self {
-                descriptor: CatalogConnectorBinding {
-                    connector_name: ConnectorName::parse("test").expect("connector name"),
-                    catalog_name: catalog_name.clone(),
-                },
-                catalog_handle: CatalogHandle::new(
-                    catalog_name,
-                    CatalogVersion::from_bytes([9; 32]),
+                binding: novarocks_connector_types::ConnectorWriteBinding::new(
+                    CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([9; 32])),
+                    ConnectorName::parse("test").expect("connector name"),
                 ),
             })
         }
@@ -2143,12 +2137,8 @@ pub(crate) mod tests {
         type WriterHandle = TestWriterRecipe;
         type CommitFragment = TestFragment;
 
-        fn descriptor(&self) -> &CatalogConnectorBinding {
-            &self.descriptor
-        }
-
-        fn catalog_handle(&self) -> &CatalogHandle {
-            &self.catalog_handle
+        fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+            &self.binding
         }
     }
 
@@ -2571,7 +2561,7 @@ pub(crate) mod tests {
         let binding = adapter().binding().clone();
         let payload = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().connector_name.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 ConnectorCodecCategory::WriteHandle,
             ),
@@ -2878,7 +2868,7 @@ pub(crate) mod tests {
                 Ok(draft.clone())
             }
         }
-        let connector = adapter().binding().descriptor().connector_name.clone();
+        let connector = adapter().binding().connector_name().clone();
         let connectors = PureConnectorProgramCatalog::try_new(
             &[PureConnectorManifestEntry::new(
                 connector.clone(),

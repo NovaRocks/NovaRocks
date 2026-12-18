@@ -162,17 +162,10 @@ impl ConnectorWriteRecipeDraft {
             observer.work(observer.add(observer.mul(source, 8)?, 128)?)?;
         }
         observer.flush()?;
-        let same_instance =
-            binding.descriptor().catalog_name == *binding.catalog_handle().catalog_name();
-        observer.step()?;
-        if !same_instance {
-            return Err(invalid("writer recipe catalog differs from its instance").into());
-        }
-        observer.flush()?;
         payload
             .header()
             .validate_expected::<ConnectorCodecContractError>(
-                &binding.descriptor().connector_name,
+                binding.connector_name(),
                 binding.catalog_handle(),
                 ConnectorCodecCategory::WriteHandle,
             )

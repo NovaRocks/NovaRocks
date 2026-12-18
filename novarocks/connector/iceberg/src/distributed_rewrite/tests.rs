@@ -339,9 +339,11 @@ fn same_generation_rewrite_and_write_begin_declare_the_same_original_rest_route(
     )
     .unwrap();
     let write = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor.clone(),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(descriptor.catalog_name, CatalogVersion::from_bytes([3; 32])),
+            descriptor.connector_name.clone(),
+        ),
         incarnation,
-        CatalogHandle::new(descriptor.catalog_name, CatalogVersion::from_bytes([3; 32])),
         runtime.clone(),
     );
     assert!(Arc::ptr_eq(write.runtime(), &runtime));

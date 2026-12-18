@@ -122,13 +122,7 @@ pub(in crate::physical_package_v2) fn checked_read(metadata: bool) -> p::Fragmen
         selected_catalog_name.clone(),
         c::CatalogVersion::from_bytes([7; 32]),
     );
-    let binding = c::ConnectorReadBinding::new(
-        c::CatalogConnectorBinding {
-            connector_name: connector.clone(),
-            catalog_name: selected_catalog_name,
-        },
-        catalog.clone(),
-    );
+    let binding = c::ConnectorReadBinding::new(catalog.clone(), connector.clone());
     let payload = |category, byte| {
         c::ConnectorEncodedPayload::new(
             c::ConnectorEnvelopeHeader::new(connector.clone(), catalog.clone(), category),
@@ -378,13 +372,7 @@ pub(in crate::physical_package_v2) fn checked_writer() -> p::FragmentPackage {
         selected_catalog_name.clone(),
         c::CatalogVersion::from_bytes([7; 32]),
     );
-    let binding = c::ConnectorWriteBinding::new(
-        c::CatalogConnectorBinding {
-            connector_name: connector.clone(),
-            catalog_name: selected_catalog_name,
-        },
-        catalog.clone(),
-    );
+    let binding = c::ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let payload = c::ConnectorEncodedPayload::new(
         c::ConnectorEnvelopeHeader::new(connector, catalog, c::ConnectorCodecCategory::WriteHandle),
         vec![7].into(),
@@ -614,7 +602,7 @@ fn payload_id(
     assert_eq!(matched.len(), 1, "exact outer payload occurs once");
     matched[0].0
 }
-fn read_connector_name(
+fn read_connector_binding_id(
     inputs: &[(u32, ConnectorBindingSource<'_>)],
     original: &c::ConnectorReadBinding,
 ) -> u32 {
@@ -626,7 +614,7 @@ fn read_connector_name(
     );
     matched[0].0
 }
-fn write_connector_name(
+fn write_connector_binding_id(
     inputs: &[(u32, ConnectorBindingSource<'_>)],
     original: &c::ConnectorWriteBinding,
 ) -> u32 {
@@ -873,8 +861,8 @@ fn project(
             let b = recipe.binding();
             assert_eq!(a, b);
             assert!(!std::ptr::eq(a, b));
-            let a_id = read_connector_name(sources.connector_inputs(), a);
-            let b_id = read_connector_name(sources.connector_inputs(), b);
+            let a_id = read_connector_binding_id(sources.connector_inputs(), a);
+            let b_id = read_connector_binding_id(sources.connector_inputs(), b);
             assert_ne!(a_id, b_id);
             assert_eq!(connectors.source_id_observed(a, &mut work)?, a_id);
             assert_eq!(connectors.source_id_observed(b, &mut work)?, b_id);
@@ -1098,7 +1086,8 @@ fn project(
                 payloads.source_id_observed(recipe.payload(), &mut work)?,
                 draft_id
             );
-            let connector = write_connector_name(sources.connector_inputs(), recipe.binding());
+            let connector =
+                write_connector_binding_id(sources.connector_inputs(), recipe.binding());
             assert_eq!(
                 connectors.write_source_id_observed(recipe.binding(), &mut work)?,
                 connector

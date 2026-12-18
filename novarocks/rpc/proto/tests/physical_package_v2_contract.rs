@@ -28,6 +28,38 @@ fn pool() -> DescriptorPool {
 }
 
 #[test]
+fn connector_references_share_the_package_binding_namespace_and_preserve_zero_ids() {
+    let pool = pool();
+    let message = |name: &str| {
+        pool.get_message_by_name(&format!("novarocks.physical_package_v2.{name}"))
+            .unwrap()
+    };
+    for (name, number, target) in [
+        ("connector_bindings", 9, "ConnectorBindingDefinition"),
+        ("connector_payloads", 10, "ConnectorPayloadDefinition"),
+        ("read_references", 11, "ConnectorReadReferenceDefinition"),
+    ] {
+        let field = message("FragmentPackage").get_field_by_name(name).unwrap();
+        assert_eq!(field.number(), number);
+        assert!(field.is_list());
+        assert_eq!(field.kind(), Kind::Message(message(target)));
+    }
+    for (name, number) in [
+        ("ConnectorReadReferenceDefinition", 2),
+        ("ConnectorReadRecipe", 1),
+        ("FrozenWriteLayoutRecipe", 2),
+        ("FrozenWriterRecipe", 2),
+    ] {
+        let field = message(name)
+            .get_field_by_name("connector_binding_id")
+            .unwrap();
+        assert_eq!(field.number(), number);
+        assert_eq!(field.kind(), Kind::Uint32);
+        assert!(field.supports_presence());
+    }
+}
+
+#[test]
 fn aggregate_state_argument_contract_has_explicit_nonzero_values_and_tag_seven() {
     use novarocks_proto::common::AggregateStateArgumentContract;
     use novarocks_proto::physical_package_v2::AggregateBindingDefinition;

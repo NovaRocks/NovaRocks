@@ -21,9 +21,9 @@
 //! own actual publication and counted command completion.
 use super::*;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteFieldBinding,
-    ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    ConnectorWriteInputShape,
 };
 use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
 use novarocks_query::preparation::CatalogFactPort;
@@ -77,13 +77,7 @@ fn target() -> (ConnectorEncodedPayload, ConnectorWriteRecipeDraft) {
         selected_catalog_name.clone(),
         CatalogVersion::from_bytes([53; 32]),
     );
-    let binding = ConnectorWriteBinding::new(
-        CatalogConnectorBinding {
-            connector_name: connector.clone(),
-            catalog_name: selected_catalog_name,
-        },
-        catalog.clone(),
-    );
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let handle = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
         bytes::Bytes::from_static(b"owned-system-snapshot-test-target"),

@@ -124,8 +124,7 @@ pub mod test_support {
     }
 
     struct FixtureRuntime {
-        descriptor: novarocks_connector_types::CatalogConnectorBinding,
-        catalog_handle: novarocks_connector_types::CatalogHandle,
+        binding: novarocks_connector_types::ConnectorReadBinding,
     }
 
     impl FixtureRuntime {
@@ -139,11 +138,13 @@ pub mod test_support {
                 .expect("catalog name"),
             };
             Self {
-                catalog_handle: novarocks_connector_types::CatalogHandle::new(
-                    descriptor.catalog_name.clone(),
-                    novarocks_connector_types::CatalogVersion::from_bytes([1; 32]),
+                binding: novarocks_connector_types::ConnectorReadBinding::new(
+                    novarocks_connector_types::CatalogHandle::new(
+                        descriptor.catalog_name,
+                        novarocks_connector_types::CatalogVersion::from_bytes([1; 32]),
+                    ),
+                    descriptor.connector_name,
                 ),
-                descriptor,
             }
         }
     }
@@ -157,11 +158,8 @@ pub mod test_support {
         type Transaction = ();
         type Split = FixtureSplit;
 
-        fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
-            &self.descriptor
-        }
-        fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
-            &self.catalog_handle
+        fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+            &self.binding
         }
         fn transaction(&self) -> Self::Transaction {}
     }
@@ -207,11 +205,11 @@ pub mod test_support {
                 probe,
                 provider,
                 binding: novarocks_connector_types::ConnectorReadBinding::new(
-                    binding.descriptor().clone(),
                     novarocks_connector_types::CatalogHandle::new(
                         binding.catalog_handle().catalog_name().clone(),
                         novarocks_connector_types::CatalogVersion::from_bytes(version),
                     ),
+                    binding.connector_name().clone(),
                 ),
             }),
             std::sync::Arc::new(codec),

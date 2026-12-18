@@ -189,7 +189,7 @@ impl TableChangesSplitSource {
             )
             .await?;
             let list = crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal::decode_event_manifest_list(
-                boundary.descriptor().clone(),
+                boundary.binding().catalog_binding(),
                 boundary.incarnation(),
                 preparation.cpu(),
                 content.clone(),

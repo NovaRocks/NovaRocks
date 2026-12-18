@@ -227,8 +227,10 @@ fn build(case: &Value, catalog: &CatalogHandle) -> Result<ScanInput> {
         connector_name: ConnectorName::parse(novarocks_iceberg::CONNECTOR_NAME)?,
     };
     let adapter = ReadRuntimeAdapter::new(Arc::new(IcebergExecutionReadRuntime::new(
-        descriptor.clone(),
-        catalog.clone(),
+        novarocks_connector_types::ConnectorReadBinding::new(
+            catalog.clone(),
+            descriptor.connector_name.clone(),
+        ),
         transaction,
     )));
     let payload = |category, bytes| {

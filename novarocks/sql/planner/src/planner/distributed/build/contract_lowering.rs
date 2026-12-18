@@ -12196,7 +12196,6 @@ fn connector_partition_identity_digest(
     read: &ConnectorReadReference,
     tokens: &[&[u8]],
 ) -> [u8; 32] {
-    let descriptor = read.binding.descriptor();
     let relation_kind = match read.relation.kind() {
         ConnectorReadRelationKind::Table => b"table".as_slice(),
         ConnectorReadRelationKind::TableFunction => b"table-function".as_slice(),
@@ -12206,9 +12205,13 @@ fn connector_partition_identity_digest(
     };
     let catalog_version = read.binding.catalog_handle().version();
     let mut parts = vec![
-        b"provider".as_slice(),
-        descriptor.connector_name.as_str().as_bytes(),
-        descriptor.catalog_name.as_str().as_bytes(),
+        b"connector".as_slice(),
+        read.binding.connector_name().as_str().as_bytes(),
+        read.binding
+            .catalog_handle()
+            .catalog_name()
+            .as_str()
+            .as_bytes(),
         catalog_version.as_bytes(),
         relation_kind,
     ];

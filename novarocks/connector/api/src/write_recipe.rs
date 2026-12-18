@@ -130,9 +130,8 @@ mod tests {
     use arrow_schema::{DataType, Field};
     use novarocks_connector_types::*;
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
-        ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteFieldBinding,
-        ConnectorWriteFieldToken,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader, ConnectorName,
+        ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
     };
 
     fn draft(input: ConnectorWriteInputShape) -> ConnectorWriteRecipeDraft {
@@ -142,13 +141,7 @@ mod tests {
             CatalogVersion::from_bytes([7; 32]),
         );
         let connector = ConnectorName::parse("iceberg").unwrap();
-        let binding = ConnectorWriteBinding::new(
-            CatalogConnectorBinding {
-                connector_name: connector.clone(),
-                catalog_name: selected_catalog_name,
-            },
-            catalog.clone(),
-        );
+        let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
         let payload = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
             bytes::Bytes::from_static(b"private writer"),
@@ -195,11 +188,11 @@ mod tests {
                     }
                     4 => {
                         binding = ConnectorWriteBinding::new(
-                            binding.descriptor().clone(),
                             CatalogHandle::new(
                                 binding.catalog_handle().catalog_name().clone(),
                                 CatalogVersion::from_bytes([8; 32]),
                             ),
+                            binding.connector_name().clone(),
                         )
                     }
                     5 => {
@@ -222,7 +215,7 @@ mod tests {
             if self.0 == 4 {
                 payload = ConnectorEncodedPayload::new(
                     ConnectorEnvelopeHeader::new(
-                        binding.descriptor().connector_name.clone(),
+                        binding.connector_name().clone(),
                         binding.catalog_handle().clone(),
                         ConnectorCodecCategory::WriteHandle,
                     ),

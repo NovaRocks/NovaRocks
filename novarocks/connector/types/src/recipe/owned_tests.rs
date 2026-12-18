@@ -184,7 +184,7 @@ fn observed_read_recipe_retains_original_header_errors_without_string_reclassifi
     // The header mismatch precedes the byte law exactly as in the original.
     let wrong = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             super::tests::binding(2).catalog_handle().clone(),
             ConnectorCodecCategory::ReadColumn,
         ),

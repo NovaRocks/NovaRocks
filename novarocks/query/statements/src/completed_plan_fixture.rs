@@ -27,9 +27,9 @@ use std::sync::Arc;
 
 use arrow::datatypes::DataType;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding,
-    ConnectorReadRelationKind, ConnectorReadRelationPayload,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationKind,
+    ConnectorReadRelationPayload,
 };
 use novarocks_physical_plan::{
     ConnectorColumnReference, ConnectorReadOccurrenceId, ConnectorReadReference, Distribution,
@@ -145,13 +145,7 @@ pub(crate) fn completed_scan_candidate(version: [u8; 16]) -> CompletedPhysicalPl
     let connector_name = ConnectorName::parse("iceberg").expect("connector name");
     let catalog_name = CatalogName::parse("fixture").expect("catalog name");
     let catalog = CatalogHandle::new(catalog_name.clone(), CatalogVersion::from_bytes([3; 32]));
-    let binding = ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: connector_name.clone(),
-            catalog_name,
-        },
-        catalog.clone(),
-    );
+    let binding = ConnectorReadBinding::new(catalog.clone(), connector_name.clone());
     let encoded = |category, byte| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(connector_name.clone(), catalog.clone(), category),

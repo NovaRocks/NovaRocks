@@ -42,7 +42,7 @@ use novarocks_connector_api::connector::{
     ConnectorResourceReservation,
 };
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind,
+    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -134,16 +134,12 @@ impl ConnectorWriteExecution for IcebergWriteStackExecution {
 /// generation.
 #[derive(Clone)]
 pub struct IcebergWriteStackExecutionFactory {
-    descriptor: CatalogConnectorBinding,
     binding: IcebergReadBinding,
 }
 
 impl IcebergWriteStackExecutionFactory {
-    pub fn new(descriptor: CatalogConnectorBinding, binding: IcebergReadBinding) -> Self {
-        Self {
-            descriptor,
-            binding,
-        }
+    pub fn new(binding: IcebergReadBinding) -> Self {
+        Self { binding }
     }
 }
 
@@ -153,16 +149,12 @@ impl ConnectorWriteExecutionFactory for IcebergWriteStackExecutionFactory {
         properties: &CatalogProperties,
     ) -> Result<Arc<dyn ConnectorWriteExecution>, ConnectorError> {
         let catalog_handle = properties.handle().clone();
-        if self.descriptor.catalog_name != *catalog_handle.catalog_name() {
-            return Err(error(
-                ConnectorErrorKind::InvalidRequest,
-                "Iceberg write execution factory does not own this catalog",
-            ));
-        }
         let binding = self.binding.bind_catalog(properties)?;
         let adapter = crate::commit::write_stack::runtime::build_write_adapter(
-            self.descriptor.clone(),
-            catalog_handle.clone(),
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                catalog_handle.clone(),
+                properties.connector_name().clone(),
+            ),
         );
         Ok(Arc::new(IcebergWriteStackExecution::new(
             catalog_handle,

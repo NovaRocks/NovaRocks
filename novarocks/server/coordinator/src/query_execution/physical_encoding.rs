@@ -2640,10 +2640,9 @@ mod tests {
         use arrow::datatypes::{DataType, Field};
         use novarocks_catalog_types::schema::ColumnDef;
         use novarocks_connector_types::{
-            CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
-            ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
-            ConnectorName, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-            ConnectorWriteInputShape,
+            CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+            ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
+            ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
         };
         use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
         use novarocks_plan_codec::physical_package_v2::{
@@ -2672,13 +2671,7 @@ mod tests {
             selected_catalog_name.clone(),
             CatalogVersion::from_bytes([21; 32]),
         );
-        let binding = ConnectorWriteBinding::new(
-            CatalogConnectorBinding {
-                connector_name: connector.clone(),
-                catalog_name: selected_catalog_name,
-            },
-            catalog.clone(),
-        );
+        let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
         let handle = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
             bytes::Bytes::from_static(b"wide-statistics-owned-test-handle"),
@@ -3103,9 +3096,8 @@ mod tests {
     /// One validated single-scan program with no freeze behind it.
     fn scan_plan() -> PhysicalPlan {
         use novarocks_connector_types::{
-            CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
-            ConnectorCodecCategory, ConnectorName, ConnectorReadBinding, ConnectorReadRelationKind,
-            ConnectorReadRelationPayload,
+            CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorName,
+            ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
         };
         use novarocks_physical_plan::{
             ConnectorColumnReference, ExactInputVersion, FragmentBuilder, MetadataRelation,
@@ -3114,14 +3106,11 @@ mod tests {
         };
 
         let binding = ConnectorReadBinding::new(
-            CatalogConnectorBinding {
-                connector_name: ConnectorName::parse("iceberg").expect("connector name"),
-                catalog_name: CatalogName::parse("fixture").expect("catalog name"),
-            },
             CatalogHandle::new(
                 CatalogName::parse("fixture").expect("catalog name"),
                 CatalogVersion::from_bytes([3; 32]),
             ),
+            ConnectorName::parse("iceberg").expect("connector name"),
         );
         let field = ConnectorColumnReference {
             column_payload: fixture_payload(ConnectorCodecCategory::ReadColumn, 33),

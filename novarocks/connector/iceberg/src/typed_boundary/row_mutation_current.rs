@@ -25,7 +25,7 @@ impl IcebergTypedBoundary {
         source: &novarocks_connector_api::connector::ConnectorRowMutationCurrent,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
         let owner = LocalConnectorBindingKey {
-            catalog_name: self.descriptor.catalog_name.clone(),
+            catalog_name: self.binding.catalog_handle().catalog_name().clone(),
             incarnation: self.incarnation,
         };
         if name.schema_name() != source.identity().namespace.as_ref()

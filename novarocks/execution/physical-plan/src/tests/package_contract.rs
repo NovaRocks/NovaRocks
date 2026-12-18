@@ -850,8 +850,8 @@ fn writer_package_separates_declared_value_binding_from_connector_dictionary_fac
     }
     let read_binding = connector_binding();
     let binding = ConnectorWriteBinding::new(
-        read_binding.descriptor().clone(),
         read_binding.catalog_handle().clone(),
+        read_binding.connector_name().clone(),
     );
     for id in [1, 2] {
         let fields = target

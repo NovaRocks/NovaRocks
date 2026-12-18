@@ -31,12 +31,11 @@ use novarocks_connector_api::connector::read_stack::{
 };
 use novarocks_connector_types::ConnectorValueType;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadArtifactCoverage,
-    ConnectorReadBinding, ConnectorReadDistribution, ConnectorReadExecutionSchema,
-    ConnectorReadInputVersion, ConnectorReadProperties, ConnectorReadRelationKind,
-    ConnectorReadRelationPayload, ConnectorReadStaticFacts, ConnectorSourceSchemaFacts,
-    ConnectorSourceSchemaShape, TupleDomain,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadArtifactCoverage, ConnectorReadBinding,
+    ConnectorReadDistribution, ConnectorReadExecutionSchema, ConnectorReadInputVersion,
+    ConnectorReadProperties, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+    ConnectorReadStaticFacts, ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape, TupleDomain,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_physical_plan::{
@@ -66,8 +65,7 @@ impl ConnectorSplit for FixtureSplit {
 }
 
 struct FixtureRuntime {
-    descriptor: CatalogConnectorBinding,
-    catalog: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorReadBinding,
 }
 
 impl TypedConnectorReadRuntime for FixtureRuntime {
@@ -77,12 +75,8 @@ impl TypedConnectorReadRuntime for FixtureRuntime {
     type Transaction = ();
     type Split = FixtureSplit;
 
-    fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
 
     fn transaction(&self) -> Self::Transaction {}
@@ -95,7 +89,7 @@ fn encoded(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -116,11 +110,10 @@ fn fixture() -> (
 ) {
     let selected_catalog_name = CatalogName::parse("fixture_catalog").unwrap();
     let adapter = ReadRuntimeAdapter::new(Arc::new(FixtureRuntime {
-        descriptor: CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("fixture_connector").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
-        catalog: CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([5; 32])),
+        binding: novarocks_connector_types::ConnectorReadBinding::new(
+            CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([5; 32])),
+            ConnectorName::parse("fixture_connector").unwrap(),
+        ),
     }));
     let binding = adapter.binding();
     let column = ConnectorColumnReference {

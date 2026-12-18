@@ -25,26 +25,22 @@ use super::*;
 fn large_private_payloads_keep_their_original_envelope_checks() {
     use crate::{ConnectorColumnReference, ConnectorReadReference, ExactInputVersion};
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
-        ConnectorCodecCategory as Category, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
-        ConnectorName, ConnectorReadBinding, ConnectorReadRelationKind,
-        ConnectorReadRelationPayload,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory as Category,
+        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding,
+        ConnectorReadRelationKind, ConnectorReadRelationPayload,
     };
     let selected_catalog_name = CatalogName::parse("fixture").unwrap();
     let binding = ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(
             selected_catalog_name.clone(),
             CatalogVersion::from_bytes([3; 32]),
         ),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let payload = |category, generation, size| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().connector_name.clone(),
+                binding.connector_name().clone(),
                 CatalogHandle::new(
                     selected_catalog_name.clone(),
                     CatalogVersion::from_bytes([generation; 32]),

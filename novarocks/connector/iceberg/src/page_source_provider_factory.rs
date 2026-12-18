@@ -35,9 +35,7 @@ use novarocks_connector_api::connector::read_stack::{
 use novarocks_connector_api::connector::{
     ConnectorExecutionResources, ConnectorReadWireDecoder, ConnectorRequestContext,
 };
-use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogProperties, ConnectorError, ConnectorName,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogProperties, ConnectorError};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::connector_types::IcebergReadCodecs;
@@ -101,8 +99,10 @@ impl IcebergPageSourceProviderFactory {
         let binding = self.binding.bind_catalog(properties)?;
         let catalog_handle = properties.handle();
         let runtime = IcebergExecutionReadRuntime::new(
-            iceberg_descriptor(catalog_handle),
-            catalog_handle.clone(),
+            novarocks_connector_types::ConnectorReadBinding::new(
+                catalog_handle.clone(),
+                properties.connector_name().clone(),
+            ),
             HiveTransactionHandle::new(true, catalog_transaction_marker(catalog_handle)),
         );
 
@@ -232,18 +232,6 @@ impl IcebergExecutionReadBinding {
     /// atomic public-envelope cutover.
     pub const fn private_read_codecs(&self) -> IcebergReadCodecs {
         self.private_read_codecs
-    }
-}
-
-/// Rebuild the connector descriptor from the catalog runtime identity. The
-/// connector is static because this factory is installed only in Iceberg's
-/// sealed connector-kind slot; only the catalog name belongs in this diagnostic
-/// descriptor. The full 32-byte content version remains in `CatalogHandle`.
-pub(crate) fn iceberg_descriptor(catalog_handle: &CatalogHandle) -> CatalogConnectorBinding {
-    CatalogConnectorBinding {
-        connector_name: ConnectorName::parse(crate::CONNECTOR_NAME)
-            .expect("static Iceberg connector name is valid"),
-        catalog_name: catalog_handle.catalog_name().clone(),
     }
 }
 

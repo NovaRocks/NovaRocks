@@ -34,12 +34,12 @@ use novarocks_connector_api::{
     PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorName,
-    ConnectorReadArtifactCoverage, ConnectorReadBinding, ConnectorReadInputVersion,
-    ConnectorReadProperties, ConnectorReadPublicFacts, ConnectorReadRelationPayload,
-    ConnectorReadRelationRecipeDraft, ConnectorReadStaticFacts, ConnectorValueType, Domain,
-    PureConnectorCompileError, StaticScanAssignment, StaticScanDynamicFilter, TupleDomain,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorName, ConnectorReadArtifactCoverage,
+    ConnectorReadBinding, ConnectorReadInputVersion, ConnectorReadProperties,
+    ConnectorReadPublicFacts, ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft,
+    ConnectorReadStaticFacts, ConnectorValueType, Domain, PureConnectorCompileError,
+    StaticScanAssignment, StaticScanDynamicFilter, TupleDomain,
 };
 use novarocks_execution::exec::node::scan::BoundScanRanges;
 
@@ -108,11 +108,8 @@ pub(crate) fn fixture_connectors() -> PureConnectorProgramCatalog<ConnectorError
 fn binding(connector: &str) -> ConnectorReadBinding {
     let selected_catalog_name = CatalogName::try_from_canonical("test.typed").unwrap();
     ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse(connector).unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([1; 32])),
+        ConnectorName::parse(connector).unwrap(),
     )
 }
 
@@ -123,7 +120,7 @@ fn payload(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),

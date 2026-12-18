@@ -37,9 +37,8 @@ use novarocks_connector_api::connector::{
     ConnectorWriteHandleWireDecoder,
 };
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind,
-    ConnectorFieldPath, ConnectorName,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorFieldPath, ConnectorName,
 };
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_proto::catalog as catalog_dto;
@@ -51,8 +50,7 @@ const TEST_WRITE_CONNECTOR: &str = "test";
 
 #[derive(Debug)]
 pub struct StubConnectorRuntime {
-    descriptor: CatalogConnectorBinding,
-    catalog_handle: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorWriteBinding,
 }
 
 impl TypedConnectorWriteRuntime for StubConnectorRuntime {
@@ -60,12 +58,8 @@ impl TypedConnectorWriteRuntime for StubConnectorRuntime {
     type WriterHandle = String;
     type CommitFragment = String;
 
-    fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog_handle
+    fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+        &self.binding
     }
 }
 
@@ -79,11 +73,10 @@ pub fn test_write_catalog_handle() -> CatalogHandle {
 pub fn test_write_adapter() -> WriteRuntimeAdapter<StubConnectorRuntime> {
     let handle = test_write_catalog_handle();
     WriteRuntimeAdapter::new(Arc::new(StubConnectorRuntime {
-        descriptor: CatalogConnectorBinding {
-            connector_name: ConnectorName::parse(TEST_WRITE_CONNECTOR).expect("connector name"),
-            catalog_name: handle.catalog_name().clone(),
-        },
-        catalog_handle: handle,
+        binding: novarocks_connector_types::ConnectorWriteBinding::new(
+            handle,
+            ConnectorName::parse(TEST_WRITE_CONNECTOR).expect("connector name"),
+        ),
     }))
 }
 

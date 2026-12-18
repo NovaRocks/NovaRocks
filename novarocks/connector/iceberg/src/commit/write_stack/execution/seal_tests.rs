@@ -54,16 +54,16 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let descriptor = CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: CatalogName::parse("local-seal").unwrap(),
-        };
         let catalog = CatalogHandle::new(
-            descriptor.catalog_name.clone(),
+            CatalogName::parse("local-seal").unwrap(),
             CatalogVersion::from_bytes([7; 32]),
         );
-        let adapter =
-            crate::commit::write_stack::runtime::build_write_adapter(descriptor, catalog.clone());
+        let adapter = crate::commit::write_stack::runtime::build_write_adapter(
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                catalog.clone(),
+                ConnectorName::parse("iceberg").unwrap(),
+            ),
+        );
         let runtime = tokio::runtime::Handle::current();
         let binding = IcebergReadBinding::new(
             None,

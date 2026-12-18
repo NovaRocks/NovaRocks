@@ -216,13 +216,7 @@ fn read(count: usize, metadata: bool, residual: bool) -> c::FrozenConnectorRead 
         selected_catalog_name.clone(),
         c::CatalogVersion::from_bytes([7; 32]),
     );
-    let binding = c::ConnectorReadBinding::new(
-        c::CatalogConnectorBinding {
-            connector_name: connector.clone(),
-            catalog_name: selected_catalog_name,
-        },
-        catalog.clone(),
-    );
+    let binding = c::ConnectorReadBinding::new(catalog.clone(), connector.clone());
     let payload = |category| {
         c::ConnectorEncodedPayload::new(
             c::ConnectorEnvelopeHeader::new(connector.clone(), catalog.clone(), category),

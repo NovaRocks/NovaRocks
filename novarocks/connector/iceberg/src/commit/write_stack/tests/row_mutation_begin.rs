@@ -111,12 +111,14 @@ fn begin_keeps_admitted_generation_after_catalog_advances_and_never_observes_it(
         ),
     );
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor("rewrite-local"),
-        lake.control.binding_key().incarnation,
-        CatalogHandle::new(
-            lake.control.binding_key().catalog_name.clone(),
-            CatalogVersion::from_bytes([6; 32]),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                lake.control.binding_key().catalog_name.clone(),
+                CatalogVersion::from_bytes([6; 32]),
+            ),
+            descriptor("rewrite-local").connector_name,
         ),
+        lake.control.binding_key().incarnation,
         runtime,
     );
     let input = crate::commit::write_preparation::freeze_position_mutation_input(
@@ -254,9 +256,11 @@ fn catalog_retry_reuses_the_original_received_vector() {
     );
     let binding = lake.control.binding_key().clone();
     lake.control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor("rewrite-local"),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(binding.catalog_name, CatalogVersion::from_bytes([6; 32])),
+            descriptor("rewrite-local").connector_name,
+        ),
         binding.incarnation,
-        CatalogHandle::new(binding.catalog_name, CatalogVersion::from_bytes([6; 32])),
         runtime,
     );
 

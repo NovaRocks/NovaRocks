@@ -155,24 +155,20 @@ pub(crate) fn seal_staged_files_with_statistics(
     session_id: [u8; 16],
     owner: &novarocks_connector_types::LocalConnectorBindingKey,
 ) -> Result<novarocks_connector_api::connector::ConnectorWriteReceipt, ConnectorError> {
-    use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogVersion, ConnectorName,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorName};
 
     use super::codec::CompactFragmentCodec;
     use super::domain::{IcebergCommitFragment, IcebergDataFileArtifact};
     use super::receiving::{IcebergReceiving, ReceivedCompactFiles, compact::CompactEntry};
 
-    let adapter = super::runtime::build_write_adapter(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: owner.catalog_name.clone(),
-        },
-        CatalogHandle::new(
-            owner.catalog_name.clone(),
-            CatalogVersion::from_bytes([1; 32]),
-        ),
-    );
+    let adapter =
+        super::runtime::build_write_adapter(novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                owner.catalog_name.clone(),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            ConnectorName::parse("iceberg").unwrap(),
+        ));
     let fragments = files
         .into_iter()
         .map(|file| {
@@ -580,17 +576,12 @@ pub(crate) fn merge_on_read_input_shape() -> ConnectorWriteInputShape {
 /// branch structure is what changes.
 pub(crate) fn session_material(input: ConnectorWriteInputShape) -> IcebergSessionMaterial {
     use novarocks_connector_types::ConnectorWriteBinding;
-    use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorName,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
     let data = data_branch_plan();
     let catalog_name = CatalogName::parse("unit").unwrap();
     let write_binding = ConnectorWriteBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
-            catalog_name: catalog_name.clone(),
-        },
         CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([1; 32])),
+        ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
     );
     let table = table_facts();
     IcebergSessionMaterial {

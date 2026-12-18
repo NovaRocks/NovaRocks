@@ -75,7 +75,7 @@ where
 {
     pub fn new(adapter: ReadRuntimeAdapter<P>) -> Self {
         Self {
-            owner: Arc::from(adapter.binding().descriptor().catalog_name.as_str()),
+            owner: Arc::from(adapter.binding().catalog_handle().catalog_name().as_str()),
             adapter,
         }
     }
@@ -111,7 +111,7 @@ where
     fn header(&self, category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
         let binding = self.adapter.binding();
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         )

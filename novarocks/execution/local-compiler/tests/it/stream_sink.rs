@@ -24,9 +24,9 @@ use novarocks_connector_api::{
     PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorMutationContributionGroupId,
-    ConnectorName, ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorMutationContributionGroupId, ConnectorName,
+    ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
     ConnectorWriteInputShape, ConnectorWriteRecipeDraft, PureConnectorCompileError,
 };
 use novarocks_expression::testkit::HarnessControl;
@@ -421,13 +421,7 @@ fn compiled_shard_writer(
         selected_catalog_name.clone(),
         CatalogVersion::from_bytes([2; 32]),
     );
-    let binding = ConnectorWriteBinding::new(
-        CatalogConnectorBinding {
-            connector_name: connector.clone(),
-            catalog_name: selected_catalog_name,
-        },
-        catalog.clone(),
-    );
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let handle = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
             connector.clone(),

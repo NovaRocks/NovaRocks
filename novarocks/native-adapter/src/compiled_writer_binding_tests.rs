@@ -30,10 +30,10 @@ use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::ConnectorWriteRecipeCompiler;
 use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorName,
-    ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-    ConnectorWriteInputShape, ConnectorWriteRecipeDraft, PureConnectorCompileError,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorName, ConnectorWriteBinding,
+    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    ConnectorWriteRecipeDraft, PureConnectorCompileError,
 };
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
@@ -66,11 +66,8 @@ impl ConnectorWriteRecipeCompiler for KeepDraft {
 fn binding(catalog: &str) -> ConnectorWriteBinding {
     let selected_catalog_name = CatalogName::try_from_canonical(catalog).unwrap();
     ConnectorWriteBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("test").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([9; 32])),
+        ConnectorName::parse("test").unwrap(),
     )
 }
 
@@ -79,7 +76,7 @@ fn binding(catalog: &str) -> ConnectorWriteBinding {
 fn recipe(binding: ConnectorWriteBinding, handle: &'static [u8]) -> ConnectorWriteRecipe {
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             ConnectorCodecCategory::WriteHandle,
         ),

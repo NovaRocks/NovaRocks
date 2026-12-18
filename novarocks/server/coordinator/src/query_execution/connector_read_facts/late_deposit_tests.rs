@@ -28,17 +28,16 @@ use novarocks_connector_api::connector::read_stack::adapter::{
 use novarocks_connector_api::connector::read_stack::*;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties, CatalogVersion,
-    ConnectorCanonicalReadPoint, ConnectorCodecCategory, ConnectorCodecError,
-    ConnectorCodecErrorKind, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError,
-    ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorFieldPath, ConnectorName,
-    ConnectorPinnedFileSet, ConnectorReadArtifactCoverage, ConnectorReadDistribution,
-    ConnectorReadInputVersion, ConnectorReadOrderingKey, ConnectorReadProperties,
-    ConnectorReadRelationKind, ConnectorReadRelationPayload, ConnectorReadRelationVersion,
-    ConnectorReadSelector, ConnectorReadSplitPayload, ConnectorReadStaticFacts,
-    ConnectorTableDefinitionFacts, ConnectorTableIdentity, ConnectorTableObjectId,
-    ConnectorTablePlanningFacts, ConnectorValueType, Constraint, LocalConnectorBindingEpoch,
-    LocalConnectorBindingKey, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+    CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorCanonicalReadPoint,
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
+    ConnectorFieldPath, ConnectorName, ConnectorPinnedFileSet, ConnectorReadArtifactCoverage,
+    ConnectorReadDistribution, ConnectorReadInputVersion, ConnectorReadOrderingKey,
+    ConnectorReadProperties, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+    ConnectorReadRelationVersion, ConnectorReadSelector, ConnectorReadSplitPayload,
+    ConnectorReadStaticFacts, ConnectorTableDefinitionFacts, ConnectorTableIdentity,
+    ConnectorTableObjectId, ConnectorTablePlanningFacts, ConnectorValueType, Constraint,
+    LocalConnectorBindingEpoch, LocalConnectorBindingKey, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
     MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
 };
 use novarocks_connector_types::{
@@ -104,8 +103,7 @@ struct TinySourceObservation {
 }
 
 struct LateConnector {
-    descriptor: CatalogConnectorBinding,
-    catalog: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorReadBinding,
     table: Mutex<Option<Arc<ActualFrozenTable>>>,
     declared_type: novarocks_scalar_types::FunctionValueType,
     opens: AtomicUsize,
@@ -139,11 +137,8 @@ impl TypedConnectorReadRuntime for LateConnector {
     type Column = LateColumn;
     type Transaction = ();
     type Split = LateSplit;
-    fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
-    }
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
     fn transaction(&self) -> Self::Transaction {}
     fn freeze_read_execution(
@@ -754,11 +749,10 @@ fn original_connector_completion_fixture(
         CatalogVersion::from_bytes([7; 32]),
     );
     let connector = Arc::new(LateConnector {
-        descriptor: CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
-        catalog: catalog.clone(),
+        binding: novarocks_connector_types::ConnectorReadBinding::new(
+            catalog.clone(),
+            ConnectorName::parse("iceberg").unwrap(),
+        ),
         table: Mutex::new(Some(Arc::new(ActualFrozenTable {
             entered: drop_started,
             release: Mutex::new(drop_held),
@@ -789,7 +783,7 @@ fn original_connector_completion_fixture(
     let relation_calls = Arc::new(AtomicUsize::new(0));
     let props = CatalogProperties::new(
         catalog.clone(),
-        connector.descriptor.connector_name.clone(),
+        connector.binding.connector_name().clone(),
         1,
         Vec::new(),
         Vec::new(),
@@ -1260,11 +1254,10 @@ fn frozen_mv_target_routing_preserves_exact_connector_facts_and_generic_history(
         destroyed: Arc::new(AtomicBool::new(false)),
     });
     let connector = Arc::new(LateConnector {
-        descriptor: CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
-        catalog: catalog.clone(),
+        binding: novarocks_connector_types::ConnectorReadBinding::new(
+            catalog.clone(),
+            ConnectorName::parse("iceberg").unwrap(),
+        ),
         table: Mutex::new(None),
         declared_type: novarocks_scalar_types::FunctionValueType::new(
             arrow::datatypes::DataType::Int64,
@@ -1281,7 +1274,7 @@ fn frozen_mv_target_routing_preserves_exact_connector_facts_and_generic_history(
     let adapter = Arc::new(ReadRuntimeAdapter::new(connector.clone()));
     let props = CatalogProperties::new(
         catalog.clone(),
-        connector.descriptor.connector_name.clone(),
+        connector.binding.connector_name().clone(),
         1,
         Vec::new(),
         Vec::new(),
@@ -1563,11 +1556,10 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
                          object: ConnectorTableObjectId,
                          owner: LocalConnectorBindingKey| {
         Arc::new(LateConnector {
-            descriptor: CatalogConnectorBinding {
-                connector_name: ConnectorName::parse("iceberg").unwrap(),
-                catalog_name: selected_catalog_name.clone(),
-            },
-            catalog: catalog.clone(),
+            binding: novarocks_connector_types::ConnectorReadBinding::new(
+                catalog.clone(),
+                ConnectorName::parse("iceberg").unwrap(),
+            ),
             table: Mutex::new(None),
             declared_type: novarocks_scalar_types::FunctionValueType::new(
                 arrow::datatypes::DataType::Int64,
@@ -1590,7 +1582,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
     let adapter = Arc::new(ReadRuntimeAdapter::new(connector.clone()));
     let props = CatalogProperties::new(
         catalog.clone(),
-        connector.descriptor.connector_name.clone(),
+        connector.binding.connector_name().clone(),
         1,
         Vec::new(),
         Vec::new(),
@@ -1639,7 +1631,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
                    object: &ConnectorTableObjectId| {
         let revision = |id| {
             ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                connector.descriptor.connector_name.clone(),
+                connector.binding.connector_name().clone(),
                 object,
                 Some(id),
             )
@@ -1828,7 +1820,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
                 value.admission = QueryTableBindingAdmission::MvRewriteSnapshot(
                     lease.clone(),
                     ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                        connector.descriptor.connector_name.clone(),
+                        connector.binding.connector_name().clone(),
                         &object,
                         Some(41),
                     )

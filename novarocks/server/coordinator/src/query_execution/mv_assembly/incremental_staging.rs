@@ -148,8 +148,8 @@ mod tests {
     };
     use novarocks_connector_types::WriteTargetOrdinal;
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorName,
-        ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorName, ConnectorWriteFieldBinding,
+        ConnectorWriteFieldToken, ConnectorWriteInputShape,
     };
     use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 
@@ -161,8 +161,7 @@ mod tests {
     struct Value;
 
     struct FakeConnector {
-        descriptor: CatalogConnectorBinding,
-        catalog_handle: CatalogHandle,
+        binding: novarocks_connector_types::ConnectorWriteBinding,
     }
 
     impl TypedConnectorWriteRuntime for FakeConnector {
@@ -170,23 +169,18 @@ mod tests {
         type WriterHandle = Value;
         type CommitFragment = Value;
 
-        fn descriptor(&self) -> &CatalogConnectorBinding {
-            &self.descriptor
-        }
-
-        fn catalog_handle(&self) -> &CatalogHandle {
-            &self.catalog_handle
+        fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+            &self.binding
         }
     }
 
     fn adapter() -> WriteRuntimeAdapter<FakeConnector> {
         let catalog_name = CatalogName::parse("imv_routes_unit").expect("catalog name");
         WriteRuntimeAdapter::new(std::sync::Arc::new(FakeConnector {
-            descriptor: CatalogConnectorBinding {
-                connector_name: ConnectorName::parse("fake").expect("connector name"),
-                catalog_name: catalog_name.clone(),
-            },
-            catalog_handle: CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([5; 32])),
+            binding: novarocks_connector_types::ConnectorWriteBinding::new(
+                CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([5; 32])),
+                ConnectorName::parse("fake").expect("connector name"),
+            ),
         }))
     }
 

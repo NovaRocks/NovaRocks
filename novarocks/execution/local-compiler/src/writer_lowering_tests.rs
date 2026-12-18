@@ -64,11 +64,8 @@ fn ty(data_type: DataType, nullable: bool) -> ValueType {
 fn binding() -> ConnectorWriteBinding {
     let selected_catalog_name = CatalogName::parse("lake").unwrap();
     ConnectorWriteBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("alpha").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("alpha").unwrap(),
     )
 }
 
@@ -97,7 +94,7 @@ fn draft_with_types(declared: [FunctionValueType; 2]) -> ConnectorWriteRecipeDra
     let binding = binding();
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             ConnectorCodecCategory::WriteHandle,
         ),

@@ -1028,8 +1028,8 @@ pub fn finish_router_writer_fixture(
     if let Some((node, _)) = layout {
         let draft = novarocks_connector_types::ConnectorWriteLayoutRecipeDraft::try_new(
             novarocks_connector_types::ConnectorWriteBinding::new(
-                binding.descriptor().clone(),
                 binding.catalog_handle().clone(),
+                binding.connector_name().clone(),
             ),
             encoded(&binding, ConnectorCodecCategory::WriteLayout, 7),
             vec![route_token],

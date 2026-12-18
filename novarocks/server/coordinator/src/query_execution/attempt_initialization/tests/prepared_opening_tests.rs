@@ -153,9 +153,9 @@ impl Drop for Source {
     }
 }
 struct Connector {
-    descriptor: novarocks_connector_types::CatalogConnectorBinding,
+    binding: novarocks_connector_types::ConnectorReadBinding,
     epoch: novarocks_connector_types::LocalConnectorBindingEpoch,
-    catalog: novarocks_connector_types::CatalogHandle,
+
     probe: Arc<Probe>,
 }
 impl TypedConnectorReadRuntime for Connector {
@@ -164,11 +164,8 @@ impl TypedConnectorReadRuntime for Connector {
     type Column = Column;
     type Transaction = ();
     type Split = Split;
-    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
-        &self.descriptor
-    }
-    fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
-        &self.catalog
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
     fn transaction(&self) -> Self::Transaction {}
 }
@@ -191,7 +188,7 @@ impl TypedConnectorSplitManager for Connector {
         let context = self.probe.actual_context.lock().unwrap().clone().unwrap();
         let child = self.probe.child.lock().unwrap().take().unwrap();
         let source = Arc::new(OriginalOpen {
-            descriptor: self.descriptor.clone(),
+            descriptor: self.binding.catalog_binding(),
             epoch: self.epoch,
             probe: self.probe.clone(),
             child: Mutex::new(Some(OriginalChild {
@@ -201,7 +198,7 @@ impl TypedConnectorSplitManager for Connector {
         });
         *owner = Some(spi::ConnectorProcessLocalPayload::new(
             novarocks_connector_types::LocalConnectorBindingKey {
-                catalog_name: self.descriptor.catalog_name.clone(),
+                catalog_name: self.binding.catalog_handle().catalog_name().clone(),
                 incarnation: self.epoch,
             },
             source.clone(),
@@ -350,14 +347,14 @@ impl spi::ConnectorMetadata for Connector {
     )> {
         Some((
             novarocks_connector_types::LocalConnectorBindingKey {
-                catalog_name: self.descriptor.catalog_name.clone(),
+                catalog_name: self.binding.catalog_handle().catalog_name().clone(),
                 incarnation: self.epoch,
             },
             std::any::TypeId::of::<OriginalOpen>(),
         ))
     }
     fn catalog_name(&self) -> &novarocks_connector_types::CatalogName {
-        &self.descriptor.catalog_name
+        self.binding.catalog_handle().catalog_name()
     }
     fn namespace_exists(
         &self,
@@ -417,7 +414,7 @@ impl read::ConnectorReadAttemptAccessSealer for Sealer {
         self.0.table(frozen)?;
         Ok(spi::ConnectorProcessLocalPayload::new(
             novarocks_connector_types::LocalConnectorBindingKey {
-                catalog_name: self.1.descriptor.catalog_name.clone(),
+                catalog_name: self.1.binding.catalog_handle().catalog_name().clone(),
                 incarnation: self.1.epoch,
             },
             Arc::new([17_u8; 32]),
@@ -562,9 +559,11 @@ fn prepared_recipe(probe: &Arc<Probe>, plan_node_id: i32) -> RoundSplitSourceRec
     )
     .unwrap();
     let connector = Arc::new(Connector {
-        descriptor: descriptor.clone(),
+        binding: novarocks_connector_types::ConnectorReadBinding::new(
+            catalog,
+            descriptor.connector_name.clone(),
+        ),
         epoch: template.incarnation(),
-        catalog,
         probe: probe.clone(),
     });
     let binding = Arc::new(
@@ -601,7 +600,7 @@ fn prepared_recipe(probe: &Arc<Probe>, plan_node_id: i32) -> RoundSplitSourceRec
     let rewritten = target.rewritten_target_fact().unwrap();
     assert_eq!(
         **rewritten
-            .value::<[u8; 32]>(connector.descriptor.catalog_name.as_str())
+            .value::<[u8; 32]>(connector.binding.catalog_handle().catalog_name().as_str())
             .unwrap(),
         [17; 32],
     );

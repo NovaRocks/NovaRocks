@@ -22,11 +22,11 @@ use crate::testkit::unit_fixture::DefinitionFixture;
 use crate::*;
 use arrow_schema::DataType;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding,
-    ConnectorReadRelationKind, ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft,
-    ConnectorValue, ConnectorValueType, Domain, FrozenConnectorRead, FrozenConnectorScan,
-    ScanColumnId, StaticScanAssignment, TupleDomain,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationKind,
+    ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft, ConnectorValue,
+    ConnectorValueType, Domain, FrozenConnectorRead, FrozenConnectorScan, ScanColumnId,
+    StaticScanAssignment, TupleDomain,
 };
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_scalar_types::{
@@ -73,7 +73,7 @@ pub fn encoded(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -87,11 +87,8 @@ pub fn append_scan(
 ) -> (NodeId, ValueId) {
     let selected_catalog_name = CatalogName::parse("pruning-fixture").unwrap();
     let binding = ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let node = builder.reserve_node_id().unwrap();
     let column = ConnectorColumnReference {

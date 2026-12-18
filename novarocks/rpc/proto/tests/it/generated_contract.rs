@@ -48,6 +48,20 @@ fn connector_common_envelope_has_an_exact_purpose_and_catalog_generation() {
 }
 
 #[test]
+fn connector_binding_uses_the_versioned_catalog_as_its_only_catalog_identity() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    let binding = pool
+        .get_message_by_name("novarocks.physical_package_v2.ConnectorBindingDefinition")
+        .unwrap();
+    assert_eq!(binding.fields().count(), 3);
+    for (name, number) in [("id", 1), ("connector_name", 2), ("catalog", 4)] {
+        assert_eq!(binding.get_field_by_name(name).unwrap().number(), number);
+    }
+    assert!(binding.reserved_ranges().any(|range| range.contains(&3)));
+    assert!(binding.reserved_names().any(|name| name == "instance_id"));
+}
+
+#[test]
 fn fragment_package_keeps_its_plan_identity_and_reserves_the_retired_contract() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");

@@ -388,22 +388,19 @@ fn two_real_window_calls_cannot_share_a_relational_identity() {
 
 fn scan_with_guarantee(residual: bool, scope: RootScope) -> (FragmentBuilder, NodeId) {
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
-        ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
-        ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding,
+        ConnectorReadRelationKind, ConnectorReadRelationPayload,
     };
     let selected_catalog_name = CatalogName::parse("fixture").unwrap();
     let binding = ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let payload = |category, byte| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().connector_name.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),

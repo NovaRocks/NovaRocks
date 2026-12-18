@@ -79,8 +79,7 @@ struct FakeHandle(u32);
 struct FakeFragment(u32, Option<bytes::Bytes>);
 
 struct FakeConnector {
-    descriptor: CatalogConnectorBinding,
-    catalog_handle: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorWriteBinding,
 }
 
 impl TypedConnectorWriteRuntime for FakeConnector {
@@ -88,12 +87,8 @@ impl TypedConnectorWriteRuntime for FakeConnector {
     type WriterHandle = FakeHandle;
     type CommitFragment = FakeFragment;
 
-    fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog_handle
+    fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+        &self.binding
     }
 }
 
@@ -118,11 +113,10 @@ fn catalog_properties() -> novarocks_connector_types::CatalogProperties {
 fn adapter() -> WriteRuntimeAdapter<FakeConnector> {
     let handle = catalog_handle();
     WriteRuntimeAdapter::new(Arc::new(FakeConnector {
-        descriptor: CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("fake").expect("connector name"),
-            catalog_name: handle.catalog_name().clone(),
-        },
-        catalog_handle: handle,
+        binding: novarocks_connector_types::ConnectorWriteBinding::new(
+            handle,
+            ConnectorName::parse("fake").expect("connector name"),
+        ),
     }))
 }
 
@@ -1046,8 +1040,7 @@ impl Fixture {
     fn fake_adapter(&self) -> WriteRuntimeAdapter<FakeConnector> {
         let binding = self.session.plan.commit_session().binding();
         WriteRuntimeAdapter::new(Arc::new(FakeConnector {
-            descriptor: binding.descriptor().clone(),
-            catalog_handle: binding.catalog_handle().clone(),
+            binding: binding.clone(),
         }))
     }
 

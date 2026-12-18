@@ -177,13 +177,7 @@ mod tests {
             selected_catalog_name.clone(),
             CatalogVersion::from_bytes([1; 32]),
         );
-        let binding = ConnectorReadBinding::new(
-            CatalogConnectorBinding {
-                connector_name: connector.clone(),
-                catalog_name: selected_catalog_name,
-            },
-            catalog.clone(),
-        );
+        let binding = ConnectorReadBinding::new(catalog.clone(), connector.clone());
         let payload = |category| {
             ConnectorEncodedPayload::new(
                 ConnectorEnvelopeHeader::new(connector.clone(), catalog.clone(), category),

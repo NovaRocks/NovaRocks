@@ -609,12 +609,14 @@ impl Fixture {
         IcebergTypedBoundary,
     > {
         Arc::new(IcebergTypedBoundary::new(
-            self.connector.descriptor.clone(),
-            self.connector.incarnation,
-            CatalogHandle::new(
-                self.connector.descriptor.catalog_name.clone(),
-                CatalogVersion::from_bytes([0x65; 32]),
+            novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(
+                    self.connector.descriptor.catalog_name.clone(),
+                    CatalogVersion::from_bytes([0x65; 32]),
+                ),
+                self.connector.descriptor.connector_name.clone(),
             ),
+            self.connector.incarnation,
             HiveTransactionHandle::new(true, [0x71; 16]),
             self.connector.runtime.clone(),
         ))

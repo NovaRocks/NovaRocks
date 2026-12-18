@@ -352,9 +352,11 @@ impl IcebergConnectorFactory {
             let connector = Arc::clone(&connector);
             binding = binding.with_catalog_handle_installer(Arc::new(move |catalog_handle| {
                 let boundary = Arc::new(IcebergTypedBoundary::new(
-                    descriptor.clone(),
+                    novarocks_connector_types::ConnectorReadBinding::new(
+                        catalog_handle.clone(),
+                        descriptor.connector_name.clone(),
+                    ),
                     incarnation,
-                    catalog_handle.clone(),
                     crate::typed_read::table_handle::HiveTransactionHandle::new(
                         true,
                         catalog_handle.version().as_bytes()[..16]

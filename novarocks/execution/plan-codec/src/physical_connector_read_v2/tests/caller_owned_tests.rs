@@ -101,8 +101,8 @@ fn caller_owned_joint_and_all_read_kinds_keep_original_sparse_sources() {
     for (kind, wire_kind) in KINDS {
         let source = read(kind);
         let write = ConnectorWriteBinding::new(
-            source.binding.descriptor().clone(),
             source.binding.catalog_handle().clone(),
+            source.binding.connector_name().clone(),
         );
         let inputs = [
             (0, ConnectorBindingSource::Write(&write)),

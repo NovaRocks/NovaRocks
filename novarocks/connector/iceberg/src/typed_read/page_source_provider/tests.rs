@@ -654,9 +654,8 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
     use novarocks_connector_types::ConnectorReadRelationKind;
     use novarocks_connector_types::ConnectorValueType;
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
-        ConnectorCodecCategory, ConnectorDecodeLedger, ConnectorDecodeLimits,
-        ConnectorEnvelopeHeader, ConnectorName,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorName,
     };
 
     let (runtime, _directory, fixture, file_size) = staged_parquet_file(1024);
@@ -692,12 +691,11 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
         let connector_name = ConnectorName::parse(crate::CONNECTOR_NAME).unwrap();
         let handle = CatalogHandle::new(catalog_name.clone(), CatalogVersion::from_bytes([1; 32]));
         let adapter = Arc::new(IcebergTypedBoundary::new(
-            CatalogConnectorBinding {
-                catalog_name,
-                connector_name: connector_name.clone(),
-            },
+            novarocks_connector_types::ConnectorReadBinding::new(
+                handle.clone(),
+                connector_name.clone(),
+            ),
             novarocks_connector_types::testkit::local_connector_binding_epoch(),
-            handle.clone(),
             crate::typed_read::HiveTransactionHandle::new(true, [2; 16]),
             Arc::new(metadata),
         ))

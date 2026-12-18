@@ -1727,8 +1727,10 @@ async fn receive_writer_row(
     ));
     let batch = arrow::record_batch::RecordBatch::try_new(schema.clone(), columns).unwrap();
     let adapter = crate::commit::write_stack::runtime::build_write_adapter(
-        fixture.connector.descriptor().clone(),
-        fixture.catalog_handle.clone(),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            fixture.catalog_handle.clone(),
+            fixture.connector.descriptor().connector_name.clone(),
+        ),
     );
     let execution = IcebergWriteStackExecution::new(
         fixture.catalog_handle.clone(),
@@ -2442,8 +2444,10 @@ async fn real_keyed_eager_repartition_prepares_begins_and_finishes_one_exact_pub
         before.metadata().default_partition_spec_id()
     );
     let adapter = crate::commit::write_stack::runtime::build_write_adapter(
-        fixture.connector.descriptor().clone(),
-        fixture.catalog_handle.clone(),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            fixture.catalog_handle.clone(),
+            fixture.connector.descriptor().connector_name.clone(),
+        ),
     );
     let writer = adapter.writer_handle(plan.targets()[0].handle()).unwrap();
     assert_eq!(

@@ -42,8 +42,7 @@ use novarocks_connector_api::connector::read_stack::adapter::{
 };
 use novarocks_connector_api::connector::read_stack::{Assignment, ConnectorSession};
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorName,
-    ConnectorValueType,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorName, ConnectorValueType,
 };
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::connector_read::{
@@ -125,11 +124,10 @@ fn round_trip(split: IcebergReadSplit) -> IcebergReadSplit {
             CatalogVersion::from_bytes([7; 32]),
         );
         ReadRuntimeAdapter::new(Arc::new(IcebergExecutionReadRuntime::new(
-            CatalogConnectorBinding {
-                connector_name: ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
-                catalog_name: catalog.catalog_name().clone(),
-            },
-            catalog,
+            novarocks_connector_types::ConnectorReadBinding::new(
+                catalog,
+                ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
+            ),
             HiveTransactionHandle::new(true, [7; 16]),
         )))
     };

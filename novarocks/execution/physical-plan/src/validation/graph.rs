@@ -971,7 +971,7 @@ pub(crate) fn validate_edge(
                     .map(|field| (field.token, field.input))
                     .collect::<BTreeMap<_, _>>();
                 let imports = ValueMappingIndex::from_pairs(&edge.destination.receive_mapping);
-                header.connector_name() == &recipe.binding().descriptor().connector_name
+                header.connector_name() == recipe.binding().connector_name()
                     && header.catalog() == recipe.binding().catalog_handle()
                     && recipe.inputs().len() == key_inputs.len()
                     && recipe.inputs().iter().zip(key_inputs).all(|(token, key)| {

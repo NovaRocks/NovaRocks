@@ -797,6 +797,50 @@ fn retired_root_contract_field_is_refused_before_constant_frames() {
 }
 
 #[test]
+fn connector_binding_rejects_a_reserved_name_even_when_it_matches_the_catalog() {
+    use prost::encoding::bytes;
+
+    let original = encode(&checked_read(false)).unwrap();
+    decode_fragment_package(&original, &model(), &decode_limits(), &Control::default()).unwrap();
+    let original_dto = wire::FragmentPackage::decode(original.as_slice()).unwrap();
+    let mut dto = original_dto.clone();
+    let binding = dto.connector_bindings.pop().unwrap();
+    let name = binding
+        .catalog
+        .as_ref()
+        .unwrap()
+        .catalog_name
+        .as_bytes()
+        .to_vec();
+    assert!(!name.is_empty());
+    let inject = |tag| {
+        let mut nested = binding.encode_to_vec();
+        bytes::encode(tag, &name, &mut nested);
+        let mut package = dto.encode_to_vec();
+        bytes::encode(9, &nested, &mut package);
+        // Prost discards both fields. The raw wire scan must distinguish them.
+        assert_eq!(
+            wire::FragmentPackage::decode(package.as_slice()).unwrap(),
+            original_dto
+        );
+        package
+    };
+    decode_fragment_package(
+        &inject(100),
+        &model(),
+        &decode_limits(),
+        &Control::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        refused(&inject(3)),
+        PackageDecodeError::Wire(PackageWireError::InvalidSource(
+            "package contains a retired wire field"
+        ))
+    ));
+}
+
+#[test]
 fn retired_connector_header_field_is_refused_in_a_valid_read_package() {
     use prost::encoding::{bytes, uint32};
 

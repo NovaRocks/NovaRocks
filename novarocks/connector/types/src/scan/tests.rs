@@ -19,10 +19,9 @@ use crate::ConnectorReadRelationKind;
 use std::collections::BTreeMap;
 
 use crate::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding,
-    ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft, ConnectorValue, Domain,
-    ValueSet,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationPayload,
+    ConnectorReadRelationRecipeDraft, ConnectorValue, Domain, ValueSet,
 };
 use bytes::Bytes;
 
@@ -31,16 +30,13 @@ use super::*;
 fn recipe() -> ConnectorReadRelationRecipeDraft {
     let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
     let binding = ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([1; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let payload = |category| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().connector_name.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),

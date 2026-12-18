@@ -72,11 +72,8 @@ impl PureCompileControl for Control {
 fn read_binding() -> ConnectorReadBinding {
     let selected_catalog_name = CatalogName::parse("pure-fixture").unwrap();
     ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("fixture").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("fixture").unwrap(),
     )
 }
 fn payload(
@@ -86,7 +83,7 @@ fn payload(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -169,7 +166,7 @@ fn field(id: u32) -> ConnectorWriteFieldBinding {
 fn draft(shape: ConnectorWriteInputShape) -> ConnectorWriteRecipeDraft {
     let read = read_binding();
     let binding =
-        ConnectorWriteBinding::new(read.descriptor().clone(), read.catalog_handle().clone());
+        ConnectorWriteBinding::new(read.catalog_handle().clone(), read.connector_name().clone());
     let handle = payload(
         &read,
         ConnectorCodecCategory::WriteHandle,

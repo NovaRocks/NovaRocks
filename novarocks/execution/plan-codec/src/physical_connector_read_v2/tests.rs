@@ -23,9 +23,8 @@ use crate::physical_connector_payload_v2::{
     ConnectorPayloadProjectionLimits, decode_connector_payloads, encode_connector_payloads,
 };
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorErrorKind, ConnectorName,
-    ConnectorReadBinding,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorErrorKind, ConnectorName, ConnectorReadBinding,
 };
 use std::sync::Mutex;
 const PRIOR_SOURCE: usize = 64 * 1024;
@@ -95,14 +94,11 @@ fn payload_limits() -> ConnectorPayloadProjectionLimits {
 }
 fn binding() -> ConnectorReadBinding {
     ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: CatalogName::try_from_canonical("lake").unwrap(),
-        },
         CatalogHandle::new(
             CatalogName::try_from_canonical("lake").unwrap(),
             CatalogVersion::from_bytes([0; 32]),
         ),
+        ConnectorName::parse("iceberg").unwrap(),
     )
 }
 fn payload(category: ConnectorCodecCategory, body: &[u8]) -> ConnectorEncodedPayload {
@@ -356,11 +352,11 @@ fn connector_read_namespace_neutral_purpose_and_binding_mismatch_are_preserved_f
 {
     let mut source = read(ConnectorReadRelationKind::Table);
     source.binding = ConnectorReadBinding::new(
-        source.binding.descriptor().clone(),
         CatalogHandle::new(
             CatalogName::try_from_canonical("different_catalog").unwrap(),
             CatalogVersion::from_bytes([0; 32]),
         ),
+        source.binding.connector_name().clone(),
     );
     source.relation = ConnectorReadRelationPayload::new(
         ConnectorReadRelationKind::Table,
@@ -765,8 +761,8 @@ fn connector_read_namespace_consumes_joint_read_write_ids_without_rebinding_read
     for (kind, wire_kind) in KINDS {
         let source = read(kind);
         let write = ConnectorWriteBinding::new(
-            source.binding.descriptor().clone(),
             source.binding.catalog_handle().clone(),
+            source.binding.connector_name().clone(),
         );
         let control = Control::default();
         let mixed = [

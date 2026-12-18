@@ -541,7 +541,7 @@ mod tests {
         TypedConnectorWriteRuntime, WriteRuntimeAdapter,
     };
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogName, CatalogVersion, ConnectorErrorKind, ConnectorName,
+        CatalogName, CatalogVersion, ConnectorErrorKind, ConnectorName,
     };
     use novarocks_execution::exec::node::table_write_relation::{
         ConnectorCommitFragmentCarrierValidator, ConnectorCommitFragmentEncoder,
@@ -895,19 +895,17 @@ mod tests {
 
     #[derive(Debug)]
     struct StubWriteRuntime {
-        descriptor: CatalogConnectorBinding,
-        catalog_handle: novarocks_connector_types::CatalogHandle,
+        binding: novarocks_connector_types::ConnectorWriteBinding,
     }
 
     impl StubWriteRuntime {
         fn new() -> Self {
             let catalog_handle = catalog_handle();
             Self {
-                descriptor: CatalogConnectorBinding {
-                    connector_name: ConnectorName::parse("iceberg").expect("connector name"),
-                    catalog_name: catalog_handle.catalog_name().clone(),
-                },
-                catalog_handle,
+                binding: novarocks_connector_types::ConnectorWriteBinding::new(
+                    catalog_handle,
+                    ConnectorName::parse("iceberg").expect("connector name"),
+                ),
             }
         }
     }
@@ -917,12 +915,8 @@ mod tests {
         type WriterHandle = String;
         type CommitFragment = String;
 
-        fn descriptor(&self) -> &CatalogConnectorBinding {
-            &self.descriptor
-        }
-
-        fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
-            &self.catalog_handle
+        fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+            &self.binding
         }
     }
 

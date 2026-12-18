@@ -28,7 +28,6 @@ use std::sync::Arc;
 use novarocks_connector_api::connector::write_stack::{
     TypedConnectorWriteRuntime, WriteRuntimeAdapter,
 };
-use novarocks_connector_types::{CatalogConnectorBinding, CatalogHandle};
 
 use crate::commit::write_stack::domain::{
     IcebergCommitFragment, IcebergWriteCommitSession, IcebergWriterHandle,
@@ -36,19 +35,12 @@ use crate::commit::write_stack::domain::{
 
 /// One exact Iceberg catalog generation's write domain.
 pub(crate) struct IcebergWriteRuntime {
-    descriptor: CatalogConnectorBinding,
-    catalog_handle: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorWriteBinding,
 }
 
 impl IcebergWriteRuntime {
-    pub(crate) const fn new(
-        descriptor: CatalogConnectorBinding,
-        catalog_handle: CatalogHandle,
-    ) -> Self {
-        Self {
-            descriptor,
-            catalog_handle,
-        }
+    pub(crate) const fn new(binding: novarocks_connector_types::ConnectorWriteBinding) -> Self {
+        Self { binding }
     }
 }
 
@@ -57,28 +49,16 @@ impl TypedConnectorWriteRuntime for IcebergWriteRuntime {
     type WriterHandle = IcebergWriterHandle;
     type CommitFragment = IcebergCommitFragment;
 
-    fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog_handle
+    fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+        &self.binding
     }
 }
 
 pub(crate) type IcebergWriteAdapter = WriteRuntimeAdapter<IcebergWriteRuntime>;
 
 /// Build the connector-private adapter for one exact catalog generation.
-///
-/// The descriptor's catalog name and the catalog handle's catalog name must name
-/// the same catalog; the neutral adapter asserts that invariant, and this
-/// wrapper exists so every Iceberg construction site goes through one place.
 pub(crate) fn build_write_adapter(
-    descriptor: CatalogConnectorBinding,
-    catalog_handle: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorWriteBinding,
 ) -> IcebergWriteAdapter {
-    WriteRuntimeAdapter::new(Arc::new(IcebergWriteRuntime::new(
-        descriptor,
-        catalog_handle,
-    )))
+    WriteRuntimeAdapter::new(Arc::new(IcebergWriteRuntime::new(binding)))
 }

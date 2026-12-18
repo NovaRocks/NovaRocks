@@ -2013,8 +2013,7 @@ mod tests {
             }
         }
         struct Connector {
-            descriptor: novarocks_connector_types::CatalogConnectorBinding,
-            catalog: novarocks_connector_types::CatalogHandle,
+            binding: novarocks_connector_types::ConnectorReadBinding,
         }
         impl TypedConnectorReadRuntime for Connector {
             type Table = ();
@@ -2022,11 +2021,8 @@ mod tests {
             type Column = Column;
             type Transaction = ();
             type Split = Unit;
-            fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
-                &self.descriptor
-            }
-            fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
-                &self.catalog
+            fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+                &self.binding
             }
             fn transaction(&self) -> Self::Transaction {}
         }
@@ -2123,8 +2119,10 @@ mod tests {
             vec![42u8].into(),
         );
         let adapter = ReadRuntimeAdapter::new(Arc::new(Connector {
-            descriptor,
-            catalog,
+            binding: novarocks_connector_types::ConnectorReadBinding::new(
+                catalog,
+                descriptor.connector_name,
+            ),
         }));
         let calls = Arc::new(AtomicUsize::new(0));
         let closes = Arc::new(AtomicUsize::new(0));

@@ -19,8 +19,8 @@ use super::super::super::fixtures::{dop, stats, version};
 use super::super::*;
 use crate::analysis::SortItem;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName,
 };
 use novarocks_physical_plan::PhysicalPlan;
 
@@ -242,13 +242,7 @@ pub(super) fn partition_affinity() -> ConnectorWriteLayoutPreference {
         selected_catalog_name.clone(),
         CatalogVersion::from_bytes([9; 32]),
     );
-    let binding = ConnectorWriteBinding::new(
-        CatalogConnectorBinding {
-            connector_name: connector.clone(),
-            catalog_name: selected_catalog_name,
-        },
-        catalog.clone(),
-    );
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let recipe = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteLayout),
         vec![7].into(),

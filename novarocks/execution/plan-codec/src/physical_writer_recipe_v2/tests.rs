@@ -122,13 +122,7 @@ fn draft(input: c::ConnectorWriteInputShape) -> c::ConnectorWriteRecipeDraft {
         c::CatalogVersion::from_bytes([7; 32]),
     );
     let connector = c::ConnectorName::parse("iceberg").unwrap();
-    let binding = c::ConnectorWriteBinding::new(
-        c::CatalogConnectorBinding {
-            connector_name: connector.clone(),
-            catalog_name: selected_catalog_name,
-        },
-        catalog.clone(),
-    );
+    let binding = c::ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let payload = c::ConnectorEncodedPayload::new(
         c::ConnectorEnvelopeHeader::new(connector, catalog, c::ConnectorCodecCategory::WriteHandle),
         vec![7u8].into(),
@@ -494,6 +488,105 @@ fn five_ids() -> Vec<Vec<u32>> {
         vec![15, 17],
         vec![19, 21],
     ]
+}
+
+#[test]
+fn write_layout_resolves_sparse_binding_and_payload_ids_independently() {
+    let connector = c::ConnectorName::parse("iceberg").unwrap();
+    let binding = |name, version| {
+        c::ConnectorWriteBinding::new(
+            c::CatalogHandle::new(
+                c::CatalogName::parse(name).unwrap(),
+                c::CatalogVersion::from_bytes([version; 32]),
+            ),
+            connector.clone(),
+        )
+    };
+    let selected = binding("lake", 7);
+    let other_catalog = binding("other", 7);
+    let other_version = binding("lake", 8);
+    let payload = c::ConnectorEncodedPayload::new(
+        c::ConnectorEnvelopeHeader::new(
+            connector.clone(),
+            selected.catalog_handle().clone(),
+            c::ConnectorCodecCategory::WriteLayout,
+        ),
+        vec![0x42].into(),
+    );
+    let layout = c::ConnectorWriteLayoutRecipeDraft::try_new(
+        selected,
+        payload,
+        vec![
+            c::ConnectorWriteFieldToken::from_bytes([5; 32]),
+            c::ConnectorWriteFieldToken::from_bytes([2; 32]),
+        ],
+    )
+    .unwrap();
+    let node = NodeId::new(12);
+    let sources = std::collections::BTreeMap::from([(node, layout)]);
+    let original = &sources[&node];
+    let controls = Control::default();
+    let inputs = [
+        (0, ConnectorBindingSource::Write(&other_catalog)),
+        (u32::MAX, ConnectorBindingSource::Write(original.binding())),
+        (37, ConnectorBindingSource::Write(&other_version)),
+    ];
+    let contents = [(73, original.payload())];
+    let bindings =
+        encode_joint_connector_bindings(&inputs, NAMESPACE_SOURCE, connector_limits(), &controls)
+            .unwrap();
+    let payloads =
+        encode_connector_payloads(&contents, NAMESPACE_SOURCE, payload_limits(), &controls)
+            .unwrap();
+    let mut work = CompileCheckpoints::try_new(&controls, CompilePhase::Encode).unwrap();
+    let (mut wire, _) =
+        encode_write_layouts_in(&sources, &bindings, &payloads, SOURCE, limits(), &mut work)
+            .unwrap();
+    work.finish().unwrap();
+    assert_eq!(wire.len(), 1);
+    assert_eq!(wire[0].node_id, Some(12));
+    assert_eq!(wire[0].connector_binding_id, Some(u32::MAX));
+    assert_eq!(wire[0].recipe_payload_id, Some(73));
+    assert_eq!(wire[0].input_field_tokens, [[5; 32], [2; 32]].concat());
+    let decoded_bindings = decode_joint_connector_bindings(
+        bindings.as_wire(),
+        NAMESPACE_SOURCE,
+        connector_limits(),
+        &controls,
+    )
+    .unwrap();
+    let decoded_payloads = decode_connector_payloads(
+        payloads.as_wire(),
+        NAMESPACE_SOURCE,
+        payload_limits(),
+        &controls,
+    )
+    .unwrap();
+    let decode = |wire: &[wire::FrozenWriteLayoutRecipe]| {
+        let mut work = CompileCheckpoints::try_new(&controls, CompilePhase::Decode).unwrap();
+        let result = decode_write_layouts_in(
+            wire,
+            &decoded_bindings,
+            &decoded_payloads,
+            SOURCE,
+            limits(),
+            &mut work,
+        );
+        work.finish().unwrap();
+        result
+    };
+    assert_eq!(decode(&wire).unwrap().0, sources);
+    for id in [0, 37] {
+        wire[0].connector_binding_id = Some(id);
+        assert!(
+            matches!(decode(&wire), Err(E::Connector(e)) if e.kind() == c::ConnectorErrorKind::InvalidRequest)
+        );
+    }
+    wire[0].connector_binding_id = Some(73);
+    assert!(matches!(
+        decode(&wire),
+        Err(E::InvalidShape("write layout connector binding is missing"))
+    ));
 }
 
 #[test]

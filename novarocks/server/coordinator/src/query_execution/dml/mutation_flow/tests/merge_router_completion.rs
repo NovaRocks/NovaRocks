@@ -694,8 +694,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
 /// A scripted structural connector: it supplies only sealed recipe authority.
 /// No writer, connector execution runtime, catalog I/O or publication is installed.
 struct MergeRecipeConnector {
-    descriptor: novarocks_connector_types::CatalogConnectorBinding,
-    catalog: novarocks_connector_types::CatalogHandle,
+    binding: novarocks_connector_types::ConnectorWriteBinding,
 }
 impl novarocks_connector_api::connector::write_stack::TypedConnectorWriteRuntime
     for MergeRecipeConnector
@@ -703,11 +702,8 @@ impl novarocks_connector_api::connector::write_stack::TypedConnectorWriteRuntime
     type CommitSession = ();
     type WriterHandle = u32;
     type CommitFragment = ();
-    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
-        &self.descriptor
-    }
-    fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
-        &self.catalog
+    fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+        &self.binding
     }
 }
 struct MergeSealedRecipes {
@@ -720,16 +716,12 @@ impl MergeSealedRecipes {
         let selected_catalog_name =
             novarocks_connector_types::CatalogName::parse("merge_freeze_component").unwrap();
         let connector = MergeRecipeConnector {
-            descriptor: novarocks_connector_types::CatalogConnectorBinding {
-                connector_name: novarocks_connector_types::ConnectorName::parse(
-                    "merge_freeze_scripted",
-                )
-                .unwrap(),
-                catalog_name: selected_catalog_name.clone(),
-            },
-            catalog: novarocks_connector_types::CatalogHandle::new(
-                selected_catalog_name,
-                novarocks_connector_types::CatalogVersion::from_bytes([61; 32]),
+            binding: novarocks_connector_types::ConnectorWriteBinding::new(
+                novarocks_connector_types::CatalogHandle::new(
+                    selected_catalog_name,
+                    novarocks_connector_types::CatalogVersion::from_bytes([61; 32]),
+                ),
+                novarocks_connector_types::ConnectorName::parse("merge_freeze_scripted").unwrap(),
             ),
         };
         Self {
@@ -821,7 +813,7 @@ impl crate::query_execution::package_writes::WriteRecipeSession for MergeSealedR
             .map_err(|error| error.to_string())?;
         Ok(novarocks_connector_types::ConnectorEncodedPayload::new(
             novarocks_connector_types::ConnectorEnvelopeHeader::new(
-                handle.binding().descriptor().connector_name.clone(),
+                handle.binding().connector_name().clone(),
                 handle.binding().catalog_handle().clone(),
                 novarocks_connector_types::ConnectorCodecCategory::WriteHandle,
             ),

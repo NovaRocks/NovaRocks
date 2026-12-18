@@ -548,7 +548,7 @@ impl QueryTableBinding {
             .as_ref()
             .ok_or("prepared source binding has no original To metadata")?;
         if !Arc::ptr_eq(admitted.binding(), planning.binding())
-            || receipt.binding().descriptor() != planning.binding().descriptor()
+            || &receipt.binding().catalog_binding() != planning.binding().descriptor()
             || receipt.binding().catalog_handle()
                 != planning
                     .binding()

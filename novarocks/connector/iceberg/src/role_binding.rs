@@ -51,7 +51,7 @@ use crate::commit::write_stack::control::IcebergWriteSessionControl;
 use crate::commit::write_stack::execution::IcebergWriteStackExecutionFactory;
 use crate::commit::write_stack::runtime::build_write_adapter;
 use crate::connector_factory::IcebergConnectorFactory;
-use crate::page_source_provider_factory::{IcebergPageSourceProviderFactory, iceberg_descriptor};
+use crate::page_source_provider_factory::IcebergPageSourceProviderFactory;
 use crate::resources::{IcebergExecutionResources, IcebergMetadataResources};
 use crate::typed_read::page_source_provider::IcebergPageSourceProviderOptions;
 
@@ -330,21 +330,19 @@ fn materialize_control_blocking(
     // catalog handle the desired-state owner stamped.
     let write = match control.write().cloned() {
         Some(write) => {
-            let descriptor = control.descriptor().clone();
-            let catalog_handle = control
-                .catalog_handle()
-                .map_err(ConnectorMaterializationError::from)?
-                .clone();
-            let session = IcebergWriteSessionControl::new(
-                descriptor.clone(),
-                control.incarnation(),
-                catalog_handle.clone(),
-                runtime,
+            let binding = novarocks_connector_types::ConnectorWriteBinding::new(
+                control
+                    .catalog_handle()
+                    .map_err(ConnectorMaterializationError::from)?
+                    .clone(),
+                control.descriptor().connector_name.clone(),
             );
+            let session =
+                IcebergWriteSessionControl::new(binding.clone(), control.incarnation(), runtime);
             #[cfg(novarocks_dev_controls)]
             let session = session.with_test_observation(observation_slot.clone());
             let session = Arc::new(session);
-            let adapter = build_write_adapter(descriptor, catalog_handle);
+            let adapter = build_write_adapter(binding);
             Some(ConnectorControlWriteBinding::new(
                 write,
                 session,
@@ -506,18 +504,15 @@ impl ConnectorExecutionRoleBindingFactory for IcebergExecutionRoleBindingFactory
         let typed_read = IcebergPageSourceProviderFactory::new(read_binding, read_options)
             .build(catalog_properties)
             .map_err(ConnectorMaterializationError::from)?;
-        // The write-stack execution and both codec facets are minted from the
-        // same immutable catalog generation the read facets above were bound
-        // to: one descriptor derived from this exact catalog handle, and one
-        // adapter over it. A handle another generation encoded therefore cannot
-        // open a writer here.
-        let descriptor = iceberg_descriptor(&catalog_handle);
+        // Execution and both codecs use the same checked catalog generation.
         let write_binding = bind_resources(self.resources.write_binding())?;
-        let write_execution =
-            IcebergWriteStackExecutionFactory::new(descriptor.clone(), write_binding)
-                .build(catalog_properties)
-                .map_err(ConnectorMaterializationError::from)?;
-        let adapter = build_write_adapter(descriptor, catalog_handle);
+        let write_execution = IcebergWriteStackExecutionFactory::new(write_binding)
+            .build(catalog_properties)
+            .map_err(ConnectorMaterializationError::from)?;
+        let adapter = build_write_adapter(novarocks_connector_types::ConnectorWriteBinding::new(
+            catalog_handle,
+            catalog_properties.connector_name().clone(),
+        ));
         let read = ConnectorExecutionReadBinding::new(
             typed_read.page_source_provider_factory(),
             typed_read.decoder(),
@@ -697,13 +692,15 @@ mod tests {
         // The backend's decoder rebuilds a handle bound to that same
         // generation, so the writer factory beside it can open a writer for it.
         let encoder = IcebergWriteHandleEncoder::new(build_write_adapter(
-            iceberg_descriptor(normalized.handle()),
-            normalized.handle().clone(),
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                normalized.handle().clone(),
+                normalized.connector_name().clone(),
+            ),
         ));
-        let adapter = build_write_adapter(
-            iceberg_descriptor(normalized.handle()),
+        let adapter = build_write_adapter(novarocks_connector_types::ConnectorWriteBinding::new(
             normalized.handle().clone(),
-        );
+            normalized.connector_name().clone(),
+        ));
         let raw = encoder
             .encode_writer_handle(&adapter.wrap_writer_handle(writer_handle()))
             .expect("encode a writer handle for this generation");
@@ -907,6 +904,33 @@ mod tests {
             .normalize_and_validate(catalog_properties)
             .expect("normalize Iceberg properties");
 
+        let foreign = factory.open_catalog(
+            novarocks_connector_api::connector::CatalogScopeIdentity::new(
+                normalized.connector_name().clone(),
+                CatalogName::parse("other_lake").unwrap(),
+                uuid::Uuid::now_v7(),
+            ),
+        );
+        let error = foreign
+            .materialize(
+                normalized.clone(),
+                MaterializationContext::new(
+                    std::time::Instant::now() + std::time::Duration::from_secs(5),
+                ),
+            )
+            .await
+            .err()
+            .expect("an open catalog cannot materialize another Iceberg catalog");
+        assert_eq!(
+            error.class(),
+            ConnectorMaterializationErrorClass::InvalidDefinition
+        );
+        assert_eq!(
+            error.disposition(),
+            ConnectorMaterializationRetryDisposition::UntilDefinitionChanges
+        );
+        assert!(error.detail().contains("another logical catalog"));
+
         let binding = factory
             .open_catalog(
                 novarocks_connector_api::connector::CatalogScopeIdentity::new(
@@ -956,10 +980,10 @@ mod tests {
 
         // The coordinator encodes handles and decodes fragments; the fragment it
         // decodes comes back bound to this same generation.
-        let adapter = build_write_adapter(
-            iceberg_descriptor(normalized.handle()),
+        let adapter = build_write_adapter(novarocks_connector_types::ConnectorWriteBinding::new(
             normalized.handle().clone(),
-        );
+            normalized.connector_name().clone(),
+        ));
         let raw = write
             .handle_encoder()
             .encode_writer_handle(&adapter.wrap_writer_handle(writer_handle()))

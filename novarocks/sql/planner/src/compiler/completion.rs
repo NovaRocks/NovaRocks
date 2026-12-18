@@ -3692,18 +3692,15 @@ fn validate_connector_contract(
         return Err(CompletionProtocolError::ConnectorRelationKindMismatch { id: need.id });
     }
     let read_binding = &contract.read.binding;
-    if read_binding.descriptor().catalog_name != *read_binding.catalog_handle().catalog_name()
-        || !connector_payload_matches_binding(
-            contract.read.relation.table(),
-            read_binding,
-            ConnectorCodecCategory::ReadTable,
-        )
-        || !connector_payload_matches_binding(
-            contract.read.relation.view(),
-            read_binding,
-            ConnectorCodecCategory::ReadView,
-        )
-    {
+    if !connector_payload_matches_binding(
+        contract.read.relation.table(),
+        read_binding,
+        ConnectorCodecCategory::ReadTable,
+    ) || !connector_payload_matches_binding(
+        contract.read.relation.view(),
+        read_binding,
+        ConnectorCodecCategory::ReadView,
+    ) {
         return Err(CompletionProtocolError::ConnectorEnvelopeMismatch { id: need.id });
     }
     if contract.schema.len() != need.columns.len()
@@ -3891,7 +3888,7 @@ fn connector_payload_matches_binding(
     binding: &ConnectorReadBinding,
     category: ConnectorCodecCategory,
 ) -> bool {
-    payload.header().connector_name() == &binding.descriptor().connector_name
+    payload.header().connector_name() == binding.connector_name()
         && payload.header().catalog() == binding.catalog_handle()
         && payload.header().category() == category
 }
@@ -4462,13 +4459,11 @@ fn connector_fact_bytes(fact: &ConnectorReadFact) -> Result<u64, CompletionProto
 fn connector_reference_bytes(
     reference: &ConnectorReadReference,
 ) -> Result<u64, CompletionProtocolError> {
-    let descriptor = reference.binding.descriptor();
     let catalog = reference.binding.catalog_handle();
     let table = reference.relation.table();
     let view = reference.relation.view();
     checked_sum([
-        checked_size(descriptor.connector_name.as_str().len()),
-        checked_size(descriptor.catalog_name.as_str().len()),
+        checked_size(reference.binding.connector_name().as_str().len()),
         checked_size(catalog.catalog_name().as_str().len()),
         checked_size(reference.input_version.as_bytes().len()),
         checked_size(table.header().connector_name().as_str().len()),
@@ -4793,8 +4788,8 @@ mod tests {
     use bytes::Bytes;
     use novarocks_connector_types::ConnectorReadBinding;
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
-        ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
         ConnectorReadRelationPayload,
     };
     use novarocks_connector_types::{ConnectorValue, Domain, TupleDomain};
@@ -5032,11 +5027,8 @@ mod tests {
         let connector_name = ConnectorName::parse("iceberg").unwrap();
         let catalog_name = CatalogName::parse("lakehouse").unwrap();
         ConnectorReadBinding::new(
-            CatalogConnectorBinding {
-                connector_name,
-                catalog_name: catalog_name.clone(),
-            },
             CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
+            connector_name,
         )
     }
 
@@ -5047,7 +5039,7 @@ mod tests {
     ) -> ConnectorEncodedPayload {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().connector_name.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),
@@ -6043,11 +6035,8 @@ mod tests {
         let other_connector = ConnectorName::parse("paimon").unwrap();
         let other_instance = CatalogName::parse("warehouse").unwrap();
         let other_binding = ConnectorReadBinding::new(
-            CatalogConnectorBinding {
-                connector_name: other_connector,
-                catalog_name: other_instance.clone(),
-            },
             CatalogHandle::new(other_instance, CatalogVersion::from_bytes([4; 32])),
+            other_connector,
         );
         contract.schema[0].column.column_payload = encoded(
             &other_binding,

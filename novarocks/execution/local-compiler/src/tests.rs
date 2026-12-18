@@ -81,11 +81,8 @@ fn id(name: &str) -> ConnectorName {
 fn binding(name: &str) -> ConnectorReadBinding {
     let selected_catalog_name = CatalogName::parse("lake").unwrap();
     ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: id(name),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        id(name),
     )
 }
 fn payload(
@@ -95,7 +92,7 @@ fn payload(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             kind,
         ),
@@ -375,8 +372,8 @@ fn add_writer(
     };
     let draft = ConnectorWriteRecipeDraft::try_new(
         ConnectorWriteBinding::new(
-            binding.descriptor().clone(),
             binding.catalog_handle().clone(),
+            binding.connector_name().clone(),
         ),
         handle,
         ConnectorWriteInputShape::Data {
@@ -567,10 +564,7 @@ impl ConnectorReadProgramCompiler for Port {
         self.observe(control, false)?;
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         let original = input.scan().recipe();
-        assert_eq!(
-            original.binding().descriptor().connector_name,
-            self.connector
-        );
+        assert_eq!(*original.binding().connector_name(), self.connector);
         assert_eq!(original.relation().kind(), ConnectorReadRelationKind::Table);
         assert_eq!(original.relation().table().payload().as_ref(), b"table");
         assert_eq!(original.relation().view().payload().as_ref(), b"view");
@@ -621,7 +615,7 @@ impl ConnectorWriteRecipeCompiler for Port {
         self.writes.fetch_add(1, Ordering::Relaxed);
         self.observe(control, true)?;
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
-        assert_eq!(input.binding().descriptor().connector_name, self.connector);
+        assert_eq!(*input.binding().connector_name(), self.connector);
         assert_eq!(input.payload().payload().as_ref(), b"writer");
         let ConnectorWriteInputShape::Data { fields } = input.input() else {
             panic!("fixture admits only exact data writer")

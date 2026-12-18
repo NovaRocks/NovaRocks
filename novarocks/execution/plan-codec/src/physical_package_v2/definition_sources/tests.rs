@@ -1009,13 +1009,7 @@ fn writer_recipe() -> c::ConnectorWriteRecipeDraft {
     );
 
     c::ConnectorWriteRecipeDraft::try_new(
-        c::ConnectorWriteBinding::new(
-            c::CatalogConnectorBinding {
-                connector_name: connector.clone(),
-                catalog_name: selected_catalog_name,
-            },
-            catalog.clone(),
-        ),
+        c::ConnectorWriteBinding::new(catalog.clone(), connector.clone()),
         c::ConnectorEncodedPayload::new(
             c::ConnectorEnvelopeHeader::new(
                 connector,

@@ -256,7 +256,7 @@ impl ConnectorAttemptAccessEntry {
             catalog_properties.handle()
         );
         assert_eq!(
-            access.frozen().binding().descriptor(),
+            &access.frozen().binding().catalog_binding(),
             planning_pin.binding().descriptor()
         );
         Arc::new(Self {

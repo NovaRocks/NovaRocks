@@ -153,9 +153,8 @@ type ReacquiredSource = (Arc<IcebergAttemptTableAccess>, IcebergPhysicalTable);
 type AccessLoader = Pin<Box<dyn Future<Output = Result<ReacquiredSource, ConnectorError>> + Send>>;
 
 pub(crate) struct Work {
-    descriptor: novarocks_connector_types::CatalogConnectorBinding,
+    binding: novarocks_connector_types::ConnectorReadBinding,
     incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
-    catalog: CatalogHandle,
     runtime: Arc<crate::metadata_context::IcebergMetadataContext>,
     request: ConnectorReadSourcePreparationRequest,
     context: ConnectorRequestContext,
@@ -211,13 +210,13 @@ impl Work {
     }
     fn prepare(&mut self) -> Result<(), ConnectorError> {
         let owner = LocalConnectorBindingKey {
-            catalog_name: self.descriptor.catalog_name.clone(),
+            catalog_name: self.binding.catalog_handle().catalog_name().clone(),
             incarnation: self.incarnation,
         };
         self.request
             .observed_source_facts()
             .validate_owner(&owner)?;
-        if self.request.observed_table().owner() != &self.descriptor.catalog_name {
+        if self.request.observed_table().owner() != self.binding.catalog_handle().catalog_name() {
             return Err(invalid("source pin belongs to another connector instance"));
         }
         let payload: crate::metadata::IcebergTablePayload =
@@ -245,7 +244,9 @@ impl Work {
         let observed = self
             .request
             .observed_source_facts()
-            .value::<IcebergObservedSourceReadFacts>(self.descriptor.catalog_name.as_str())?;
+            .value::<IcebergObservedSourceReadFacts>(
+                self.binding.catalog_handle().catalog_name().as_str(),
+            )?;
         let access = Arc::clone(&observed.access);
         if crate::delete_semantics::canonical_metadata_json(&metadata)
             .map_err(|e| invalid(e.to_string()))?
@@ -285,7 +286,7 @@ impl Work {
             }
             ConnectorReadSourceSelection::ChangeWindow(window) => {
                 check_revision(
-                    &self.descriptor,
+                    &self.binding.catalog_binding(),
                     &object,
                     window.from_snapshot_id(),
                     self.request
@@ -295,7 +296,12 @@ impl Work {
             }
         }
         let to = selection.to_snapshot_id();
-        check_revision(&self.descriptor, &object, to, self.request.to_revision())?;
+        check_revision(
+            &self.binding.catalog_binding(),
+            &object,
+            to,
+            self.request.to_revision(),
+        )?;
         self.complete_window_history = observed.snapshots != SnapshotLoading::All
             && matches!(
                 selection,
@@ -422,7 +428,7 @@ impl Work {
         };
         let request = novarocks_connector_api::connector::ConnectorTableRequest {
             table: novarocks_connector_types::ConnectorTableIdentity {
-                catalog_name: self.descriptor.catalog_name.clone(),
+                catalog_name: self.binding.catalog_handle().catalog_name().clone(),
                 namespace: Arc::from(self.request.name().schema_name()),
                 table: Arc::from(self.request.name().table_name()),
             },
@@ -433,7 +439,7 @@ impl Work {
         let to_metadata = crate::metadata::with_pure_schema_creation(&self.context, |creation| {
             crate::metadata::build_table_metadata(
                 crate::metadata::TableMetadataBuildInput {
-                    descriptor: &self.descriptor,
+                    descriptor: &self.binding.catalog_binding(),
                     incarnation: self.incarnation,
                     request,
                     loaded: physical.clone(),
@@ -445,7 +451,7 @@ impl Work {
                         self.request
                             .observed_source_facts()
                             .value::<IcebergObservedSourceReadFacts>(
-                                self.descriptor.catalog_name.as_str(),
+                                self.binding.catalog_handle().catalog_name().as_str(),
                             )?
                             .snapshots
                     },
@@ -480,10 +486,10 @@ impl Work {
         }
         self.result = Some(Ok(Arc::new(IcebergPreparedSourceRead {
             owner: LocalConnectorBindingKey {
-                catalog_name: self.descriptor.catalog_name.clone(),
+                catalog_name: self.binding.catalog_handle().catalog_name().clone(),
                 incarnation: self.incarnation,
             },
-            catalog: self.catalog.clone(),
+            catalog: self.binding.catalog_handle().clone(),
             request: self.request.clone(),
             access: Arc::clone(self.access.as_ref().expect("original source frame")),
             relations,
@@ -539,21 +545,19 @@ fn check_revision(
 }
 impl IcebergMetadataCpuOriginal {
     pub(crate) fn prepared_source(
-        descriptor: novarocks_connector_types::CatalogConnectorBinding,
+        binding: novarocks_connector_types::ConnectorReadBinding,
         incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
-        catalog: CatalogHandle,
         runtime: Arc<crate::metadata_context::IcebergMetadataContext>,
         request: ConnectorReadSourcePreparationRequest,
         context: ConnectorRequestContext,
         original: ConnectorOriginalResultScope,
     ) -> Arc<Self> {
         Self::new(
-            descriptor.clone(),
+            binding.catalog_binding(),
             incarnation,
             CpuBody::PreparedSource(Box::new(Work {
-                descriptor,
+                binding,
                 incarnation,
-                catalog,
                 runtime,
                 request,
                 context,
@@ -729,7 +733,7 @@ impl IcebergMetadataCpuOriginal {
                     )
                 };
                 let source = Self::read_snapshot_source_for_generation(
-                    body.descriptor.clone(),
+                    body.binding.catalog_binding(),
                     body.incarnation,
                     physical.table.clone(),
                     id,
@@ -1141,9 +1145,11 @@ mod tests {
             });
             let cpu: Arc<dyn ConnectorMetadataCpuPort> = concrete.clone();
             let source = IcebergMetadataCpuOriginal::prepared_source(
-                descriptor.clone(),
+                novarocks_connector_types::ConnectorReadBinding::new(
+                    catalog.clone(),
+                    descriptor.connector_name.clone(),
+                ),
                 incarnation,
-                catalog.clone(),
                 runtime.clone(),
                 request,
                 context.clone(),
@@ -1194,9 +1200,11 @@ mod tests {
             calls: AtomicUsize::new(0),
         });
         let source = IcebergMetadataCpuOriginal::prepared_source(
-            descriptor,
+            novarocks_connector_types::ConnectorReadBinding::new(
+                catalog,
+                descriptor.connector_name,
+            ),
             incarnation,
-            catalog,
             runtime,
             request,
             context.clone(),

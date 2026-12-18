@@ -117,25 +117,10 @@ impl ConnectorReadRelationRecipeDraft {
         let identity = preflight_read_recipe_header(binding, &columns, &mut observer)
             .map_err(lift_read_owned_error)?;
         observer.flush().map_err(lift_read_owned_error)?;
-        let header = validate_read_recipe_header(binding, &mut || {
-            observer.step()?;
-            observer.flush()
-        });
-        match header {
-            Ok(()) => {}
-            Err(ReadRecipeValidationError::Contract(error)) => {
-                return Err(PureConnectorCompileError::Connector(
-                    ReadRecipeOwnedError::Contract(error),
-                ));
-            }
-            Err(ReadRecipeValidationError::Observer(error)) => {
-                return Err(lift_read_owned_error(error));
-            }
-        }
         preflight_read_recipe_payloads(&relation, &columns, identity, &mut observer)
             .map_err(lift_read_owned_error)?;
         observer.flush().map_err(lift_read_owned_error)?;
-        let result = validate_read_recipe_payloads(binding, &relation, &columns, &mut || {
+        let result = validate_read_recipe(binding, &relation, &columns, &mut || {
             observer.step()?;
             observer.flush()
         });
@@ -241,29 +226,6 @@ fn validate_read_recipe<E>(
     columns: &[ConnectorEncodedPayload],
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<(usize, usize), ReadRecipeValidationError<E>> {
-    validate_read_recipe_header(binding, observe)?;
-    validate_read_recipe_payloads(binding, relation, columns, observe)
-}
-fn validate_read_recipe_header<E>(
-    binding: &ConnectorReadBinding,
-    observe: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(), ReadRecipeValidationError<E>> {
-    let same_instance =
-        binding.descriptor().catalog_name == *binding.catalog_handle().catalog_name();
-    observe().map_err(ReadRecipeValidationError::Observer)?;
-    if !same_instance {
-        return Err(ReadRecipeValidationError::Contract(
-            ConnectorReadRelationRecipeError::BindingMismatch,
-        ));
-    }
-    Ok(())
-}
-fn validate_read_recipe_payloads<E>(
-    binding: &ConnectorReadBinding,
-    relation: &ConnectorReadRelationPayload,
-    columns: &[ConnectorEncodedPayload],
-    observe: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(usize, usize), ReadRecipeValidationError<E>> {
     let mut payload_bytes = 0usize;
     // The fixed charge covers the binding's bounded identity allocation.
     // Element sizes include each embedded header; its variable string
@@ -296,7 +258,7 @@ fn validate_read_recipe_payloads<E>(
         let header = payload
             .header()
             .validate_expected::<ConnectorCodecContractError>(
-                &binding.descriptor().connector_name,
+                binding.connector_name(),
                 binding.catalog_handle(),
                 category,
             )
@@ -344,11 +306,8 @@ fn preflight_read_recipe_header<O: OwnedCopy>(
         256,
     )?)?;
     let identity = observer.add(
-        binding.descriptor().connector_name.as_str().len(),
-        observer.add(
-            binding.descriptor().catalog_name.as_str().len(),
-            binding.catalog_handle().catalog_name().as_str().len(),
-        )?,
+        binding.connector_name().as_str().len(),
+        binding.catalog_handle().catalog_name().as_str().len(),
     )?;
     observer.work(observer.add(observer.mul(identity, 8)?, 128)?)?;
     Ok(identity)
@@ -483,18 +442,15 @@ mod owned_tests;
 mod tests {
     use super::*;
     use crate::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
-        ConnectorEnvelopeHeader, ConnectorName, ConnectorReadRelationKind,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader, ConnectorName,
+        ConnectorReadRelationKind,
     };
     use bytes::Bytes;
     pub(super) fn binding(version: u8) -> ConnectorReadBinding {
         let catalog_name = CatalogName::try_from_canonical("lake").unwrap();
         ConnectorReadBinding::new(
-            CatalogConnectorBinding {
-                connector_name: ConnectorName::parse("iceberg").unwrap(),
-                catalog_name: catalog_name.clone(),
-            },
             CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([version; 32])),
+            ConnectorName::parse("iceberg").unwrap(),
         )
     }
 
@@ -505,7 +461,7 @@ mod tests {
     ) -> ConnectorEncodedPayload {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().connector_name.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),

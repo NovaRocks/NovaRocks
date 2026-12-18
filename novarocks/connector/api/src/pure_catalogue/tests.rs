@@ -62,11 +62,8 @@ fn id(name: &str) -> ConnectorName {
 fn binding(name: &str) -> ConnectorReadBinding {
     let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
     ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: id(name),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        id(name),
     )
 }
 fn payload(
@@ -76,7 +73,7 @@ fn payload(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -155,8 +152,8 @@ fn write_draft(name: &str, input: ConnectorWriteInputShape) -> ConnectorWriteRec
     let binding = binding(name);
     ConnectorWriteRecipeDraft::try_new(
         ConnectorWriteBinding::new(
-            binding.descriptor().clone(),
             binding.catalog_handle().clone(),
+            binding.connector_name().clone(),
         ),
         payload(
             &binding,
@@ -235,7 +232,7 @@ impl ConnectorReadProgramCompiler for Port {
         self.reads.fetch_add(1, Ordering::Relaxed);
         let mut work = self.begin(control)?;
         let draft = frozen.scan().recipe();
-        if draft.binding().descriptor().connector_name != self.connector
+        if *draft.binding().connector_name() != self.connector
             || frozen.public_facts().source().input_version().as_bytes() != [9]
             || frozen.public_facts().source().selection_digest() != [7; 32]
             || draft.relation().table().payload().as_ref() != b"read-table"
@@ -306,7 +303,7 @@ impl ConnectorWriteRecipeCompiler for Port {
     ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<ConnectorError>> {
         self.writes.fetch_add(1, Ordering::Relaxed);
         let mut work = self.begin(control)?;
-        if draft.binding().descriptor().connector_name != self.connector
+        if *draft.binding().connector_name() != self.connector
             || draft.payload().payload().as_ref() != b"writer"
         {
             return Err(PureConnectorCompileError::Connector(ConnectorError::new(

@@ -2851,7 +2851,7 @@ mod compiled_fixture {
         let binding = adapter().binding().clone();
         let payload = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().connector_name.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 ConnectorCodecCategory::WriteHandle,
             ),
@@ -3883,7 +3883,7 @@ mod compiled_fixture {
             &FixtureControl,
         )
         .unwrap();
-        let connector = adapter().binding().descriptor().connector_name.clone();
+        let connector = adapter().binding().connector_name().clone();
         let connectors = PureConnectorProgramCatalog::try_new(
             &[PureConnectorManifestEntry::new(
                 connector.clone(),

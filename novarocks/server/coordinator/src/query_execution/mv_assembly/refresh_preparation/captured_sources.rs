@@ -89,7 +89,7 @@ impl CapturedRefreshSource {
         request
             .observed_source_facts()
             .validate_owner(&self.binding())?;
-        if value.binding().descriptor() != self.planning_pin.binding().descriptor()
+        if &value.binding().catalog_binding() != self.planning_pin.binding().descriptor()
             || value.binding().catalog_handle() != self.planning_pin.binding().catalog_handle()?
             || request.object_id() != &self.object
             || request.to_revision() != &self.revision

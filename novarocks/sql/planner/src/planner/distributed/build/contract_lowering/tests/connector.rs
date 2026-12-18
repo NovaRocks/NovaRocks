@@ -25,8 +25,8 @@ use crate::compiler::{
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_types::ConnectorValueType;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadRelationPayload,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadRelationPayload,
 };
 use novarocks_connector_types::{ConnectorReadBinding, ConnectorReadRelationKind};
 use novarocks_physical_plan::{
@@ -69,7 +69,7 @@ fn encoded_connector_payload(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -166,11 +166,8 @@ fn scan_finish_preserves_connector_output_order_and_property_ordinals() {
     let connector_name = ConnectorName::parse("iceberg").unwrap();
     let catalog_name = CatalogName::parse("lakehouse").unwrap();
     let connector_binding = ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name,
-            catalog_name: catalog_name.clone(),
-        },
         CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
+        connector_name,
     );
     let connector_column = |category| ConnectorColumnReference {
         column_payload: encoded_connector_payload(&connector_binding, category),
@@ -377,11 +374,8 @@ fn connector_partition_tokens_are_isolated_from_sql_exchange_and_definition_drif
     let connector_name = ConnectorName::parse("iceberg").unwrap();
     let catalog_name = CatalogName::parse("lakehouse").unwrap();
     let binding = ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name,
-            catalog_name: catalog_name.clone(),
-        },
         CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
+        connector_name,
     );
     let read = ConnectorReadReference {
         binding: binding.clone(),
@@ -424,6 +418,50 @@ fn connector_partition_tokens_are_isolated_from_sql_exchange_and_definition_drif
     let connector = visitor.lower_connector_hash_scheme(&read, &scheme).unwrap();
     assert_ne!(connector.space, sql_exchange.space);
     assert_ne!(connector.count.id, sql_exchange.count.id);
+
+    // Independent SHA-256 vectors over u64 big-endian length-prefixed components:
+    // label, plan [41; 16], "connector", "iceberg", "lakehouse", [3; 32],
+    // "table", space token, and (only for the count) count token.
+    assert_eq!(
+        connector.space,
+        PartitionSpaceId::try_new([
+            0xb5, 0x3c, 0xf1, 0x0c, 0xc3, 0xf1, 0xc8, 0x36, 0xba, 0x73, 0x7c, 0x47, 0xb2, 0x71,
+            0xd6, 0x98, 0x37, 0x7c, 0xc4, 0xb8, 0x47, 0x38, 0xe4, 0xd9, 0x85, 0x97, 0xe0, 0x4a,
+            0x72, 0x83, 0x83, 0x06
+        ])
+        .unwrap()
+    );
+    assert_eq!(
+        connector.count.id,
+        PartitionCountParameterId::try_new([
+            0x0a, 0xbd, 0x56, 0xc9, 0x9b, 0x15, 0x58, 0x45, 0x22, 0xe6, 0xb3, 0x7b, 0xcb, 0xb5,
+            0x1b, 0xfc, 0xc8, 0xfc, 0x23, 0x69, 0x7a, 0x47, 0x18, 0x6c, 0x63, 0x8a, 0xbf, 0x58,
+            0x9d, 0xad, 0xd3, 0xf7
+        ])
+        .unwrap()
+    );
+    let bucket = visitor
+        .lower_connector_bucket_scheme(&read, &connector_bucket_scheme(29))
+        .unwrap();
+    assert_eq!(
+        bucket.space,
+        PartitionSpaceId::try_new([
+            0xb1, 0x22, 0x1e, 0x82, 0x0a, 0x2d, 0xbe, 0xa0, 0xea, 0x6b, 0xfd, 0x17, 0x18, 0x10,
+            0x40, 0x3c, 0x1c, 0x21, 0xdd, 0x7c, 0x1c, 0x8a, 0xa6, 0xae, 0x0e, 0xa4, 0x04, 0x64,
+            0xc1, 0xfc, 0xe6, 0xe8
+        ])
+        .unwrap()
+    );
+    assert!(
+        visitor
+            .connector_partition_definitions
+            .contains_key(&bucket.space)
+    );
+    assert!(
+        visitor
+            .connector_partition_definitions
+            .contains_key(&connector.space)
+    );
 
     let mut drifted = scheme;
     drifted.algorithm = PartitionHashAlgorithm::BucketCrc32V1;

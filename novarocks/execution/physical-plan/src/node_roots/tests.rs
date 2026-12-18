@@ -607,16 +607,13 @@ fn finish_unpivot_scalars_use_the_actual_writer_results_port() {
 fn scan_relation() -> (Relation, ConnectorColumnReference) {
     let selected_catalog_name = CatalogName::parse("node-roots").unwrap();
     let binding = ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let payload = |category, byte| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().connector_name.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),

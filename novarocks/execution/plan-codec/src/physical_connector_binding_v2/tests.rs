@@ -55,23 +55,19 @@ fn limits() -> ConnectorBindingProjectionLimits {
         max_work: 64 * 1024 * 1024,
     }
 }
-fn binding(instance: &str, catalog: &str) -> ConnectorReadBinding {
+fn binding(catalog: &str) -> ConnectorReadBinding {
     ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: CatalogName::try_from_canonical(instance).unwrap(),
-        },
         CatalogHandle::new(
             CatalogName::try_from_canonical(catalog).unwrap(),
             CatalogVersion::from_bytes([0; 32]),
         ),
+        ConnectorName::parse("iceberg").unwrap(),
     )
 }
-fn expected(id: u32, instance: &str, name: &str) -> wire::ConnectorBindingDefinition {
+fn expected(id: u32, name: &str) -> wire::ConnectorBindingDefinition {
     wire::ConnectorBindingDefinition {
         id,
         connector_name: "iceberg".into(),
-        instance_id: instance.into(),
         catalog: Some(catalog::CatalogHandle {
             catalog_name: name.into(),
             version: vec![0; 32],
@@ -81,19 +77,13 @@ fn expected(id: u32, instance: &str, name: &str) -> wire::ConnectorBindingDefini
 #[test]
 fn connector_binding_namespace_independent_wire_all_fields_and_typed_receiving_preserve_exact_sources()
  {
-    let sources = [
-        binding("lake", "lake"),
-        binding("_a.b-c", "different_catalog"),
-    ];
+    let sources = [binding("lake"), binding("different_catalog")];
     let inputs = [(u32::MAX, &sources[0]), (0, &sources[1])];
     let control = Control::default();
     let token = encode_connector_bindings(&inputs, SOURCE, limits(), &control).unwrap();
     assert_eq!(
         token.as_wire(),
-        [
-            expected(u32::MAX, "lake", "lake"),
-            expected(0, "_a.b-c", "different_catalog")
-        ]
+        [expected(u32::MAX, "lake"), expected(0, "different_catalog")]
     );
     assert_eq!(token.source_count(), 2);
     assert!(std::ptr::eq(
@@ -106,22 +96,6 @@ fn connector_binding_namespace_independent_wire_all_fields_and_typed_receiving_p
     assert_eq!(received.binding(0).unwrap(), Some(&sources[1]));
     assert_eq!(received.binding(u32::MAX).unwrap(), Some(&sources[0]));
     assert!(received.binding(42).unwrap().is_none());
-    // Neutral construction preserves this mismatch; the actual read-reference
-    // validator must reject it later. No installed/catalog binding is granted.
-    assert_ne!(
-        received
-            .binding(0)
-            .unwrap()
-            .unwrap()
-            .descriptor()
-            .catalog_name,
-        *received
-            .binding(0)
-            .unwrap()
-            .unwrap()
-            .catalog_handle()
-            .catalog_name()
-    );
     assert_eq!(
         received
             .binding(0)
@@ -138,7 +112,7 @@ fn connector_binding_namespace_independent_wire_all_fields_and_typed_receiving_p
 #[test]
 fn connector_binding_namespace_sparse_aliases_duplicate_ids_and_unique_original_pointer_are_exact()
 {
-    let source = binding("lake", "lake");
+    let source = binding("lake");
     let equivalent = source.clone();
     let aliases = [(u32::MAX, &source), (0, &source)];
     let control = Control::default();
@@ -159,7 +133,7 @@ fn connector_binding_namespace_sparse_aliases_duplicate_ids_and_unique_original_
     assert!(encode_connector_bindings(&duplicate, SOURCE, limits(), &control).is_err());
     assert!(
         decode_connector_bindings(
-            &[expected(0, "lake", "lake"), expected(0, "lake", "lake")],
+            &[expected(0, "lake"), expected(0, "lake")],
             SOURCE,
             limits(),
             &control
@@ -177,16 +151,16 @@ fn connector_binding_namespace_sparse_aliases_duplicate_ids_and_unique_original_
 fn connector_binding_namespace_receiving_requires_complete_catalog_and_sole_canonical_identity_grammar()
  {
     let control = Control::default();
-    let mut absent = expected(0, "lake", "lake");
+    let mut absent = expected(0, "lake");
     absent.catalog = None;
     assert!(decode_connector_bindings(&[absent], SOURCE, limits(), &control).is_err());
     for n in [0, 31, 33] {
-        let mut raw = expected(0, "lake", "lake");
+        let mut raw = expected(0, "lake");
         raw.catalog.as_mut().unwrap().version = vec![0; n];
         assert!(decode_connector_bindings(&[raw], SOURCE, limits(), &control).is_err());
     }
     for name in ["", "UPPER", "bad|name", "é"] {
-        let mut raw = expected(0, "lake", "lake");
+        let mut raw = expected(0, "lake");
         raw.connector_name = name.into();
         assert!(matches!(
             decode_connector_bindings(&[raw], SOURCE, limits(), &control),
@@ -196,14 +170,7 @@ fn connector_binding_namespace_receiving_requires_complete_catalog_and_sole_cano
         ));
     }
     for name in ["", "UPPER", "É"] {
-        let raw = expected(0, name, "lake");
-        assert!(matches!(
-            decode_connector_bindings(&[raw], SOURCE, limits(), &control),
-            Err(Error::Identity(
-                ConnectorIdentityError::InvalidCanonicalCatalogName
-            ))
-        ));
-        let raw = expected(0, "lake", name);
+        let raw = expected(0, name);
         assert!(matches!(
             decode_connector_bindings(&[raw], SOURCE, limits(), &control),
             Err(Error::Identity(
@@ -212,12 +179,12 @@ fn connector_binding_namespace_receiving_requires_complete_catalog_and_sole_cano
         ));
     }
     let extended = format!("café catalog-{}.schema", "東".repeat(64));
-    let source = binding(&extended, &extended);
+    let source = binding(&extended);
     let inputs = [(0, &source)];
     let encoded = encode_connector_bindings(&inputs, SOURCE, limits(), &control).unwrap();
     let decoded = decode_connector_bindings(encoded.as_wire(), SOURCE, limits(), &control).unwrap();
     assert_eq!(decoded.binding(0).unwrap(), Some(&source));
-    let mut raw = expected(u32::MAX, "_a.b-c", "other_catalog");
+    let mut raw = expected(u32::MAX, "_a.b-c");
     raw.connector_name = "provider-a_b9".into();
     let token =
         decode_connector_bindings(std::slice::from_ref(&raw), SOURCE, limits(), &control).unwrap();
@@ -226,8 +193,7 @@ fn connector_binding_namespace_receiving_requires_complete_catalog_and_sole_cano
             .binding(u32::MAX)
             .unwrap()
             .unwrap()
-            .descriptor()
-            .connector_name
+            .connector_name()
             .as_str(),
         "provider-a_b9"
     );
@@ -236,8 +202,8 @@ fn connector_binding_namespace_receiving_requires_complete_catalog_and_sole_cano
             .binding(u32::MAX)
             .unwrap()
             .unwrap()
-            .descriptor()
-            .catalog_name
+            .catalog_handle()
+            .catalog_name()
             .as_str(),
         "_a.b-c"
     );
@@ -268,7 +234,7 @@ fn lower(
 #[test]
 fn connector_binding_namespace_all_five_limits_capacity_floors_aliases_and_checked_arithmetic_are_independent()
  {
-    let source = binding("lake", "lake");
+    let source = binding("lake");
     let inputs = [(0, &source)];
     let control = Control::default();
     let token = encode_connector_bindings(&inputs, SOURCE, limits(), &control).unwrap();
@@ -286,8 +252,8 @@ fn connector_binding_namespace_all_five_limits_capacity_floors_aliases_and_check
         );
     }
     assert!(encode_connector_bindings(&inputs, 0, limits(), &control).is_err());
-    let mut raw = expected(0, "lake", "lake");
-    raw.instance_id.reserve(8192);
+    let mut raw = expected(0, "lake");
+    raw.catalog.as_mut().unwrap().catalog_name.reserve(8192);
     assert!(
         decode_connector_bindings(
             &[raw],
@@ -300,15 +266,12 @@ fn connector_binding_namespace_all_five_limits_capacity_floors_aliases_and_check
     assert!(bytes::<usize>(usize::MAX).is_err());
     assert!(add(usize::MAX, 1).is_err());
     assert!(mul(usize::MAX, 2).is_err());
-    // Prove the known lower-floor formula does not double-count a shared Arc.
+    // Prove the known lower-floor formula bills exactly the two identity allocations.
     // This is threshold admission evidence, not an allocator/host MEM receipt.
     let instance = CatalogName::try_from_canonical("lake").unwrap();
     let shared = ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: instance.clone(),
-        },
         CatalogHandle::new(instance, CatalogVersion::from_bytes([0; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let inputs = [(0, &shared)];
     let known = bytes::<(u32, &ConnectorReadBinding)>(1).unwrap()
@@ -336,16 +299,13 @@ fn every_prefix(mut invoke: impl FnMut(&Control) -> Result<(), Error>, ordinary:
 #[test]
 fn connector_binding_namespace_success_ordinary_failure_and_constructor_tails_preserve_every_original_cause()
  {
-    let source = binding("lake", "lake");
+    let source = binding("lake");
     let inputs = [(u32::MAX, &source), (0, &source)];
     every_prefix(
         |control| encode_connector_bindings(&inputs, SOURCE, limits(), control).map(|_| ()),
         false,
     );
-    let raw = [
-        expected(0, "lake", "lake"),
-        expected(u32::MAX, "lake", "lake"),
-    ];
+    let raw = [expected(0, "lake"), expected(u32::MAX, "lake")];
     every_prefix(
         |control| decode_connector_bindings(&raw, SOURCE, limits(), control).map(|_| ()),
         false,
@@ -355,7 +315,7 @@ fn connector_binding_namespace_success_ordinary_failure_and_constructor_tails_pr
         |control| encode_connector_bindings(&duplicate, SOURCE, limits(), control).map(|_| ()),
         true,
     );
-    let invalid = [expected(0, "UPPER", "lake")];
+    let invalid = [expected(0, "UPPER")];
     every_prefix(
         |control| decode_connector_bindings(&invalid, SOURCE, limits(), control).map(|_| ()),
         true,
@@ -364,7 +324,7 @@ fn connector_binding_namespace_success_ordinary_failure_and_constructor_tails_pr
 #[test]
 fn connector_binding_namespace_source_lookup_and_retained_floor_keep_original_control_after_preparation()
  {
-    let source = binding("lake", "lake");
+    let source = binding("lake");
     let inputs = [(0, &source)];
     for operation in 0..3 {
         let baseline = Control::default();
@@ -403,7 +363,7 @@ fn connector_binding_namespace_source_lookup_and_retained_floor_keep_original_co
 #[test]
 fn connector_binding_namespace_real_wide_both_directions_observe_quantum_and_preserve_arbitrary_sparse_ids()
  {
-    let source = binding("lake", "lake");
+    let source = binding("lake");
     let inputs: Vec<_> = (0..320).rev().map(|id| (id, &source)).collect();
     let baseline = Control::default();
     let token = encode_connector_bindings(&inputs, SOURCE, limits(), &baseline).unwrap();

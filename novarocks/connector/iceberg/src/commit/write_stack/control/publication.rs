@@ -1146,15 +1146,18 @@ impl IcebergWriteSessionControl {
                 );
             }
         };
-        let template =
-            match RecoveryTemplate::from_handle(&self.descriptor, self.key.incarnation, handle) {
-                Ok(template) => template,
-                Err(error) => {
-                    return WritePublicationSend::settled(
-                        self.reject_operation(handle, &operation, error).await,
-                    );
-                }
-            };
+        let template = match RecoveryTemplate::from_handle(
+            &self.adapter.binding().catalog_binding(),
+            self.key.incarnation,
+            handle,
+        ) {
+            Ok(template) => template,
+            Err(error) => {
+                return WritePublicationSend::settled(
+                    self.reject_operation(handle, &operation, error).await,
+                );
+            }
+        };
         let preflight_journal = journal.clone();
         let receipt_partitioning = handle.repartition().map(|r| r.committed().clone());
         let receipt_output_facts = recipe.output_facts;

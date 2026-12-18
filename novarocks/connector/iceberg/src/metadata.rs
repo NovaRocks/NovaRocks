@@ -4303,12 +4303,14 @@ mod plan_splits_pruning_tests {
     ) -> novarocks_connector_api::connector::read_stack::ConnectorReadRequestControl {
         use novarocks_connector_api::connector::read_stack::ConnectorReadRequestControlFactory;
         let template = Arc::new(crate::typed_boundary::IcebergTypedBoundary::new(
-            connector.descriptor.clone(),
-            connector.incarnation,
-            novarocks_connector_types::CatalogHandle::new(
-                connector.descriptor.catalog_name.clone(),
-                novarocks_connector_types::CatalogVersion::from_bytes([0x65; 32]),
+            novarocks_connector_types::ConnectorReadBinding::new(
+                novarocks_connector_types::CatalogHandle::new(
+                    connector.descriptor.catalog_name.clone(),
+                    novarocks_connector_types::CatalogVersion::from_bytes([0x65; 32]),
+                ),
+                connector.descriptor.connector_name.clone(),
             ),
+            connector.incarnation,
             crate::typed_read::HiveTransactionHandle::new(true, [0x71; 16]),
             Arc::clone(&connector.runtime),
         ));

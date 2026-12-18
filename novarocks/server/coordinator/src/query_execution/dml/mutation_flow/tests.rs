@@ -708,8 +708,7 @@ struct FakeRowMutationWriter(u32);
 struct FakeRowMutationFragment;
 
 struct FakeRowMutationConnector {
-    descriptor: novarocks_connector_types::CatalogConnectorBinding,
-    catalog_handle: novarocks_connector_types::CatalogHandle,
+    binding: novarocks_connector_types::ConnectorWriteBinding,
 }
 
 impl novarocks_connector_api::connector::write_stack::TypedConnectorWriteRuntime
@@ -719,12 +718,8 @@ impl novarocks_connector_api::connector::write_stack::TypedConnectorWriteRuntime
     type WriterHandle = FakeRowMutationWriter;
     type CommitFragment = FakeRowMutationFragment;
 
-    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
-        &self.catalog_handle
+    fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+        &self.binding
     }
 }
 
@@ -765,12 +760,10 @@ fn row_mutation_adapter()
     let handle = row_mutation_catalog_handle();
     novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter::new(Arc::new(
         FakeRowMutationConnector {
-            descriptor: novarocks_connector_types::CatalogConnectorBinding {
-                connector_name: novarocks_connector_types::ConnectorName::parse("fake")
-                    .expect("connector name"),
-                catalog_name: handle.catalog_name().clone(),
-            },
-            catalog_handle: handle,
+            binding: novarocks_connector_types::ConnectorWriteBinding::new(
+                handle,
+                novarocks_connector_types::ConnectorName::parse("fake").expect("connector name"),
+            ),
         },
     ))
 }

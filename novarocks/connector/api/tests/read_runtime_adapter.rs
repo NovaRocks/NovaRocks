@@ -33,8 +33,8 @@ use novarocks_connector_api::connector::read_stack::{
 };
 use novarocks_connector_types::ConnectorReadRelationVersion;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorError,
-    ConnectorName, ConnectorPinnedFileSet,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorError, ConnectorName,
+    ConnectorPinnedFileSet,
 };
 use novarocks_connector_types::{Constraint, TupleDomain};
 
@@ -51,8 +51,7 @@ impl ColumnHandle for AlphaColumn {}
 impl ColumnHandle for BetaColumn {}
 
 struct FakeConnector<T, C> {
-    descriptor: CatalogConnectorBinding,
-    catalog_handle: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorReadBinding,
     table: T,
     column: C,
     metadata_calls: AtomicUsize,
@@ -63,13 +62,12 @@ struct FakeConnector<T, C> {
 impl<T, C> FakeConnector<T, C> {
     fn new(table: T, column: C) -> Self {
         Self {
-            descriptor: CatalogConnectorBinding {
-                connector_name: ConnectorName::parse("fake").expect("connector name"),
-                catalog_name: CatalogName::parse("catalog").expect("catalog name"),
-            },
-            catalog_handle: CatalogHandle::new(
-                CatalogName::parse("catalog").expect("catalog name"),
-                CatalogVersion::from_bytes([7; 32]),
+            binding: novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(
+                    CatalogName::parse("catalog").expect("catalog name"),
+                    CatalogVersion::from_bytes([7; 32]),
+                ),
+                ConnectorName::parse("fake").expect("connector name"),
             ),
             table,
             column,
@@ -91,12 +89,8 @@ where
     type Transaction = ();
     type Split = FakeSplit;
 
-    fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog_handle
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
 
     fn transaction(&self) -> Self::Transaction {}
@@ -453,9 +447,12 @@ fn binding_and_real_type_mismatch_are_rejected_before_connector_calls() {
     assert_eq!(beta_connector.metadata_calls.load(Ordering::SeqCst), before);
 
     let mut other_connector = FakeConnector::new(AlphaTable, AlphaColumn(3));
-    other_connector.catalog_handle = CatalogHandle::new(
-        CatalogName::parse("catalog").expect("catalog name"),
-        CatalogVersion::from_bytes([8; 32]),
+    other_connector.binding = novarocks_connector_types::ConnectorReadBinding::new(
+        CatalogHandle::new(
+            CatalogName::parse("catalog").expect("catalog name"),
+            CatalogVersion::from_bytes([8; 32]),
+        ),
+        other_connector.binding.connector_name().clone(),
     );
     let other = ReadRuntimeAdapter::new(Arc::new(other_connector));
     let error = other

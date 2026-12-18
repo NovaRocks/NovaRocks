@@ -5742,7 +5742,7 @@ pub(crate) mod tests {
         use novarocks_connector_api::connector::write_stack::{
             TypedConnectorWriteRuntime, WriteRuntimeAdapter,
         };
-        use novarocks_connector_types::{CatalogConnectorBinding, WriteTargetOrdinal};
+        use novarocks_connector_types::WriteTargetOrdinal;
         #[derive(Clone, Copy, Eq, PartialEq)]
         enum Mode {
             KnownCall,
@@ -5814,18 +5814,14 @@ pub(crate) mod tests {
             }
         }
         struct Runtime {
-            descriptor: CatalogConnectorBinding,
-            catalog: CatalogHandle,
+            binding: novarocks_connector_types::ConnectorWriteBinding,
         }
         impl TypedConnectorWriteRuntime for Runtime {
             type CommitSession = ();
             type WriterHandle = ();
             type CommitFragment = Fragment;
-            fn descriptor(&self) -> &CatalogConnectorBinding {
-                &self.descriptor
-            }
-            fn catalog_handle(&self) -> &CatalogHandle {
-                &self.catalog
+            fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+                &self.binding
             }
         }
         struct Encoder {
@@ -5974,10 +5970,7 @@ pub(crate) mod tests {
             let binding = crate::exec::operators::table_writer::tests::adapter()
                 .binding()
                 .clone();
-            let adapter = WriteRuntimeAdapter::new(Arc::new(Runtime {
-                descriptor: binding.descriptor().clone(),
-                catalog: binding.catalog_handle().clone(),
-            }));
+            let adapter = WriteRuntimeAdapter::new(Arc::new(Runtime { binding }));
             let calls = Arc::new(Calls::default());
             let encoder_calls = Arc::new(AtomicUsize::new(0));
             let primary = Arc::new(AtomicUsize::new(0));

@@ -846,7 +846,7 @@ fn compiled_with_finish_package(
     .unwrap();
     let finish = packages.remove(&FragmentId::new(2)).unwrap();
     packages.insert(FragmentId::new(2), finish_package(finish));
-    let connector = adapter().binding().descriptor().connector_name.clone();
+    let connector = adapter().binding().connector_name().clone();
     let connectors = PureConnectorProgramCatalog::try_new(
         &[PureConnectorManifestEntry::new(
             connector.clone(),

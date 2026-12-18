@@ -110,8 +110,10 @@ pub(in crate::commit) fn adapter(catalog: &str, version: u8) -> IcebergWriteAdap
         CatalogVersion::from_bytes([version; 32]),
     );
     WriteRuntimeAdapter::new(Arc::new(IcebergWriteRuntime::new(
-        descriptor,
-        catalog_handle,
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            catalog_handle,
+            descriptor.connector_name,
+        ),
     )))
 }
 
@@ -1594,12 +1596,14 @@ fn only_a_managed_publication_projects_the_committed_row_count() {
     // never reloads, and the publication's failure is proof that it does.
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor("unit"),
-        novarocks_connector_types::testkit::local_connector_binding_epoch(),
-        CatalogHandle::new(
-            CatalogName::parse("unit").expect("catalog name"),
-            CatalogVersion::from_bytes([1; 32]),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                CatalogName::parse("unit").expect("catalog name"),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            descriptor("unit").connector_name,
         ),
+        novarocks_connector_types::testkit::local_connector_binding_epoch(),
         Arc::clone(&runtime),
     );
 
@@ -2041,12 +2045,14 @@ fn a_staged_begin_admits_without_reaching_the_catalog() {
     let incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor("unit"),
-        incarnation,
-        CatalogHandle::new(
-            CatalogName::parse("unit").expect("catalog name"),
-            CatalogVersion::from_bytes([1; 32]),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                CatalogName::parse("unit").expect("catalog name"),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            descriptor("unit").connector_name,
         ),
+        incarnation,
         Arc::clone(&runtime),
     );
 
@@ -2082,12 +2088,14 @@ fn a_staged_finish_seals_its_artifacts_without_committing() {
     let incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
     let (executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor("unit"),
-        incarnation,
-        CatalogHandle::new(
-            CatalogName::parse("unit").expect("catalog name"),
-            CatalogVersion::from_bytes([1; 32]),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                CatalogName::parse("unit").expect("catalog name"),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            descriptor("unit").connector_name,
         ),
+        incarnation,
         Arc::clone(&runtime),
     );
     let scratch = tempfile::TempDir::new().unwrap();
@@ -2100,10 +2108,12 @@ fn a_staged_finish_seals_its_artifacts_without_committing() {
         )))
         .expect("staged begin");
     let adapter = crate::commit::write_stack::runtime::build_write_adapter(
-        descriptor("unit"),
-        CatalogHandle::new(
-            CatalogName::parse("unit").expect("catalog name"),
-            CatalogVersion::from_bytes([1; 32]),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                CatalogName::parse("unit").expect("catalog name"),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            descriptor("unit").connector_name,
         ),
     );
     let (output, _writer) = seal_test_data_output(&control, &executor, &runtime, &adapter, &plan);
@@ -2171,12 +2181,14 @@ fn a_staged_finish_seals_a_thousand_files_with_bounded_receipt_facts() {
     let incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor("unit"),
-        incarnation,
-        CatalogHandle::new(
-            CatalogName::parse("unit").unwrap(),
-            CatalogVersion::from_bytes([1; 32]),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                CatalogName::parse("unit").unwrap(),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            descriptor("unit").connector_name,
         ),
+        incarnation,
         runtime,
     );
     let adapter = adapter("unit", 1);
@@ -2318,11 +2330,14 @@ fn staged_abort_before_sealing_deletes_only_confirmed_output() {
         descriptor.catalog_name.clone(),
         CatalogVersion::from_bytes([1; 32]),
     );
-    let adapter = super::runtime::build_write_adapter(descriptor.clone(), catalog.clone());
+    let adapter =
+        super::runtime::build_write_adapter(novarocks_connector_types::ConnectorWriteBinding::new(
+            catalog.clone(),
+            descriptor.connector_name.clone(),
+        ));
     let control = super::control::IcebergWriteSessionControl::new(
-        descriptor,
+        novarocks_connector_types::ConnectorWriteBinding::new(catalog, descriptor.connector_name),
         incarnation,
-        catalog,
         Arc::clone(&runtime),
     );
     let scratch = tempfile::TempDir::new().unwrap();
@@ -2378,12 +2393,14 @@ fn an_empty_staged_write_seals_rather_than_settling_as_unchanged() {
     let incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor("unit"),
-        incarnation,
-        CatalogHandle::new(
-            CatalogName::parse("unit").expect("catalog name"),
-            CatalogVersion::from_bytes([1; 32]),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                CatalogName::parse("unit").expect("catalog name"),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            descriptor("unit").connector_name,
         ),
+        incarnation,
         Arc::clone(&runtime),
     );
     let plan = control
@@ -2589,12 +2606,14 @@ fn real_prepare_and_begin_preserve_the_same_scalar_integer_fields() {
             panic!("expected prepared scalar fields")
         };
         let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-            descriptor("unit"),
-            incarnation,
-            CatalogHandle::new(
-                CatalogName::parse("unit").expect("instance"),
-                CatalogVersion::from_bytes([1; 32]),
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                CatalogHandle::new(
+                    CatalogName::parse("unit").expect("instance"),
+                    CatalogVersion::from_bytes([1; 32]),
+                ),
+                descriptor("unit").connector_name,
             ),
+            incarnation,
             Arc::clone(&runtime),
         );
         let session = control
@@ -2679,12 +2698,14 @@ fn real_begin_rejects_storage_i32_forgery_even_when_statistics_are_disabled() {
                 scalar_integer_fields()[forged_ordinal].field()
             );
             let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-                descriptor("unit"),
-                incarnation,
-                CatalogHandle::new(
-                    CatalogName::parse("unit").expect("instance"),
-                    CatalogVersion::from_bytes([1; 32]),
+                novarocks_connector_types::ConnectorWriteBinding::new(
+                    CatalogHandle::new(
+                        CatalogName::parse("unit").expect("instance"),
+                        CatalogVersion::from_bytes([1; 32]),
+                    ),
+                    descriptor("unit").connector_name,
                 ),
+                incarnation,
                 Arc::clone(&runtime),
             );
             let error = control
@@ -2900,9 +2921,11 @@ fn hms_write_admission_refuses_every_flavor_without_catalog_or_filesystem_io() {
         CatalogVersion::from_bytes([1; 32]),
     );
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor("unit"),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            catalog_handle.clone(),
+            descriptor("unit").connector_name,
+        ),
         incarnation,
-        catalog_handle.clone(),
         Arc::clone(&runtime),
     );
     let requests = all_write_admission_requests(&runtime, incarnation, catalog_handle);
@@ -3023,9 +3046,11 @@ impl FrozenRewriteLake {
         )
         .unwrap();
         let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-            descriptor.clone(),
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                CatalogHandle::new(descriptor.catalog_name, CatalogVersion::from_bytes([6; 32])),
+                descriptor.connector_name.clone(),
+            ),
             incarnation,
-            CatalogHandle::new(descriptor.catalog_name, CatalogVersion::from_bytes([6; 32])),
             runtime.clone(),
         );
         executor.block_on(async {
@@ -3767,12 +3792,14 @@ pub(super) fn project_prepared_managed_rows(
     let (fragments, author) = paid_fragments(&adapter, fragments);
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor("unit"),
-        novarocks_connector_types::testkit::local_connector_binding_epoch(),
-        CatalogHandle::new(
-            CatalogName::parse("unit").unwrap(),
-            CatalogVersion::from_bytes([1; 32]),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                CatalogName::parse("unit").unwrap(),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            descriptor("unit").connector_name,
         ),
+        novarocks_connector_types::testkit::local_connector_binding_epoch(),
         runtime,
     );
     let query = super::test_support::write_query_identity();
@@ -3977,12 +4004,14 @@ fn managed_prepared_logical_rows_distinguish_replacement_append_and_empty_delta(
 fn prepared_logical_rows_require_exact_adapter_and_live_context_and_exclude_ordinary_dml() {
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor("unit"),
-        novarocks_connector_types::testkit::local_connector_binding_epoch(),
-        CatalogHandle::new(
-            CatalogName::parse("unit").unwrap(),
-            CatalogVersion::from_bytes([1; 32]),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                CatalogName::parse("unit").unwrap(),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            descriptor("unit").connector_name,
         ),
+        novarocks_connector_types::testkit::local_connector_binding_epoch(),
         runtime,
     );
     let (ordinary, _) = flavor_session(
@@ -4772,12 +4801,14 @@ fn empty_artifact_row_deltas_settle_noop_before_any_catalog_io() {
     use novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion;
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor("unit"),
-        novarocks_connector_types::testkit::local_connector_binding_epoch(),
-        CatalogHandle::new(
-            CatalogName::parse("unit").unwrap(),
-            CatalogVersion::from_bytes([1; 32]),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                CatalogName::parse("unit").unwrap(),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            descriptor("unit").connector_name,
         ),
+        novarocks_connector_types::testkit::local_connector_binding_epoch(),
         Arc::clone(&runtime),
     );
     for snapshot in [Some(77), None] {
@@ -4975,12 +5006,14 @@ fn empty_insert_settles_without_contacting_the_catalog() {
     // the already admitted ref and publish its original NoOp completion.
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor("unit"),
-        novarocks_connector_types::testkit::local_connector_binding_epoch(),
-        CatalogHandle::new(
-            CatalogName::parse("unit").unwrap(),
-            CatalogVersion::from_bytes([1; 32]),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                CatalogName::parse("unit").unwrap(),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            descriptor("unit").connector_name,
         ),
+        novarocks_connector_types::testkit::local_connector_binding_epoch(),
         runtime,
     );
     let (handle, _) = flavor_session(
@@ -5259,12 +5292,14 @@ fn borrowed_connector_finish_and_abort_preserve_the_winning_terminal_fact() {
 
     let (_executor, runtime) = unreachable_rest_runtime();
     let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-        descriptor("unit"),
-        novarocks_connector_types::testkit::local_connector_binding_epoch(),
-        CatalogHandle::new(
-            CatalogName::parse("unit").unwrap(),
-            CatalogVersion::from_bytes([1; 32]),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                CatalogName::parse("unit").unwrap(),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            descriptor("unit").connector_name,
         ),
+        novarocks_connector_types::testkit::local_connector_binding_epoch(),
         runtime,
     );
     // Two controlled orders and one simultaneous start use the same borrowed

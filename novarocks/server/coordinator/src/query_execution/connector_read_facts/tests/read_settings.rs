@@ -25,9 +25,7 @@ use novarocks_connector_api::connector::read_stack::{
     ColumnHandle, ConnectorSplit, SessionPropertyValue,
 };
 use novarocks_connector_types::ConnectorReadRelationKind;
-use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion};
 use novarocks_iceberg::catalog_config::{
     PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY as ROWS,
     PARQUET_READ_BLOCK_SIZE_SESSION_PROPERTY as SIZE,
@@ -50,8 +48,7 @@ impl ConnectorSplit for ReadSettingSplit {
 }
 
 struct ReadSettingRuntime {
-    descriptor: CatalogConnectorBinding,
-    catalog: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorReadBinding,
 }
 
 impl TypedConnectorReadRuntime for ReadSettingRuntime {
@@ -61,12 +58,8 @@ impl TypedConnectorReadRuntime for ReadSettingRuntime {
     type Transaction = ();
     type Split = ReadSettingSplit;
 
-    fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
 
     fn transaction(&self) {}
@@ -83,11 +76,10 @@ impl TypedConnectorReadRuntime for ReadSettingRuntime {
 pub(super) fn negotiation_handles() -> (ConnectorReadTableHandle, [ConnectorReadColumnHandle; 2]) {
     let selected_catalog_name = CatalogName::parse("fixture").unwrap();
     let adapter = ReadRuntimeAdapter::new(Arc::new(ReadSettingRuntime {
-        descriptor: CatalogConnectorBinding {
-            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
-        catalog: CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        binding: novarocks_connector_types::ConnectorReadBinding::new(
+            CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+            novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+        ),
     }));
     (
         adapter.wrap_table(()),
@@ -149,11 +141,10 @@ fn bound_catalog_read_settings_reach_relation() {
         let observed = &pins[item.catalog];
         let descriptor = observed.binding().descriptor().clone();
         let adapter = ReadRuntimeAdapter::new(Arc::new(ReadSettingRuntime {
-            catalog: CatalogHandle::new(
-                descriptor.catalog_name.clone(),
-                CatalogVersion::from_bytes([1; 32]),
+            binding: novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(descriptor.catalog_name, CatalogVersion::from_bytes([1; 32])),
+                descriptor.connector_name,
             ),
-            descriptor,
         }));
         let session = bound_read_session(&base, item.state.property_inputs(), observed).unwrap();
         let relation = adapter

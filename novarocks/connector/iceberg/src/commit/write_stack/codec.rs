@@ -164,7 +164,7 @@ struct IcebergWriteCodec {
 impl IcebergWriteCodec {
     fn new(adapter: IcebergWriteAdapter) -> Self {
         let values = IcebergWriteValueCodec::new(Arc::<str>::from(
-            adapter.binding().descriptor().catalog_name.as_str(),
+            adapter.binding().catalog_handle().catalog_name().as_str(),
         ));
         Self { adapter, values }
     }
@@ -176,7 +176,7 @@ impl IcebergWriteCodec {
     ) -> Result<(), ConnectorCodecError> {
         let binding = self.adapter.binding();
         context.expected_header().validate_expected(
-            &binding.descriptor().connector_name,
+            binding.connector_name(),
             binding.catalog_handle(),
             category,
         )
@@ -185,7 +185,7 @@ impl IcebergWriteCodec {
     fn envelope_header(&self, category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
         let binding = self.adapter.binding();
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         )
@@ -2108,8 +2108,8 @@ mod tests {
     use super::*;
     use novarocks_connector_api::connector::ConnectorDecodeContext;
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorDecodeLedger,
-        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorName,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorDecodeLedger, ConnectorDecodeLimits,
+        ConnectorEnvelopeHeader, ConnectorName,
     };
     use novarocks_proto::connector_write as public_dto;
     use novarocks_rpc_codec::ProtocolErrorKind;
@@ -2126,14 +2126,10 @@ mod tests {
 
     fn adapter(catalog: &str, version: u8) -> IcebergWriteAdapter {
         let catalog_name = CatalogName::parse(catalog).expect("catalog name");
-        build_write_adapter(
-            CatalogConnectorBinding {
-                connector_name: ConnectorName::parse(crate::CONNECTOR_NAME)
-                    .expect("connector name"),
-                catalog_name: catalog_name.clone(),
-            },
+        build_write_adapter(novarocks_connector_types::ConnectorWriteBinding::new(
             CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([version; 32])),
-        )
+            ConnectorName::parse(crate::CONNECTOR_NAME).expect("connector name"),
+        ))
     }
 
     struct Facets {

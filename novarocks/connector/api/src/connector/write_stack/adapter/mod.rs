@@ -32,10 +32,7 @@ use std::sync::Arc;
 use crate::connector::write_stack::runtime::{
     ConnectorCommitFragment, ConnectorWriteCommitSession, ConnectorWriterHandle, OpaqueWritePayload,
 };
-use crate::connector::{
-    CatalogConnectorBinding, CatalogHandle, ConnectorError, ConnectorErrorKind,
-    ConnectorPayloadRetentionGuard,
-};
+use crate::connector::{ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard};
 
 /// One connector's concrete write domain, bound to one exact catalog generation.
 pub trait TypedConnectorWriteRuntime: Send + Sync + 'static {
@@ -47,8 +44,7 @@ pub trait TypedConnectorWriteRuntime: Send + Sync + 'static {
     /// One connector artifact description produced by one finished writer.
     type CommitFragment: Debug + Send + Sync + 'static;
 
-    fn descriptor(&self) -> &CatalogConnectorBinding;
-    fn catalog_handle(&self) -> &CatalogHandle;
+    fn binding(&self) -> &ConnectorWriteBinding;
 }
 
 pub struct WriteRuntimeAdapter<P> {
@@ -67,15 +63,7 @@ impl<P> Clone for WriteRuntimeAdapter<P> {
 
 impl<P: TypedConnectorWriteRuntime> WriteRuntimeAdapter<P> {
     pub fn new(connector: Arc<P>) -> Self {
-        assert_eq!(
-            connector.descriptor().catalog_name,
-            *connector.catalog_handle().catalog_name(),
-            "connector write runtime descriptor and catalog handle must name the same catalog"
-        );
-        let binding = ConnectorWriteBinding::new(
-            connector.descriptor().clone(),
-            connector.catalog_handle().clone(),
-        );
+        let binding = connector.binding().clone();
         Self { connector, binding }
     }
 
@@ -228,6 +216,7 @@ fn type_error() -> ConnectorError {
 mod tests {
     use super::*;
     use crate::connector::{CatalogName, CatalogVersion, ConnectorName};
+    use novarocks_connector_types::CatalogHandle;
 
     #[derive(Clone, Debug, Eq, PartialEq)]
     struct FakeCommit(u8);
@@ -242,21 +231,16 @@ mod tests {
     struct OtherWriterHandle(u8);
 
     struct FakeConnector {
-        descriptor: CatalogConnectorBinding,
-        catalog_handle: CatalogHandle,
+        binding: ConnectorWriteBinding,
     }
 
     impl FakeConnector {
         fn new(catalog: &str, version: u8) -> Arc<Self> {
             let catalog_name = CatalogName::parse(catalog).expect("catalog name");
             Arc::new(Self {
-                descriptor: CatalogConnectorBinding {
-                    connector_name: ConnectorName::parse("fake").expect("connector name"),
-                    catalog_name: catalog_name.clone(),
-                },
-                catalog_handle: CatalogHandle::new(
-                    catalog_name,
-                    CatalogVersion::from_bytes([version; 32]),
+                binding: ConnectorWriteBinding::new(
+                    CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([version; 32])),
+                    ConnectorName::parse("fake").expect("connector name"),
                 ),
             })
         }
@@ -267,18 +251,13 @@ mod tests {
         type WriterHandle = FakeWriterHandle;
         type CommitFragment = FakeCommitFragment;
 
-        fn descriptor(&self) -> &CatalogConnectorBinding {
-            &self.descriptor
-        }
-
-        fn catalog_handle(&self) -> &CatalogHandle {
-            &self.catalog_handle
+        fn binding(&self) -> &ConnectorWriteBinding {
+            &self.binding
         }
     }
 
     struct OtherConnector {
-        descriptor: CatalogConnectorBinding,
-        catalog_handle: CatalogHandle,
+        binding: ConnectorWriteBinding,
     }
 
     impl TypedConnectorWriteRuntime for OtherConnector {
@@ -286,12 +265,8 @@ mod tests {
         type WriterHandle = OtherWriterHandle;
         type CommitFragment = FakeCommitFragment;
 
-        fn descriptor(&self) -> &CatalogConnectorBinding {
-            &self.descriptor
-        }
-
-        fn catalog_handle(&self) -> &CatalogHandle {
-            &self.catalog_handle
+        fn binding(&self) -> &ConnectorWriteBinding {
+            &self.binding
         }
     }
 
@@ -316,11 +291,8 @@ mod tests {
         type CommitSession = FakeCommit;
         type WriterHandle = FakeWriterHandle;
         type CommitFragment = TrackedFragment;
-        fn descriptor(&self) -> &CatalogConnectorBinding {
-            &self.0.descriptor
-        }
-        fn catalog_handle(&self) -> &CatalogHandle {
-            &self.0.catalog_handle
+        fn binding(&self) -> &ConnectorWriteBinding {
+            &self.0.binding
         }
     }
 
@@ -466,15 +438,13 @@ mod tests {
     #[test]
     fn a_same_binding_adapter_with_a_different_domain_type_is_corrupt_data_not_a_silent_cast() {
         let catalog_name = CatalogName::parse("unit").expect("catalog name");
-        let descriptor = CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("fake").expect("connector name"),
-            catalog_name: catalog_name.clone(),
-        };
         let catalog_handle = CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([1; 32]));
         let mine = WriteRuntimeAdapter::new(FakeConnector::new("unit", 1));
         let impostor = WriteRuntimeAdapter::new(Arc::new(OtherConnector {
-            descriptor,
-            catalog_handle,
+            binding: ConnectorWriteBinding::new(
+                catalog_handle,
+                ConnectorName::parse("fake").expect("connector name"),
+            ),
         }));
         assert_eq!(impostor.binding(), mine.binding());
 

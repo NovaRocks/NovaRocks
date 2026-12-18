@@ -57,27 +57,23 @@ fn limits() -> ConnectorBindingProjectionLimits {
         max_work: 64 * SOURCE,
     }
 }
-fn read(instance: &str, name: &str) -> ConnectorReadBinding {
+fn read(name: &str) -> ConnectorReadBinding {
     ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: CatalogName::try_from_canonical(instance).unwrap(),
-        },
         CatalogHandle::new(
             CatalogName::try_from_canonical(name).unwrap(),
             CatalogVersion::from_bytes([17; 32]),
         ),
+        ConnectorName::parse("iceberg").unwrap(),
     )
 }
-fn write(instance: &str, name: &str) -> ConnectorWriteBinding {
-    let r = read(instance, name);
-    ConnectorWriteBinding::new(r.descriptor().clone(), r.catalog_handle().clone())
+fn write(name: &str) -> ConnectorWriteBinding {
+    let r = read(name);
+    ConnectorWriteBinding::new(r.catalog_handle().clone(), r.connector_name().clone())
 }
-fn expected(id: u32, instance: &str, name: &str) -> wire::ConnectorBindingDefinition {
+fn expected(id: u32, name: &str) -> wire::ConnectorBindingDefinition {
     wire::ConnectorBindingDefinition {
         id,
         connector_name: "iceberg".into(),
-        instance_id: instance.into(),
         catalog: Some(catalog::CatalogHandle {
             catalog_name: name.into(),
             version: vec![17; 32],
@@ -134,8 +130,8 @@ fn arc_bytes(n: usize) -> usize {
 
 #[test]
 fn joint_connector_mixed_wire_and_role_exact_loans_preserve_sparse_order() {
-    let r = read("read_lake", "catalog_r");
-    let w = write("write_lake", "catalog_w");
+    let r = read("catalog_r");
+    let w = write("catalog_w");
     let inputs = [
         (u32::MAX, ConnectorBindingSource::Write(&w)),
         (0, ConnectorBindingSource::Read(&r)),
@@ -144,10 +140,7 @@ fn joint_connector_mixed_wire_and_role_exact_loans_preserve_sparse_order() {
     let encoded = encode_joint_connector_bindings(&inputs, SOURCE, limits(), &c).unwrap();
     assert_eq!(
         encoded.as_wire(),
-        [
-            expected(u32::MAX, "write_lake", "catalog_w"),
-            expected(0, "read_lake", "catalog_r")
-        ]
+        [expected(u32::MAX, "catalog_w"), expected(0, "catalog_r")]
     );
     assert!(std::ptr::eq(
         encoded.original_control(),
@@ -164,24 +157,16 @@ fn joint_connector_mixed_wire_and_role_exact_loans_preserve_sparse_order() {
     assert_eq!(encoded.write_source_id(&w).unwrap(), u32::MAX);
     let decoded = decode_joint_connector_bindings(encoded.as_wire(), SOURCE, limits(), &c).unwrap();
     assert!(std::ptr::eq(decoded.as_wire(), encoded.as_wire()));
-    for (id, instance, name) in [
-        (u32::MAX, "write_lake", "catalog_w"),
-        (0, "read_lake", "catalog_r"),
-    ] {
+    for (id, name) in [(u32::MAX, "catalog_w"), (0, "catalog_r")] {
         let r = decoded.binding(id).unwrap().unwrap();
         let w = decoded.write_binding(id).unwrap().unwrap();
-        assert_eq!(r.descriptor(), w.descriptor());
+        assert_eq!(r.connector_name(), w.connector_name());
         assert_eq!(r.catalog_handle(), w.catalog_handle());
-        assert_eq!(w.descriptor().catalog_name.as_str(), instance);
         assert_eq!(w.catalog_handle().catalog_name().as_str(), name);
         assert_eq!(w.catalog_handle().version().as_bytes(), &[17; 32]);
         assert!(std::ptr::eq(
-            r.descriptor().connector_name.as_str(),
-            w.descriptor().connector_name.as_str()
-        ));
-        assert!(std::ptr::eq(
-            r.descriptor().catalog_name.as_str(),
-            w.descriptor().catalog_name.as_str()
+            r.connector_name().as_str(),
+            w.connector_name().as_str()
         ));
         assert!(std::ptr::eq(
             r.catalog_handle().catalog_name().as_str(),
@@ -194,10 +179,10 @@ fn joint_connector_mixed_wire_and_role_exact_loans_preserve_sparse_order() {
 
 #[test]
 fn joint_connector_cross_role_duplicate_and_exact_pointer_ambiguity_never_fall_through() {
-    let r = read("lake", "lake");
-    let w = write("lake", "lake");
-    let foreign_r = read("lake", "lake");
-    let foreign_w = write("lake", "lake");
+    let r = read("lake");
+    let w = write("lake");
+    let foreign_r = read("lake");
+    let foreign_w = write("lake");
     let c = Control::default();
     let duplicate = [
         (0, ConnectorBindingSource::Read(&r)),
@@ -238,7 +223,7 @@ fn joint_connector_cross_role_duplicate_and_exact_pointer_ambiguity_never_fall_t
     let e = encode_joint_connector_bindings(&write_only, SOURCE, limits(), &c).unwrap();
     assert!(e.binding(0).unwrap().is_none());
     assert!(e.source_id(&r).is_err());
-    let raw = [expected(0, "lake", "lake"), expected(0, "lake", "lake")];
+    let raw = [expected(0, "lake"), expected(0, "lake")];
     assert!(matches!(
         decode_joint_connector_bindings(&raw, SOURCE, limits(), &c),
         Err(Error::Index(_))
@@ -246,9 +231,9 @@ fn joint_connector_cross_role_duplicate_and_exact_pointer_ambiguity_never_fall_t
 }
 
 #[test]
-fn joint_connector_independent_request_layout_shares_three_arcs_once_and_preserves_read_facade() {
-    let r = read("lake", "lake");
-    let w = write("lake", "lake");
+fn joint_connector_independent_request_layout_shares_two_arcs_once_and_preserves_read_facade() {
+    let r = read("lake");
+    let w = write("lake");
     let c = Control::default();
     let inputs = [
         (0, ConnectorBindingSource::Read(&r)),
@@ -257,8 +242,8 @@ fn joint_connector_independent_request_layout_shares_three_arcs_once_and_preserv
     let e = encode_joint_connector_bindings(&inputs, SOURCE, limits(), &c).unwrap();
     let ebytes = array_bytes::<usize>(2)
         + array_bytes::<wire::ConnectorBindingDefinition>(2)
-        + 2 * (7 + 4 + 4 + 32);
-    assert_eq!(e.facts().allocation_requests_upper_bound, 10);
+        + 2 * (7 + 4 + 32);
+    assert_eq!(e.facts().allocation_requests_upper_bound, 8);
     assert_eq!(e.facts().allocation_request_bytes_upper_bound, ebytes);
     assert_eq!(
         e.facts().coexisting_source_and_request_bytes_upper_bound,
@@ -268,8 +253,8 @@ fn joint_connector_independent_request_layout_shares_three_arcs_once_and_preserv
     let dbytes = array_bytes::<usize>(2)
         + array_bytes::<ConnectorReadBinding>(2)
         + array_bytes::<ConnectorWriteBinding>(2)
-        + 2 * (arc_bytes(7) + 2 * arc_bytes(4));
-    assert_eq!(d.facts().allocation_requests_upper_bound, 9);
+        + 2 * (arc_bytes(7) + arc_bytes(4));
+    assert_eq!(d.facts().allocation_requests_upper_bound, 7);
     assert_eq!(d.facts().allocation_request_bytes_upper_bound, dbytes);
     assert_eq!(
         d.facts().coexisting_source_and_request_bytes_upper_bound,
@@ -281,7 +266,7 @@ fn joint_connector_independent_request_layout_shares_three_arcs_once_and_preserv
         + array_bytes::<usize>(2)
         + array_bytes::<ConnectorReadBinding>(d.bindings.capacity())
         + array_bytes::<ConnectorWriteBinding>(d.write_bindings.capacity())
-        + 2 * (arc_bytes(7) + 2 * arc_bytes(4));
+        + 2 * (arc_bytes(7) + arc_bytes(4));
     assert_eq!(d.retained_invoice_floor().unwrap(), retained);
     let old_inputs = [(0, &r)];
     let joint_inputs = [(0, ConnectorBindingSource::Read(&r))];
@@ -291,7 +276,7 @@ fn joint_connector_independent_request_layout_shares_three_arcs_once_and_preserv
     assert_eq!(old.facts(), joint.facts());
     let old = decode_connector_bindings(joint.as_wire(), SOURCE, limits(), &c).unwrap();
     assert!(old.write_binding(0).unwrap().is_none());
-    assert_eq!(old.facts().allocation_requests_upper_bound, 5);
+    assert_eq!(old.facts().allocation_requests_upper_bound, 4);
     let empty = encode_joint_connector_bindings(&[], 0, limits(), &c).unwrap();
     assert_eq!(empty.facts().allocation_requests_upper_bound, 0);
     let empty = decode_joint_connector_bindings(&[], 0, limits(), &c).unwrap();
@@ -301,8 +286,8 @@ fn joint_connector_independent_request_layout_shares_three_arcs_once_and_preserv
 
 #[test]
 fn joint_connector_all_five_exact_under_limits_keep_numeric_resource_primary() {
-    let r = read("lake", "lake");
-    let w = write("lake", "lake");
+    let r = read("lake");
+    let w = write("lake");
     let inputs = [
         (0, ConnectorBindingSource::Read(&r)),
         (u32::MAX, ConnectorBindingSource::Write(&w)),
@@ -350,8 +335,8 @@ fn joint_connector_all_five_exact_under_limits_keep_numeric_resource_primary() {
         encode_joint_connector_bindings(&inputs, 0, limits(), &c),
         Err(Error::InvalidShape(_))
     ));
-    let mut raw = expected(0, "lake", "lake");
-    raw.instance_id.reserve(8192);
+    let mut raw = expected(0, "lake");
+    raw.catalog.as_mut().unwrap().catalog_name.reserve(8192);
     assert!(matches!(
         decode_joint_connector_bindings(
             &[raw],
@@ -365,8 +350,8 @@ fn joint_connector_all_five_exact_under_limits_keep_numeric_resource_primary() {
 
 #[test]
 fn joint_connector_small_success_and_ordinary_tails_keep_every_original_control_prefix() {
-    let r = read("lake", "lake");
-    let w = write("writer", "catalog");
+    let r = read("lake");
+    let w = write("catalog");
     let inputs = [
         (u32::MAX, ConnectorBindingSource::Write(&w)),
         (0, ConnectorBindingSource::Read(&r)),
@@ -376,10 +361,7 @@ fn joint_connector_small_success_and_ordinary_tails_keep_every_original_control_
         false,
         CompilePhase::Encode,
     );
-    let raw = [
-        expected(u32::MAX, "writer", "catalog"),
-        expected(0, "lake", "lake"),
-    ];
+    let raw = [expected(u32::MAX, "catalog"), expected(0, "lake")];
     all_prefixes(
         |c| decode_joint_connector_bindings(&raw, SOURCE, limits(), c).map(|_| ()),
         false,
@@ -394,7 +376,7 @@ fn joint_connector_small_success_and_ordinary_tails_keep_every_original_control_
         true,
         CompilePhase::Encode,
     );
-    let mut absent = expected(0, "lake", "lake");
+    let mut absent = expected(0, "lake");
     absent.catalog = None;
     all_prefixes(
         |c| {
@@ -404,7 +386,7 @@ fn joint_connector_small_success_and_ordinary_tails_keep_every_original_control_
         true,
         CompilePhase::Decode,
     );
-    let invalid = expected(0, "UPPER", "lake");
+    let invalid = expected(0, "UPPER");
     all_prefixes(
         |c| {
             decode_joint_connector_bindings(std::slice::from_ref(&invalid), SOURCE, limits(), c)
@@ -414,7 +396,7 @@ fn joint_connector_small_success_and_ordinary_tails_keep_every_original_control_
         CompilePhase::Decode,
     );
     for n in [0, 31, 33] {
-        let mut invalid = expected(0, "lake", "lake");
+        let mut invalid = expected(0, "lake");
         invalid.catalog.as_mut().unwrap().version = vec![17; n];
         assert!(matches!(
             decode_joint_connector_bindings(&[invalid], SOURCE, limits(), &Control::default()),
@@ -425,8 +407,8 @@ fn joint_connector_small_success_and_ordinary_tails_keep_every_original_control_
 
 #[test]
 fn joint_connector_real_mixed_320_source_loops_observe_quantum_and_keep_ordered_views() {
-    let r = read("read_lake", "catalog_r");
-    let w = write("write_lake", "catalog_w");
+    let r = read("catalog_r");
+    let w = write("catalog_w");
     let inputs: Vec<_> = (0..320)
         .rev()
         .map(|id| {
@@ -448,11 +430,6 @@ fn joint_connector_real_mixed_320_source_loops_observe_quantum_and_keep_ordered_
             *raw,
             expected(
                 if id == 319 { u32::MAX } else { id },
-                if id.is_multiple_of(2) {
-                    "read_lake"
-                } else {
-                    "write_lake"
-                },
                 if id.is_multiple_of(2) {
                     "catalog_r"
                 } else {
@@ -500,16 +477,13 @@ fn joint_connector_real_mixed_320_source_loops_observe_quantum_and_keep_ordered_
 
 #[test]
 fn joint_connector_sealed_lookup_and_retained_floor_use_original_controller() {
-    let r = read("lake", "lake");
-    let w = write("writer", "catalog");
+    let r = read("lake");
+    let w = write("catalog");
     let inputs = [
         (0, ConnectorBindingSource::Read(&r)),
         (u32::MAX, ConnectorBindingSource::Write(&w)),
     ];
-    let raw = [
-        expected(0, "lake", "lake"),
-        expected(u32::MAX, "writer", "catalog"),
-    ];
+    let raw = [expected(0, "lake"), expected(u32::MAX, "catalog")];
     for direction in 0..2 {
         for operation in 0..5 {
             if direction == 1 && operation >= 3 {
@@ -642,7 +616,7 @@ fn joint_connector_known_facts_gate_precedes_pending_quantum_and_read_facade_tra
             (CompilePhase::Encode, 3)
         ]
     );
-    let r = read("lake", "lake");
+    let r = read("lake");
     for ordinary in [false, true] {
         let read_inputs = if ordinary {
             vec![(0, &r), (0, &r)]
@@ -673,11 +647,8 @@ fn joint_connector_known_facts_gate_precedes_pending_quantum_and_read_facade_tra
     // belongs to the source invoice even though output requests are identical.
     let instance = CatalogName::try_from_canonical("lake").unwrap();
     let shared = ConnectorWriteBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: instance.clone(),
-        },
         CatalogHandle::new(instance, CatalogVersion::from_bytes([17; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let inputs = [(0, ConnectorBindingSource::Write(&shared))];
     let known = array_bytes::<(u32, ConnectorBindingSource<'_>)>(1)

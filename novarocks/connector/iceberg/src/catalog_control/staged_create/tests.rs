@@ -1849,13 +1849,17 @@ fn binding_rejects_missing_changed_or_foreign_seal_before_catalog_and_preserves_
             CatalogVersion::from_bytes([1; 32]),
         );
         let source_adapter = crate::commit::write_stack::runtime::build_write_adapter(
-            adapter.descriptor.clone(),
-            catalog_handle.clone(),
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                catalog_handle.clone(),
+                adapter.descriptor.connector_name.clone(),
+            ),
         );
         let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-            adapter.descriptor.clone(),
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                catalog_handle,
+                adapter.descriptor.connector_name.clone(),
+            ),
             owner.incarnation,
-            catalog_handle,
             adapter.runtime.clone(),
         );
         let expected = session.expected_targets();

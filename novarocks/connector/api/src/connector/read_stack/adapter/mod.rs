@@ -64,8 +64,7 @@ use super::{
     SystemTableUnitHint,
 };
 use crate::connector::{
-    CatalogConnectorBinding, CatalogHandle, ConnectorError, ConnectorExecutionResources,
-    ConnectorPinnedFileSet, ConnectorRequestContext,
+    ConnectorError, ConnectorExecutionResources, ConnectorPinnedFileSet, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorReadChangeWindow;
 
@@ -78,8 +77,7 @@ pub trait TypedConnectorReadRuntime: Send + Sync + 'static {
     type Transaction: Clone + Debug + Send + Sync + 'static;
     type Split: ConnectorSplit;
 
-    fn descriptor(&self) -> &CatalogConnectorBinding;
-    fn catalog_handle(&self) -> &CatalogHandle;
+    fn binding(&self) -> &ConnectorReadBinding;
 
     /// The transaction frozen with this exact connector binding.  It is copied
     /// only into an opaque relation at the connector-side creation boundary.
@@ -635,15 +633,7 @@ impl<P> Clone for ReadRuntimeAdapter<P> {
 
 impl<P: TypedConnectorReadRuntime> ReadRuntimeAdapter<P> {
     pub fn new(connector: Arc<P>) -> Self {
-        assert_eq!(
-            connector.descriptor().catalog_name,
-            *connector.catalog_handle().catalog_name(),
-            "connector read runtime descriptor and catalog handle must name the same catalog"
-        );
-        let binding = ConnectorReadBinding::new(
-            connector.descriptor().clone(),
-            connector.catalog_handle().clone(),
-        );
+        let binding = connector.binding().clone();
         Self { connector, binding }
     }
 
@@ -905,7 +895,7 @@ impl<P: TypedConnectorReadMetadata> ConnectorReadMetadata for ReadRuntimeAdapter
         owner: &'a mut Option<crate::connector::ConnectorProcessLocalPayload>,
     ) -> super::runtime::ConnectorPreparedSourceReadFuture<'a> {
         Box::pin(async move {
-            if request.observed_table().owner() != &self.connector.descriptor().catalog_name {
+            if request.observed_table().owner() != self.binding.catalog_handle().catalog_name() {
                 return Err(binding_error());
             }
             let prepared = self
@@ -1922,6 +1912,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use novarocks_connector_types::CatalogHandle;
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::SystemTime;
@@ -1969,8 +1960,7 @@ mod tests {
         // Representative connector-private request inventory. It must not be
         // retained merely because a completed fact receipt has aliases.
         _source_request_inventory: Option<SourceDropWitness>,
-        descriptor: CatalogConnectorBinding,
-        catalog_handle: CatalogHandle,
+        binding: ConnectorReadBinding,
         public_schema_calls: AtomicU64,
         preparation_gate: std::sync::Mutex<Option<futures::channel::oneshot::Receiver<()>>>,
         prepared_calls: AtomicU64,
@@ -1983,13 +1973,12 @@ mod tests {
         fn new() -> Self {
             Self {
                 _source_request_inventory: None,
-                descriptor: CatalogConnectorBinding {
-                    connector_name: ConnectorName::parse("probe").expect("connector name"),
-                    catalog_name: CatalogName::parse("catalog").expect("catalog name"),
-                },
-                catalog_handle: CatalogHandle::new(
-                    CatalogName::parse("catalog").expect("catalog name"),
-                    crate::connector::CatalogVersion::from_bytes([3; 32]),
+                binding: ConnectorReadBinding::new(
+                    CatalogHandle::new(
+                        CatalogName::parse("catalog").expect("catalog name"),
+                        crate::connector::CatalogVersion::from_bytes([3; 32]),
+                    ),
+                    ConnectorName::parse("probe").expect("connector name"),
                 ),
                 public_schema_calls: AtomicU64::new(0),
                 preparation_gate: std::sync::Mutex::new(None),
@@ -2008,12 +1997,8 @@ mod tests {
         type Transaction = ();
         type Split = Split;
 
-        fn descriptor(&self) -> &CatalogConnectorBinding {
-            &self.descriptor
-        }
-
-        fn catalog_handle(&self) -> &CatalogHandle {
-            &self.catalog_handle
+        fn binding(&self) -> &ConnectorReadBinding {
+            &self.binding
         }
 
         fn transaction(&self) -> Self::Transaction {}
@@ -2423,7 +2408,12 @@ mod tests {
             ConnectorTableMetadata::try_new_typed(
                 ConnectorTableMetadataHeader {
                     identity: ConnectorTableIdentity {
-                        catalog_name: adapter.connector.descriptor.catalog_name.clone(),
+                        catalog_name: adapter
+                            .connector
+                            .binding
+                            .catalog_handle()
+                            .catalog_name()
+                            .clone(),
                         namespace: "db".into(),
                         table: "source".into(),
                     },
@@ -2432,7 +2422,12 @@ mod tests {
                     version: None,
                     statistics_data_version: None,
                     table: crate::connector::ConnectorTableHandle::try_new(
-                        adapter.connector.descriptor.catalog_name.clone(),
+                        adapter
+                            .connector
+                            .binding
+                            .catalog_handle()
+                            .catalog_name()
+                            .clone(),
                         bytes::Bytes::from_static(b"prepared-source"),
                     )
                     .unwrap(),
@@ -2472,7 +2467,7 @@ mod tests {
         .unwrap();
         let revision = |snapshot| {
             crate::connector::ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                adapter.connector.descriptor.connector_name.clone(),
+                adapter.connector.binding.connector_name().clone(),
                 &object,
                 Some(snapshot),
             )
@@ -2481,7 +2476,12 @@ mod tests {
         let name = SchemaTableName::try_new("db", "source").unwrap();
         let observation = crate::connector::ConnectorProcessLocalPayload::new(
             crate::connector::LocalConnectorBindingKey {
-                catalog_name: adapter.connector.descriptor.catalog_name.clone(),
+                catalog_name: adapter
+                    .connector
+                    .binding
+                    .catalog_handle()
+                    .catalog_name()
+                    .clone(),
                 incarnation: crate::connector::LocalConnectorBindingEpoch::from_bytes([1; 16]),
             },
             Arc::new(41_i64),
@@ -2634,9 +2634,12 @@ mod tests {
         let connector = Arc::new(Probe::new());
         let adapter = ReadRuntimeAdapter::new(Arc::clone(&connector));
         let mut foreign = Probe::new();
-        foreign.catalog_handle = CatalogHandle::new(
-            foreign.descriptor.catalog_name.clone(),
-            crate::connector::CatalogVersion::from_bytes([4; 32]),
+        foreign.binding = ConnectorReadBinding::new(
+            CatalogHandle::new(
+                foreign.binding.catalog_handle().catalog_name().clone(),
+                crate::connector::CatalogVersion::from_bytes([4; 32]),
+            ),
+            foreign.binding.connector_name().clone(),
         );
         let foreign = ReadRuntimeAdapter::new(Arc::new(foreign));
         let source = prepared_source(&adapter, None);
@@ -2933,7 +2936,7 @@ mod tests {
         let weak = Arc::downgrade(&retained);
         let mut owner = Some(crate::connector::ConnectorProcessLocalPayload::new(
             crate::connector::LocalConnectorBindingKey {
-                catalog_name: connector.descriptor.catalog_name.clone(),
+                catalog_name: connector.binding.catalog_handle().catalog_name().clone(),
                 incarnation: crate::connector::LocalConnectorBindingEpoch::from_bytes([1; 16]),
             },
             retained,
@@ -3028,9 +3031,12 @@ mod tests {
     fn public_read_schema_refuses_a_column_of_another_generation() {
         let adapter = ReadRuntimeAdapter::new(Arc::new(Probe::new()));
         let mut other = Probe::new();
-        other.catalog_handle = CatalogHandle::new(
-            CatalogName::parse("catalog").expect("catalog name"),
-            crate::connector::CatalogVersion::from_bytes([4; 32]),
+        other.binding = ConnectorReadBinding::new(
+            CatalogHandle::new(
+                CatalogName::parse("catalog").expect("catalog name"),
+                crate::connector::CatalogVersion::from_bytes([4; 32]),
+            ),
+            other.binding.connector_name().clone(),
         );
         let other = ReadRuntimeAdapter::new(Arc::new(other));
         let table = adapter.wrap_table(Table);
@@ -3156,13 +3162,12 @@ mod tests {
 
         let foreign_adapter = ReadRuntimeAdapter::new(Arc::new(Probe {
             public_schema_calls: AtomicU64::new(0),
-            descriptor: CatalogConnectorBinding {
-                connector_name: ConnectorName::parse("probe").expect("connector name"),
-                catalog_name: CatalogName::parse("other").expect("catalog name"),
-            },
-            catalog_handle: CatalogHandle::new(
-                CatalogName::parse("other").expect("catalog name"),
-                crate::connector::CatalogVersion::from_bytes([4; 32]),
+            binding: ConnectorReadBinding::new(
+                CatalogHandle::new(
+                    CatalogName::parse("other").expect("catalog name"),
+                    crate::connector::CatalogVersion::from_bytes([4; 32]),
+                ),
+                ConnectorName::parse("probe").expect("connector name"),
             ),
 
             ..Probe::new()
@@ -3201,13 +3206,12 @@ mod tests {
         let adapter = ReadRuntimeAdapter::new(Arc::new(Probe::new()));
         let foreign_adapter = ReadRuntimeAdapter::new(Arc::new(Probe {
             public_schema_calls: AtomicU64::new(0),
-            descriptor: CatalogConnectorBinding {
-                connector_name: ConnectorName::parse("probe").expect("connector name"),
-                catalog_name: CatalogName::parse("foreign").expect("catalog name"),
-            },
-            catalog_handle: CatalogHandle::new(
-                CatalogName::parse("foreign").expect("catalog name"),
-                crate::connector::CatalogVersion::from_bytes([9; 32]),
+            binding: ConnectorReadBinding::new(
+                CatalogHandle::new(
+                    CatalogName::parse("foreign").expect("catalog name"),
+                    crate::connector::CatalogVersion::from_bytes([9; 32]),
+                ),
+                ConnectorName::parse("probe").expect("connector name"),
             ),
 
             ..Probe::new()
@@ -3296,13 +3300,12 @@ mod tests {
         let adapter = ReadRuntimeAdapter::new(Arc::new(Probe::new()));
         let foreign_adapter = ReadRuntimeAdapter::new(Arc::new(Probe {
             public_schema_calls: AtomicU64::new(0),
-            descriptor: CatalogConnectorBinding {
-                connector_name: ConnectorName::parse("probe").expect("connector name"),
-                catalog_name: CatalogName::parse("foreign").expect("catalog name"),
-            },
-            catalog_handle: CatalogHandle::new(
-                CatalogName::parse("foreign").expect("catalog name"),
-                crate::connector::CatalogVersion::from_bytes([8; 32]),
+            binding: ConnectorReadBinding::new(
+                CatalogHandle::new(
+                    CatalogName::parse("foreign").expect("catalog name"),
+                    crate::connector::CatalogVersion::from_bytes([8; 32]),
+                ),
+                ConnectorName::parse("probe").expect("connector name"),
             ),
 
             ..Probe::new()

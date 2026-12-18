@@ -1710,8 +1710,7 @@ fn add_payload_header_usage(payload: &ConnectorEncodedPayload, usage: &mut Resou
 
 fn add_read_reference_usage(source: &ConnectorReadReference, usage: &mut ResourceUsage) {
     usage.add_byte_counts([
-        source.binding.descriptor().connector_name.as_str().len(),
-        source.binding.descriptor().catalog_name.as_str().len(),
+        source.binding.connector_name().as_str().len(),
         source
             .binding
             .catalog_handle()

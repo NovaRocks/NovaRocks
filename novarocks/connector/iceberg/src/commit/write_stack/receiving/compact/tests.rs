@@ -37,9 +37,7 @@ use novarocks_connector_api::connector::{
     ConnectorPayloadByteBudget, ConnectorWriteFragmentWireDecoder,
     ConnectorWriteFragmentWireEncoder,
 };
-use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorName,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -99,16 +97,13 @@ fn window() -> (Arc<Mutex<Window>>, ConnectorPayloadRetentionGuard) {
 
 fn adapter(version: u8) -> IcebergWriteAdapter {
     let selected_catalog_name = CatalogName::parse("compact-iceberg").unwrap();
-    build_write_adapter(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
+    build_write_adapter(novarocks_connector_types::ConnectorWriteBinding::new(
         CatalogHandle::new(
             selected_catalog_name,
             CatalogVersion::from_bytes([version; 32]),
         ),
-    )
+        ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
+    ))
 }
 
 fn partition() -> IcebergArtifactPartition {

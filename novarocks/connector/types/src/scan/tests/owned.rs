@@ -18,9 +18,9 @@
 use super::super::*;
 use crate::ConnectorReadRelationKind;
 use crate::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFunctionName, ConnectorName,
-    ConnectorReadBinding, ConnectorReadRelationPayload, ConnectorValue, Domain,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorFunctionName, ConnectorName, ConnectorReadBinding,
+    ConnectorReadRelationPayload, ConnectorValue, Domain,
 };
 use bytes::Bytes;
 use novarocks_scalar_types::owned_resources::layout;
@@ -60,16 +60,13 @@ impl Control {
 fn recipe(columns: usize) -> ConnectorReadRelationRecipeDraft {
     let selected_catalog_name = CatalogName::try_from_canonical("scan_fixture").unwrap();
     let binding = ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let payload = |category| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().connector_name.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),

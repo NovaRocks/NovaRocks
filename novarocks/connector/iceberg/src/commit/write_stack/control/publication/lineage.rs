@@ -157,7 +157,10 @@ async fn real_writer_fragment(
         descriptor.catalog_name.clone(),
         CatalogVersion::from_bytes([9; 32]),
     );
-    let adapter = build_write_adapter(descriptor, catalog.clone());
+    let adapter = build_write_adapter(novarocks_connector_types::ConnectorWriteBinding::new(
+        catalog.clone(),
+        descriptor.connector_name,
+    ));
     let runtime = tokio::runtime::Handle::current();
     let binding = crate::access_binding::IcebergReadBinding::new(
         None,

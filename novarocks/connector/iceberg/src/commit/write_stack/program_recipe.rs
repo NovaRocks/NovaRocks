@@ -102,7 +102,7 @@ fn compile(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ConnectorWriteRecipeDraft, Failure> {
     let binding = draft.binding();
-    if binding.descriptor().connector_name.as_str() != crate::CONNECTOR_NAME {
+    if binding.connector_name().as_str() != crate::CONNECTOR_NAME {
         return Err(invalid(
             "binding",
             "Iceberg writer has another connector identity",
@@ -112,7 +112,7 @@ fn compile(
         .payload()
         .header()
         .validate_expected::<ConnectorCodecError>(
-            &binding.descriptor().connector_name,
+            binding.connector_name(),
             binding.catalog_handle(),
             ConnectorCodecCategory::WriteHandle,
         )
@@ -128,7 +128,7 @@ fn compile(
     let wire = crate::wire::write::decode_writer_handle(draft.payload().payload(), &mut context)
         .map_err(lift)?;
     context.flush_compile_control().map_err(lift)?;
-    let owner = copy_text(binding.descriptor().catalog_name.as_str(), work)?;
+    let owner = copy_text(binding.catalog_handle().catalog_name().as_str(), work)?;
     let value = IcebergWriteValueCodec::new(Arc::<str>::from(owner))
         .decode_writer_handle_value(&wire, &mut context)
         .map_err(lift)?;

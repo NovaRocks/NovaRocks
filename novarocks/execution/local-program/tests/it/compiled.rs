@@ -226,13 +226,7 @@ fn recipe(field: Field) -> ConnectorWriteRecipe {
         CatalogVersion::from_bytes([7; 32]),
     );
     let connector = ConnectorName::parse("iceberg").unwrap();
-    let binding = ConnectorWriteBinding::new(
-        CatalogConnectorBinding {
-            connector_name: connector.clone(),
-            catalog_name: selected_catalog_name,
-        },
-        catalog.clone(),
-    );
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
         bytes::Bytes::from_static(b"fixture"),

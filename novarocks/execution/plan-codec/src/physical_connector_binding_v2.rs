@@ -27,8 +27,8 @@ use crate::{
     physical_connector_payload_v2::{arc_str_bytes, arc_str_bytes_for_mode},
 };
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorIdentityError,
-    ConnectorName, ConnectorReadBinding, ConnectorWriteBinding,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorIdentityError, ConnectorName,
+    ConnectorReadBinding, ConnectorWriteBinding,
 };
 use novarocks_proto::{catalog, physical_package_v2 as wire};
 use novarocks_scalar_types::{
@@ -340,10 +340,10 @@ pub enum ConnectorBindingSource<'source> {
     Write(&'source ConnectorWriteBinding),
 }
 impl ConnectorBindingSource<'_> {
-    fn descriptor(&self) -> &CatalogConnectorBinding {
+    fn connector_name(&self) -> &ConnectorName {
         match self {
-            Self::Read(v) => v.descriptor(),
-            Self::Write(v) => v.descriptor(),
+            Self::Read(v) => v.connector_name(),
+            Self::Write(v) => v.connector_name(),
         }
     }
     fn catalog_handle(&self) -> &CatalogHandle {
@@ -520,10 +520,7 @@ impl<'source, 'control> EncodedConnectorBindings<'source, 'control> {
                 result,
                 add(
                     definition.connector_name.capacity(),
-                    add(
-                        definition.instance_id.capacity(),
-                        add(catalog.catalog_name.capacity(), catalog.version.capacity())?,
-                    )?,
+                    add(catalog.catalog_name.capacity(), catalog.version.capacity())?,
                 )?,
             )?;
             work.step()?;
@@ -639,7 +636,7 @@ impl<'wire, 'control> DecodedConnectorBindings<'wire, 'control> {
             result,
             bytes::<ConnectorReadBinding>(self.bindings.capacity())?,
         )?;
-        // Joint metadata views share the three immutable identity Arcs. Their
+        // Joint metadata views share the two immutable identity Arcs. Their
         // separate vector backing remains live and is charged independently.
         result = add(
             result,
@@ -649,14 +646,9 @@ impl<'wire, 'control> DecodedConnectorBindings<'wire, 'control> {
         for binding in &self.bindings {
             result = add(
                 result,
-                connector_arc(binding.descriptor().connector_name.as_str().len())?,
+                connector_arc(binding.connector_name().as_str().len())?,
             )?;
-            // Each receiving constructor creates three independent Arcs. The
-            // encoder's potentially aliased instance/catalog source differs.
-            result = add(
-                result,
-                connector_arc(binding.descriptor().catalog_name.as_str().len())?,
-            )?;
+            // Both views share the same connector and catalog names.
             result = add(
                 result,
                 connector_arc(binding.catalog_handle().catalog_name().as_str().len())?,
@@ -779,22 +771,17 @@ fn encode_core<'source, 'control>(
     let mut individual = 0;
     for at in 0..inputs.len() {
         let (_, binding) = inputs.at(at);
-        let connector = binding.descriptor().connector_name.as_str().len();
-        let instance = binding.descriptor().catalog_name.as_str().len();
+        let connector = binding.connector_name().as_str().len();
         let catalog = binding.catalog_handle().catalog_name().as_str().len();
-        input_bytes = add(input_bytes, add(connector, add(instance, catalog)?)?)?;
-        // Instance and catalog identities can clone the SAME Arc. Counting
-        // their sum would reject an exactly invoiced lawful source. Max is a
-        // safe floor whether those immutable owners alias or are independent.
+        input_bytes = add(input_bytes, add(connector, catalog)?)?;
         individual = individual.max(add(
             binding.owner_bytes(),
             add(
                 arc_str_bytes_for_mode(connector, admit.is_some())?,
-                arc_str_bytes_for_mode(instance, admit.is_some())?
-                    .max(arc_str_bytes_for_mode(catalog, admit.is_some())?),
+                arc_str_bytes_for_mode(catalog, admit.is_some())?,
             )?,
         )?);
-        for n in [connector, instance, catalog, 32] {
+        for n in [connector, catalog, 32] {
             requests.record(numerical_bytes::<u8>(n, admit.is_some())?)?;
         }
         prefix(
@@ -830,8 +817,7 @@ fn encode_core<'source, 'control>(
         let (id, binding) = inputs.at(at);
         output.push(wire::ConnectorBindingDefinition {
             id,
-            connector_name: string(binding.descriptor().connector_name.as_str(), work)?,
-            instance_id: string(binding.descriptor().catalog_name.as_str(), work)?,
+            connector_name: string(binding.connector_name().as_str(), work)?,
             catalog: Some(catalog::CatalogHandle {
                 catalog_name: string(binding.catalog_handle().catalog_name().as_str(), work)?,
                 version: copy(binding.catalog_handle().version().as_bytes(), work)?,
@@ -950,26 +936,16 @@ fn decode_core<'wire, 'control>(
         };
         input_bytes = add(
             input_bytes,
-            add(
-                definition.connector_name.len(),
-                add(definition.instance_id.len(), catalog.catalog_name.len())?,
-            )?,
+            add(definition.connector_name.len(), catalog.catalog_name.len())?,
         )?;
         known = add(
             known,
             add(
                 definition.connector_name.capacity(),
-                add(
-                    definition.instance_id.capacity(),
-                    add(catalog.catalog_name.capacity(), catalog.version.capacity())?,
-                )?,
+                add(catalog.catalog_name.capacity(), catalog.version.capacity())?,
             )?,
         )?;
-        for n in [
-            definition.connector_name.len(),
-            definition.instance_id.len(),
-            catalog.catalog_name.len(),
-        ] {
+        for n in [definition.connector_name.len(), catalog.catalog_name.len()] {
             requests.record(arc_str_bytes_for_mode(n, admit.is_some())?)?;
         }
         prefix(
@@ -1013,10 +989,6 @@ fn decode_core<'wire, 'control>(
         work.flush()?;
         let connector_name = connector_name.map_err(Error::Identity)?;
         work.flush()?;
-        let descriptor_catalog = CatalogName::try_from_canonical(&definition.instance_id);
-        work.flush()?;
-        let descriptor_catalog = descriptor_catalog.map_err(Error::Identity)?;
-        work.flush()?;
         let catalog_name = CatalogName::try_from_canonical(&catalog.catalog_name);
         work.flush()?;
         let catalog_name = catalog_name.map_err(Error::Identity)?;
@@ -1024,21 +996,17 @@ fn decode_core<'wire, 'control>(
             CatalogVersion::from_bytes(catalog.version.as_slice().try_into().map_err(|_| {
                 invalid("connector binding catalog version is not exactly 32 bytes")
             })?);
-        let descriptor = CatalogConnectorBinding {
-            connector_name,
-            catalog_name: descriptor_catalog,
-        };
         let handle = CatalogHandle::new(catalog_name, version);
         if joint {
-            // Cloning these metadata carriers increments the same three Arcs;
+            // Cloning these metadata carriers increments the same two Arcs;
             // it does not parse, allocate identity backing or grant capability.
             write_output.push(ConnectorWriteBinding::new(
-                descriptor.clone(),
                 handle.clone(),
+                connector_name.clone(),
             ));
             work.step()?;
         }
-        output.push(ConnectorReadBinding::new(descriptor, handle));
+        output.push(ConnectorReadBinding::new(handle, connector_name));
         work.step()?;
     }
     Ok(DecodedConnectorBindings {

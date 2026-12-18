@@ -59,8 +59,7 @@ impl read::ConnectorSplit for Unit {
     }
 }
 struct Connector {
-    descriptor: novarocks_connector_types::CatalogConnectorBinding,
-    catalog: novarocks_connector_types::CatalogHandle,
+    binding: novarocks_connector_types::ConnectorReadBinding,
 }
 impl read::adapter::TypedConnectorReadRuntime for Connector {
     type Table = ();
@@ -68,11 +67,8 @@ impl read::adapter::TypedConnectorReadRuntime for Connector {
     type Column = Column;
     type Transaction = ();
     type Split = Unit;
-    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
-        &self.descriptor
-    }
-    fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
-        &self.catalog
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
     fn transaction(&self) -> Self::Transaction {}
 }
@@ -144,8 +140,10 @@ fn original_request(target: &AssignmentTarget, node: PlanNodeId) -> TaskSplitAss
         vec![0x42].into(),
     );
     let adapter = read::adapter::ReadRuntimeAdapter::new(Arc::new(Connector {
-        descriptor,
-        catalog,
+        binding: novarocks_connector_types::ConnectorReadBinding::new(
+            catalog,
+            descriptor.connector_name,
+        ),
     }));
     let assignment = PlanNodeAssignmentState::new()
         .assign(

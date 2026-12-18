@@ -28,8 +28,8 @@ use novarocks_connector_api::connector::read_stack::{
 };
 use novarocks_connector_api::{PureConnectorManifestEntry, PureConnectorProgramDefinition};
 use novarocks_connector_types::{
-    CatalogVersion, ConnectorCodecCategory, ConnectorCodecError, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, CatalogConnectorBinding, CatalogName, ConnectorName,
+    CatalogName, CatalogVersion, ConnectorCodecCategory,
+    ConnectorCodecError, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
     ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadInputVersion,
     ConnectorReadProperties, ConnectorReadRelationKind, ConnectorReadRelationPayload,
     ConnectorReadRelationRecipeDraft, ConnectorReadStaticFacts, ConnectorValueType,
@@ -39,13 +39,13 @@ use novarocks_execution::connector::scan_queue::SplitPoll;
 use novarocks_execution::runtime::query_options::InstalledQueryDeadline;
 use novarocks_execution_types::failure::{FailureClass, FailureProjection};
 use novarocks_iceberg::access_binding::IcebergReadBinding;
+use novarocks_iceberg::connector_types::{IcebergReadTypes, IcebergReadView};
 use novarocks_iceberg::delete_semantics::{
     PinnedEndpointFacts, ReadDomain, ReadObservationId, TypedPartition,
 };
 use novarocks_iceberg::iceberg::spec::{
     NestedField, PartitionSpec, PrimitiveType, Schema, Struct, Type,
 };
-use novarocks_iceberg::connector_types::{IcebergReadTypes, IcebergReadView};
 use novarocks_iceberg::page_source_provider_factory::IcebergPageSourceProviderFactory;
 use novarocks_iceberg::typed_read::codec::IcebergReadRecipeCompiler;
 use novarocks_iceberg::typed_read::{
@@ -73,11 +73,10 @@ impl Source {
         let selected_catalog_name = CatalogName::try_from_canonical("test.typed").unwrap();
         let transaction = HiveTransactionHandle::new(true, [7; 16]);
         let adapter = ReadRuntimeAdapter::new(Arc::new(IcebergExecutionReadRuntime::new(
-            CatalogConnectorBinding {
-                catalog_name: selected_catalog_name.clone(),
-                connector_name: ConnectorName::parse(novarocks_iceberg::CONNECTOR_NAME).unwrap(),
-            },
-            CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
+            novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
+                ConnectorName::parse(novarocks_iceberg::CONNECTOR_NAME).unwrap(),
+            ),
             transaction,
         )));
         let schema = Schema::builder()
@@ -167,7 +166,7 @@ impl Source {
         let payload = |category, bytes| {
             ConnectorEncodedPayload::new(
                 ConnectorEnvelopeHeader::new(
-                    binding.descriptor().connector_name.clone(),
+                    binding.connector_name().clone(),
                     binding.catalog_handle().clone(),
                     category,
                 ),
@@ -301,7 +300,7 @@ fn run_installed(
     let source = Source::new();
     let frozen = source.frozen(large);
     let (package, receiver) = scan_package_for(frozen.clone());
-    let connector = source.adapter.binding().descriptor().connector_name.clone();
+    let connector = source.adapter.binding().connector_name().clone();
     let connectors = PureConnectorProgramCatalog::<ConnectorCodecError>::try_new(
         &[PureConnectorManifestEntry::new(
             connector.clone(),

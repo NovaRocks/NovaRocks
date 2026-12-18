@@ -23,13 +23,11 @@ use novarocks_connector_api::connector::write_stack::{
 };
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorErrorKind,
-    ConnectorName,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorErrorKind, ConnectorName,
 };
 
 struct TestConnector {
-    descriptor: CatalogConnectorBinding,
-    catalog: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorWriteBinding,
 }
 
 impl TypedConnectorWriteRuntime for TestConnector {
@@ -37,23 +35,18 @@ impl TypedConnectorWriteRuntime for TestConnector {
     type WriterHandle = ();
     type CommitFragment = usize;
 
-    fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog
+    fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+        &self.binding
     }
 }
 
 fn adapter() -> WriteRuntimeAdapter<TestConnector> {
     let catalog_name = CatalogName::parse("write_arrival_test").expect("catalog name");
     WriteRuntimeAdapter::new(Arc::new(TestConnector {
-        descriptor: CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("test").expect("connector name"),
-            catalog_name: catalog_name.clone(),
-        },
-        catalog: CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
+        binding: novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
+            ConnectorName::parse("test").expect("connector name"),
+        ),
     }))
 }
 

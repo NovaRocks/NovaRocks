@@ -48,8 +48,8 @@ impl ConnectorReaderMarker {
         let binding = split.split().binding();
         Some(Self {
             observation,
-            connector_name: binding.descriptor().connector_name.as_str().to_string(),
-            catalog_name: binding.descriptor().catalog_name.as_str().to_string(),
+            connector_name: binding.connector_name().as_str().to_string(),
+            catalog_name: binding.catalog_handle().catalog_name().as_str().to_string(),
             catalog_version: hex_encode(binding.catalog_handle().version().as_bytes()),
             scheduled_split_sequence_id: split.sequence_id(),
         })

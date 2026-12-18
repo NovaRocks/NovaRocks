@@ -886,19 +886,16 @@ fn fragment_cuts_and_filter_type_visits_preserve_pending_late_controls() {
 #[test]
 fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_author() {
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
-        ConnectorCodecCategory, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding,
-        ConnectorReadRelationKind, ConnectorReadRelationPayload,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+        ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationKind,
+        ConnectorReadRelationPayload,
     };
     use novarocks_scalar_types::owned_resources::layout::{arc_layout, bytes_shared_upper};
     let connector = ConnectorName::parse("iceberg").unwrap();
     let selected_catalog_name = CatalogName::parse("resource-fixture").unwrap();
     let binding = ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: connector.clone(),
-            catalog_name: selected_catalog_name.clone(),
-        },
         CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
+        connector.clone(),
     );
     let encoded = |category| {
         ConnectorEncodedPayload::new(

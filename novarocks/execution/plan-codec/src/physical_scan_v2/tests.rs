@@ -42,9 +42,9 @@ use crate::{
 };
 use arrow::datatypes::DataType;
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding,
-    ConnectorReadInputVersion, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadInputVersion,
+    ConnectorReadRelationKind, ConnectorReadRelationPayload,
 };
 use novarocks_expression_types::{ExprId, RootOrdinal};
 use novarocks_proto::physical_control_v2::Empty;
@@ -151,14 +151,11 @@ fn types_limits() -> TypeProjectionLimits {
 }
 fn binding() -> ConnectorReadBinding {
     ConnectorReadBinding::new(
-        CatalogConnectorBinding {
-            connector_name: ConnectorName::parse("iceberg").unwrap(),
-            catalog_name: CatalogName::try_from_canonical("lake").unwrap(),
-        },
         CatalogHandle::new(
             CatalogName::try_from_canonical("lake").unwrap(),
             CatalogVersion::from_bytes([0; 32]),
         ),
+        ConnectorName::parse("iceberg").unwrap(),
     )
 }
 fn payload(kind: ConnectorCodecCategory, body: &[u8]) -> ConnectorEncodedPayload {

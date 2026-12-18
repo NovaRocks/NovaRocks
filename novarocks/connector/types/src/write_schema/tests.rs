@@ -124,7 +124,7 @@ fn draft(field: Field) -> ConnectorWriteRecipeDraft {
         catalog_name: selected_catalog_name.clone(),
     };
     let catalog = CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32]));
-    let binding = ConnectorWriteBinding::new(descriptor.clone(), catalog.clone());
+    let binding = ConnectorWriteBinding::new(catalog.clone(), descriptor.connector_name.clone());
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
             descriptor.connector_name,

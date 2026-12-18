@@ -195,7 +195,8 @@ message TopNPhase {
 message ConnectorBindingDefinition {
   uint32 id = 1;
   string connector_name = 2;
-  string instance_id = 3;
+  reserved 3;
+  reserved "instance_id";
   novarocks.catalog.CatalogHandle catalog = 4;
 }
 message ConnectorPayloadDefinition {

@@ -78,7 +78,7 @@ pub(crate) fn plan_prepared_source_partitions(
             incarnation: planning.binding().incarnation(),
         },
     )?;
-    if prepared.binding().descriptor() != planning.binding().descriptor()
+    if &prepared.binding().catalog_binding() != planning.binding().descriptor()
         || prepared.binding().catalog_handle() != planning.binding().catalog_handle()?
         || prepared.request().object_id() != source.table_object_id()
         || &prepared.to_metadata().identity != source.table()

@@ -149,7 +149,7 @@ fn draft_with_storage(
     let binding = adapter().binding().clone();
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().connector_name.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             ConnectorCodecCategory::WriteHandle,
         ),
@@ -586,7 +586,7 @@ impl ConnectorWriteRecipeCompiler for KeepDraft {
 }
 
 fn compile(package: FragmentPackage, pipeline_dop: usize, root_sink: bool) -> Arc<LocalProgram> {
-    let connector = adapter().binding().descriptor().connector_name.clone();
+    let connector = adapter().binding().connector_name().clone();
     let connectors = PureConnectorProgramCatalog::try_new(
         &[PureConnectorManifestEntry::new(
             connector.clone(),

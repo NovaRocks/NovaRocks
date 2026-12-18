@@ -372,8 +372,8 @@ fn wide_collect_true_source() -> (
 ) {
     use arrow::datatypes::Field;
     use novarocks_connector_types::{
-        CatalogConnectorBinding, ConnectorWriteBinding, ConnectorWriteFieldBinding,
-        ConnectorWriteInputShape, ConnectorWriteRecipeDraft,
+        ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteInputShape,
+        ConnectorWriteRecipeDraft,
     };
     use novarocks_plan_codec::physical_package_v2::CONSTANT_POLICY_FIXTURE;
     use novarocks_sql::planning::dml::begin_final_connector_write_plan;
@@ -482,13 +482,7 @@ fn wide_collect_true_source() -> (
         selected_catalog_name.clone(),
         CatalogVersion::from_bytes([31; 32]),
     );
-    let binding = ConnectorWriteBinding::new(
-        CatalogConnectorBinding {
-            connector_name: connector.clone(),
-            catalog_name: selected_catalog_name,
-        },
-        catalog.clone(),
-    );
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let handle = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
         vec![31].into(),

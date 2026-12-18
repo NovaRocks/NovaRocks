@@ -21,10 +21,9 @@ use novarocks_connector_api::{
     PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
-    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorName,
-    ConnectorWriteBinding, ConnectorWriteFieldToken, ConnectorWriteLayoutRecipeDraft,
-    PureConnectorCompileError,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorName, ConnectorWriteBinding,
+    ConnectorWriteFieldToken, ConnectorWriteLayoutRecipeDraft, PureConnectorCompileError,
 };
 use novarocks_execution::exec::pipeline::executor::run_compiled_write_layout_component_for_test;
 use novarocks_expression::StaticExprKind;
@@ -226,13 +225,7 @@ fn sender_package() -> FragmentPackage {
         selected_catalog_name.clone(),
         CatalogVersion::from_bytes([4; 32]),
     );
-    let binding = ConnectorWriteBinding::new(
-        CatalogConnectorBinding {
-            connector_name: connector.clone(),
-            catalog_name: selected_catalog_name,
-        },
-        catalog.clone(),
-    );
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let header =
         ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteLayout);
     let layout = ConnectorWriteLayoutRecipeDraft::try_new(

@@ -38,9 +38,8 @@ impl ConnectorWriteLayoutRecipeDraft {
     ) -> Result<Self, ConnectorError> {
         let inputs = inputs.into();
         let header = payload.header();
-        if header.connector_name() != &binding.descriptor().connector_name
+        if header.connector_name() != binding.connector_name()
             || header.catalog() != binding.catalog_handle()
-            || binding.catalog_handle().catalog_name() != &binding.descriptor().catalog_name
             || header.category() != ConnectorCodecCategory::WriteLayout
             || payload.payload().is_empty()
             || inputs.is_empty()

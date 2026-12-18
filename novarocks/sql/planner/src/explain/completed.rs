@@ -1657,13 +1657,11 @@ struct ConnectorReadDisplay<'a>(&'a novarocks_physical_plan::ConnectorReadRefere
 impl fmt::Display for ConnectorReadDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let read = self.0;
-        let descriptor = read.binding.descriptor();
         let catalog = read.binding.catalog_handle();
         write!(
             formatter,
-            "{{connector={}, instance={}, catalog={}, catalog-version={}, input-version={{bytes={}, digest={}}}, relation-kind={}, table={}, view={}}}",
-            descriptor.connector_name.as_str(),
-            descriptor.catalog_name.as_str(),
+            "{{connector={}, catalog={}, catalog-version={}, input-version={{bytes={}, digest={}}}, relation-kind={}, table={}, view={}}}",
+            read.binding.connector_name().as_str(),
             catalog.catalog_name().as_str(),
             catalog.version().short_hex(),
             read.input_version.as_bytes().len(),
@@ -4137,8 +4135,8 @@ mod tests {
     use arrow::datatypes::DataType;
     use novarocks_connector_types::ConnectorReadBinding;
     use novarocks_connector_types::{
-        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion,
-        ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
         ConnectorReadRelationPayload,
     };
     use novarocks_physical_plan::{
@@ -4534,11 +4532,8 @@ mod tests {
         let connector_name = ConnectorName::parse("iceberg").expect("connector name");
         let catalog_name = CatalogName::parse("lakehouse").expect("catalog name");
         ConnectorReadBinding::new(
-            CatalogConnectorBinding {
-                connector_name,
-                catalog_name: catalog_name.clone(),
-            },
             CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
+            connector_name,
         )
     }
 
@@ -4548,7 +4543,7 @@ mod tests {
     ) -> ConnectorEncodedPayload {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().connector_name.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),
