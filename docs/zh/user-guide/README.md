@@ -29,12 +29,7 @@ under the License.
 
 ## 部署集群
 
-可以直接从源码部署，不需要先运行本地示例。
-
-1. [编译并生成安装包](../../guides/deployment/README.md#安装和启动)。解包得到程序和启动入口，另行为每个进程准备角色目录。
-2. 按[部署拓扑](../../guides/deployment/distributed.md#部署拓扑)准备 FE 和各 BE 的地址、身份、数据目录和共享密钥。接入数据湖时，为各角色安装 [Catalog 配置](../../guides/deployment/catalogs.md)。
-3. 按[启停顺序](../../guides/deployment/distributed.md#启停顺序)先启动 FE，再启动各 BE。若刚刚运行过本地示例，先停止占用相同端口的进程。
-4. [核实节点并验证查询](../../guides/deployment/distributed.md#验证集群)。对照预期节点清单检查每个 BE 的身份和 `eligible` 状态，再查询真实表。
+[从构建到独立进程](deployment/README.md)介绍安装包、先启动 FE 再添加 BE、成员检查和排空停机。可以从快速入门继续，也可以直接部署。另见[跨机部署](deployment/README.md#多机部署)和 [Linux 容器](deployment/containers.md)。
 
 想用真实数据比较执行计划，可以在本机[手动部署 1 FE 和 3 BE，运行 SSB SF1](../../guides/deployment/manual-ssb.md)。这项实验需要额外准备数据湖服务和 SSB 数据。
 

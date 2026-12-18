@@ -60,20 +60,7 @@ NovaRocks worker  +  NovaRocks worker  +  ...
 
 构建一次 release 并分发给 coordinator 和全部 worker。运行 `novarocks --build-info` 可核对 `node_version`，coordinator 用同一个发布版本字符串判断 worker 能否参与放置。
 
-推荐构建命令：
-
-```bash
-cargo build --release -p novarocks-server
-tools/package-server.sh --binary target/release/novarocks --output novarocks-server.tar.gz
-```
-
-本地伪分布式验证时，也可以使用 debug 构建加快迭代：
-
-```bash
-cargo build
-```
-
-后续命令在解包的安装根下运行。本地开发可用 `./target/debug/novarocks` 执行相同命令。
+[安装和启动教程](../../zh/user-guide/deployment/README.md)提供 release 构建、打包和解包命令，以及本机验证用的 dev 构建。下面按配置主题组织，命令在安装根下执行。实际部署时先预检所有角色，再按[启停顺序](#启停顺序)启动 FE 和各个 BE。
 
 ## 配置 worker
 
@@ -151,7 +138,7 @@ worker 在 coordinator 主 HTTP 公告 Control 地址。coordinator 每个已准
 队列只控制排队的操作与请求字节。各类响应的在途引用独立跟踪，
 不能用帧大小与并发上限的乘积估计进程内存上界。
 
-启动 worker：
+确认 coordinator 主监听可用后启动 worker。
 
 ```bash
 NO_PROXY=127.0.0.1,localhost \

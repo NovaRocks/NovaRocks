@@ -25,9 +25,7 @@ coordinator 与 worker role runner。它不是第三种 application role，也�
 
 ## 编译
 
-```bash
-cargo build -p novarocks-server
-```
+按[首次运行](../../zh/user-guide/getting-started/README.md)编译并验证不带 Catalog 的本地配置。以下保留带数据湖的示例和诊断方法。
 
 ## 准备一对角色配置
 

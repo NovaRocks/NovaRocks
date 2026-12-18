@@ -95,10 +95,9 @@ def exercise(binary, run, commands, sql):
                 raise AssertionError(f"{statement}: {actual!r} != {expected!r}")
             print(commands[0][0], actual)
     finally:
-        for child in reversed(children):
+        for child in children:
             if child.poll() is None:
                 child.send_signal(signal.SIGTERM)
-        for child in reversed(children):
             try:
                 child.wait(timeout=45)
             except subprocess.TimeoutExpired:
@@ -116,3 +115,5 @@ if __name__ == "__main__":
         sql = prepare(run)
         exercise(binary, run, [["all-in-one", "--coordinator-etc-dir", "fe",
                                 "--worker-etc-dir", "be1"]], sql)
+        exercise(binary, run, [["run", "--etc-dir", "fe"],
+                               ["run", "--etc-dir", "be1"]], sql)

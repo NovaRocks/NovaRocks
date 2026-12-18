@@ -20,6 +20,8 @@ on:
   pull_request:
     paths:
       - 'docs/zh/user-guide/getting-started/README.md'
+      - 'docs/zh/user-guide/deployment/**'
+      - 'tools/package-server.sh'
       - 'tools/ci/docs-examples.py'
       - '.github/workflows/docs-examples.yml'
       - 'novarocks-server/library/src/deployment_config/**'
