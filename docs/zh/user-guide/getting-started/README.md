@@ -150,4 +150,8 @@ Asia 的两笔销售额是 100 和 300。结果正确说明查询及客户端取
 
 ## 5. 停止与下一步
 
-在 CLI 中输入 `quit`，回到终端一按 Ctrl+C，等待命令退出。用 `lsof -nP -iTCP:18040 -sTCP:LISTEN` 检查 FE 已停止监听，另外三个端口也应释放。保留临时目录以便[部署独立进程](../README.md#部署集群)。需要读写真实表时，再[写入第一张 Iceberg 表](first-iceberg-table.md)。
+在 CLI 中输入 `quit`，回到终端一按 Ctrl+C，等待命令退出。用 `lsof -nP -iTCP:18040 -sTCP:LISTEN` 检查 FE 已停止监听，另外三个端口也应释放。保留临时目录，按目标继续。
+
+- [部署独立进程](../deployment/README.md)会复用这两个目录，再增加两台 BE。
+- [写入第一张 Iceberg 表](first-iceberg-table.md)会增加 Catalog，演示追加和快照读取。
+- [本机测试和排障](local-testing.md)说明怎样使用仓库自带的角色示例及其端口。

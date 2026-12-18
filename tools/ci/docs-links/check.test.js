@@ -101,3 +101,18 @@ test('checks spelling and directory fragments even for inbound links', t => {
   assert.match(result.stderr, /tests\/README.md:1: .*incorrect case/);
   assert.match(result.stderr, /tests\/README.md:2: .*missing heading/);
 });
+
+test('finds a disconnected cycle while following directory links inside a handbook', t => {
+  const result = fixture(t, {
+    'docs/zh/user-guide/README.md': '[deploy](deploy/)',
+    'docs/zh/user-guide/deploy/README.md': '[config](../config.md)',
+    'docs/zh/user-guide/config.md': 'Settings',
+    'docs/zh/user-guide/one.md': '[two](two.md)',
+    'docs/zh/user-guide/two.md': '[one](one.md)',
+    'docs/zh/developer-guide/README.md': '[external](../user-guide/one.md)',
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /one\.md: unreachable/);
+  assert.match(result.stderr, /two\.md: unreachable/);
+  assert.doesNotMatch(result.stderr, /deploy|config/);
+});

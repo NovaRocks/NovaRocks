@@ -94,7 +94,10 @@ for (const name of git('ls-files', '-z', '--cached', '--others', '--exclude-stan
 
 let checked = 0;
 let errors = 0;
+const edges = new Map();
 for (const [source, page] of pages) {
+  const links = new Set();
+  edges.set(source, links);
   for (const { url, line } of page.links) {
     const report = reason => {
       console.error(`${source}:${line}: ${reason}: ${decodeURIForDisplay(url)}`);
@@ -111,13 +114,29 @@ for (const [source, page] of pages) {
     // Also check inbound links from outside the guides when a page moves.
     if (!handbook(source) && !handbook(target)) continue;
     checked++;
+    const pagePath = directories.has(target) ? path.join(target, 'README.md') : target;
+    if (pages.has(pagePath)) links.add(pagePath);
     if (!files.has(target) && !directories.has(target)) {
       report('missing path or incorrect case');
-    } else if (anchor) {
-      const pagePath = directories.has(target) ? path.join(target, 'README.md') : target;
-      if (/\.md$/i.test(pagePath) && !pages.get(pagePath)?.anchors.has(anchor)) {
-        report('missing heading');
-      }
+    } else if (anchor && /\.md$/i.test(pagePath) && !pages.get(pagePath)?.anchors.has(anchor)) {
+      report('missing heading');
+    }
+  }
+}
+
+// A group of pages may link to each other but be unreachable from the handbook.
+for (const book of ['docs/zh/user-guide/', 'docs/zh/developer-guide/']) {
+  const start = book + 'README.md';
+  const reachable = new Set([start]);
+  for (const page of reachable) {
+    for (const target of edges.get(page) ?? []) {
+      if (target.startsWith(book)) reachable.add(target);
+    }
+  }
+  for (const file of pages.keys()) {
+    if (file.startsWith(book) && !reachable.has(file)) {
+      console.error(`${file}: unreachable from ${start}`);
+      errors++;
     }
   }
 }

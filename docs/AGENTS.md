@@ -27,7 +27,7 @@ under the License.
 - [用户手册](zh/user-guide/README.md)面向使用和运维人员。启动步骤写在教程中，通用语法、参数和 Connector 限制各自维护一份，通过相对链接串联。
 - [开发者手册](zh/developer-guide/README.md)面向贡献者。说明模块责任、源码入口、验证方法和贡献流程。
 - [架构决策](adr/README.md)和[技术博客](blog/)独立维护。历史文章中的能力描述有版本背景，当前产品说明以代码和验证为准。
-- `docs/guides/` 中的现有专题按章节迁移。新手册使用 `docs/zh/user-guide/` 和 `docs/zh/developer-guide/`。目录入口为 `README.md`，其余页面和目录使用英文 `kebab-case`。英文译文可发布时再在 `docs/en/` 使用相同相对路径，不建空页。
+- `docs/guides/` 保留程序诊断和生成文件依赖的三个路径，详见下表。新手册使用 `docs/zh/user-guide/` 和 `docs/zh/developer-guide/`。目录入口为 `README.md`，其余页面和目录使用英文 `kebab-case`。英文译文可发布时再在 `docs/en/` 使用相同相对路径，不建空页。
 - 测试输入、独立预期和工具随消费它们的测试维护，例如 [System Test Runner 的固定输入](../tests/system-test-runner/fixtures/)。临时运行产物遵循[测试治理](zh/developer-guide/testing/test-governance.md)。
 - 设计、计划和交接材料按[仓库工作流约定](../AGENTS.md#12-project-development-workflow-and-knowledge-base)和 [Workbench 工作流契约](../.agents/skills/workbench/skills/workbench/references/workflow-contract.md)存入项目文档根 `DOC_ROOT` 的 `workflow/` 子目录。优先使用当前请求或已有记录指定的文档根，没有可用记录时回退到 `docs/workbench/`。不要在手册中放入计划、临时验证记录或私有路径。
 - 不在 `docs/` 下新增顶层的 `testing/`、`workflow/` 或 `superpowers/`。如需整理旧 `docs/design/`，其中只保留 `specs/` 和 `plans/` 两个一级目录。
@@ -59,7 +59,15 @@ git diff --check
 
 [链接检查](../.github/workflows/docs-links.yml)核对仓库首页、文档首页、本页、新旧手册中的本地 Markdown 链接和图片，以及其他 Markdown 指向这些页面的链接。文件名大小写与 Git 一致。标题锚点使用 GitHub 的生成规则。代码块、普通代码字面量和外部网址不作本地路径检查。
 
-检查通过后按读者视角预览表格、标题和跳转。涉及可运行示例时按改动范围复核实际操作，不把链接可达当作命令成功。
+检查还会从每本中文手册的首页沿册内链接查找无法到达的页面。检查通过后按读者视角预览表格、标题和跳转。涉及可运行示例时按改动范围复核实际操作，不把链接可达当作命令成功。
+改动首次试用、扩容示例或生成页时，按[贡献流程](zh/developer-guide/contributing/README.md#维护生成资料)重建资料。用以下命令检查本地实例和独立角色的示例。请先确保示例中的端口空闲。
+
+```bash
+cargo build --locked -p novarocks-server --bin novarocks --target-dir "$PWD/target"
+python3 tools/ci/docs-examples.py target/debug/novarocks
+tools/ci/docs-reference.sh check
+```
+
 变更目录结构时，再检查旧目录和引用。
 
 ```bash

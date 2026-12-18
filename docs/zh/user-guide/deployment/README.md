@@ -50,7 +50,7 @@ tar -tzf "$RUN/server.tar.gz"
 
 ## 启动两个进程
 
-确认两个结果都为 `true`。预检会解析目录、密钥和参数；是否能监听端口和发现节点要到启动后才能判断。
+运行预检，确认以下两个结果都为 `true`。预检会解析目录、密钥和参数。是否能监听端口和发现节点要到启动后才能判断。
 
 ```bash
 for role in fe be1; do
@@ -81,7 +81,7 @@ curl -fsS -H 'X-Trino-User: root' "$FE/novarocks/v1/workers" |
 
 ## 扩至三个 BE
 
-同一主机上的端口、数据目录和节点 ID 必须分开。每个 BE 各有自己的 HTTP、Data 和 Control 监听。以下使用无 Catalog 的初始目录，已有 Catalog 时还需[逐个安装定义和访问凭据](../../../guides/deployment/catalogs.md)。
+同一主机上的端口、数据目录和节点 ID 必须分开。每个 BE 各有自己的 HTTP、Data 和 Control 监听。以下使用入门的端口和环境名。若已自定义 FE 地址或环境名，请相应修改下文。未加引号的 `EOF` 允许替换节点名和端口，密钥前的反斜杠会保留环境变量引用。已有 Catalog 时还需[逐个安装定义和访问凭据](../../../guides/deployment/catalogs.md)。
 
 | 节点 | HTTP | Data | Control | 数据目录 |
 |---|---:|---:|---:|---|
@@ -95,9 +95,21 @@ for i in 2 3; do
   role="be$i"
   mkdir -p "$RUN/$role" "$RUN/data/$role"
   cp "$RUN/be1/secrets.toml" "$RUN/$role/"
-  sed -e "s/^node.id=.*/node.id=demo-$role/" -e "s|/be1$|/$role|" "$RUN/be1/node.properties" > "$RUN/$role/node.properties"
-  sed "s/^http-server.http.port=.*/http-server.http.port=1804$i/" \
-    "$RUN/be1/config.properties" > "$RUN/$role/config.properties"
+  cat > "$RUN/$role/node.properties" <<EOF
+node.environment=demo
+node.id=demo-$role
+node.data-dir=$RUN/data/$role
+node.internal-address=127.0.0.1
+node.bind-ip=127.0.0.1
+EOF
+  cat > "$RUN/$role/config.properties" <<EOF
+coordinator=false
+http-server.http.port=1804$i
+discovery.uri=http://127.0.0.1:18040
+internal-communication.shared-secret=\${ENV:NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET}
+catalog.management=static
+EOF
+
   cat > "$RUN/$role/novarocks.properties" <<EOF
 novarocks.internal-communication.port=$((19080+i))
 novarocks.internal-communication.control-port=$((19180+i))

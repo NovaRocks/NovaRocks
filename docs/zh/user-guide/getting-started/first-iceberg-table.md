@@ -41,10 +41,18 @@ python3 "$fixture/generate-config.py"
 
 ## 为每个角色安装 lake
 
-在终端一执行。自备服务跳过第一行，沿用原来的内部密钥。共享环境会把端点和访问材料导入当前终端，请勿把值粘贴到日志。此处使用两个测试角色，增加 BE 后要在每个参与的 BE 上安装一致的公开定义并单独提供凭据。
+在终端一执行。共享服务的环境文件也定义内部密钥，以下保留快速入门用的那一份。自备服务跳过第一个代码块，另行设置 `NOVAROCKS_ICEBERG_REST_URI`、`AWS_S3_ENDPOINT`、`AWS_S3_ACCESS_KEY_ID` 和 `AWS_S3_SECRET_ACCESS_KEY`。不要把值粘贴到日志。
 
 ```bash
+original_secret=$NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET
 source docker/iceberg-rest/runtime/local/env.sh
+export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET=$original_secret
+unset original_secret
+```
+
+为 FE 和 BE1 安装 `lake`。已有三个 BE 时，先停止本次实例，把下一段的循环改成 `for role in fe be1 be2 be3; do`。每个参与的 BE 都需要一致的公开定义和各自的凭据。
+
+```bash
 for role in fe be1; do
   mkdir -p "$RUN/$role/catalog"
   cat > "$RUN/$role/catalog/lake.properties" <<'EOF'
@@ -61,13 +69,15 @@ EOF
 done
 ```
 
-文件名决定 Catalog 名称。FE 要访问 Catalog 和规划所需的元数据，BE 要能打开实际数据文件。两者都通过自身的环境取值。重新启动并等待两个角色就绪。
+文件名决定 Catalog 名称。FE 要访问 Catalog 和规划所需的元数据，BE 要能打开实际数据文件。两者都通过自身的环境取值。选择一种方式启动。使用入门的组合进程时，在终端一运行下列命令并等待两个角色就绪。
 
 ```bash
 "$BIN" all-in-one --coordinator-etc-dir "$RUN/fe" --worker-etc-dir "$RUN/be1"
 ```
 
-也可按[独立部署](../deployment/README.md)使用此配置。终端二沿用入门页下载的 `CLI`，在 Bash 中逐段执行，每步成功后再继续。若创建命名空间时提示已存在，换一个名称，不能删除已有对象。
+使用独立进程时，跳过组合启动，按[部署教程](../deployment/README.md#启动两个进程)预检、启动并查看成员。已有三个 BE 时，只执行扩容一节的第二个代码块启动 BE2、BE3，确认三台都可调度。两种方式都能使用下方查询。
+
+终端二沿用入门页下载的 `CLI`，在 Bash 中逐段执行，每步成功后再继续。若创建命名空间时提示已存在，换一个名称，不能删除已有对象。
 
 ```bash
 FE=http://127.0.0.1:18040
@@ -111,6 +121,8 @@ sql "SELECT region, sum(amount) FROM $T GROUP BY region ORDER BY region"
 - BE 已获得任务，读取阶段报 `Dependency failure`。核查出错节点到对象存储的地址、地域和访问权限。这个错误也可能有其他原因，结合 Worker 日志和请求时间定位。修复后执行 `sql "SELECT region, amount FROM $T ORDER BY region, amount"`，应读到三行。仅列出 Catalog 不能证明数据文件可读。
 
 ## 清理
+
+还可以在清理前把读表测试从本机组合进程切换到独立集群。保留终端二的 `NS`、`T`、`SNAP` 和 `sql`，在终端一停止原进程，按[构建与安装](../deployment/README.md#构建与安装)复用现有两个目录和当前数据服务。按[扩容](../deployment/README.md#扩至三个-be)准备 BE2、BE3，启动它们前分别复制 `be1/catalog/lake.properties` 到各自的 `catalog/`，并在有凭据的终端启动。确认三个 BE 合格后，重做上面两条 SELECT，结果应该保持一致。
 
 如需继续做维护或诊断实验，暂时保留表。完成后仅对本次成功创建的对象执行以下命令。
 

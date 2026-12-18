@@ -177,8 +177,7 @@ bin/launcher status --etc-dir /etc/trino
 ```
 
 Use `--print-config --format json` with `run` to inspect a directory before launch.
-The [deployment guide](docs/zh/user-guide/deployment/README.md) covers packaging,
-background management and both log destinations.
+The [deployment guide](docs/zh/user-guide/deployment/README.md) covers packaging and scaling. See [process management](docs/zh/user-guide/administration/launcher.md) for background operation and both log destinations.
 
 Both example directories include a `lake` catalog. First
 [prepare the local Iceberg services](docker/iceberg-rest/README.md#从新工作树准备共享环境).
