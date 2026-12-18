@@ -130,12 +130,6 @@
       "closes_with": "TST-G5"
     },
     {
-      "name": "result-delivery/held-response-late-ack",
-      "kind": "system-scenario",
-      "reason": "Constructed from an original execution binding outside the native scenario registry.",
-      "closes_with": "TST-G5"
-    },
-    {
       "name": "catalog/mem-1-m07-hms-classification-preflight",
       "kind": "system-scenario",
       "reason": "Constructed from an original execution binding outside the native scenario registry.",
