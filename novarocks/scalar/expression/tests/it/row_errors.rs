@@ -403,7 +403,7 @@ fn vector_errors_are_local_to_selected_rows_and_reused_instances() {
     use novarocks_functions::DataFailureReason;
     use std::sync::Arc;
 
-    let functions = installed(&[&Numeric, &Collection, &Conversion, &Legacy]);
+    let functions = installed(&[&Numeric, &Collection, &Conversion, &Value]);
     let parameters = novarocks_scalar_types::SemanticParameters::default();
     let ctx = context(&functions, &parameters);
     let list = |rows| Arc::new(ListArray::from_iter_primitive::<Float64Type, _, _>(rows));
