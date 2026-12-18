@@ -16,6 +16,7 @@
 // under the License.
 
 use crate::fragment_fixture::rng_subset;
+use novarocks_local_compiler::testkit::trace::causes;
 
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_compiler::testkit::creator::*;

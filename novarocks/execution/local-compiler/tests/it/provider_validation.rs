@@ -23,6 +23,7 @@ use novarocks_connector_api::{
     PureProviderProgramError,
 };
 use novarocks_connector_types::*;
+use novarocks_local_compiler::testkit::trace::causes;
 use novarocks_local_compiler::{ProviderPreparationError, validate_fragment_providers};
 use novarocks_physical_plan::{FragmentPackage, NodeId, *};
 use novarocks_scalar_types::{
@@ -71,13 +72,6 @@ impl PureCompileControl for FixtureControl {
     fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
         Ok(())
     }
-}
-fn causes() -> [CompileControlError; 3] {
-    [
-        CompileControlError::Cancelled,
-        CompileControlError::DeadlineExceeded,
-        CompileControlError::ResourceExhausted,
-    ]
 }
 fn id(name: &str) -> ConnectorProviderId {
     ConnectorProviderId::parse(name).unwrap()

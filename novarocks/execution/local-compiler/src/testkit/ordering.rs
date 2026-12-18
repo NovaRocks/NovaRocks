@@ -186,16 +186,6 @@ pub fn sort_package(
     input.fragment = fragment;
     Arc::new(FragmentPackage::try_new(input, crate::testkit::ADMISSION, &Control::good()).unwrap())
 }
-pub fn builder_from(base: &FragmentPackage) -> FragmentBuilder {
-    let mut builder = FragmentBuilder::new(base.fragment().id());
-    for value in base.fragment().values().values() {
-        builder.insert_value(value.clone()).unwrap();
-    }
-    for node in base.fragment().nodes().values() {
-        builder.insert_node_unchecked(node.clone()).unwrap();
-    }
-    builder
-}
 pub fn complete(
     mut input: FragmentPackageInput,
     builder: FragmentBuilder,

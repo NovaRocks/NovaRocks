@@ -408,11 +408,3 @@ impl KernelEvaluationControl for EvaluationControl {
         panic!("RAND must not wait")
     }
 }
-
-pub fn causes() -> [CompileControlError; 3] {
-    [
-        CompileControlError::Cancelled,
-        CompileControlError::DeadlineExceeded,
-        CompileControlError::ResourceExhausted,
-    ]
-}

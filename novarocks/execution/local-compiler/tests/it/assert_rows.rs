@@ -15,12 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::units::{compiled_root, input_ordinal};
 use arrow_schema::DataType;
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_compiler::testkit::assert_rows::*;
-use novarocks_local_compiler::testkit::units::{compiled_root, input_ordinal};
+use novarocks_local_compiler::testkit::trace::Trace;
 use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_providers,
 };

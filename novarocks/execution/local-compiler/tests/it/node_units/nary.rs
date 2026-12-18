@@ -15,6 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::RefusingControl;
+use crate::units;
+use crate::units::PureUnitFixture;
 use arrow_schema::DataType;
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression::StaticExprKind;
@@ -24,8 +27,6 @@ use novarocks_functions::{
     CallEffectInput, FunctionArgumentType, FunctionBindingRequest, FunctionKind,
     PureCallPreparation, PureEngineFunctionCatalog, ScopedExpressionEffects,
 };
-use novarocks_local_compiler::testkit::units;
-use novarocks_local_compiler::testkit::units::PureUnitFixture;
 use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_providers,
 };
@@ -42,7 +43,7 @@ use novarocks_scalar_types::{
 };
 use std::collections::BTreeMap;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 struct Control;
 impl PureCompileControl for Control {
@@ -605,36 +606,6 @@ fn a_frozen_function_call_cannot_be_attached_to_a_physical_nary_intrinsic() {
     )
     .unwrap_err();
     assert!(matches!(error, UnitError::Invalid { message, .. } if message.contains("claim")));
-}
-struct RefusingControl {
-    cause: CompileControlError,
-    stop_at: usize,
-    trace: Mutex<Vec<(CompilePhase, u32)>>,
-    refused: Mutex<bool>,
-}
-impl RefusingControl {
-    fn new(cause: CompileControlError, stop_at: usize) -> Self {
-        Self {
-            cause,
-            stop_at,
-            trace: Mutex::new(vec![]),
-            refused: Mutex::new(false),
-        }
-    }
-}
-impl PureCompileControl for RefusingControl {
-    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        let mut refused = self.refused.lock().unwrap();
-        assert!(!*refused, "no callback after original control refusal");
-        let mut trace = self.trace.lock().unwrap();
-        trace.push((phase, units));
-        if trace.len() == self.stop_at {
-            *refused = true;
-            Err(self.cause.clone())
-        } else {
-            Ok(())
-        }
-    }
 }
 #[test]
 fn wide_nary_compile_observes_actual_entry_interior_and_tail_with_original_typed_control() {

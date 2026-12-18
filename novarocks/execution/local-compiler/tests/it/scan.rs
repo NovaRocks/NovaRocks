@@ -15,11 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::scan_control::Trace;
+use crate::units::compiled_root;
 use novarocks_connector_types::*;
 use novarocks_expression::StaticExprKind;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_compiler::testkit::scan::*;
-use novarocks_local_compiler::testkit::units::compiled_root;
 use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_providers,
 };

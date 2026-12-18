@@ -17,15 +17,14 @@
 
 use arrow_schema::{DataType, Field};
 use novarocks_connector_api::PureProviderProgramCatalog;
-use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::PureEngineFunctionCatalog;
+use novarocks_local_compiler::testkit::trace::causes;
 use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_providers,
 };
 use novarocks_local_program::{
-    LocalOperatorId, LocalOperatorOrigin, ProgramNodeId, ProgramNodeKind, ProgramRootRef,
-    StaticSinkProgram,
+    LocalOperatorId, LocalOperatorOrigin, ProgramNodeId, ProgramNodeKind, StaticSinkProgram,
 };
 use novarocks_physical_plan::{
     BuildError, Distribution, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage,
@@ -42,70 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-trait PureFixtureUnit {
-    fn fixture_root(
-        &mut self,
-        node: NodeId,
-        ty: FunctionValueType,
-        kind: ExprKind,
-        scope: RootScope,
-        demand: EvaluationDemand,
-    ) -> Result<RootOrdinal, novarocks_expression_types::UnitError>;
-    fn finish_fixture_unit(&mut self, node: NodeId);
-}
-impl PureFixtureUnit for FragmentBuilder {
-    fn fixture_root(
-        &mut self,
-        node: NodeId,
-        ty: FunctionValueType,
-        kind: ExprKind,
-        scope: RootScope,
-        demand: EvaluationDemand,
-    ) -> Result<RootOrdinal, novarocks_expression_types::UnitError> {
-        let unit = self.unit(node).unwrap();
-        let definition = unit.add(None, ty, kind)?;
-        unit.root(definition, demand, scope)
-    }
-    fn finish_fixture_unit(&mut self, node: NodeId) {
-        let ports = self.node_ports(node).unwrap();
-        let draft = self.take_unit_builder(node).unwrap();
-        let mut work =
-            novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
-                .unwrap();
-        let unit = draft
-            .seal(ports, &mut work)
-            .unwrap()
-            .finish(BTreeMap::new(), &mut work)
-            .unwrap();
-        self.install_unit(node, Arc::new(unit)).unwrap();
-    }
-}
-
-fn compiled_root(
-    program: &novarocks_local_program::LocalProgram,
-    root: ProgramRootRef,
-) -> (
-    &novarocks_expression::CompiledExprSet,
-    novarocks_expression::CompiledRoot,
-) {
-    let unit = program.unit(root.unit).unwrap();
-    (unit, *unit.root(root.root).unwrap())
-}
-fn root_type(
-    program: &novarocks_local_program::LocalProgram,
-    root: ProgramRootRef,
-) -> &FunctionArgumentType {
-    let (unit, root) = compiled_root(program, root);
-    &unit.types()[root.definition.index()]
-}
-fn input_ordinal(program: &novarocks_local_program::LocalProgram, root: ProgramRootRef) -> u32 {
-    let (unit, root) = compiled_root(program, root);
-    assert!(matches!(
-        unit.definitions().node(root.definition).unwrap().kind(),
-        StaticExprKind::Input
-    ));
-    unit.input(root.use_id).unwrap().ordinal
-}
+use crate::units::{PureUnitFixture, compiled_root, input_ordinal, root_type};
 
 struct Control;
 impl PureCompileControl for Control {
@@ -218,7 +154,7 @@ pub(super) fn fixture(case: Case) -> Fixture {
                 branch_values[branch].clone().into_boxed_slice(),
             )
             .unwrap();
-        builder.finish_fixture_unit(node);
+        builder.finish_fixture_unit(node, &Control).unwrap();
         if case.project_branches {
             let projected = NodeId::new([19, 2][branch]);
             let mut expressions = Vec::new();
@@ -261,7 +197,7 @@ pub(super) fn fixture(case: Case) -> Fixture {
                     outputs.clone().into_boxed_slice(),
                 )
                 .unwrap();
-            builder.finish_fixture_unit(projected);
+            builder.finish_fixture_unit(projected, &Control).unwrap();
             branch_values[branch] = outputs;
             branch_nodes[branch] = projected;
         }
@@ -365,7 +301,7 @@ pub(super) fn fixture(case: Case) -> Fixture {
                 values.clone().into_boxed_slice(),
             )
             .unwrap();
-        builder.finish_fixture_unit(project);
+        builder.finish_fixture_unit(project, &Control).unwrap();
         let filter = NodeId::new(18);
         let predicate = builder
             .fixture_root(
@@ -384,7 +320,7 @@ pub(super) fn fixture(case: Case) -> Fixture {
         builder
             .add_filter(filter, project, Box::from([predicate]))
             .unwrap();
-        builder.finish_fixture_unit(filter);
+        builder.finish_fixture_unit(filter, &Control).unwrap();
         let limit = NodeId::new(20);
         builder
             .add_limit(
@@ -850,13 +786,6 @@ impl PureCompileControl for Trace {
         }
     }
 }
-fn causes() -> [CompileControlError; 3] {
-    [
-        CompileControlError::Cancelled,
-        CompileControlError::DeadlineExceeded,
-        CompileControlError::ResourceExhausted,
-    ]
-}
 
 #[test]
 fn union_all_every_small_complete_compiler_control_prefix_and_ordinary_tail() {
@@ -966,7 +895,7 @@ fn nested_union_package(layers: usize) -> (Arc<FragmentPackage>, Vec<NodeId>) {
                 values.clone().into_boxed_slice(),
             )
             .unwrap();
-        builder.finish_fixture_unit(node);
+        builder.finish_fixture_unit(node, &Control).unwrap();
         values
     };
     let mut root = NodeId::new(u32::MAX);

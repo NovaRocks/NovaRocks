@@ -15,8 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::RefusingControl;
+use crate::fragment_fixture::compile_program as compile;
+use crate::units;
+use crate::units::PureUnitFixture;
 use arrow_schema::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
@@ -25,11 +28,7 @@ use novarocks_functions::{
     FunctionBindingSelection, FunctionKind, FunctionResultType, PureCallPreparation,
     PureEngineFunctionCatalog, PureKernelAbi, ScopedExpressionEffects,
 };
-use novarocks_local_compiler::testkit::units;
-use novarocks_local_compiler::testkit::units::PureUnitFixture;
-use novarocks_local_compiler::{
-    FragmentCompileError, compile_fragment, validate_fragment_providers,
-};
+use novarocks_local_compiler::FragmentCompileError;
 use novarocks_local_program::{
     ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId, ProgramNodeKind,
 };
@@ -47,7 +46,7 @@ use novarocks_scalar_types::{
 };
 use std::collections::BTreeMap;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 struct Control;
 impl PureCompileControl for Control {
@@ -540,20 +539,6 @@ fn package(_functions: &PureEngineFunctionCatalog, fixture: Fixture) -> Arc<Frag
         .unwrap(),
     )
 }
-fn compile(
-    source: Arc<FragmentPackage>,
-    functions: &PureEngineFunctionCatalog,
-    control: &dyn PureCompileControl,
-) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
-    compile_fragment(
-        validate_fragment_providers(source, &providers, &Control).unwrap(),
-        functions,
-        novarocks_local_compiler::testkit::options(),
-        control,
-    )
-}
 fn root(
     program: &novarocks_local_program::LocalProgram,
     mode: Mode,
@@ -869,36 +854,6 @@ fn physical_unary_type_and_control_contradictions_cannot_publish_a_local_program
     }
 }
 
-struct RefusingControl {
-    cause: CompileControlError,
-    stop_at: usize,
-    trace: Mutex<Vec<(CompilePhase, u32)>>,
-    refused: Mutex<bool>,
-}
-impl RefusingControl {
-    fn new(cause: CompileControlError, stop_at: usize) -> Self {
-        Self {
-            cause,
-            stop_at,
-            trace: Mutex::new(vec![]),
-            refused: Mutex::new(false),
-        }
-    }
-}
-impl PureCompileControl for RefusingControl {
-    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        let mut refused = self.refused.lock().unwrap();
-        assert!(!*refused, "no callback after original control refusal");
-        let mut trace = self.trace.lock().unwrap();
-        trace.push((phase, units));
-        if trace.len() == self.stop_at {
-            *refused = true;
-            Err(self.cause.clone())
-        } else {
-            Ok(())
-        }
-    }
-}
 #[test]
 fn unary_if_compilation_preserves_every_original_control_refusal_without_later_callbacks() {
     let functions = functions();

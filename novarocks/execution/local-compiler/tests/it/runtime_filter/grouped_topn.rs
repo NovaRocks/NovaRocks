@@ -453,15 +453,9 @@ fn ordered_topn_compiler_installs_exact_existing_roots_bindings_and_complete_typ
                     }
                 );
                 let (group_unit, group_root) =
-                    novarocks_local_compiler::testkit::units::compiled_root(
-                        &program,
-                        filter.group_key_expr,
-                    );
+                    crate::units::compiled_root(&program, filter.group_key_expr);
                 let (scan_unit, scan_root) =
-                    novarocks_local_compiler::testkit::units::compiled_root(
-                        &program,
-                        consumer.expr_id,
-                    );
+                    crate::units::compiled_root(&program, consumer.expr_id);
                 assert_eq!(filter.group_key_expr, aggregate.0[0]);
                 assert_eq!(
                     group_unit.control_flow().uses()[&group_root.use_id].definition,
@@ -472,13 +466,7 @@ fn ordered_topn_compiler_installs_exact_existing_roots_bindings_and_complete_typ
                     scan_root.definition
                 );
                 assert_ne!(filter.group_key_expr.unit, consumer.expr_id.unit);
-                assert_eq!(
-                    novarocks_local_compiler::testkit::units::input_ordinal(
-                        &program,
-                        consumer.expr_id
-                    ),
-                    0
-                );
+                assert_eq!(crate::units::input_ordinal(&program, consumer.expr_id), 0);
                 let _ = (aggregate_id, scan_id);
             }
         }
@@ -558,8 +546,7 @@ fn grouped_topn_installs_intermediate_scope_independent_roots_and_fresh_state_ch
     ];
     let mut uses = Vec::new();
     for reference in references {
-        let (unit, root) =
-            novarocks_local_compiler::testkit::units::compiled_root(&program, reference);
+        let (unit, root) = crate::units::compiled_root(&program, reference);
         uses.push((reference.unit, root.use_id));
         assert_eq!(
             unit.scope(root.scope).unwrap().schema().as_ref(),

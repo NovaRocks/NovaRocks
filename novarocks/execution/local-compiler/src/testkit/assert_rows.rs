@@ -16,6 +16,7 @@
 // under the License.
 
 use crate::testkit::units::PureUnitFixture;
+use crate::testkit::units::project;
 use crate::{FragmentCompileError, compile_fragment, validate_fragment_providers};
 use arrow_array::{Array, ListArray};
 use arrow_schema::{DataType, Field};
@@ -26,15 +27,14 @@ use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
     FragmentPackage, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
     PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort, RowCountAssertion,
-    RowCountAssertionSpec, ValueId, ValueOrigin,
+    RowCountAssertionSpec, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
 };
 use std::collections::BTreeMap;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 pub struct Control;
 impl PureCompileControl for Control {
@@ -55,33 +55,6 @@ pub struct Fixture {
     pub package: Arc<FragmentPackage>,
     pub assertion: NodeId,
     pub selected: ConstantReference,
-}
-fn project(
-    builder: &mut FragmentBuilder,
-    node: NodeId,
-    input: NodeId,
-    items: Vec<(ExprKind, FunctionValueType)>,
-) -> Vec<ValueId> {
-    let mut definitions = Vec::new();
-    let mut output = Vec::new();
-    for (kind, ty) in items {
-        let expr = builder.fixture_value_root(node, ty.clone(), kind).unwrap();
-        let value = builder
-            .add_value(ty, ValueOrigin::Expr { node, root: expr })
-            .unwrap();
-        definitions.push((expr, value));
-        output.push(value);
-    }
-    builder
-        .add_project(
-            node,
-            input,
-            definitions.into_boxed_slice(),
-            output.clone().into_boxed_slice(),
-        )
-        .unwrap();
-    builder.finish_fixture_unit(node, &Control).unwrap();
-    output
 }
 pub fn fixture(shape: Shape, downstream: bool) -> Result<Fixture, Box<dyn std::error::Error>> {
     let fid = FragmentId::new(81);
@@ -328,38 +301,4 @@ pub fn compile(
     let checked =
         validate_fragment_providers(source.package.clone(), &providers, &Control).unwrap();
     compile_fragment(checked, functions, crate::testkit::options(), control)
-}
-
-pub struct Trace {
-    pub events: Mutex<Vec<(CompilePhase, u32)>>,
-    pub at: Option<usize>,
-    pub cause: CompileControlError,
-    pub refused: AtomicBool,
-}
-impl Trace {
-    pub fn new(at: Option<usize>, cause: CompileControlError) -> Self {
-        Self {
-            events: Mutex::new(vec![]),
-            at,
-            cause,
-            refused: AtomicBool::new(false),
-        }
-    }
-}
-impl PureCompileControl for Trace {
-    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert!(
-            !self.refused.load(Ordering::SeqCst),
-            "no callback after original refusal"
-        );
-        let mut events = self.events.lock().unwrap();
-        let at = events.len();
-        events.push((phase, units));
-        if self.at == Some(at) {
-            self.refused.store(true, Ordering::SeqCst);
-            Err(self.cause.clone())
-        } else {
-            Ok(())
-        }
-    }
 }

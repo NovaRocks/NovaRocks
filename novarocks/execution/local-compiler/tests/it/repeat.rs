@@ -15,14 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::units::{PureUnitFixture, compiled_root, input_ordinal};
 use arrow_schema::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression_types::ExprKind;
 use novarocks_functions::PureEngineFunctionCatalog;
-use novarocks_local_compiler::testkit::units::{PureUnitFixture, compiled_root, input_ordinal};
-use novarocks_local_compiler::{
-    FragmentCompileError, compile_fragment, validate_fragment_providers,
-};
+use novarocks_local_compiler::FragmentCompileError;
+use novarocks_local_compiler::testkit::trace::Trace;
 use novarocks_local_program::{
     LocalOperatorId, LocalOperatorOrigin, ProgramChannelLayoutRole, ProgramChannelSite,
     ProgramNodeId, ProgramNodeKind, StaticSinkProgram,
@@ -37,8 +35,7 @@ use novarocks_scalar_types::{
 };
 use std::collections::BTreeMap;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 struct Control;
 impl PureCompileControl for Control {
@@ -388,16 +385,7 @@ fn compile(
     functions: &PureEngineFunctionCatalog,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
-    let validated =
-        validate_fragment_providers(fixture.package.clone(), &providers, &Control).unwrap();
-    compile_fragment(
-        validated,
-        functions,
-        novarocks_local_compiler::testkit::options(),
-        control,
-    )
+    crate::fragment_fixture::compile_program(fixture.package.clone(), functions, control)
 }
 
 #[test]
@@ -575,39 +563,6 @@ fn repeat_static_gates_refuse_empty_sets_noninteger_grouping_and_nullable_source
     }
 }
 
-struct Trace {
-    events: Mutex<Vec<(CompilePhase, u32)>>,
-    at: Option<usize>,
-    cause: CompileControlError,
-    refused: AtomicBool,
-}
-impl Trace {
-    fn new(at: Option<usize>, cause: CompileControlError) -> Self {
-        Self {
-            events: Mutex::new(vec![]),
-            at,
-            cause,
-            refused: AtomicBool::new(false),
-        }
-    }
-}
-impl PureCompileControl for Trace {
-    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert!(
-            !self.refused.load(Ordering::SeqCst),
-            "no checkpoint after original refusal"
-        );
-        let mut events = self.events.lock().unwrap();
-        let at = events.len();
-        events.push((phase, units));
-        if self.at == Some(at) {
-            self.refused.store(true, Ordering::SeqCst);
-            Err(self.cause.clone())
-        } else {
-            Ok(())
-        }
-    }
-}
 #[test]
 fn repeat_full_compiler_preserves_every_original_control_prefix_and_ordinary_tail() {
     let functions = functions();

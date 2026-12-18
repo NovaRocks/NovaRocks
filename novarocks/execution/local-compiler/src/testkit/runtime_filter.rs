@@ -25,23 +25,17 @@ use novarocks_scalar_types::EvaluationDemand;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub fn zero_port_root(
+fn zero_port_root(
     builder: &mut FragmentBuilder,
     node: NodeId,
     ty: ValueType,
     kind: ExprKind,
 ) -> RootOrdinal {
-    let definition = builder.fixture_definition(node, ty, kind).unwrap();
     builder
-        .fixture_occurrence(
-            node,
-            definition,
-            EvaluationDemand::Value,
-            RootScope::AllPorts,
-        )
+        .scoped_value_root(node, ty, kind, RootScope::AllPorts)
         .unwrap()
 }
-pub fn seal_fixture_units(builder: &mut FragmentBuilder) {
+fn seal_fixture_units(builder: &mut FragmentBuilder) {
     let nodes = builder
         .construction_nodes()
         .filter_map(|(&id, _)| builder.construction_unit(id).is_some().then_some(id))
@@ -118,7 +112,7 @@ pub const FINAL: NodeId = NodeId::new(18);
 pub const RECEIVER: NodeId = NodeId::new(20);
 pub const VALUES: NodeId = NodeId::new(30);
 pub const FILTER: RuntimeFilterId = RuntimeFilterId::new(31);
-pub const EQUALITY: RuntimeFilterEqualityWitnessId = RuntimeFilterEqualityWitnessId::new(41);
+const EQUALITY: RuntimeFilterEqualityWitnessId = RuntimeFilterEqualityWitnessId::new(41);
 pub const WITNESS: RuntimeFilterWitnessId = RuntimeFilterWitnessId::new(51);
 
 pub fn dop() -> PipelineDopDomain {
@@ -159,7 +153,7 @@ pub fn properties(distribution: Distribution, multiplicity: RowMultiplicity) -> 
     }
 }
 
-pub fn relation_payload() -> ConnectorReadRelationPayload {
+fn relation_payload() -> ConnectorReadRelationPayload {
     let binding = binding();
     ConnectorReadRelationPayload::new(
         ConnectorReadRelationKind::Table,
@@ -306,7 +300,7 @@ pub fn frozen_read_typed(
     frozen_read_declared_typed(singleton, types, schema, values, dynamic_filters)
 }
 
-pub fn frozen_read_declared_typed(
+fn frozen_read_declared_typed(
     singleton: bool,
     types: &[ConnectorValueType],
     schema: arrow_schema::Schema,
@@ -528,7 +522,7 @@ pub fn add_join(
 }
 
 /// The single-producer coverage each join mode requires.
-pub fn coverage(distribution: JoinDistribution) -> RuntimeFilterCoverage {
+fn coverage(distribution: JoinDistribution) -> RuntimeFilterCoverage {
     match distribution {
         JoinDistribution::BroadcastBuild => RuntimeFilterCoverage {
             nodes: Box::from([

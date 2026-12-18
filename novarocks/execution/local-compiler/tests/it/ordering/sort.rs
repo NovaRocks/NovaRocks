@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::units::{root_definition, root_use};
 use arrow_array::LargeBinaryArray;
 use arrow_schema::DataType;
 use novarocks_local_compiler::testkit::fragment::*;
@@ -171,13 +172,10 @@ fn partition_topn_sort_preserves_keys_limit_ranking_and_root_bindings() {
         assert_eq!(partition_by[0].expr.unit, order_by[0].expr.unit);
         assert_ne!(partition_by[0].expr.root, order_by[0].expr.root);
         assert_eq!(
-            novarocks_local_compiler::testkit::units::input_ordinal(&program, partition_by[0].expr),
+            crate::units::input_ordinal(&program, partition_by[0].expr),
             0
         );
-        assert_eq!(
-            novarocks_local_compiler::testkit::units::input_ordinal(&program, order_by[0].expr),
-            0
-        );
+        assert_eq!(crate::units::input_ordinal(&program, order_by[0].expr), 0);
     }
 }
 #[test]

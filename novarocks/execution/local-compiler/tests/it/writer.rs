@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::units::input_ordinal as root_input_ordinal;
 use arrow_schema::{DataType, Field};
 use novarocks_connector_types::*;
 use novarocks_expression_types::{ExprKind, RootScope};
@@ -23,6 +24,7 @@ use novarocks_iceberg_functions::{
     ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_IMPLEMENTATION_IDENTITY,
     ICEBERG_THETA_STATE_FORMAT_IDENTITY, IcebergFunctionBundle,
 };
+use novarocks_local_compiler::LocalCompileOptions;
 use novarocks_local_compiler::testkit::writer::*;
 use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_providers,
@@ -37,21 +39,34 @@ use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 
 use std::sync::Arc;
 
-/// Borrow the actual compiled root's input position in its original runtime schema.
-fn root_input_ordinal(program: &LocalProgram, reference: ProgramRootRef) -> u32 {
-    let unit = program.unit(reference.unit).unwrap();
-    let root = unit.root(reference.root).unwrap();
-    assert!(matches!(
-        unit.definitions().node(root.definition).unwrap().kind(),
-        novarocks_expression::StaticExprKind::Input
-    ));
-    unit.input(root.use_id)
-        .expect("actual input-read root")
-        .ordinal
+fn options(pipeline_dop: usize, root_sink_dop: Option<usize>) -> LocalCompileOptions {
+    LocalCompileOptions {
+        pipeline_dop: NonZeroUsize::new(pipeline_dop).unwrap(),
+        root_sink_dop: root_sink_dop.map(|dop| NonZeroUsize::new(dop).unwrap()),
+        ..novarocks_local_compiler::testkit::options()
+    }
 }
+
+fn compile_with(
+    package: &Arc<FragmentPackage>,
+    catalog: &PureEngineFunctionCatalog,
+    pipeline_dop: usize,
+    root_sink_dop: Option<usize>,
+) -> Result<LocalProgram, FragmentCompileError> {
+    let validated =
+        validate_fragment_providers(Arc::clone(package), &providers(), &FixtureControl).unwrap();
+    compile_fragment(
+        validated,
+        catalog,
+        options(pipeline_dop, root_sink_dop),
+        &FixtureControl,
+    )
+}
+
 fn root_input_slot(
     program: &LocalProgram,
     reference: ProgramRootRef,

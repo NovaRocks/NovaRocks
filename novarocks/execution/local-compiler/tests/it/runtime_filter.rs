@@ -21,6 +21,8 @@
 //! final LocalProgram owner.
 
 use crate::catalogue::scan_functions as functions;
+use crate::scan_control::Trace;
+use crate::units::PureUnitFixture;
 use arrow_schema::DataType;
 use novarocks_connector_types::*;
 use novarocks_expression::StaticExprKind;
@@ -33,8 +35,7 @@ use novarocks_functions::{
     FunctionResultType, PureCallPreparation, PureEngineFunctionCatalog, ScopedRelationalEffects,
 };
 use novarocks_local_compiler::testkit::runtime_filter::*;
-use novarocks_local_compiler::testkit::scan::{FixtureControl, Trace, int64, options, providers};
-use novarocks_local_compiler::testkit::units::PureUnitFixture;
+use novarocks_local_compiler::testkit::scan::{FixtureControl, int64, options, providers};
 use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_providers,
 };
@@ -248,8 +249,7 @@ fn assert_producer(program: &LocalProgram, binding: u32, null_semantics: FilterN
     assert_eq!(producer.producer.reduction(), FilterReduction::SetUnion);
     assert_eq!(producer.producer.contract(), &membership(null_semantics));
     // The producer borrows the actual build-key root, with no extra scalar occurrence.
-    let (unit, root) =
-        novarocks_local_compiler::testkit::units::compiled_root(program, producer.expr_id);
+    let (unit, root) = crate::units::compiled_root(program, producer.expr_id);
     assert_eq!(producer.expr_id, condition.keys()[0].build);
     assert_eq!(
         unit.control_flow().uses()[&root.use_id].definition,
@@ -299,8 +299,7 @@ fn assert_consumer_activation(
     assert_eq!(dynamic[0].filter_id(), consumer.consumer.channel_id());
     assert_eq!(dynamic[0].variable(), "v0");
     // The compiler-authored read retains its actual output position and complete type.
-    let (unit, root) =
-        novarocks_local_compiler::testkit::units::compiled_root(program, consumer.expr_id);
+    let (unit, root) = crate::units::compiled_root(program, consumer.expr_id);
     assert!(matches!(
         unit.definitions().node(root.definition).unwrap().kind(),
         StaticExprKind::Input
@@ -500,8 +499,7 @@ fn runtime_filter_shapes_outside_m1_are_refused_by_name() {
     required.sort_unstable();
     assert_eq!(required, vec![1, 2]);
     // The consumer borrows this exact probe root, never another node's use bank.
-    let (unit, root) =
-        novarocks_local_compiler::testkit::units::compiled_root(&program, consumer.expr_id);
+    let (unit, root) = crate::units::compiled_root(&program, consumer.expr_id);
     assert_eq!(consumer.expr_id, condition.keys()[0].probe);
     let invocation = &unit.control_flow().uses()[&root.use_id];
     assert_eq!(invocation.definition, root.definition);
@@ -1076,7 +1074,7 @@ fn a_runtime_filter_key_root_never_reuses_a_relational_call_use() {
         unreachable!()
     };
     let key = runtime_filters[0].expr_id;
-    let (unit, root) = novarocks_local_compiler::testkit::units::compiled_root(&program, key);
+    let (unit, root) = crate::units::compiled_root(&program, key);
     assert_eq!(
         unit.control_flow().uses()[&root.use_id].definition,
         root.definition
@@ -1145,8 +1143,7 @@ fn complete_once_downgraded_scan_and_probe_keep_their_original_sites() {
             assert_eq!(site.key_ordinal, 0);
             assert_eq!(site.expr_id, condition.keys()[0].probe);
             // The consumer reuses the admitted probe occurrence and its exact input scope.
-            let (unit, root) =
-                novarocks_local_compiler::testkit::units::compiled_root(&program, site.expr_id);
+            let (unit, root) = crate::units::compiled_root(&program, site.expr_id);
             let binding = unit.input(root.use_id).expect("direct probe input");
             assert_eq!(binding.ordinal, 0);
             assert_eq!(binding.scope, root.scope);

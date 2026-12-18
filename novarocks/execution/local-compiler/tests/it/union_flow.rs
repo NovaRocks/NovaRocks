@@ -18,8 +18,8 @@
 //! Synthesized reads share the checked unit compiler with actual node units.
 
 use crate::union::{self as fixture, Case};
+use crate::units::{compiled_root, input_ordinal};
 use novarocks_local_compiler::FragmentCompileError;
-use novarocks_local_compiler::testkit::units::{compiled_root, input_ordinal};
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, MAX_CONTROL_USE_REFERENCES,

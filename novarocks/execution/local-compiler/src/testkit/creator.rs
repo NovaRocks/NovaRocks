@@ -41,15 +41,15 @@ pub enum Event {
 }
 #[derive(Default)]
 pub struct Observations {
-    pub events: Mutex<Vec<Event>>,
-    pub stopped: AtomicBool,
+    events: Mutex<Vec<Event>>,
+    stopped: AtomicBool,
     pub control_stop: Mutex<Option<(usize, CompileControlError)>>,
     pub request_stop: Mutex<Option<usize>>,
     pub next_scope: AtomicUsize,
     pub held: AtomicUsize,
     pub scope_exits: AtomicUsize,
     pub factory_exits: AtomicUsize,
-    pub scope_limit: AtomicUsize,
+    scope_limit: AtomicUsize,
 }
 impl Observations {
     pub fn start(&self) {

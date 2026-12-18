@@ -15,12 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::units::{PureUnitFixture, compiled_root, input_ordinal};
 use arrow_array::{Array, ListArray};
 use arrow_schema::{DataType, Field};
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::{ConstantPool, PureEngineFunctionCatalog};
-use novarocks_local_compiler::testkit::units::{PureUnitFixture, compiled_root, input_ordinal};
+use novarocks_local_compiler::testkit::trace::Trace;
+use novarocks_local_compiler::testkit::units::project;
 use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_providers,
 };
@@ -28,7 +30,7 @@ use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
     FragmentPackage, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
-    PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort, ValueId, ValueOrigin,
+    PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
@@ -37,8 +39,7 @@ use novarocks_scalar_types::{
 use std::collections::BTreeMap;
 
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 struct Control;
 impl PureCompileControl for Control {
@@ -51,33 +52,6 @@ fn functions() -> PureEngineFunctionCatalog {
     crate::fragment_fixture::rng_subset()
 }
 
-fn project(
-    builder: &mut FragmentBuilder,
-    node: NodeId,
-    input: NodeId,
-    items: Vec<(ExprKind, FunctionValueType)>,
-) -> Vec<ValueId> {
-    let mut definitions = Vec::new();
-    let mut output = Vec::new();
-    for (kind, ty) in items {
-        let expr = builder.fixture_value_root(node, ty.clone(), kind).unwrap();
-        let value = builder
-            .add_value(ty, ValueOrigin::Expr { node, root: expr })
-            .unwrap();
-        definitions.push((expr, value));
-        output.push(value);
-    }
-    builder
-        .add_project(
-            node,
-            input,
-            definitions.into_boxed_slice(),
-            output.clone().into_boxed_slice(),
-        )
-        .unwrap();
-    builder.finish_fixture_unit(node, &Control).unwrap();
-    output
-}
 struct Fixture {
     package: Arc<FragmentPackage>,
 }
@@ -375,49 +349,7 @@ fn compile(
     source: &Fixture,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
-    let checked =
-        validate_fragment_providers(source.package.clone(), &providers, &Control).unwrap();
-    compile_fragment(
-        checked,
-        &functions(),
-        novarocks_local_compiler::testkit::options(),
-        control,
-    )
-}
-struct Trace {
-    events: Mutex<Vec<(CompilePhase, u32)>>,
-    at: Option<usize>,
-    cause: CompileControlError,
-    refused: AtomicBool,
-}
-impl Trace {
-    fn new(at: Option<usize>, cause: CompileControlError) -> Self {
-        Self {
-            events: Mutex::new(vec![]),
-            at,
-            cause,
-            refused: AtomicBool::new(false),
-        }
-    }
-}
-impl PureCompileControl for Trace {
-    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert!(
-            !self.refused.load(Ordering::SeqCst),
-            "no callback after original refusal"
-        );
-        let mut events = self.events.lock().unwrap();
-        let at = events.len();
-        events.push((phase, units));
-        if self.at == Some(at) {
-            self.refused.store(true, Ordering::SeqCst);
-            Err(self.cause.clone())
-        } else {
-            Ok(())
-        }
-    }
+    crate::fragment_fixture::compile_program(source.package.clone(), &functions(), control)
 }
 
 #[test]

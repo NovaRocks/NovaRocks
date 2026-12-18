@@ -20,14 +20,13 @@
 //! builtin UNNEST resolver and the frozen call effects from a fresh
 //! preparation by its installed owner, as the FE freezes them.
 
+use crate::testkit::units::{PureUnitFixture, install_pure_unit};
 use crate::{FragmentCompileError, compile_fragment, validate_fragment_providers};
 use arrow_array::ListArray;
 use arrow_array::types::Int64Type;
 use arrow_schema::{DataType, Field};
 use novarocks_connector_api::PureProviderProgramCatalog;
-use novarocks_expression_types::{
-    ExprKind, LegacyBindingMetadata, PhysicalCallRequest, RootOrdinal, RootScope,
-};
+use novarocks_expression_types::{ExprKind, LegacyBindingMetadata, PhysicalCallRequest, RootScope};
 use novarocks_functions::{
     CallEffectInput, ConstantPool, FunctionArgument, FunctionBindingRequest, FunctionKind,
     FunctionResultType, PureCallPreparation, PureEngineFunctionCatalog, ScopedRelationalEffects,
@@ -42,18 +41,18 @@ use novarocks_physical_plan::{
     ValueOrigin, passthrough_requirement,
 };
 use novarocks_scalar_types::{
-    CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
-    EvaluationDemand, ExpressionEffects, FunctionValueType, PureCompileControl, RelationCallId,
-    RelationEffectContext, SemanticParameters,
+    CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionEffects,
+    FunctionValueType, PureCompileControl, RelationCallId, RelationEffectContext,
+    SemanticParameters,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const VALUES: NodeId = NodeId::new(1);
+const VALUES: NodeId = NodeId::new(1);
 pub const TABLE: NodeId = NodeId::new(2);
 /// The fixture relation author assigns one real fragment-local call identity.
-pub const RELATIONAL_CALL: u32 = 1_000_000;
-pub const POLICY: DecimalOverflowPolicy = DecimalOverflowPolicy::ReportError;
+const RELATIONAL_CALL: u32 = 1_000_000;
+const POLICY: DecimalOverflowPolicy = DecimalOverflowPolicy::ReportError;
 
 pub struct Control;
 impl PureCompileControl for Control {
@@ -74,7 +73,7 @@ pub fn list_type() -> FunctionValueType {
 }
 
 /// One row: its key and one optional array per list column.
-pub type Row = (i64, [Option<Vec<Option<i64>>>; 2]);
+type Row = (i64, [Option<Vec<Option<i64>>>; 2]);
 
 /// One output occurrence of the table function.
 #[derive(Clone, Copy)]
@@ -99,46 +98,6 @@ impl Shape {
             standalone: false,
         }
     }
-}
-
-trait RootFixture {
-    fn add_root(
-        &mut self,
-        node: NodeId,
-        ty: FunctionValueType,
-        kind: ExprKind,
-        scope: RootScope,
-    ) -> Result<RootOrdinal, novarocks_expression_types::UnitError>;
-}
-impl RootFixture for FragmentBuilder {
-    fn add_root(
-        &mut self,
-        node: NodeId,
-        ty: FunctionValueType,
-        kind: ExprKind,
-        scope: RootScope,
-    ) -> Result<RootOrdinal, novarocks_expression_types::UnitError> {
-        let draft = self
-            .unit(node)
-            .expect("fixture node keeps its original unit draft");
-        let definition = draft.add(None, ty, kind)?;
-        draft.root(definition, EvaluationDemand::Value, scope)
-    }
-}
-fn install_pure_unit(builder: &mut FragmentBuilder, node: NodeId) {
-    if builder.construction_unit(node).is_none() {
-        return;
-    }
-    let ports = builder.node_ports(node).unwrap();
-    let draft = builder.take_unit_builder(node).unwrap();
-    let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
-    let unit = draft
-        .seal(ports, &mut work)
-        .unwrap()
-        .finish(BTreeMap::new(), &mut work)
-        .unwrap();
-    work.finish().unwrap();
-    builder.install_unit(node, Arc::new(unit)).unwrap();
 }
 
 pub struct Fixture {
@@ -203,7 +162,7 @@ pub fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
         for (row, (k, _)) in rows.iter().enumerate() {
             let mut cell = vec![
                 builder
-                    .add_root(
+                    .scoped_value_root(
                         VALUES,
                         int64(false),
                         crate::testkit::constants::i64(
@@ -219,7 +178,7 @@ pub fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
             for list in 0..shape.lists {
                 cell.push(
                     builder
-                        .add_root(
+                        .scoped_value_root(
                             VALUES,
                             list_type(),
                             ExprKind::Constant(ConstantReference {
@@ -286,7 +245,7 @@ pub fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
                 }),
             };
             builder
-                .add_root(
+                .scoped_value_root(
                     TABLE,
                     list_type(),
                     kind,

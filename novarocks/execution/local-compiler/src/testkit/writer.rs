@@ -15,9 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{
-    FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
-};
 use arrow_schema::{DataType, Field};
 use novarocks_connector_api::{
     ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
@@ -35,7 +32,6 @@ use novarocks_functions::{
     PureEngineFunctionCatalog, PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
     ScopedRelationalEffects,
 };
-use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{FragmentPackage, NodeId, *};
 use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
@@ -43,12 +39,11 @@ use novarocks_scalar_types::{
     SemanticParameters,
 };
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-pub const WRITER_FRAGMENT: FragmentId = FragmentId::new(1);
-pub const FINISH_FRAGMENT: FragmentId = FragmentId::new(2);
-pub const EDGE: EdgeId = EdgeId::new(7);
+const WRITER_FRAGMENT: FragmentId = FragmentId::new(1);
+const FINISH_FRAGMENT: FragmentId = FragmentId::new(2);
+const EDGE: EdgeId = EdgeId::new(7);
 
 pub struct FixtureControl;
 impl PureCompileControl for FixtureControl {
@@ -310,11 +305,25 @@ pub fn fixture_with_types(
     let source = builder.reserve_node_id().unwrap();
     let cells = source_types.into_iter().enumerate().map(|(ordinal, ty)| {
         let literal = if ty.nullable() {
-            crate::testkit::constants::null(&mut constants, &ty, options(1, None).constants)
+            crate::testkit::constants::null(
+                &mut constants,
+                &ty,
+                crate::testkit::options().constants,
+            )
         } else if ordinal == 0 {
-            crate::testkit::constants::i64(&mut constants, &ty, 1, options(1, None).constants)
+            crate::testkit::constants::i64(
+                &mut constants,
+                &ty,
+                1,
+                crate::testkit::options().constants,
+            )
         } else {
-            crate::testkit::constants::utf8(&mut constants, &ty, "a", options(1, None).constants)
+            crate::testkit::constants::utf8(
+                &mut constants,
+                &ty,
+                "a",
+                crate::testkit::options().constants,
+            )
         };
         (ty, literal)
     });
@@ -606,7 +615,7 @@ pub trait WriterRootFixture {
         placement: StagePlacementPolicy,
     ) -> Fragment;
 }
-pub fn seal_fixture_units(builder: &mut FragmentBuilder) {
+fn seal_fixture_units(builder: &mut FragmentBuilder) {
     let nodes = builder
         .construction_nodes()
         .map(|(id, _)| *id)
@@ -702,14 +711,6 @@ pub fn providers() -> PureProviderProgramCatalog<ConnectorError> {
         &FixtureControl,
     )
     .unwrap()
-}
-
-pub fn options(pipeline_dop: usize, root_sink_dop: Option<usize>) -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(pipeline_dop).unwrap(),
-        root_sink_dop: root_sink_dop.map(|dop| NonZeroUsize::new(dop).unwrap()),
-        ..crate::testkit::options()
-    }
 }
 
 const THETA_OVERLOADS: [&str; 17] = [
@@ -830,7 +831,7 @@ fn selection(binding: &AggregateBinding) -> Arc<FunctionBindingSelection> {
 }
 
 /// The original logical request of one writer call: its one value argument.
-pub fn theta_request(binding: &AggregateBinding) -> PhysicalCallRequest {
+fn theta_request(binding: &AggregateBinding) -> PhysicalCallRequest {
     let [novarocks_scalar_types::FunctionArgumentType::Value(input)] =
         binding.function.argument_types.as_ref()
     else {
@@ -851,11 +852,11 @@ pub fn binary(nullable: bool) -> ValueType {
     ty(DataType::Binary, nullable)
 }
 
-pub fn list_type() -> DataType {
+fn list_type() -> DataType {
     DataType::List(Arc::new(Field::new("item", DataType::Int32, false)))
 }
 
-pub fn map_type() -> DataType {
+fn map_type() -> DataType {
     DataType::Map(
         Arc::new(Field::new(
             "entries",
@@ -872,8 +873,8 @@ pub fn map_type() -> DataType {
     )
 }
 
-pub const LIST_POOL: ConstantPoolId = ConstantPoolId::new(1);
-pub const MAP_POOL: ConstantPoolId = ConstantPoolId::new(2);
+const LIST_POOL: ConstantPoolId = ConstantPoolId::new(1);
+const MAP_POOL: ConstantPoolId = ConstantPoolId::new(2);
 
 /// One checked pool of each collection constant: input-field ID lists `[1]`
 /// and `[2]`, and one empty property map.
@@ -894,7 +895,7 @@ fn pools() -> [(ConstantPoolId, ConstantPool); 2] {
         Arc::new(list_type.try_to_field("input_fields").unwrap()),
         list_type,
         lists,
-        options(1, None).constants,
+        crate::testkit::options().constants,
         CompilePhase::Validate,
         &FixtureControl,
     )
@@ -927,7 +928,7 @@ fn pools() -> [(ConstantPoolId, ConstantPool); 2] {
         Arc::new(map_type.try_to_field("properties").unwrap()),
         map_type,
         maps,
-        options(1, None).constants,
+        crate::testkit::options().constants,
         CompilePhase::Validate,
         &FixtureControl,
     )
@@ -970,7 +971,7 @@ pub fn statistics_fixture(
                 &mut constants,
                 &ty(DataType::Int64, false),
                 1,
-                options(1, None).constants,
+                crate::testkit::options().constants,
             ),
         ),
         (
@@ -979,7 +980,7 @@ pub fn statistics_fixture(
                 &mut constants,
                 &ty(DataType::Utf8, false),
                 "a",
-                options(1, None).constants,
+                crate::testkit::options().constants,
             ),
         ),
     ];
@@ -1223,7 +1224,7 @@ pub fn statistics_fixture(
                         &mut constants,
                         &ty(DataType::Utf8, false),
                         BLOB_TYPE,
-                        options(1, None).constants,
+                        crate::testkit::options().constants,
                     ),
                     RootScope::Port(0),
                 )
@@ -1528,20 +1529,4 @@ fn freeze_writer_calls(
             }
         })
         .collect()
-}
-
-pub fn compile_with(
-    package: &Arc<FragmentPackage>,
-    catalog: &PureEngineFunctionCatalog,
-    pipeline_dop: usize,
-    root_sink_dop: Option<usize>,
-) -> Result<LocalProgram, FragmentCompileError> {
-    let validated =
-        validate_fragment_providers(Arc::clone(package), &providers(), &FixtureControl).unwrap();
-    compile_fragment(
-        validated,
-        catalog,
-        options(pipeline_dop, root_sink_dop),
-        &FixtureControl,
-    )
 }

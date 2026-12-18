@@ -19,12 +19,12 @@
 //! package extraction: a Values producer streaming over one edge and an
 //! ExchangeSource consumer. Both sides compile independently.
 
+use crate::units::PureUnitFixture;
 use arrow_schema::DataType;
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::PureEngineFunctionCatalog;
-use novarocks_local_compiler::testkit::units::PureUnitFixture;
 use novarocks_local_compiler::{
     FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
 };
@@ -473,14 +473,8 @@ fn constant_root(
     ty: ValueType,
     kind: ExprKind,
 ) -> RootOrdinal {
-    let definition = builder.fixture_definition(node, ty, kind).unwrap();
     builder
-        .fixture_occurrence(
-            node,
-            definition,
-            EvaluationDemand::Value,
-            RootScope::AllPorts,
-        )
+        .scoped_value_root(node, ty, kind, RootScope::AllPorts)
         .unwrap()
 }
 fn finish_units(builder: &mut FragmentBuilder) {
@@ -944,15 +938,9 @@ fn repeated_conditional_imports_use_the_same_first_mask_and_hash_key_occurrence(
     let slots = root.output_layout().slots();
     assert_eq!(slots.len(), 3);
     assert_ne!(slots[0], slots[2]);
+    assert_eq!(crate::units::input_ordinal(&producer, applies), 0);
     assert_eq!(
-        novarocks_local_compiler::testkit::units::input_ordinal(&producer, applies),
-        0
-    );
-    assert_eq!(
-        novarocks_local_compiler::testkit::units::input_ordinal(
-            &producer,
-            branch.partition_exprs()[0]
-        ),
+        crate::units::input_ordinal(&producer, branch.partition_exprs()[0]),
         0
     );
     let unit = producer.unit(applies.unit).unwrap();

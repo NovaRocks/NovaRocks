@@ -16,6 +16,7 @@
 // under the License.
 
 use crate::fragment_fixture::rng_subset;
+use crate::units::PureUnitFixture;
 use arrow_array::{ArrayRef, Int64Array};
 use arrow_schema::DataType;
 use novarocks_connector_api::PureProviderProgramCatalog;
@@ -28,7 +29,6 @@ use novarocks_functions::{
     Selection,
 };
 use novarocks_local_compiler::testkit::project::*;
-use novarocks_local_compiler::testkit::units::PureUnitFixture;
 use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_providers,
 };

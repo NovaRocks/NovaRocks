@@ -21,6 +21,7 @@ use crate::compile_fragment;
 use crate::fixtures::rng_subset;
 use crate::testkit::creator::*;
 use crate::testkit::project::*;
+use crate::testkit::trace::causes;
 
 use arrow_schema::DataType;
 use novarocks_expression_types::ExprKind;

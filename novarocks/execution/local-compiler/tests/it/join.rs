@@ -20,12 +20,12 @@
 //! and explicit refusals. Fixtures are authored with the real physical
 //! builder and published as checked packages.
 
+use crate::units::PureUnitFixture;
 use arrow_schema::DataType;
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::PureEngineFunctionCatalog;
-use novarocks_local_compiler::testkit::units::PureUnitFixture;
 use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_providers,
 };

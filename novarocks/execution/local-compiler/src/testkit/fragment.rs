@@ -20,7 +20,6 @@ use arrow_schema::Field;
 use novarocks_expression_types::{ExprId, ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::ConstantPool;
 use novarocks_functions::ConstantValidation;
-use novarocks_local_program::ProgramRootRef;
 use novarocks_physical_plan::{
     Fragment, FragmentBuilder, FragmentSink, NodeId, PipelineDopDomain, StagePlacementPolicy,
     ValidationErrors,
@@ -201,26 +200,4 @@ impl UnitFixture for FragmentBuilder {
         }
         self.finish_definition(root, sink, dop, placement)
     }
-}
-pub fn root_definition(
-    program: &novarocks_local_program::LocalProgram,
-    reference: ProgramRootRef,
-) -> novarocks_expression::CompiledExprId {
-    program
-        .unit(reference.unit)
-        .unwrap()
-        .root(reference.root)
-        .unwrap()
-        .definition
-}
-pub fn root_use(
-    program: &novarocks_local_program::LocalProgram,
-    reference: ProgramRootRef,
-) -> novarocks_scalar_types::ExpressionUseId {
-    program
-        .unit(reference.unit)
-        .unwrap()
-        .root(reference.root)
-        .unwrap()
-        .use_id
 }

@@ -96,11 +96,19 @@ pub(super) fn compile(
     package: Arc<FragmentPackage>,
     control: &dyn PureCompileControl,
 ) -> Result<Arc<LocalProgram>, FragmentCompileError> {
+    compile_program(package, functions, control).map(Arc::new)
+}
+
+pub(super) fn compile_program(
+    package: Arc<FragmentPackage>,
+    functions: &PureEngineFunctionCatalog,
+    control: &dyn PureCompileControl,
+) -> Result<LocalProgram, FragmentCompileError> {
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &HarnessControl)
             .unwrap();
     let validated = validate_fragment_providers(package, &providers, &HarnessControl).unwrap();
-    compile_fragment(validated, functions, options(), control).map(Arc::new)
+    compile_fragment(validated, functions, options(), control)
 }
 
 pub(super) fn install_claims(

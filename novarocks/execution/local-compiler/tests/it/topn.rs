@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::units::{root_definition, root_use};
 use arrow_array::{Array, ArrayRef, Int64Array, StringArray, StructArray};
 use arrow_schema::{DataType, Field};
 use novarocks_expression_types::{ExprKind, RootScope};
@@ -43,6 +44,17 @@ fn compile(
         control,
     )
 }
+fn builder_from(base: &FragmentPackage) -> FragmentBuilder {
+    let mut builder = FragmentBuilder::new(base.fragment().id());
+    for value in base.fragment().values().values() {
+        builder.insert_value(value.clone()).unwrap();
+    }
+    for node in base.fragment().nodes().values() {
+        builder.insert_node_unchecked(node.clone()).unwrap();
+    }
+    builder
+}
+
 #[test]
 fn single_topn_public_compile_preserves_ordered_keys_root_occurrences_and_exact_source_layout() {
     let package = package(&integer_pool(), 3, false, 2, 1);
@@ -582,8 +594,8 @@ fn partial_and_final_topn_keep_one_sort_order_root_per_occurrence() {
 /// validated, so the sequence pairing is a checked fact, and each fragment
 /// compiles on its own.
 mod scan_split {
-    use arrow_schema::{DataType, Field, Schema};
-    use bytes::Bytes;
+    use arrow_schema::DataType;
+
     use novarocks_connector_api::{
         ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
         PureProviderProgramDefinition,
@@ -622,36 +634,7 @@ mod scan_split {
     fn int64() -> ValueType {
         ValueType::new(DataType::Int64, false)
     }
-    fn binding() -> ConnectorReadBinding {
-        let instance = ConnectorInstanceId::parse("lake").unwrap();
-        ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("alpha").unwrap(),
-                instance_id: instance.clone(),
-            },
-            CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
-        )
-    }
-    fn payload(
-        binding: &ConnectorReadBinding,
-        category: ConnectorCodecCategory,
-        value: &'static [u8],
-    ) -> ConnectorEncodedPayload {
-        ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
-                binding.catalog_handle().clone(),
-                category,
-            ),
-            Bytes::from_static(value),
-        )
-    }
-    fn public_schema() -> Schema {
-        Schema::new(vec![
-            Field::new("v0", DataType::Int64, false),
-            Field::new("v1", DataType::Int64, false),
-        ])
-    }
+    use novarocks_local_compiler::testkit::scan::{binding, payload, public_schema};
 
     /// Canonicalizes private bytes only; the public facts are borrowed.
     struct Port;

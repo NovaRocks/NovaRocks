@@ -19,6 +19,7 @@
 
 use crate::FragmentCompileError;
 use crate::testkit::assert_rows::*;
+use crate::testkit::trace::Trace;
 
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_program::{ProgramNodeId, SlotId};

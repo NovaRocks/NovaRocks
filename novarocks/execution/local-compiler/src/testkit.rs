@@ -72,3 +72,4 @@ pub const ADMISSION: FragmentPackageAdmission = FragmentPackageAdmission {
         max_projection_work: 16 * 1024 * 1024,
     },
 };
+pub mod trace;

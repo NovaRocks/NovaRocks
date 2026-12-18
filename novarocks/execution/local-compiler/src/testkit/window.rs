@@ -22,6 +22,7 @@
 //! catalogue, and each call's frozen effects from a fresh preparation by its
 //! installed owner, as the FE freezes them.
 
+use crate::testkit::units::{PureUnitFixture, install_pure_unit};
 use crate::{FragmentCompileError, compile_fragment, validate_fragment_providers};
 use arrow_array::{Array, Int64Array};
 use arrow_schema::{DataType, Field};
@@ -45,21 +46,20 @@ use novarocks_physical_plan::{
     WindowCallSpec, WindowSpec,
 };
 use novarocks_scalar_types::{
-    CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
-    EvaluationDemand, ExpressionEffects, FunctionValueType, PureCompileControl, RelationCallId,
-    RelationEffectContext, SemanticParameters, WindowBound, WindowFrame, WindowFrameExclusion,
-    WindowFrameUnits,
+    CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionEffects,
+    FunctionValueType, PureCompileControl, RelationCallId, RelationEffectContext,
+    SemanticParameters, WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub const VALUES: NodeId = NodeId::new(0);
-pub const SORT: NodeId = NodeId::new(1);
+const VALUES: NodeId = NodeId::new(0);
+const SORT: NodeId = NodeId::new(1);
 pub const WINDOW: NodeId = NodeId::new(2);
-pub const POLICY: DecimalOverflowPolicy = DecimalOverflowPolicy::ReportError;
-pub const CONSTANT_POOL: u32 = 7;
-pub const P: usize = 0;
-pub const O: usize = 1;
+const POLICY: DecimalOverflowPolicy = DecimalOverflowPolicy::ReportError;
+const CONSTANT_POOL: u32 = 7;
+const P: usize = 0;
+const O: usize = 1;
 pub const X: usize = 2;
 
 pub struct Control;
@@ -150,7 +150,7 @@ pub struct Shape {
     pub calls: Vec<Call>,
 }
 
-pub fn int64(nullable: bool) -> FunctionValueType {
+fn int64(nullable: bool) -> FunctionValueType {
     FunctionValueType::new(DataType::Int64, nullable)
 }
 
@@ -160,46 +160,6 @@ fn ascending(expr: RootOrdinal) -> SortExpr {
         direction: SortDirection::Ascending,
         null_ordering: NullOrdering::First,
     }
-}
-
-trait RootFixture {
-    fn add_root(
-        &mut self,
-        node: NodeId,
-        ty: FunctionValueType,
-        kind: ExprKind,
-        scope: RootScope,
-    ) -> Result<RootOrdinal, novarocks_expression_types::UnitError>;
-}
-impl RootFixture for FragmentBuilder {
-    fn add_root(
-        &mut self,
-        node: NodeId,
-        ty: FunctionValueType,
-        kind: ExprKind,
-        scope: RootScope,
-    ) -> Result<RootOrdinal, novarocks_expression_types::UnitError> {
-        let draft = self
-            .unit(node)
-            .expect("fixture node must keep its original draft");
-        let definition = draft.add(None, ty, kind)?;
-        draft.root(definition, EvaluationDemand::Value, scope)
-    }
-}
-fn install_pure_unit(builder: &mut FragmentBuilder, node: NodeId) {
-    if builder.construction_unit(node).is_none() {
-        return;
-    }
-    let ports = builder.node_ports(node).unwrap();
-    let draft = builder.take_unit_builder(node).unwrap();
-    let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
-    let unit = draft
-        .seal(ports, &mut work)
-        .unwrap()
-        .finish(BTreeMap::new(), &mut work)
-        .unwrap();
-    work.finish().unwrap();
-    builder.install_unit(node, Arc::new(unit)).unwrap();
 }
 
 pub fn package(
@@ -228,7 +188,7 @@ pub fn package(
             row.iter()
                 .map(|cell| {
                     builder
-                        .add_root(
+                        .scoped_value_root(
                             VALUES,
                             int64(true),
                             match cell {
@@ -283,7 +243,7 @@ pub fn package(
     let key = |builder: &mut FragmentBuilder, owner, column: usize| {
         ascending(
             builder
-                .add_root(
+                .scoped_value_root(
                     owner,
                     int64(true),
                     ExprKind::input(columns[column]),
@@ -328,7 +288,7 @@ pub fn package(
                 Arg::Column(column) => {
                     arguments.push(
                         builder
-                            .add_root(
+                            .scoped_value_root(
                                 WINDOW,
                                 int64(true),
                                 ExprKind::input(columns[*column]),
@@ -349,7 +309,7 @@ pub fn package(
                     };
                     arguments.push(
                         builder
-                            .add_root(
+                            .scoped_value_root(
                                 WINDOW,
                                 int64(false),
                                 ExprKind::Constant(reference),

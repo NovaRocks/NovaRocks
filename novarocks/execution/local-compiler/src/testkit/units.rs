@@ -15,14 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Test authors for pure units and their published references.
-use novarocks_expression::{CompiledExprSet, CompiledRoot, StaticExprKind};
+//! Construct pure expression units on a physical fragment builder.
 use novarocks_expression_types::{ExprId, ExprKind, RootOrdinal, RootScope, UnitError};
-use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use novarocks_physical_plan::{FragmentBuilder, NodeId};
+use novarocks_physical_plan::{ValueId, ValueOrigin};
 use novarocks_scalar_types::{
-    CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionArgumentType, FunctionValueType,
-    PureCompileControl,
+    CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -40,19 +38,34 @@ pub trait PureUnitFixture {
         demand: EvaluationDemand,
         scope: RootScope,
     ) -> Result<RootOrdinal, UnitError>;
+
+    fn fixture_root(
+        &mut self,
+        node: NodeId,
+        ty: FunctionValueType,
+        kind: ExprKind,
+        scope: RootScope,
+        demand: EvaluationDemand,
+    ) -> Result<RootOrdinal, UnitError> {
+        let definition = self.fixture_definition(node, ty, kind)?;
+        self.fixture_occurrence(node, definition, demand, scope)
+    }
+    fn scoped_value_root(
+        &mut self,
+        node: NodeId,
+        ty: FunctionValueType,
+        kind: ExprKind,
+        scope: RootScope,
+    ) -> Result<RootOrdinal, UnitError> {
+        self.fixture_root(node, ty, kind, scope, EvaluationDemand::Value)
+    }
     fn fixture_value_root(
         &mut self,
         node: NodeId,
         ty: FunctionValueType,
         kind: ExprKind,
     ) -> Result<RootOrdinal, UnitError> {
-        let definition = self.fixture_definition(node, ty, kind)?;
-        self.fixture_occurrence(
-            node,
-            definition,
-            EvaluationDemand::Value,
-            RootScope::Port(0),
-        )
+        self.scoped_value_root(node, ty, kind, RootScope::Port(0))
     }
     fn fixture_repeated_root(
         &mut self,
@@ -112,28 +125,54 @@ impl PureUnitFixture for FragmentBuilder {
         Ok(())
     }
 }
-pub fn compiled_root(
-    program: &LocalProgram,
-    reference: ProgramRootRef,
-) -> (&CompiledExprSet, CompiledRoot) {
-    let unit = program.unit(reference.unit).expect("actual program unit");
-    (
-        unit,
-        *unit.root(reference.root).expect("actual root ordinal"),
+
+pub fn project(
+    builder: &mut FragmentBuilder,
+    node: NodeId,
+    input: NodeId,
+    items: Vec<(ExprKind, FunctionValueType)>,
+) -> Vec<ValueId> {
+    let mut definitions = Vec::new();
+    let mut output = Vec::new();
+    for (kind, ty) in items {
+        let expr = builder.fixture_value_root(node, ty.clone(), kind).unwrap();
+        let value = builder
+            .add_value(ty, ValueOrigin::Expr { node, root: expr })
+            .unwrap();
+        definitions.push((expr, value));
+        output.push(value);
+    }
+    builder
+        .add_project(
+            node,
+            input,
+            definitions.into_boxed_slice(),
+            output.clone().into_boxed_slice(),
+        )
+        .unwrap();
+    builder
+        .finish_fixture_unit(node, &novarocks_expression::testkit::HarnessControl)
+        .unwrap();
+    output
+}
+
+/// Seal an optional unit and flush the final validation callback before installation.
+pub(super) fn install_pure_unit(builder: &mut FragmentBuilder, node: NodeId) {
+    if builder.construction_unit(node).is_none() {
+        return;
+    }
+    let ports = builder.node_ports(node).unwrap();
+    let draft = builder.take_unit_builder(node).unwrap();
+    let mut work = CompileCheckpoints::try_new(
+        &novarocks_expression::testkit::HarnessControl,
+        CompilePhase::Validate,
     )
-}
-pub fn kind(program: &LocalProgram, reference: ProgramRootRef) -> &StaticExprKind {
-    let (unit, root) = compiled_root(program, reference);
-    unit.definitions().node(root.definition).unwrap().kind()
-}
-pub fn root_type(program: &LocalProgram, reference: ProgramRootRef) -> &FunctionArgumentType {
-    let (unit, root) = compiled_root(program, reference);
-    &unit.types()[root.definition.index()]
-}
-pub fn input_ordinal(program: &LocalProgram, reference: ProgramRootRef) -> u32 {
-    let (unit, root) = compiled_root(program, reference);
-    assert!(matches!(kind(program, reference), StaticExprKind::Input));
-    unit.input(root.use_id)
-        .expect("actual per-use input binding")
-        .ordinal
+    .unwrap();
+    let unit = draft
+        .seal(ports, &mut work)
+        .unwrap()
+        .finish(BTreeMap::new(), &mut work)
+        .unwrap();
+    work.finish().unwrap();
+    builder.install_unit(node, Arc::new(unit)).unwrap();
 }

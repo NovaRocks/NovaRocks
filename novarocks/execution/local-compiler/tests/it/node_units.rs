@@ -32,6 +32,7 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     PureCompileControl, SemanticParameters,
 };
+use std::sync::Mutex;
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 struct Control;
 impl PureCompileControl for Control {
@@ -294,6 +295,37 @@ fn node_units_keep_the_actual_column_after_a_repeated_publication() {
 
 fn catalogue() -> novarocks_functions::PureEngineFunctionCatalog {
     super::fragment_fixture::rng_subset()
+}
+
+struct RefusingControl {
+    cause: CompileControlError,
+    stop_at: usize,
+    trace: Mutex<Vec<(CompilePhase, u32)>>,
+    refused: Mutex<bool>,
+}
+impl RefusingControl {
+    fn new(cause: CompileControlError, stop_at: usize) -> Self {
+        Self {
+            cause,
+            stop_at,
+            trace: Mutex::new(vec![]),
+            refused: Mutex::new(false),
+        }
+    }
+}
+impl PureCompileControl for RefusingControl {
+    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+        let mut refused = self.refused.lock().unwrap();
+        assert!(!*refused, "no callback after original control refusal");
+        let mut trace = self.trace.lock().unwrap();
+        trace.push((phase, units));
+        if trace.len() == self.stop_at {
+            *refused = true;
+            Err(self.cause.clone())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 mod case;

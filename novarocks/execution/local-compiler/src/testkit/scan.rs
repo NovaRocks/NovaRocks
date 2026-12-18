@@ -39,7 +39,7 @@ use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::EvaluationDemand;
-use std::{collections::HashMap, num::NonZeroUsize, sync::Mutex};
+use std::{collections::HashMap, num::NonZeroUsize};
 
 pub const PRODUCER: FragmentId = FragmentId::new(1);
 pub const CONSUMER: FragmentId = FragmentId::new(2);
@@ -53,41 +53,12 @@ pub const BUILD_RECEIVER: NodeId = NodeId::new(12);
 pub const JOIN: NodeId = NodeId::new(13);
 pub const VALUES: NodeId = NodeId::new(30);
 pub const SCAN2: NodeId = NodeId::new(14);
-pub const UNION: NodeId = NodeId::new(15);
+const UNION: NodeId = NodeId::new(15);
 
 pub struct FixtureControl;
 impl PureCompileControl for FixtureControl {
     fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
         Ok(())
-    }
-}
-
-/// Records every compile callback and refuses exactly one, after which no
-/// further callback may arrive.
-pub struct Trace {
-    pub events: Mutex<Vec<(CompilePhase, u32)>>,
-    stop: Option<(usize, CompileControlError)>,
-}
-impl Trace {
-    pub fn new(stop: Option<(usize, CompileControlError)>) -> Self {
-        Self {
-            events: Mutex::default(),
-            stop,
-        }
-    }
-}
-impl PureCompileControl for Trace {
-    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        let mut events = self.events.lock().unwrap();
-        let at = events.len();
-        if let Some((stop, _)) = self.stop {
-            assert!(at <= stop, "callback after the original refusal");
-        }
-        events.push((phase, units));
-        match self.stop.clone() {
-            Some((stop, cause)) if stop == at => Err(cause),
-            _ => Ok(()),
-        }
     }
 }
 
