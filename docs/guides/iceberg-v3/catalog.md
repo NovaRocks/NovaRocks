@@ -70,6 +70,26 @@ cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
 
 这是验收命令入口，文档更新本身不是套件通过证据。
 
+## 列清单缺少表时
+
+`ice_rest.information_schema.columns` 和 `system.jdbc.columns` 只列出能加载并完整解释列定义的 Iceberg 基表。某张表加载失败，或声明、列类型、写入默认值无法解释时，两份清单都省略这张表的全部列。即使只取列名、执行 `count(*)` 或用表名等值筛选，规则也相同。其他表保留原列序号。
+
+例如，`sales.orders` 可以读取，但某列的写入默认值无法显示。此时表名清单仍可列出 `orders`，下面第二条语句返回零行，第三条报告定义错误，最后一条仍可能成功。
+
+```sql
+SHOW TABLES FROM ice_rest.sales;
+SELECT column_name, data_type
+FROM ice_rest.information_schema.columns
+WHERE table_schema = 'sales' AND table_name = 'orders'
+ORDER BY ordinal_position;
+DESCRIBE ice_rest.sales.orders;
+SELECT id FROM ice_rest.sales.orders LIMIT 1;
+```
+
+需要核对完整性时，先把表名与列清单交叉检查，再对缺列的表运行 `DESCRIBE` 或 `SHOW COLUMNS`。用列清单的查询 ID 在 FE 日志中查找目录、库、表和阶段。`Load` 表示目标表加载失败，`Columns` 表示列定义无法完整解释。两次查询可能观察到不同版本，单凭清单为空无法判定表已删除。目录枚举、授权准备、凭据交付、语句取消、到期和实际资源申请失败仍会终止查询。
+
+**写入前请核对清单。** 用这两份清单做 CTAS 或 INSERT 的源时，只会写入本次查询返回的行。所有候选表都被省略时，源可以为空，客户端没有额外的缺表警告。
+
 ## ADD FILES 准入
 
 `iceberg.add-files-procedure.enabled` 是 Iceberg catalog 的字符串布尔属性，默认 `false`。在支持登记的 catalog 中可以显式设置为 `"true"`。登记要求 Parquet 带嵌入式 field ID。文件缺少 ID 时在准备阶段返回 `NOT_SUPPORTED`。用法与清理边界见 [ADD FILES](dml.md#登记已有-parquet-文件)。

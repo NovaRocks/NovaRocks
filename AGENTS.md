@@ -227,6 +227,9 @@ SQL client
   系统表纯声明、catalog 绑定、注册表、请求与类型化批快照契约。SQL 先完成名称/声明补全，
   再按所需列与保守键约束请求快照；普通 EXPLAIN 不获取快照。注册表不保管某句的 pin、IO 或 CPU。
   `system` 与各 catalog 的 `information_schema` 保持只读，见 ADR-0226。
+  Iceberg 基表列定义在 `novarocks/connector/iceberg/src/table_definition.rs` 完整校验。
+  只有 `novarocks/server/coordinator/src/system_tables/metadata_provider.rs::emit_observed`
+  在两份列清单中按单表加载或列解释失败省略整表。直接查看定义保留原诊断，见 [ADR-0350](docs/adr/ADR-0350-isolate-iceberg-base-table-failures-in-column-listings.md)。
 
 - `novarocks/sql/parser/src/**`
   拥有 NovaRocks 唯一的 Trino SQL 词法、文法、带位置 AST 和 printer。
