@@ -283,6 +283,116 @@ fn split_round_trip_cross_checks_public_scheduling_facts() {
 }
 
 #[test]
+fn split_projection_preserves_long_identity_and_encodable_metric_sides() {
+    use crate::delete_semantics::{TypedPartition, test_read_domain};
+    use crate::iceberg::spec::{
+        Literal, NestedField, PartitionSpec, PrimitiveType, Schema, Struct, Transform, Type,
+    };
+    use novarocks_connector_types::MAX_CONNECTOR_VALUE_BYTES;
+
+    let schema = Schema::builder()
+        .with_fields(
+            [
+                (1, "text_key", PrimitiveType::String),
+                (2, "bytes_key", PrimitiveType::Binary),
+                (3, "partition_key", PrimitiveType::String),
+            ]
+            .map(|(id, name, ty)| Arc::new(NestedField::optional(id, name, Type::Primitive(ty)))),
+        )
+        .build()
+        .unwrap();
+    let spec = PartitionSpec::builder(schema.clone())
+        .with_spec_id(0)
+        .add_partition_field("partition_key", "part", Transform::Identity)
+        .unwrap()
+        .build()
+        .unwrap();
+    for bytes in [MAX_CONNECTOR_VALUE_BYTES, MAX_CONNECTOR_VALUE_BYTES + 1] {
+        let text = "m".repeat(bytes);
+        let partition = Struct::from_iter([Some(Literal::string(&text))]);
+        let json = TypedPartition::bind(&spec, &schema, &partition)
+            .unwrap()
+            .to_json_string();
+        let file_statistics_domain =
+            crate::typed_boundary::projected_file_stats(&schema, &spec, partition, bytes);
+        let split = IcebergReadSplit::Data(
+            IcebergSplit::try_new(IcebergSplitParams {
+                path: "s3://warehouse/db/events/data.parquet".to_string(),
+                start: 0,
+                length: 32,
+                file_size: 32,
+                file_record_count: 1,
+                file_format: IcebergFileFormat::Parquet,
+                partition_spec_id: spec.spec_id(),
+                read_domain: test_read_domain(&schema, std::slice::from_ref(&spec), 11),
+                partition_data_json: json.clone(),
+                deletes: vec![].into(),
+                file_statistics_domain: file_statistics_domain.clone(),
+                data_sequence_number: Some(1),
+                file_first_row_id: None,
+                decryption_data: None,
+                split_weight: SplitWeight::STANDARD,
+                affinity_key: Some("events".to_string()),
+            })
+            .unwrap(),
+        );
+        let payload = IcebergReadWireCodec.encode_private(&split).unwrap();
+        let facts = ConnectorReadSplitFacts::new(
+            true,
+            vec![],
+            Some("events"),
+            SplitWeight::STANDARD,
+            split.retained_size_in_bytes(),
+        );
+        let header = header(ConnectorCodecCategory::ReadSplit);
+        let mut ledger = ConnectorDecodeLedger::new(decode_limits(payload.len()).unwrap());
+        let decoded = IcebergReadWireCodec
+            .decode_split_private(
+                &payload,
+                &facts,
+                &mut ConnectorDecodeContext::new(&header, &mut ledger),
+            )
+            .unwrap();
+        let IcebergReadSplit::Data(data) = decoded else {
+            panic!("expected a data split")
+        };
+        assert_eq!(data.partition_data_json(), json);
+        assert_eq!(data.file_statistics_domain(), &file_statistics_domain);
+        let domain = |id| {
+            data.file_statistics_domain()
+                .domain_for(&IcebergColumnHandle::base_column_of(&schema, id).unwrap())
+                .unwrap()
+        };
+        let string = |s: &str| ConnectorValue::Varchar(Arc::from(s));
+        for id in [1, 3] {
+            assert!(!domain(id).null_allowed());
+            assert!(domain(id).values().contains_value(&string(&text)).unwrap());
+            assert!(!domain(id).values().contains_value(&string("")).unwrap());
+            if bytes == MAX_CONNECTOR_VALUE_BYTES {
+                assert!(!domain(id).values().contains_value(&string("n")).unwrap());
+            }
+        }
+        assert!(domain(2).null_allowed());
+        let binary = |v: Vec<u8>| ConnectorValue::Varbinary(v.into());
+        assert!(
+            domain(2)
+                .values()
+                .contains_value(&binary(vec![0x10; bytes]))
+                .unwrap()
+        );
+        assert!(
+            !domain(2)
+                .values()
+                .contains_value(&binary(vec![0xff, 0]))
+                .unwrap()
+        );
+        if bytes == MAX_CONNECTOR_VALUE_BYTES {
+            assert!(!domain(2).values().contains_value(&binary(vec![0])).unwrap());
+        }
+    }
+}
+
+#[test]
 fn metadata_work_unit_round_trip_preserves_exact_reference_and_manifest() {
     use crate::iceberg::spec::{PrimitiveType, Type};
     let reference = |kind| {

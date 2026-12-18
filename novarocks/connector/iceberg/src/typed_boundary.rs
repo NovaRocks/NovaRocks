@@ -39,6 +39,9 @@
 //! untouched and keeps its own resolution rules.
 // Design: ADR-0123 (docs/adr/ADR-0123-task-update-watermark-retry-delivery.md)
 
+mod file_metrics;
+#[cfg(test)]
+pub(crate) use file_metrics::tests::projected_file_stats;
 mod row_mutation_current;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -66,8 +69,7 @@ use novarocks_connector_types::ConnectorReadChangeWindow;
 use novarocks_connector_types::ConnectorReadRelationVersion;
 use novarocks_connector_types::{
     Bound, ConnectorExpression, ConnectorReadMetadataRequest, ConnectorReadMetadataVersion,
-    ConnectorReadStaticFacts, ConnectorValue, ConnectorValueType, Constraint, Domain, Range,
-    TupleDomain, ValueSet,
+    ConnectorReadStaticFacts, ConnectorValue, Constraint, Domain, TupleDomain,
 };
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorPinnedFileSet,
@@ -78,7 +80,7 @@ use crate::file_pruning::file_may_satisfy_physical_predicates;
 #[cfg(test)]
 use crate::iceberg::spec::DataFileFormat;
 use crate::iceberg::spec::{
-    Datum, FormatVersion, Literal, ManifestFile, NestedField, PartitionSpec, PrimitiveLiteral,
+    FormatVersion, Literal, ManifestFile, NestedField, PartitionSpec, PrimitiveLiteral,
     PrimitiveType, Schema, SchemaRef, Struct, StructType, TableMetadata, Transform, Type,
 };
 use crate::iceberg::table::Table;
@@ -109,7 +111,9 @@ use crate::typed_read::{
     TrinoManifestFile, change_op_column_handle, plan_change_window_splits,
 };
 #[cfg(test)]
-use novarocks_connector_types::{ConnectorReadArtifactCoverage, ConnectorReadDistribution};
+use novarocks_connector_types::{
+    ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorValueType,
+};
 
 /// The Iceberg table property carrying the default name mapping.
 const NAME_MAPPING_PROPERTY: &str = "schema.name-mapping.default";
@@ -1003,7 +1007,6 @@ impl IcebergTypedBoundary {
 /// Frozen interpretation prepared before the original complete endpoint walk.
 /// Both legacy ordinary planning and prepared execution use this same author.
 struct ChangeWindowEndpointProjection {
-    schema: Schema,
     integers: crate::scalar_integer_domain::ScalarIntegerDomains,
     specs: BTreeMap<i32, PartitionSpec>,
 }
@@ -1032,11 +1035,7 @@ impl ChangeWindowEndpointProjection {
                     })
             })
             .collect::<Result<BTreeMap<_, _>, ConnectorError>>()?;
-        Ok(Self {
-            schema,
-            integers,
-            specs,
-        })
+        Ok(Self { integers, specs })
     }
     fn plan(
         self,
@@ -1063,7 +1062,7 @@ impl ChangeWindowEndpointProjection {
                     spec,
                     read_file.partition_values.as_ref(),
                 )?;
-                planned_data_file(read_file, &self.schema, spec, &BTreeSet::new())
+                planned_data_file(read_file, TupleDomain::all())
             })
             .collect()
     }
@@ -1072,26 +1071,14 @@ impl ChangeWindowEndpointProjection {
 /// Project complete facts without a second manifest walk or path-based join.
 fn planned_data_file(
     read_file: IcebergReadFile,
-    schema: &Schema,
-    partition_spec: Option<&PartitionSpec>,
-    dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
+    file_statistics_domain: TupleDomain<IcebergColumnHandle>,
 ) -> Result<IcebergPlannedDataFile, ConnectorError> {
     let data_facts = read_file.manifest.as_ref();
     Ok(IcebergPlannedDataFile {
         file_format: IcebergFileFormat::from_data_file_format(data_facts.file_format)?,
         split_offsets: data_facts.split_offsets.clone(),
         key_metadata: data_facts.key_metadata.clone(),
-        // File statistics are reconstructed at the pinned-manifest boundary
-        // from field IDs and the frozen current schema.  Only declared dynamic
-        // filter columns are materialized: carrying every file metric to each
-        // BE would turn an optimization hint into unbounded split payload.
-        file_statistics_domain: manifest_statistics_domain(
-            schema,
-            partition_spec,
-            &read_file,
-            data_facts,
-            dynamic_filter_columns,
-        )?,
+        file_statistics_domain,
         decryption_data: None,
         read_file,
     })
@@ -3366,6 +3353,12 @@ impl IcebergTypedBoundary {
             }
             physical_predicates(predicate, &schema)
         };
+        let dynamic_bindings = dynamic_filter_columns
+            .iter()
+            .filter_map(|column| {
+                file_metrics::ColumnBinding::bind(&schema, handle, column).transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let mut planned = Vec::with_capacity(read_files.len());
         let mut pinned_seen = 0_usize;
         for read_file in read_files {
@@ -3420,12 +3413,12 @@ impl IcebergTypedBoundary {
                 )?;
                 continue;
             }
-            planned.push(planned_data_file(
-                read_file,
-                &schema,
+            let file_domain = file_metrics::dynamic_domain(
+                &dynamic_bindings,
+                &read_file,
                 partition_spec.as_ref(),
-                dynamic_filter_columns,
-            )?);
+            )?;
+            planned.push(planned_data_file(read_file, file_domain)?);
         }
         if let Some(pinned) = pinned
             && pinned_seen != pinned.len()
@@ -4546,15 +4539,6 @@ fn check_manifest_control(control: Option<&dyn ConnectorOperationControl>) -> Re
     Ok(())
 }
 
-/// Reconstruct the file-local dynamic-filter domain from one pinned manifest
-/// entry.  Manifest metrics are keyed by Iceberg field ID, while the read
-/// stack is keyed by frozen column handles; binding through the current schema
-/// is what makes a rename or a reordered schema unable to retarget a bound.
-///
-/// An absent, unsupported, or non-total metric is deliberately omitted.  That
-/// widens the domain to `ALL` and keeps the file.  In contrast, mutually
-/// impossible metrics are corruption: accepting them as a pruning proof could
-/// silently discard rows, so the query must fail rather than guess.
 /// Narrow logical declarations constrain every supplied physical INT fact,
 /// including facts used to discard a file before any rows are materialized.
 fn validate_scalar_integer_manifest_facts(
@@ -4598,292 +4582,6 @@ fn validate_scalar_integer_manifest_facts(
         }
     }
     Ok(())
-}
-
-fn manifest_statistics_domain(
-    schema: &Schema,
-    partition_spec: Option<&PartitionSpec>,
-    read_file: &IcebergReadFile,
-    facts: &DataFileManifestFacts,
-    dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
-) -> Result<TupleDomain<IcebergColumnHandle>, ConnectorError> {
-    let mut domains = BTreeMap::new();
-    for column in dynamic_filter_columns {
-        // Manifest metrics and partition constants describe whole top-level
-        // fields.  A nested path has no independently addressable metric.
-        if !column.is_base_column() {
-            continue;
-        }
-        let Some(field) = schema.field_by_id(column.base_field_id()) else {
-            continue;
-        };
-        let Type::Primitive(primitive) = field.field_type.as_ref() else {
-            continue;
-        };
-        let Some(value_type) = connector_value_type(primitive) else {
-            continue;
-        };
-
-        let metric_domain = manifest_metric_domain(
-            column.base_field_id(),
-            primitive,
-            value_type,
-            read_file.record_count,
-            facts,
-        )?;
-        let partition_domain = identity_partition_domain(
-            column.base_field_id(),
-            primitive,
-            value_type,
-            partition_spec,
-            read_file.partition_values.as_ref(),
-        )?;
-        let domain = match (metric_domain, partition_domain) {
-            (Some(metrics), Some(partition)) => {
-                let intersection = metrics.intersect(&partition)?;
-                if intersection.is_none() {
-                    return Err(corrupt(format!(
-                        "iceberg data file {} has contradictory metric and identity-partition facts for field id {}",
-                        read_file.path,
-                        column.base_field_id()
-                    )));
-                }
-                intersection
-            }
-            (Some(domain), None) | (None, Some(domain)) => domain,
-            (None, None) => Domain::all(value_type),
-        };
-        let domain = match column.scalar_integer_domain() {
-            Some(declaration) => declaration.domain(&domain)?,
-            None => domain,
-        };
-        if !domain.is_all() {
-            domains.insert(column.clone(), domain);
-        }
-    }
-    TupleDomain::with_column_domains(domains)
-}
-
-/// A domain from a data-file metric. `None` means the metric cannot safely
-/// prove anything and must be treated as `ALL` by the caller.
-fn manifest_metric_domain(
-    field_id: i32,
-    primitive: &PrimitiveType,
-    value_type: ConnectorValueType,
-    file_record_count: Option<i64>,
-    facts: &DataFileManifestFacts,
-) -> Result<Option<Domain>, ConnectorError> {
-    let value_count = facts.value_counts.get(&field_id).copied();
-    let null_count = facts.null_value_counts.get(&field_id).copied().unwrap_or(0);
-    let nan_count = facts.nan_value_counts.get(&field_id).copied().unwrap_or(0);
-
-    if let Some(record_count) = file_record_count {
-        let record_count = u64::try_from(record_count).map_err(|_| {
-            corrupt("iceberg data file record count is negative while decoding manifest metrics")
-        })?;
-        if value_count.is_some_and(|count| count > record_count) {
-            return Err(corrupt(format!(
-                "iceberg manifest value count for field id {field_id} exceeds the data-file record count"
-            )));
-        }
-    }
-    if let Some(value_count) = value_count
-        && (null_count > value_count
-            || nan_count > value_count
-            || null_count + nan_count > value_count)
-    {
-        return Err(corrupt(format!(
-            "iceberg manifest null or NaN count for field id {field_id} exceeds its value count"
-        )));
-    }
-
-    // A complete null count is a stronger proof than bounds, including the
-    // all-null case where writers correctly omit both bounds.
-    if value_count.is_some_and(|count| count == null_count) {
-        return Ok(Some(Domain::only_null(value_type)));
-    }
-    // NaN deliberately has no position in ConnectorValue ordering.  A metric
-    // carrying it can still be read, but cannot be used to eliminate a file.
-    if nan_count > 0 {
-        return Ok(None);
-    }
-
-    let (Some(lower), Some(upper)) = (
-        facts.lower_bounds.get(&field_id),
-        facts.upper_bounds.get(&field_id),
-    ) else {
-        return Ok(None);
-    };
-    let (Some(lower), Some(upper)) = (
-        datum_as_connector_value(lower, primitive),
-        datum_as_connector_value(upper, primitive),
-    ) else {
-        return Ok(None);
-    };
-    let Some(ordering) = lower.try_compare_same_type(&upper) else {
-        return Ok(None);
-    };
-    if ordering.is_gt() {
-        return Err(corrupt(format!(
-            "iceberg manifest lower bound is above upper bound for field id {field_id}"
-        )));
-    }
-    // Boolean only admits an equality range. A false-to-true metric is sound
-    // but not expressible in the shared algebra, so it remains fail-open.
-    if !value_type.is_orderable() && ordering.is_ne() {
-        return Ok(None);
-    }
-    let range = Range::try_new(value_type, Bound::Inclusive(lower), Bound::Inclusive(upper))
-        .map_err(|error| {
-            corrupt(format!(
-                "iceberg manifest bounds for field id {field_id} cannot form a typed range: {error}"
-            ))
-        })?;
-    Ok(Some(Domain::new(
-        ValueSet::of_ranges(value_type, vec![range])?,
-        // A missing value count cannot prove that nulls are absent.
-        value_count.is_none_or(|_| null_count > 0),
-    )))
-}
-
-/// A singleton domain from an identity partition value.  As with manifest
-/// metrics, a missing or unsupported value is not an error: it simply cannot
-/// prune this file.
-fn identity_partition_domain(
-    field_id: i32,
-    primitive: &PrimitiveType,
-    value_type: ConnectorValueType,
-    partition_spec: Option<&PartitionSpec>,
-    partition_values: Option<&Struct>,
-) -> Result<Option<Domain>, ConnectorError> {
-    let (Some(spec), Some(values)) = (partition_spec, partition_values) else {
-        return Ok(None);
-    };
-    let Some((index, _)) =
-        spec.fields().iter().enumerate().find(|(_, field)| {
-            field.source_id == field_id && field.transform == Transform::Identity
-        })
-    else {
-        return Ok(None);
-    };
-    let Some(value) = values.fields().get(index) else {
-        return Ok(None);
-    };
-    let Some(value) = value.as_ref() else {
-        return Ok(Some(Domain::only_null(value_type)));
-    };
-    let Literal::Primitive(value) = value else {
-        return Ok(None);
-    };
-    let Some(value) = primitive_literal_as_connector_value(value, primitive) else {
-        return Ok(None);
-    };
-    Ok(Some(Domain::single_value(value)?))
-}
-
-fn connector_value_type(primitive: &PrimitiveType) -> Option<ConnectorValueType> {
-    Some(match primitive {
-        PrimitiveType::Boolean => ConnectorValueType::Boolean,
-        PrimitiveType::Int => ConnectorValueType::Integer,
-        PrimitiveType::Long => ConnectorValueType::BigInt,
-        PrimitiveType::Float => ConnectorValueType::Real,
-        PrimitiveType::Double => ConnectorValueType::Double,
-        PrimitiveType::Decimal { precision, scale }
-            if *precision <= 38 && *scale <= *precision && *scale <= u32::from(i8::MAX as u8) =>
-        {
-            ConnectorValueType::Decimal {
-                precision: u8::try_from(*precision).ok()?,
-                scale: i8::try_from(*scale).ok()?,
-            }
-        }
-        PrimitiveType::Date => ConnectorValueType::Date,
-        PrimitiveType::Time => ConnectorValueType::TimeMicros,
-        PrimitiveType::Timestamp => ConnectorValueType::TimestampMicros,
-        PrimitiveType::Timestamptz => ConnectorValueType::TimestampTzMicros,
-        PrimitiveType::TimestampNs => ConnectorValueType::TimestampNanos,
-        PrimitiveType::TimestamptzNs => ConnectorValueType::TimestampTzNanos,
-        PrimitiveType::String => ConnectorValueType::Varchar,
-        PrimitiveType::Uuid => ConnectorValueType::Uuid,
-        PrimitiveType::Fixed(length) if *length <= u64::from(u32::MAX) => {
-            ConnectorValueType::Fixed {
-                length: u32::try_from(*length).ok()?,
-            }
-        }
-        PrimitiveType::Binary => ConnectorValueType::Varbinary,
-        PrimitiveType::Decimal { .. } | PrimitiveType::Fixed(_) => {
-            return None;
-        }
-    })
-}
-
-/// Decode a metric under the current schema type, rather than trusting the
-/// historical type that happened to be attached while its manifest was read.
-/// This makes legal Iceberg type promotion explicit and rejects a metric that
-/// cannot be interpreted under the scan's frozen schema.
-fn datum_as_connector_value(datum: &Datum, primitive: &PrimitiveType) -> Option<ConnectorValue> {
-    let bytes = datum.to_bytes().ok()?;
-    let decoded = Datum::try_from_bytes(bytes.as_ref(), primitive.clone()).ok()?;
-    primitive_literal_as_connector_value(decoded.literal(), primitive)
-}
-
-fn primitive_literal_as_connector_value(
-    literal: &PrimitiveLiteral,
-    primitive: &PrimitiveType,
-) -> Option<ConnectorValue> {
-    match (primitive, literal) {
-        (PrimitiveType::Boolean, PrimitiveLiteral::Boolean(value)) => {
-            Some(ConnectorValue::Boolean(*value))
-        }
-        (PrimitiveType::Int, PrimitiveLiteral::Int(value)) => Some(ConnectorValue::Integer(*value)),
-        (PrimitiveType::Long, PrimitiveLiteral::Long(value)) => {
-            Some(ConnectorValue::BigInt(*value))
-        }
-        (PrimitiveType::Float, PrimitiveLiteral::Float(value)) if !value.is_nan() => {
-            Some(ConnectorValue::Real(value.0))
-        }
-        (PrimitiveType::Double, PrimitiveLiteral::Double(value)) if !value.is_nan() => {
-            Some(ConnectorValue::Double(value.0))
-        }
-        (PrimitiveType::Decimal { precision, scale }, PrimitiveLiteral::Int128(value)) => {
-            ConnectorValue::try_decimal(
-                *value,
-                u8::try_from(*precision).ok()?,
-                i8::try_from(*scale).ok()?,
-            )
-            .ok()
-        }
-        (PrimitiveType::Date, PrimitiveLiteral::Int(value)) => Some(ConnectorValue::Date(*value)),
-        (PrimitiveType::Time, PrimitiveLiteral::Long(value)) => {
-            Some(ConnectorValue::TimeMicros(*value))
-        }
-        (PrimitiveType::Timestamp, PrimitiveLiteral::Long(value)) => {
-            Some(ConnectorValue::TimestampMicros(*value))
-        }
-        (PrimitiveType::Timestamptz, PrimitiveLiteral::Long(value)) => {
-            Some(ConnectorValue::TimestampTzMicros(*value))
-        }
-        (PrimitiveType::TimestampNs, PrimitiveLiteral::Long(value)) => {
-            Some(ConnectorValue::TimestampNanos(*value))
-        }
-        (PrimitiveType::TimestamptzNs, PrimitiveLiteral::Long(value)) => {
-            Some(ConnectorValue::TimestampTzNanos(*value))
-        }
-        (PrimitiveType::String, PrimitiveLiteral::String(value)) => {
-            Some(ConnectorValue::Varchar(value.clone().into()))
-        }
-        (PrimitiveType::Uuid, PrimitiveLiteral::UInt128(value)) => {
-            Some(ConnectorValue::Uuid(value.to_be_bytes()))
-        }
-        (PrimitiveType::Fixed(expected), PrimitiveLiteral::Binary(value))
-            if usize::try_from(*expected).ok() == Some(value.len()) =>
-        {
-            Some(ConnectorValue::Fixed(value.clone().into()))
-        }
-        (PrimitiveType::Binary, PrimitiveLiteral::Binary(value)) => {
-            Some(ConnectorValue::Varbinary(value.clone().into()))
-        }
-        _ => None,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -6336,86 +6034,9 @@ mod attempt_access_tests {
 mod manifest_statistics_tests {
     use super::*;
 
-    fn facts_for_int_bounds(lower: i32, upper: i32) -> DataFileManifestFacts {
-        DataFileManifestFacts {
-            file_format: DataFileFormat::Parquet,
-            split_offsets: Vec::new(),
-            key_metadata: Vec::new(),
-            value_counts: HashMap::from([(1, 10)]),
-            null_value_counts: HashMap::from([(1, 0)]),
-            nan_value_counts: HashMap::new(),
-            lower_bounds: HashMap::from([(1, Datum::int(lower))]),
-            upper_bounds: HashMap::from([(1, Datum::int(upper))]),
-        }
-    }
+    use super::file_metrics::tests::facts_for_int_bounds;
+    use crate::iceberg::spec::Datum;
 
-    #[test]
-    fn manifest_metric_reconstructs_a_non_null_current_schema_range() {
-        let domain = manifest_metric_domain(
-            1,
-            &PrimitiveType::Int,
-            ConnectorValueType::Integer,
-            Some(10),
-            &facts_for_int_bounds(10, 20),
-        )
-        .expect("valid metrics")
-        .expect("metrics are usable");
-
-        assert!(!domain.null_allowed());
-        assert_eq!(
-            domain.values().ranges(),
-            &[Range::try_new(
-                ConnectorValueType::Integer,
-                Bound::Inclusive(ConnectorValue::Integer(10)),
-                Bound::Inclusive(ConnectorValue::Integer(20)),
-            )
-            .expect("range")]
-        );
-    }
-
-    #[test]
-    fn manifest_nan_or_missing_bounds_do_not_claim_a_pruning_proof() {
-        let mut nan = facts_for_int_bounds(10, 20);
-        nan.nan_value_counts.insert(1, 1);
-        assert!(
-            manifest_metric_domain(
-                1,
-                &PrimitiveType::Int,
-                ConnectorValueType::Integer,
-                Some(10),
-                &nan,
-            )
-            .expect("NaN is fail-open")
-            .is_none()
-        );
-
-        let mut missing = facts_for_int_bounds(10, 20);
-        missing.upper_bounds.clear();
-        assert!(
-            manifest_metric_domain(
-                1,
-                &PrimitiveType::Int,
-                ConnectorValueType::Integer,
-                Some(10),
-                &missing,
-            )
-            .expect("missing bound is fail-open")
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn contradictory_manifest_bounds_fail_the_query() {
-        let error = manifest_metric_domain(
-            1,
-            &PrimitiveType::Int,
-            ConnectorValueType::Integer,
-            Some(10),
-            &facts_for_int_bounds(20, 10),
-        )
-        .expect_err("inverted bounds are corruption");
-        assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
-    }
     #[test]
     fn scalar_integer_change_window_freezes_the_current_stable_id_domain_on_both_endpoints() {
         use crate::scalar_integer_domain::ScalarIntegerDomain;
