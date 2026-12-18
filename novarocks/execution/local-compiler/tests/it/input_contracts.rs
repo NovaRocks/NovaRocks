@@ -18,9 +18,9 @@
 //! Pre-compiler input checks retained at their original package boundary.
 
 use crate::fragment_fixture::rng_subset;
+use crate::project_fixture::*;
 use arrow_schema::DataType;
 use novarocks_functions::{FunctionBindingRequest, FunctionId, FunctionKind, FunctionOverloadId};
-use novarocks_local_compiler::testkit::project::*;
 use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::sync::Arc;
 

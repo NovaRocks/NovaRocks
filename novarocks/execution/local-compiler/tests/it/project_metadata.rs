@@ -18,8 +18,8 @@
 //! Pure callback contracts; these do not claim a real memory Grant.
 
 use crate::fragment_fixture::rng_subset;
+use crate::project_fixture::*;
 use novarocks_functions::PureEngineFunctionCatalog;
-use novarocks_local_compiler::testkit::project::*;
 use novarocks_local_compiler::{
     FragmentCompileError, ProjectMetadataFailure, ProjectMetadataOutput, ProjectMetadataScope,
     ProjectOutputRequestFacts, compile_fragment, compile_fragment_with_project_metadata_host,

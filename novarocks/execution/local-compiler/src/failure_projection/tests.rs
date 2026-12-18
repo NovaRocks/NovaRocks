@@ -17,11 +17,9 @@
 
 //! Check the private owner variants behind public failure categories.
 
-mod constants;
-
 use super::*;
-use novarocks_failure_types::SharedFailureCause;
-use novarocks_scalar_types::{CompileControlError, owned_resources::layout::LayoutResourceError};
+use std::convert::Infallible;
+
 #[test]
 fn explicit_capabilities_keep_their_compiler_reasons_through_private_ownership() {
     use crate::expressions::ExpressionLoweringError;
@@ -80,42 +78,27 @@ fn explicit_capabilities_keep_their_compiler_reasons_through_private_ownership()
 }
 
 #[test]
-fn existential_owner_keeps_original_geometry_and_does_not_classify_phase_text() {
-    let source = LayoutResourceError::SourceModel;
-    let error = FragmentCompileError::Owner {
-        phase: "resource exhausted",
-        error: SharedFailureCause::new(source),
+fn compiler_publication_carries_the_real_program_reserve_error() {
+    let source = Vec::<u64>::new().try_reserve_exact(usize::MAX).unwrap_err();
+    let source =
+        novarocks_local_program::ProgramCreationFailure::<Infallible, Infallible>::Capacity(source);
+    let expected = source.failure_fact();
+    let novarocks_local_program::ProgramCreationFailure::Capacity(source) = source else {
+        unreachable!()
     };
-    assert_eq!(error.failure_fact(), source.failure_fact());
+    let compiled = crate::creation::program_publication_failure(source);
+    assert_eq!(compiled.failure_fact(), expected);
+    let program = compiled
+        .source()
+        .unwrap()
+        .source()
+        .unwrap()
+        .downcast_ref::<novarocks_local_program::ProgramCreationFailure<Infallible, Infallible>>()
+        .expect("actual program publication owner");
     assert!(
-        error
+        program
             .source()
             .unwrap()
-            .source()
-            .unwrap()
-            .is::<LayoutResourceError>()
-    );
-    assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
-}
-#[test]
-fn creator_resource_and_control_keep_their_original_domain_facts() {
-    let creator: FragmentCreationError<LayoutResourceError> =
-        FragmentCreationError::Creator(LayoutResourceError::Arithmetic);
-    let resource: FragmentCreationError<LayoutResourceError> =
-        FragmentCreationError::Resource(LayoutResourceError::SourceModel);
-    let stopped: FragmentCreationError<LayoutResourceError> =
-        FragmentCreationError::Control(CompileControlError::Cancelled);
-    assert_eq!(
-        creator.failure_fact(),
-        LayoutResourceError::Arithmetic.failure_fact()
-    );
-    assert_eq!(
-        resource.failure_fact(),
-        LayoutResourceError::SourceModel.failure_fact()
-    );
-    assert!(resource.source().unwrap().is::<LayoutResourceError>());
-    assert_eq!(
-        stopped.failure_fact(),
-        CompileControlError::Cancelled.failure_fact()
+            .is::<std::collections::TryReserveError>()
     );
 }

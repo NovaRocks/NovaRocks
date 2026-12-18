@@ -16,12 +16,12 @@
 // under the License.
 
 use crate::fragment_fixture::rng_subset;
+use crate::project_fixture::*;
 use arrow_schema::{DataType, TimeUnit};
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::ExprKind;
 use novarocks_functions::ConstantValue;
-use novarocks_local_compiler::testkit::project::*;
 use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_providers,
 };

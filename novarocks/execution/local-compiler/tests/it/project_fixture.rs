@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{LocalCompileOptions, ProviderValidatedFragment, validate_fragment_providers};
 use arrow_schema::DataType;
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_functions::{
@@ -23,41 +22,42 @@ use novarocks_functions::{
     FunctionResultType, KernelEvaluationControl, KernelFailure, PureCallPreparation,
     PureEngineFunctionCatalog, ScopedExpressionEffects,
 };
+use novarocks_local_compiler::{
+    LocalCompileOptions, ProviderValidatedFragment, validate_fragment_providers,
+};
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
     FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
     ValueOrigin,
 };
 use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
-    FunctionValueType, PureCompileControl, SemanticParameters,
+    CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand, FunctionValueType,
+    SemanticParameters,
 };
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub struct FixtureControl;
-impl PureCompileControl for FixtureControl {
-    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-        Ok(())
-    }
-}
+pub(super) use novarocks_expression::testkit::HarnessControl as FixtureControl;
 
-pub fn options(dop: usize) -> LocalCompileOptions {
+pub(super) fn options(dop: usize) -> LocalCompileOptions {
     LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(dop).unwrap(),
         root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),
-        ..crate::testkit::options()
+        ..novarocks_local_compiler::testkit::options()
     }
 }
 
-pub fn package(functions: &PureEngineFunctionCatalog, projections: usize) -> Arc<FragmentPackage> {
+pub(super) fn package(
+    functions: &PureEngineFunctionCatalog,
+    projections: usize,
+) -> Arc<FragmentPackage> {
     package_with_case(functions, projections, PackageCase::Ordinary)
 }
 
 #[derive(Clone, Copy)]
-pub enum PackageCase {
+pub(super) enum PackageCase {
     Ordinary,
     EmptyProject,
     NestedProject,
@@ -68,7 +68,7 @@ pub enum PackageCase {
     TwoEmptyRows,
 }
 
-pub fn package_with_case(
+pub(super) fn package_with_case(
     functions: &PureEngineFunctionCatalog,
     projections: usize,
     case: PackageCase,
@@ -385,21 +385,21 @@ pub fn package_with_case(
                 annotations: Box::default(),
                 layouts: Default::default(),
             },
-            crate::testkit::ADMISSION,
+            novarocks_local_compiler::testkit::ADMISSION,
             &FixtureControl,
         )
         .unwrap(),
     )
 }
 
-pub fn providers(package: Arc<FragmentPackage>) -> ProviderValidatedFragment {
+pub(super) fn providers(package: Arc<FragmentPackage>) -> ProviderValidatedFragment {
     let catalog =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     validate_fragment_providers(package, &catalog, &FixtureControl).unwrap()
 }
 
-pub struct EvaluationControl;
+pub(super) struct EvaluationControl;
 impl KernelEvaluationControl for EvaluationControl {
     fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
         Ok(())

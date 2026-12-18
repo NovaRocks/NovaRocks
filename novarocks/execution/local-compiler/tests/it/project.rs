@@ -16,9 +16,9 @@
 // under the License.
 
 use crate::fragment_fixture::rng_subset;
+use crate::project_fixture::*;
 use arrow_array::Float64Array;
 use novarocks_functions::{PurePreparationSource, ScalarEvaluationInstance, Selection};
-use novarocks_local_compiler::testkit::project::*;
 use novarocks_local_compiler::testkit::trace::causes;
 use novarocks_local_compiler::{FragmentCompileError, compile_fragment};
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind, StaticSinkProgram};

@@ -52,6 +52,12 @@ use novarocks_scalar_types::{
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+const JOINER: FragmentId = FragmentId::new(4);
+const PROBE_EDGE: EdgeId = EdgeId::new(7);
+const PROBE_RECEIVER: NodeId = NodeId::new(14);
+const PROJECT: NodeId = NodeId::new(17);
+const FINAL: NodeId = NodeId::new(18);
+
 fn partitioned() -> (Arc<FragmentPackage>, Arc<FragmentPackage>) {
     let mut builder = FragmentBuilder::new(PROBE);
     let scan = add_scan(&mut builder, Distribution::Unconstrained);

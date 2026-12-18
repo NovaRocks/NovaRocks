@@ -15,17 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::testkit::project::*;
-use arrow_array::{Array, Float64Array};
-use arrow_schema::DataType;
-use novarocks_functions::{
-    FunctionKind, PureEngineFunctionCatalog, PureKernelAbi, PurePreparationSource,
-    ScalarEvaluationInstance, Selection,
-};
 use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
-    ValueSchemaCreationFactory, ValueSchemaCreationScope, ValueSchemaScopeBeginFailure,
-    ValueTypeStorageHold, ValueTypeStorageLifetime,
+    CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreationFactory,
+    ValueSchemaCreationScope, ValueSchemaScopeBeginFailure, ValueTypeStorageHold,
+    ValueTypeStorageLifetime,
 };
 use std::alloc::Layout;
 
@@ -210,47 +203,15 @@ impl ValueSchemaCreationFactory<FirstH> for Factory {
         self.make().map_err(ValueSchemaScopeBeginFailure::Creator)
     }
 }
-pub fn assert_rand(
-    expected: &PureEngineFunctionCatalog,
-    prepared: &novarocks_functions::PureCallSpecialization,
-) {
-    assert_eq!(prepared.source(), PurePreparationSource::Frozen);
-    assert_eq!(prepared.implementation().abi, PureKernelAbi::ScalarV1);
-
-    let contract = prepared.call_contract();
-    let installed = expected
-        .installed_overload_observed(
-            contract.function_id(),
-            FunctionKind::Scalar,
-            &contract.selected().overload,
-            &FixtureControl,
-        )
-        .unwrap();
-    assert_eq!(prepared.implementation(), installed.implementation());
-    let novarocks_functions::PreparedPureKernel::Scalar(kernel) = prepared.prepared() else {
-        panic!("actual RAND scalar")
-    };
-    assert_eq!(
-        kernel.contract().result_type(),
-        &FunctionValueType::new(DataType::Float64, false)
-    );
-    let mut instance = ScalarEvaluationInstance::instantiate(kernel.clone()).unwrap();
-    let result = instance
-        .evaluate(Selection::all(3), &[], &EvaluationControl)
-        .unwrap();
-    assert!(result.errors().is_empty());
-    let values = result
-        .values()
-        .as_any()
-        .downcast_ref::<Float64Array>()
-        .unwrap();
-    assert_eq!(values.len(), 3);
-    assert!(
-        values
-            .values()
-            .iter()
-            .all(|value| (0.0..1.0).contains(value))
-    );
+pub fn operation_quotes(events: &[Event]) -> Vec<(usize, usize)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Exact(_, size, align) => Some((*size, *align)),
+            Event::Opaque(_, bytes) => Some((*bytes, 0)),
+            _ => None,
+        })
+        .collect()
 }
 
 impl Default for Factory {

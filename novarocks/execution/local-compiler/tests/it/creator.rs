@@ -18,15 +18,21 @@
 use crate::fragment_fixture::rng_subset;
 use novarocks_local_compiler::testkit::trace::causes;
 
-use novarocks_functions::PureEngineFunctionCatalog;
+use crate::project_fixture::*;
+use arrow_array::{Array, Float64Array};
+use arrow_schema::DataType;
+use novarocks_functions::{
+    FunctionKind, PureEngineFunctionCatalog, PureKernelAbi, PurePreparationSource,
+    ScalarEvaluationInstance, Selection,
+};
 use novarocks_local_compiler::testkit::creator::*;
-use novarocks_local_compiler::testkit::project::*;
 use novarocks_local_compiler::{
     FragmentCreationError, LocalCompileOptions, compile_fragment_with_creation,
     validate_fragment_providers,
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::FragmentPackage;
+use novarocks_scalar_types::FunctionValueType;
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, ValueSchemaCreation, ValueSchemaCreationFactory,
     ValueSchemaCreationScope,
@@ -34,6 +40,49 @@ use novarocks_scalar_types::{
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+
+fn assert_rand(
+    expected: &PureEngineFunctionCatalog,
+    prepared: &novarocks_functions::PureCallSpecialization,
+) {
+    assert_eq!(prepared.source(), PurePreparationSource::Frozen);
+    assert_eq!(prepared.implementation().abi, PureKernelAbi::ScalarV1);
+
+    let contract = prepared.call_contract();
+    let installed = expected
+        .installed_overload_observed(
+            contract.function_id(),
+            FunctionKind::Scalar,
+            &contract.selected().overload,
+            &FixtureControl,
+        )
+        .unwrap();
+    assert_eq!(prepared.implementation(), installed.implementation());
+    let novarocks_functions::PreparedPureKernel::Scalar(kernel) = prepared.prepared() else {
+        panic!("actual RAND scalar")
+    };
+    assert_eq!(
+        kernel.contract().result_type(),
+        &FunctionValueType::new(DataType::Float64, false)
+    );
+    let mut instance = ScalarEvaluationInstance::instantiate(kernel.clone()).unwrap();
+    let result = instance
+        .evaluate(Selection::all(3), &[], &EvaluationControl)
+        .unwrap();
+    assert!(result.errors().is_empty());
+    let values = result
+        .values()
+        .as_any()
+        .downcast_ref::<Float64Array>()
+        .unwrap();
+    assert_eq!(values.len(), 3);
+    assert!(
+        values
+            .values()
+            .iter()
+            .all(|value| (0.0..1.0).contains(value))
+    );
+}
 
 fn compile_created(
     source: Arc<FragmentPackage>,
@@ -505,3 +554,5 @@ fn synthesized_reads_keep_actual_source_quotes_first_refusal_and_independent_flo
         assert_eq!(refused.observations.held.load(Ordering::SeqCst), 0);
     }
 }
+
+mod frozen;

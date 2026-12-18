@@ -17,8 +17,8 @@
 
 //! Check the private request recipe before the metadata host is called.
 
-use crate::testkit::project::FixtureControl;
 use arrow_schema::DataType;
+use novarocks_expression::testkit::HarnessControl as FixtureControl;
 use novarocks_physical_plan::NodeId;
 use novarocks_scalar_types::{CompilePhase, FunctionValueType};
 use std::sync::Arc;

@@ -16,6 +16,7 @@
 // under the License.
 
 use crate::fragment_fixture::rng_subset;
+use crate::project_fixture::*;
 use crate::units::PureUnitFixture;
 use arrow_array::{ArrayRef, Int64Array};
 use arrow_schema::DataType;
@@ -24,11 +25,9 @@ use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::{BoundFunction, ExprKind, ExpressionCallClaim, RootScope};
 use novarocks_functions::{
     CallEffectInput, ConstantValue, EvaluatedArgument, FunctionArgument, FunctionBindingRequest,
-    FunctionKind, FunctionResultType, KernelEvaluationControl, KernelFailure, PureCallPreparation,
-    PureEngineFunctionCatalog, ScalarEvaluationInstance, ScopedExpressionEffects, SelectedValues,
-    Selection,
+    FunctionKind, FunctionResultType, PureCallPreparation, PureEngineFunctionCatalog,
+    ScalarEvaluationInstance, ScopedExpressionEffects, SelectedValues, Selection,
 };
-use novarocks_local_compiler::testkit::project::*;
 use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_providers,
 };
@@ -47,7 +46,6 @@ use novarocks_scalar_types::{
 use std::collections::BTreeMap;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 #[derive(Clone, Copy)]
 enum BoundMode {
@@ -951,15 +949,6 @@ fn every_actual_value_channel_callback_and_ordinary_tail_preserves_primary_contr
     }
 }
 
-struct EvaluationControl;
-impl KernelEvaluationControl for EvaluationControl {
-    fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
-        Ok(())
-    }
-    fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("RAND must not wait")
-    }
-}
 fn instance(program: &novarocks_local_program::LocalProgram) -> ScalarEvaluationInstance {
     let unit = program
         .units()
