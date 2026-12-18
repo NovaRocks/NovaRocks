@@ -23,6 +23,9 @@ use arrow::datatypes::{DataType, Field, Fields};
 use arrow::record_batch::RecordBatch;
 
 use super::*;
+use novarocks_fs::{
+    MinMaxPredicateOp, MinMaxPredicateValue, ScanPredicateDomain, ScanPredicateSource,
+};
 
 // These are physical SDK fixtures: the row values and field IDs are the
 // oracle, independently of the optional Arrow schema hint.
@@ -304,37 +307,6 @@ pub(crate) fn recorded_access(access: &FsAccessHandle, receipts: &RangeReceipts)
         access.root().map(str::to_string),
         access.paths().to_vec(),
     )
-}
-
-#[test]
-fn lowers_static_predicates_by_iceberg_field_id() {
-    let predicates = physical_predicates_to_file_predicates(&[
-        IcebergPhysicalPredicate {
-            field_id: 7,
-            column: "renamed".to_string(),
-            domain: IcebergPhysicalPredicateDomain::Range {
-                op: IcebergPhysicalPredicateOp::Ge,
-                value: IcebergPhysicalPredicateValue::Date32(20_000),
-            },
-        },
-        IcebergPhysicalPredicate {
-            field_id: 8,
-            column: "empty".to_string(),
-            domain: IcebergPhysicalPredicateDomain::DiscreteSet { values: Vec::new() },
-        },
-    ]);
-
-    assert_eq!(predicates.len(), 1);
-    assert_eq!(predicates[0].column(), "renamed");
-    assert_eq!(predicates[0].physical_field_id(), Some(7));
-    assert_eq!(predicates[0].source(), ScanPredicateSource::Static);
-    assert_eq!(
-        predicates[0].domain(),
-        &ScanPredicateDomain::Range {
-            op: MinMaxPredicateOp::Ge,
-            value: MinMaxPredicateValue::Int32(20_000),
-        }
-    );
 }
 
 #[test]

@@ -123,16 +123,12 @@ impl<'scan> ColumnBinding<'scan> {
             ColumnFacts::from_manifest(id, self.primitive, file.record_count, &file.manifest)?;
         if file.record_count != Some(0) {
             let identity = identity_value(id, self.primitive, spec, file.partition_values.as_ref());
-            facts.merge_identity(identity, &file.path, id)?;
+            facts.merge_identity(identity, file, id)?;
         }
         Ok(facts)
     }
 
-    #[cfg(test)]
-    pub(super) fn bounds<'file>(
-        &self,
-        facts: &ColumnFacts<'file>,
-    ) -> Result<Bounds<'file>, ConnectorError> {
+    fn bounds<'file>(&self, facts: &ColumnFacts<'file>) -> Result<Bounds<'file>, ConnectorError> {
         let convert = |value| {
             use novarocks_connector_types::ConnectorValue;
             let (Some(declaration), Value::Integer(int)) =
@@ -159,7 +155,6 @@ impl<'scan> ColumnBinding<'scan> {
     }
 }
 
-#[cfg(test)]
 type Bounds<'a> = (Option<Value<'a>>, Option<Value<'a>>);
 
 /// Only dynamic-filter columns are materialized in the split. Empty files
@@ -280,9 +275,12 @@ impl<'file> ColumnFacts<'file> {
     fn merge_identity(
         &mut self,
         identity: Identity<'file>,
-        path: &str,
+        file: &IcebergReadFile,
         id: i32,
     ) -> Result<(), ConnectorError> {
+        let path = &file.path;
+        let nulls = file.manifest.null_value_counts.get(&id);
+        let values = file.manifest.value_counts.get(&id);
         let contradiction = || {
             corrupt(format!(
                 "iceberg data file {path} has contradictory metric and identity-partition facts for field id {id}"
@@ -291,13 +289,14 @@ impl<'file> ColumnFacts<'file> {
         match identity {
             Identity::Unknown => (),
             Identity::Null => {
-                if !self.may_have_null {
+                if !self.may_have_null || nulls.zip(values).is_some_and(|(n, v)| n < v) {
                     return Err(contradiction());
                 }
                 self.may_have_non_null = false;
             }
             Identity::Point(point) => {
                 if !self.may_have_non_null
+                    || nulls.is_some_and(|n| *n > 0)
                     || self.lower.is_some_and(|lo| {
                         lo.try_compare_same_type(&point)
                             .is_some_and(|order| order.is_gt())
@@ -423,4 +422,68 @@ fn literal<'a>(value: &'a PrimitiveLiteral, target: &PrimitiveType) -> Option<Va
         (P::Binary, L::Binary(v)) => Value::Varbinary(v),
         _ => return None,
     })
+}
+
+pub(super) struct StaticColumn<'scan> {
+    binding: ColumnBinding<'scan>,
+    query: &'scan Domain,
+}
+
+pub(super) fn static_bindings<'scan>(
+    schema: &'scan Schema,
+    handle: &IcebergTableHandle,
+    predicate: Option<&'scan TupleDomain<IcebergColumnHandle>>,
+) -> Result<Vec<StaticColumn<'scan>>, ConnectorError> {
+    let mut columns = Vec::new();
+    for (column, query) in predicate
+        .and_then(TupleDomain::domains)
+        .into_iter()
+        .flatten()
+    {
+        let Some(binding) = ColumnBinding::bind(schema, handle, column)? else {
+            continue;
+        };
+        // Dynamic split statistics support additional physical types. Their
+        // ordering is not necessarily the order of the SQL predicate.
+        if !matches!(
+            binding.primitive,
+            PrimitiveType::Boolean
+                | PrimitiveType::Int
+                | PrimitiveType::Long
+                | PrimitiveType::Date
+                | PrimitiveType::Time
+                | PrimitiveType::Timestamp
+                | PrimitiveType::Timestamptz
+                | PrimitiveType::TimestampNs
+                | PrimitiveType::TimestamptzNs
+                | PrimitiveType::String
+                | PrimitiveType::Binary
+        ) {
+            continue;
+        }
+        let ty = column
+            .scalar_integer_domain()
+            .map_or(binding.value_type, |declaration| declaration.value_type());
+        if query.value_type() == ty {
+            columns.push(StaticColumn { binding, query });
+        }
+    }
+    Ok(columns)
+}
+
+/// Called only when the scan permits file selection and has a restriction.
+/// Even a zero-row file must not hide invalid counts on the selected columns.
+pub(super) fn may_match(
+    columns: &[StaticColumn<'_>],
+    file: &IcebergReadFile,
+    spec: Option<&PartitionSpec>,
+) -> Result<bool, ConnectorError> {
+    for StaticColumn { binding, query } in columns {
+        let facts = binding.facts(file, spec)?;
+        let (lower, upper) = binding.bounds(&facts)?;
+        if !query.overlaps_bounds(facts.may_have_null, facts.may_have_non_null, lower, upper)? {
+            return Ok(false);
+        }
+    }
+    Ok(file.record_count != Some(0))
 }

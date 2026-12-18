@@ -1562,3 +1562,115 @@ fn surviving_files_keep_shared_views_on_both_sides_until_encoding() {
         }
     }
 }
+
+#[test]
+fn a_new_batch_requires_one_candidate_shared_by_all_three_domains() {
+    use novarocks_connector_api::connector::read_stack::SplitEnumeration;
+    use novarocks_connector_types::{Bound, Range};
+    let ty = ConnectorValueType::BigInt;
+    let on_amount = |values| {
+        TupleDomain::with_column_domains(BTreeMap::from([(
+            amount_column(),
+            Domain::new(values, false),
+        )]))
+        .unwrap()
+    };
+    let points = |a, b| {
+        on_amount(
+            ValueSet::of_values(
+                ty,
+                vec![ConnectorValue::BigInt(a), ConnectorValue::BigInt(b)],
+            )
+            .unwrap(),
+        )
+    };
+    let schema = partitioned_schema();
+    let spec = identity_partition_spec(&schema);
+    let mut params = table_handle_params(&schema, Some(&spec));
+    params.unenforced_predicate = points(1, 3);
+    params.projected_columns = BTreeSet::from([amount_column()]);
+    let handle = IcebergTableHandle::try_new(params).unwrap();
+    let stats = on_amount(
+        ValueSet::of_ranges(
+            ty,
+            vec![
+                Range::try_new(
+                    ty,
+                    Bound::Inclusive(ConnectorValue::BigInt(1)),
+                    Bound::Inclusive(ConnectorValue::BigInt(2)),
+                )
+                .unwrap(),
+            ],
+        )
+        .unwrap(),
+    );
+    let make = |path| {
+        let mut file = planned(read_file(path, 128, 3));
+        file.file_statistics_domain = stats.clone();
+        file
+    };
+    let mut source = split_source_for(&handle, vec![make("first"), make("second")]);
+    let first = source
+        .next_batch(1, &DynamicFilterSnapshot::all_complete())
+        .unwrap();
+    assert_eq!(first.splits()[0].path(), "first");
+    // E and F agree on 1, F and D on 2, E and D on 3.
+    let filter = DynamicFilterSnapshot::new(points(2, 3), true);
+    let (last, SplitEnumeration::NaturalEnd(pruning)) =
+        source.next_batch(1, &filter).unwrap().into_parts()
+    else {
+        panic!("expected natural end")
+    };
+    assert!(last.is_empty());
+    let mut expected = SplitPruningLedger::default();
+    record_pruned_data_file(
+        &mut expected,
+        SplitPruningBasis::DynamicFilter,
+        &make("second").read_file,
+    )
+    .unwrap();
+    assert_eq!(*pruning, expected);
+    assert_eq!(source.profile_snapshot().files_pruned, 1);
+    source.close().unwrap();
+}
+
+#[test]
+fn empty_demand_after_the_first_range_never_counts_the_whole_file() {
+    use novarocks_connector_api::connector::read_stack::SplitEnumeration;
+    let handle = handle_with(None, BTreeSet::from([amount_column()]));
+    for complete in [false, true] {
+        let mut h = planned(read_file("H", 128, 3));
+        h.split_offsets = vec![4, 70];
+        let mut source = IcebergSplitSource::with_pruning(
+            &handle,
+            vec![h],
+            IcebergSplitSourceOptions::default(),
+            SplitPruningLedger::default(),
+            complete,
+        )
+        .unwrap();
+        let first = source
+            .next_batch(1, &DynamicFilterSnapshot::all_complete())
+            .unwrap();
+        assert_eq!(
+            (first.splits()[0].start(), first.splits()[0].length()),
+            (4, 66)
+        );
+        let (tail, SplitEnumeration::NaturalEnd(ledger)) = source
+            .next_batch(2, &DynamicFilterSnapshot::new(TupleDomain::none(), true))
+            .unwrap()
+            .into_parts()
+        else {
+            panic!("expected natural end")
+        };
+        assert_eq!(ledger.entries().count(), 0);
+        assert_eq!(ledger.complete_file_inventory(), complete);
+        if complete {
+            assert_eq!(tail.len(), 1);
+            assert_eq!((tail[0].start(), tail[0].length()), (70, 58));
+        } else {
+            assert!(tail.is_empty());
+        }
+        source.close().unwrap();
+    }
+}

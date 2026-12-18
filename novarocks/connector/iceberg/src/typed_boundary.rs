@@ -43,6 +43,8 @@ mod file_metrics;
 #[cfg(test)]
 pub(crate) use file_metrics::tests::projected_file_stats;
 mod row_mutation_current;
+#[cfg(test)]
+pub(crate) mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -68,15 +70,14 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::ConnectorReadChangeWindow;
 use novarocks_connector_types::ConnectorReadRelationVersion;
 use novarocks_connector_types::{
-    Bound, ConnectorExpression, ConnectorReadMetadataRequest, ConnectorReadMetadataVersion,
-    ConnectorReadStaticFacts, ConnectorValue, Constraint, Domain, TupleDomain,
-};
-use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorPinnedFileSet,
     ConnectorTableObjectId, ProviderBindingEpoch,
 };
+use novarocks_connector_types::{
+    ConnectorExpression, ConnectorReadMetadataRequest, ConnectorReadMetadataVersion,
+    ConnectorReadStaticFacts, Constraint, TupleDomain,
+};
 
-use crate::file_pruning::file_may_satisfy_physical_predicates;
 #[cfg(test)]
 use crate::iceberg::spec::DataFileFormat;
 use crate::iceberg::spec::{
@@ -89,11 +90,6 @@ use crate::metadata_context::IcebergMetadataContext;
 use crate::read_model::{IcebergReadFile, IcebergReadSnapshot};
 use crate::read_snapshot::PreparedReadManifestList;
 use crate::ref_snapshot::resolve_branch_head_snapshot_id;
-use crate::scan_model::{
-    IcebergDataFileInfo, IcebergPartitionFieldValue, IcebergPartitionValue,
-    IcebergPhysicalPredicate, IcebergPhysicalPredicateDomain, IcebergPhysicalPredicateOp,
-    IcebergPhysicalPredicateValue,
-};
 use crate::schema_facts::row_lineage_enabled;
 use crate::typed_read::codec::public_read_schema;
 use crate::typed_read::column_handle::{corrupt, invalid, unsupported};
@@ -3312,6 +3308,7 @@ impl IcebergTypedBoundary {
         Ok(planned)
     }
 
+    // Design: ADR-0348 (docs/adr/ADR-0348-prune-iceberg-files-with-typed-domains.md)
     fn planned_files_from_observation(
         &self,
         handle: &IcebergTableHandle,
@@ -3325,10 +3322,10 @@ impl IcebergTypedBoundary {
         let mut pruning = SplitPruningLedger::default();
         let schema = handle.parse_table_schema()?;
         let pinned = handle.pinned_data_files();
-        let predicates = if pinned.is_some() {
-            Vec::new()
+        let computed_predicate;
+        let predicate = if pinned.is_some() {
+            None
         } else {
-            let computed_predicate;
             let predicate = match frozen_predicate {
                 Some(predicate) => predicate,
                 None => {
@@ -3351,8 +3348,9 @@ impl IcebergTypedBoundary {
                     pruning,
                 });
             }
-            physical_predicates(predicate, &schema)
+            (!predicate.is_all()).then_some(predicate)
         };
+        let static_bindings = file_metrics::static_bindings(&schema, handle, predicate)?;
         let dynamic_bindings = dynamic_filter_columns
             .iter()
             .filter_map(|column| {
@@ -3399,13 +3397,16 @@ impl IcebergTypedBoundary {
                 partition_spec.as_ref(),
                 read_file.partition_values.as_ref(),
             )?;
-            if pinned.is_none()
-                && !predicates.is_empty()
-                && !file_may_satisfy_physical_predicates(
-                    &pruning_view(handle, &schema, &read_file)?,
-                    &predicates,
-                )
+            if predicate.is_some()
+                && !file_metrics::may_match(&static_bindings, &read_file, partition_spec.as_ref())?
             {
+                // A zero-row file no longer reaches dynamic projection. Retain
+                // the count checks for columns requested only by that path.
+                if read_file.record_count == Some(0) {
+                    for binding in &dynamic_bindings {
+                        binding.facts(&read_file, partition_spec.as_ref())?;
+                    }
+                }
                 record_pruned_data_file(
                     &mut pruning,
                     SplitPruningBasis::StaticPredicate,
@@ -4582,217 +4583,6 @@ fn validate_scalar_integer_manifest_facts(
         }
     }
     Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Static file pruning
-// ---------------------------------------------------------------------------
-
-/// The manifest-only view `file_pruning` judges.
-///
-/// Only the facts pruning reads are filled in: identity partition values and
-/// column statistics. Everything else stays absent so no consumer can mistake
-/// this for a planning record.
-fn pruning_view(
-    handle: &IcebergTableHandle,
-    schema: &Schema,
-    read_file: &IcebergReadFile,
-) -> Result<IcebergDataFileInfo, ConnectorError> {
-    let partition_values = match (
-        read_file.partition_spec_id,
-        read_file.partition_values.as_ref(),
-    ) {
-        (Some(spec_id), Some(values)) => {
-            let spec = handle.parse_partition_spec(spec_id)?;
-            let mut decoded = Vec::with_capacity(spec.fields().len());
-            for (index, field) in spec.fields().iter().enumerate() {
-                let source_column = schema
-                    .field_by_id(field.source_id)
-                    .map(|source| source.name.clone())
-                    .unwrap_or_else(|| format!("#{}", field.source_id));
-                decoded.push(IcebergPartitionFieldValue {
-                    source_field_id: Some(field.source_id),
-                    source_column,
-                    field_name: field.name.clone(),
-                    transform: partition_transform_name(&field.transform),
-                    value: values
-                        .fields()
-                        .get(index)
-                        .and_then(|literal| literal.as_ref())
-                        .and_then(partition_value_of),
-                });
-            }
-            decoded
-        }
-        // Without both a spec and its values, identity-partition pruning cannot
-        // judge anything; statistics pruning still applies.
-        _ => Vec::new(),
-    };
-
-    Ok(IcebergDataFileInfo {
-        path: read_file.path.clone(),
-        size: read_file.size,
-        row_count: read_file.record_count,
-        column_stats: read_file.column_stats.clone(),
-        partition_spec_id: read_file.partition_spec_id,
-        partition_key: read_file.partition_key.clone(),
-        partition_values,
-        // Nothing below is read by pruning. Each stays absent so this value
-        // cannot be mistaken for a planning record of the file.
-        first_row_id: None,
-        data_sequence_number: None,
-        ivm_change_op: None,
-        included_positions: None,
-        delete_files: Vec::new(),
-        manifest_path: None,
-    })
-}
-
-fn partition_transform_name(transform: &crate::iceberg::spec::Transform) -> String {
-    match transform {
-        crate::iceberg::spec::Transform::Identity => "identity".to_string(),
-        other => format!("{other:?}").to_ascii_lowercase(),
-    }
-}
-
-fn partition_value_of(literal: &Literal) -> Option<IcebergPartitionValue> {
-    let Literal::Primitive(value) = literal else {
-        return None;
-    };
-    match value {
-        PrimitiveLiteral::Boolean(value) => Some(IcebergPartitionValue::Boolean(*value)),
-        PrimitiveLiteral::Int(value) => Some(IcebergPartitionValue::Int32(*value)),
-        PrimitiveLiteral::Long(value) => Some(IcebergPartitionValue::Int64(*value)),
-        PrimitiveLiteral::Float(value) => Some(IcebergPartitionValue::Float(value.0)),
-        PrimitiveLiteral::Double(value) => Some(IcebergPartitionValue::Double(value.0)),
-        PrimitiveLiteral::String(value) => Some(IcebergPartitionValue::String(value.clone())),
-        PrimitiveLiteral::Binary(value) => Some(IcebergPartitionValue::Binary(value.clone())),
-        // A decimal, a sentinel, or an unsigned 128-bit literal has no
-        // comparable projection here, and "cannot judge" must keep the file.
-        PrimitiveLiteral::Int128(_)
-        | PrimitiveLiteral::UInt128(_)
-        | PrimitiveLiteral::AboveMax
-        | PrimitiveLiteral::BelowMin => None,
-    }
-}
-
-/// Project a frozen predicate onto the physical predicates `file_pruning` reads.
-///
-/// Pruning must be sound, so every column this cannot express contributes
-/// nothing and the file is kept. Two conditions in particular bar a column:
-/// a nested or non-primitive column has no manifest statistics of its own, and
-/// a domain that admits NULL cannot be judged from bounds -- a NULL partition
-/// value would satisfy it while comparing as no value at all.
-fn physical_predicates(
-    predicate: &TupleDomain<IcebergColumnHandle>,
-    schema: &Schema,
-) -> Vec<IcebergPhysicalPredicate> {
-    let Some(domains) = predicate.domains() else {
-        return Vec::new();
-    };
-    let mut predicates = Vec::new();
-    for (column, domain) in domains {
-        if !column.is_base_column() || domain.null_allowed() {
-            continue;
-        }
-        let Some(field) = schema.field_by_id(column.base_field_id()) else {
-            continue;
-        };
-        if !matches!(field.field_type.as_ref(), Type::Primitive(_)) {
-            continue;
-        }
-        for physical_domain in physical_domains(domain) {
-            predicates.push(IcebergPhysicalPredicate {
-                field_id: column.base_field_id(),
-                column: field.name.clone(),
-                domain: physical_domain,
-            });
-        }
-    }
-    predicates
-}
-
-/// The conjunction of physical domains one column domain implies.
-fn physical_domains(domain: &Domain) -> Vec<IcebergPhysicalPredicateDomain> {
-    if let Some(values) = domain.values().discrete_values() {
-        let mut discrete = Vec::with_capacity(values.len());
-        for value in values {
-            let Some(value) = physical_value(value) else {
-                return Vec::new();
-            };
-            discrete.push(value);
-        }
-        if discrete.is_empty() {
-            return Vec::new();
-        }
-        return vec![IcebergPhysicalPredicateDomain::DiscreteSet { values: discrete }];
-    }
-
-    let ranges = domain.values().ranges();
-    // A union of two or more ranges is not a conjunction of bounds, so nothing
-    // sound can be emitted from it without widening it into something weaker.
-    let [range] = ranges else {
-        return Vec::new();
-    };
-    let mut result = Vec::with_capacity(2);
-    for (bound, inclusive_op, exclusive_op) in [
-        (
-            range.low(),
-            IcebergPhysicalPredicateOp::Ge,
-            IcebergPhysicalPredicateOp::Gt,
-        ),
-        (
-            range.high(),
-            IcebergPhysicalPredicateOp::Le,
-            IcebergPhysicalPredicateOp::Lt,
-        ),
-    ] {
-        let (op, value) = match bound {
-            Bound::Unbounded => continue,
-            Bound::Inclusive(value) => (inclusive_op, value),
-            Bound::Exclusive(value) => (exclusive_op, value),
-        };
-        let Some(value) = physical_value(value) else {
-            continue;
-        };
-        result.push(IcebergPhysicalPredicateDomain::Range { op, value });
-    }
-    result
-}
-
-/// Project one typed value onto the literal domain manifest pruning compares in.
-///
-/// ADR-0018 limits that domain to boolean, int32, int64 and date; every other
-/// type is "cannot judge", which keeps the file.
-fn physical_value(value: &ConnectorValue) -> Option<IcebergPhysicalPredicateValue> {
-    match value {
-        ConnectorValue::Boolean(value) => Some(IcebergPhysicalPredicateValue::Boolean(*value)),
-        ConnectorValue::Integer(value) => Some(IcebergPhysicalPredicateValue::Int32(*value)),
-        ConnectorValue::BigInt(value) => Some(IcebergPhysicalPredicateValue::Int64(*value)),
-        ConnectorValue::Date(value) => Some(IcebergPhysicalPredicateValue::Date32(*value)),
-        ConnectorValue::TinyInt(value) => {
-            Some(IcebergPhysicalPredicateValue::Int32(i32::from(*value)))
-        }
-        ConnectorValue::SmallInt(value) => {
-            Some(IcebergPhysicalPredicateValue::Int32(i32::from(*value)))
-        }
-        ConnectorValue::TimeMicros(value)
-        | ConnectorValue::TimestampMicros(value)
-        | ConnectorValue::TimestampTzMicros(value)
-        | ConnectorValue::TimestampNanos(value)
-        | ConnectorValue::TimestampTzNanos(value) => {
-            Some(IcebergPhysicalPredicateValue::Temporal(*value))
-        }
-        ConnectorValue::Real(_)
-        | ConnectorValue::Double(_)
-        | ConnectorValue::Decimal { .. }
-        | ConnectorValue::TimestampMillis(_)
-        | ConnectorValue::Temporal { .. }
-        | ConnectorValue::Varchar(_)
-        | ConnectorValue::Varbinary(_)
-        | ConnectorValue::Uuid(_)
-        | ConnectorValue::Fixed(_) => None,
-    }
 }
 
 fn not_found(message: impl Into<String>) -> ConnectorError {

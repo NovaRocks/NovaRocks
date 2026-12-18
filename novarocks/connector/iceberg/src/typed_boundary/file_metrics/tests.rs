@@ -242,6 +242,14 @@ fn only_restrictive_boolean_sides_form_singletons() {
 }
 
 fn table(schema: &Schema, spec: &PartitionSpec) -> IcebergTableHandle {
+    table_with_files(schema, spec, None)
+}
+
+fn table_with_files(
+    schema: &Schema,
+    spec: &PartitionSpec,
+    pinned_data_files: Option<crate::typed_read::IcebergPinnedDataFileSet>,
+) -> IcebergTableHandle {
     IcebergTableHandle::try_new(IcebergTableHandleParams {
         schema_table_name: SchemaTableName::try_new("db", "events").unwrap(),
         snapshot_id: Some(11),
@@ -264,7 +272,7 @@ fn table(schema: &Schema, spec: &PartitionSpec) -> IcebergTableHandle {
         name_mapping_json: None,
         table_location: "s3://warehouse/db/events".into(),
         storage_properties: Default::default(),
-        pinned_data_files: None,
+        pinned_data_files,
     })
     .unwrap()
 }
@@ -335,17 +343,65 @@ fn empty_files_are_unconstrained_even_with_identity_and_two_zero_counts() {
     let (schema, spec) = single_field(PrimitiveType::Int);
     let handle = table(&schema, &spec);
     let column = IcebergColumnHandle::base_column_of(&schema, 1).unwrap();
-    let binding = ColumnBinding::bind(&schema, &handle, &column)
-        .unwrap()
-        .unwrap();
+    use novarocks_connector_api::connector::read_stack::SplitPruningBasis;
+    use novarocks_connector_types::Constraint;
+    let (_executor, _warehouse, boundary, _) =
+        super::super::prepared_source_relation_tests::inventory_fixture();
+    let constraint = Constraint::of_summary(
+        TupleDomain::with_column_domains(BTreeMap::from([(
+            column.clone(),
+            Domain::single_value(ConnectorValue::Integer(7)).unwrap(),
+        )]))
+        .unwrap(),
+    );
     for point in [None, Some(Literal::Primitive(PrimitiveLiteral::Int(7)))] {
         let mut metrics = facts_for_int_bounds(0, 0);
         metrics.lower_bounds.clear();
         metrics.upper_bounds.clear();
         metrics.value_counts.insert(1, 0);
         let file = file(&schema, &spec, Struct::from_iter([point]), 0, metrics);
-        let domain = dynamic_domain(std::slice::from_ref(&binding), &file, Some(&spec)).unwrap();
-        assert!(domain.is_all());
+        let pinned = table_with_files(
+            &schema,
+            &spec,
+            Some(
+                crate::typed_read::IcebergPinnedDataFileSet::try_new([file.path.as_str()]).unwrap(),
+            ),
+        );
+        for dynamic in [
+            std::collections::BTreeSet::new(),
+            std::collections::BTreeSet::from([column.clone()]),
+        ] {
+            let plan = |table, filter| {
+                boundary
+                    .planned_files_from_observation(
+                        table,
+                        11,
+                        vec![file.clone()],
+                        filter,
+                        &dynamic,
+                        None,
+                    )
+                    .unwrap()
+            };
+            let removed = plan(&handle, &constraint);
+            assert!(removed.files.is_empty());
+            assert_eq!(
+                removed
+                    .pruning
+                    .entries()
+                    .map(|(basis, _)| basis)
+                    .collect::<Vec<_>>(),
+                [SplitPruningBasis::StaticPredicate]
+            );
+            for kept in [
+                plan(&handle, &Constraint::of_summary(TupleDomain::all())),
+                plan(&pinned, &constraint),
+            ] {
+                assert_eq!(kept.files.len(), 1);
+                assert!(kept.files[0].file_statistics_domain.is_all());
+                assert_eq!(kept.pruning.entries().count(), 0);
+            }
+        }
     }
 }
 
@@ -440,5 +496,352 @@ pub(crate) fn projected_file_stats(
     };
     assert_eq!(lo.len(), bytes);
     assert_eq!(lo, hi);
+    // Each exclusion needs a full local endpoint, even when it would be
+    // too large to send to a worker.
+    for (id, value) in [
+        (1, ConnectorValue::Varchar("n".into())),
+        (2, ConnectorValue::Varbinary(vec![0].into())),
+        (3, ConnectorValue::Varchar("a".into())),
+    ] {
+        assert!(!select(
+            schema,
+            spec,
+            &file,
+            [(id, Domain::single_value(value).unwrap())]
+        ));
+    }
     dynamic_domain(&bindings, &file, Some(spec)).unwrap()
+}
+
+fn comparison(ty: ConnectorValueType, low: Bound, high: Bound) -> Domain {
+    let range = Range::try_new(ty, low, high).unwrap();
+    Domain::new(ValueSet::of_ranges(ty, vec![range]).unwrap(), false)
+}
+
+fn select(
+    schema: &Schema,
+    spec: &PartitionSpec,
+    file: &IcebergReadFile,
+    conditions: impl IntoIterator<Item = (i32, Domain)>,
+) -> bool {
+    let handle = table(schema, spec);
+    let domains = conditions
+        .into_iter()
+        .map(|(id, query)| {
+            (
+                IcebergColumnHandle::base_column_of(schema, id).unwrap(),
+                query,
+            )
+        })
+        .collect();
+    let predicate = TupleDomain::with_column_domains(domains).unwrap();
+    let bindings = static_bindings(schema, &handle, Some(&predicate)).unwrap();
+    may_match(&bindings, file, Some(spec)).unwrap()
+}
+
+#[test]
+fn nullable_rows_remain_candidates_as_optional_evidence_is_removed() {
+    use ConnectorValue::Integer;
+    let (schema, _) = single_field(PrimitiveType::Int);
+    let spec = PartitionSpec::unpartition_spec();
+    let handle = table(&schema, &spec);
+    let column = IcebergColumnHandle::base_column_of(&schema, 1).unwrap();
+    let binding = ColumnBinding::bind(&schema, &handle, &column)
+        .unwrap()
+        .unwrap();
+    let ty = ConnectorValueType::Integer;
+    let values = ValueSet::of_values(ty, vec![Integer(1), Integer(3), Integer(9)]).unwrap();
+    for rows in [
+        vec![None],
+        vec![Some(4), Some(8)],
+        vec![None, Some(4), Some(8)],
+        vec![Some(4), Some(9)],
+    ] {
+        let mut kept = [false; 16];
+        for (mask, result) in kept.iter_mut().enumerate() {
+            let mut metrics = facts_for_int_bounds(4, 8);
+            metrics.upper_bounds.clear();
+            metrics.lower_bounds.clear();
+            if mask & 1 == 0
+                && let Some(&min) = rows.iter().flatten().min()
+            {
+                metrics.lower_bounds.insert(1, Datum::int(min));
+            }
+            if mask & 2 == 0
+                && let Some(&max) = rows.iter().flatten().max()
+            {
+                metrics.upper_bounds.insert(1, Datum::int(max));
+            }
+            metrics.null_value_counts.clear();
+            metrics.value_counts.clear();
+            if mask & 4 == 0 {
+                metrics
+                    .null_value_counts
+                    .insert(1, rows.iter().filter(|v| v.is_none()).count() as u64);
+            }
+            if mask & 8 == 0 {
+                metrics.value_counts.insert(1, rows.len() as u64);
+            }
+            let data = file(&schema, &spec, Struct::empty(), rows.len() as u64, metrics);
+            let matches = |query| select(&schema, &spec, &data, [(1, query)]);
+            *result = matches(Domain::new(values.clone(), true));
+            if rows.iter().any(|row| matches!(row, None | Some(1 | 3 | 9))) {
+                assert!(*result, "{rows:?}, {mask}");
+            }
+            if mask == 0 {
+                assert_eq!(*result, rows.contains(&None) || rows.contains(&Some(9)));
+                assert_eq!(
+                    matches(Domain::new(values.clone(), false)),
+                    rows.contains(&Some(9))
+                );
+            }
+            assert_eq!(
+                matches(Domain::only_null(ty)),
+                mask & 4 != 0 || rows.contains(&None)
+            );
+            assert_eq!(
+                matches(Domain::not_null(ty)),
+                mask & 12 != 0 || rows.iter().any(Option::is_some)
+            );
+            let projected =
+                dynamic_domain(std::slice::from_ref(&binding), &data, Some(&spec)).unwrap();
+            if let Some(domain) = projected.domain_for(&column) {
+                for row in &rows {
+                    assert!(match row {
+                        None => domain.null_allowed(),
+                        Some(v) => domain.values().contains_value(&Integer(*v)).unwrap(),
+                    });
+                }
+            }
+        }
+        for mask in 0..16 {
+            for bit in [1, 2, 4, 8] {
+                assert!(!kept[mask] || kept[mask | bit]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_single_bound_excludes_only_the_open_side_at_equality() {
+    use Bound::*;
+    use ConnectorValue::Integer;
+    let (schema, _) = single_field(PrimitiveType::Int);
+    let spec = PartitionSpec::unpartition_spec();
+    for lower in [true, false] {
+        let mut metrics = facts_for_int_bounds(30, 30);
+        if lower {
+            metrics.upper_bounds.clear()
+        } else {
+            metrics.lower_bounds.clear()
+        }
+        let data = file(&schema, &spec, Struct::empty(), 10, metrics);
+        for (bound, expected) in [
+            (Exclusive(Integer(30)), false),
+            (Inclusive(Integer(30)), true),
+        ] {
+            let (a, b) = if lower {
+                (Unbounded, bound)
+            } else {
+                (bound, Unbounded)
+            };
+            assert_eq!(
+                select(
+                    &schema,
+                    &spec,
+                    &data,
+                    [(1, comparison(ConnectorValueType::Integer, a, b))]
+                ),
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn field_ids_and_value_order_control_file_exclusion() {
+    use ConnectorValue::*;
+    for (ty, lo, hi, value, keep) in [
+        (
+            PrimitiveType::Int,
+            Datum::int(1),
+            Datum::int(5),
+            Integer(12),
+            false,
+        ),
+        (
+            PrimitiveType::Int,
+            Datum::int(10),
+            Datum::int(20),
+            Integer(12),
+            true,
+        ),
+        (
+            PrimitiveType::Long,
+            Datum::int(-3),
+            Datum::int(-1),
+            BigInt(-2),
+            true,
+        ),
+        (
+            PrimitiveType::Long,
+            Datum::int(-3),
+            Datum::int(-1),
+            BigInt(0),
+            false,
+        ),
+        (
+            PrimitiveType::Date,
+            Datum::date(19000),
+            Datum::date(19010),
+            Date(20000),
+            false,
+        ),
+        (
+            PrimitiveType::Date,
+            Datum::int(19000),
+            Datum::int(19010),
+            Date(20000),
+            true,
+        ),
+        (
+            PrimitiveType::String,
+            Datum::string("猫"),
+            Datum::string("猬"),
+            Varchar("猫犬".into()),
+            true,
+        ),
+        (
+            PrimitiveType::String,
+            Datum::string("猫"),
+            Datum::string("猬"),
+            Varchar("狗".into()),
+            false,
+        ),
+        (
+            PrimitiveType::Binary,
+            Datum::binary([0]),
+            Datum::binary([0, 255]),
+            Varbinary(vec![0, 8].into()),
+            true,
+        ),
+        (
+            PrimitiveType::Binary,
+            Datum::binary([0]),
+            Datum::binary([0, 255]),
+            Varbinary(vec![1].into()),
+            false,
+        ),
+    ] {
+        let (schema, _) = single_field(ty);
+        let spec = PartitionSpec::unpartition_spec();
+        let mut metrics = facts_for_int_bounds(1, 5);
+        metrics.lower_bounds.insert(1, lo);
+        metrics.upper_bounds.insert(1, hi);
+        let data = file(&schema, &spec, Struct::empty(), 10, metrics);
+        let query = Domain::single_value(value).unwrap();
+        assert_eq!(
+            select(&schema, &spec, &data, [(1, query.clone())]),
+            keep,
+            "{query:?}"
+        );
+        let mut unbounded = data.clone();
+        Arc::make_mut(&mut unbounded.manifest).upper_bounds.clear();
+        if keep || matches!(query.value_type(), ConnectorValueType::Varbinary) {
+            assert!(select(&schema, &spec, &unbounded, [(1, query)]));
+        }
+    }
+}
+
+#[test]
+fn a_reused_name_does_not_borrow_old_bounds_and_independent_columns_are_conjunctive() {
+    let schema = Schema::builder()
+        .with_fields(["renamed", "key"].into_iter().enumerate().map(|(i, name)| {
+            Arc::new(NestedField::optional(
+                i as i32 + 1,
+                name,
+                Type::Primitive(PrimitiveType::Int),
+            ))
+        }))
+        .build()
+        .unwrap();
+    let spec = PartitionSpec::unpartition_spec();
+    let data = file(
+        &schema,
+        &spec,
+        Struct::empty(),
+        10,
+        facts_for_int_bounds(1, 5),
+    );
+    let seven = Domain::single_value(ConnectorValue::Integer(7)).unwrap();
+    let old = IcebergColumnHandle::base_column(&NestedField::optional(
+        1,
+        "key",
+        Type::Primitive(PrimitiveType::Int),
+    ))
+    .unwrap();
+    let predicate =
+        TupleDomain::with_column_domains(BTreeMap::from([(old, seven.clone())])).unwrap();
+    let bindings = static_bindings(&schema, &table(&schema, &spec), Some(&predicate)).unwrap();
+    assert!(!may_match(&bindings, &data, Some(&spec)).unwrap());
+    assert!(select(&schema, &spec, &data, [(2, seven.clone())]));
+    assert!(!select(
+        &schema,
+        &spec,
+        &data,
+        [(1, seven.clone()), (2, seven)]
+    ));
+}
+
+#[test]
+fn identity_is_a_point_but_a_bucket_is_not_the_source_value() {
+    let (schema, identity) = single_field(PrimitiveType::Int);
+    let bucket = PartitionSpec::builder(schema.clone())
+        .with_spec_id(1)
+        .add_partition_field("key", "bucket", Transform::Bucket(10))
+        .unwrap()
+        .build()
+        .unwrap();
+    for spec in [&identity, &bucket] {
+        for point in [None, Some(Literal::Primitive(PrimitiveLiteral::Int(7)))] {
+            let mut metrics = facts_for_int_bounds(1, 5);
+            metrics.upper_bounds.clear();
+            metrics.lower_bounds.clear();
+            metrics.null_value_counts.clear();
+            let null = point.is_none();
+            let data = file(&schema, spec, Struct::from_iter([point]), 10, metrics);
+            let query = |domain| select(&schema, spec, &data, [(1, domain)]);
+            assert_eq!(
+                query(Domain::only_null(ConnectorValueType::Integer)),
+                null || spec == &bucket
+            );
+            assert_eq!(
+                query(Domain::single_value(ConnectorValue::Integer(8)).unwrap()),
+                spec == &bucket
+            );
+            assert_eq!(
+                query(Domain::single_value(ConnectorValue::Integer(7)).unwrap()),
+                !null || spec == &bucket
+            );
+        }
+    }
+}
+
+#[test]
+fn mixed_null_counts_disagree_with_a_constant_partition_value() {
+    let (schema, spec) = single_field(PrimitiveType::Int);
+    let handle = table(&schema, &spec);
+    let column = IcebergColumnHandle::base_column_of(&schema, 1).unwrap();
+    let binding = ColumnBinding::bind(&schema, &handle, &column)
+        .unwrap()
+        .unwrap();
+    for point in [None, Some(Literal::Primitive(PrimitiveLiteral::Int(7)))] {
+        let mut metrics = facts_for_int_bounds(7, 7);
+        metrics.null_value_counts.insert(1, 1);
+        let data = file(&schema, &spec, Struct::from_iter([point]), 10, metrics);
+        assert_eq!(
+            binding.facts(&data, Some(&spec)).unwrap_err().kind(),
+            ConnectorErrorKind::CorruptData
+        );
+    }
 }

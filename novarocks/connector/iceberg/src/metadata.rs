@@ -48,12 +48,10 @@ use novarocks_connector_types::{
     ConnectorExactSemanticRevision, ConnectorInstanceDescriptor, ConnectorInstanceId,
     ConnectorMutationOperationId, ConnectorNamespaceIdentity, ConnectorNamespaceListPage,
     ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorReadSelector,
-    ConnectorScalarType, ConnectorScalarValue, ConnectorScanHandle, ConnectorScanSelection,
-    ConnectorSplit, ConnectorStaticComparisonOp, ConnectorStaticPredicate,
-    ConnectorStaticPredicateKind, ConnectorTableDefinitionFacts, ConnectorTableHandle,
-    ConnectorTableIdentity, ConnectorTableObjectBindingFailure, ConnectorTableObjectId,
-    ConnectorTableObjectSelector, ConnectorTablePlanningFacts, ProviderBindingEpoch,
-    validate_static_predicates,
+    ConnectorScanHandle, ConnectorScanSelection, ConnectorSplit, ConnectorTableDefinitionFacts,
+    ConnectorTableHandle, ConnectorTableIdentity, ConnectorTableObjectBindingFailure,
+    ConnectorTableObjectId, ConnectorTableObjectSelector, ConnectorTablePlanningFacts,
+    ProviderBindingEpoch, validate_static_predicates,
 };
 use novarocks_connector_types::{
     ConnectorReadNamedReference, ConnectorReadReferenceFacts, ConnectorReadReferenceKind,
@@ -76,10 +74,7 @@ use crate::planning_facts::{
     IcebergTablePlanningFactsInput, snapshot_source_planning_facts,
     table_planning_facts_with_write_inputs,
 };
-use crate::scan_model::{
-    IcebergDataFileInfo, IcebergPhysicalPredicate, IcebergPhysicalPredicateDomain,
-    IcebergPhysicalPredicateOp, IcebergPhysicalPredicateValue, IcebergTableInfo,
-};
+use crate::scan_model::{IcebergDataFileInfo, IcebergTableInfo};
 use crate::schema_facts::{iceberg_schema_def, row_lineage_enabled};
 
 /// Owns the coordinator-local read registration for one Iceberg generation.
@@ -2181,8 +2176,14 @@ impl ConnectorScanPlanning for IcebergMetadata {
                 )
             }
         };
-        let (physical_predicates, predicate_dispositions) =
-            negotiate_static_predicates(&table, &request.static_predicates);
+        let predicate_dispositions = request
+            .static_predicates
+            .iter()
+            .map(|predicate| ConnectorPredicateDisposition {
+                predicate_id: predicate.id,
+                kind: ConnectorPredicateDispositionKind::Unsupported,
+            })
+            .collect();
         let fact_columns = if table.metadata_table_type.is_some() {
             Vec::new()
         } else {
@@ -2196,7 +2197,6 @@ impl ConnectorScanPlanning for IcebergMetadata {
             limit: request.limit,
             purpose: request.purpose.into(),
             fact_columns,
-            physical_predicates,
             mode: IcebergScanModeV1::Snapshot,
         };
         ConnectorScan::try_new_snapshot(
@@ -2246,20 +2246,6 @@ impl ConnectorScanPlanning for IcebergMetadata {
         }
         crate::planning_facts::validate_planned_files(scan.table.table_info.as_ref(), &files)?;
         let candidate_units_considered = u64::try_from(files.len()).unwrap_or(u64::MAX);
-        // Prune only once the pinned snapshot is fully assembled. Delete-file
-        // applicability was resolved above and must never be derived from a
-        // predicate-selected view of the snapshot.
-        let files = files
-            .into_iter()
-            .filter(|file| {
-                crate::file_pruning::file_may_satisfy_physical_predicates(
-                    file,
-                    &scan.physical_predicates,
-                )
-            })
-            .collect::<Vec<_>>();
-        let candidate_units_pruned = candidate_units_considered
-            .saturating_sub(u64::try_from(files.len()).unwrap_or(u64::MAX));
         let name_mapping = split_name_mapping(&scan.table)?;
         let mut remaining = scan.limit;
         let mut leaves = Vec::new();
@@ -2389,7 +2375,7 @@ impl ConnectorScanPlanning for IcebergMetadata {
             splits,
             ConnectorSplitPlanningMetrics {
                 candidate_units_considered,
-                candidate_units_pruned,
+                candidate_units_pruned: 0,
                 composite_splits_planned,
                 scan_units_planned,
             },
@@ -2531,7 +2517,6 @@ struct IcebergScanPayload {
     limit: Option<u64>,
     purpose: IcebergReadPurposeV1,
     fact_columns: Vec<IcebergScanFactColumnV1>,
-    physical_predicates: Vec<IcebergPhysicalPredicate>,
     mode: IcebergScanModeV1,
 }
 
@@ -2834,7 +2819,6 @@ fn push_data_split(
         units,
         projection: scan.projection.clone(),
         limit: scan.limit,
-        physical_predicates: scan.physical_predicates.clone(),
         fact_columns: scan.fact_columns.clone(),
         name_mapping: name_mapping.clone(),
         metadata: None,
@@ -2951,99 +2935,6 @@ fn parse_metadata_table_type(value: &str) -> Option<MetadataTableType> {
         "REFS" => Some(MetadataTableType::Refs),
         _ => None,
     }
-}
-
-fn negotiate_static_predicates(
-    table: &IcebergTablePayload,
-    predicates: &[ConnectorStaticPredicate],
-) -> (
-    Vec<IcebergPhysicalPredicate>,
-    Vec<ConnectorPredicateDisposition>,
-) {
-    let table_info = table
-        .metadata_table_type
-        .is_none()
-        .then_some(table.table_info.as_ref())
-        .flatten();
-    let mut physical_predicates = Vec::new();
-    let mut dispositions = Vec::with_capacity(predicates.len());
-    for predicate in predicates {
-        let physical = table_info.and_then(|table_info| {
-            let field = table_info
-                .schema
-                .fields
-                .get(predicate.column.field_ordinal as usize)?;
-            static_predicate_to_physical(predicate, field.field_id, &field.name)
-        });
-        let kind = if let Some(predicate) = physical {
-            physical_predicates.push(predicate);
-            ConnectorPredicateDispositionKind::PruningOnly
-        } else {
-            ConnectorPredicateDispositionKind::Unsupported
-        };
-        dispositions.push(ConnectorPredicateDisposition {
-            predicate_id: predicate.id,
-            kind,
-        });
-    }
-    (physical_predicates, dispositions)
-}
-
-fn static_predicate_to_physical(
-    predicate: &ConnectorStaticPredicate,
-    field_id: i32,
-    column: &str,
-) -> Option<IcebergPhysicalPredicate> {
-    use ConnectorScalarType::{Boolean, Date32, Int32, Int64};
-
-    let value = |literal: &ConnectorScalarValue| match literal {
-        ConnectorScalarValue::Boolean(value) if predicate.column.data_type == Boolean => {
-            Some(IcebergPhysicalPredicateValue::Boolean(*value))
-        }
-        ConnectorScalarValue::Int32(value) if predicate.column.data_type == Int32 => {
-            Some(IcebergPhysicalPredicateValue::Int32(*value))
-        }
-        ConnectorScalarValue::Int64(value) if predicate.column.data_type == Int64 => {
-            Some(IcebergPhysicalPredicateValue::Int64(*value))
-        }
-        ConnectorScalarValue::Date32(value) if predicate.column.data_type == Date32 => {
-            Some(IcebergPhysicalPredicateValue::Date32(*value))
-        }
-        _ => None,
-    };
-    let domain = match &predicate.kind {
-        ConnectorStaticPredicateKind::Comparison { op, literal } => {
-            let op = match op {
-                ConnectorStaticComparisonOp::Eq => IcebergPhysicalPredicateOp::Eq,
-                ConnectorStaticComparisonOp::Lt => IcebergPhysicalPredicateOp::Lt,
-                ConnectorStaticComparisonOp::Le => IcebergPhysicalPredicateOp::Le,
-                ConnectorStaticComparisonOp::Gt => IcebergPhysicalPredicateOp::Gt,
-                ConnectorStaticComparisonOp::Ge => IcebergPhysicalPredicateOp::Ge,
-                ConnectorStaticComparisonOp::Ne => return None,
-                _ => return None,
-            };
-            IcebergPhysicalPredicateDomain::Range {
-                op,
-                value: value(literal)?,
-            }
-        }
-        ConnectorStaticPredicateKind::In { literals } => {
-            let values = literals.iter().map(value).collect::<Option<Vec<_>>>()?;
-            if values.is_empty() {
-                return None;
-            }
-            IcebergPhysicalPredicateDomain::DiscreteSet { values }
-        }
-        ConnectorStaticPredicateKind::IsNull | ConnectorStaticPredicateKind::IsNotNull => {
-            return None;
-        }
-        _ => return None,
-    };
-    Some(IcebergPhysicalPredicate {
-        field_id,
-        column: column.to_string(),
-        domain,
-    })
 }
 
 fn read_reference_facts(
@@ -3212,12 +3103,9 @@ mod tests;
 #[cfg(test)]
 mod plan_splits_pruning_tests {
     use std::collections::HashMap;
-    use std::num::NonZeroUsize;
     use std::time::Duration;
 
-    use novarocks_connector_api::connector::{
-        ConnectorRequestContext, ConnectorSplitPlanningMetrics,
-    };
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
@@ -3229,11 +3117,6 @@ mod plan_splits_pruning_tests {
         SnapshotReference, SnapshotRetention, SortOrder, Summary, TableMetadataBuilder, Type,
     };
     use crate::resources::IcebergMetadataResources;
-    use crate::scan_model::{
-        IcebergColumnStats, IcebergPhysicalPredicateDomain, IcebergPhysicalPredicateOp,
-        IcebergPhysicalPredicateValue,
-    };
-
     pub(super) fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
@@ -4222,150 +4105,7 @@ mod plan_splits_pruning_tests {
         }
     }
 
-    /// ORC rather than Parquet so split materialization does not try to read a
-    /// footer that this fixture has no file for. Pruning reads the manifest, not
-    /// the data file, so the physical format is irrelevant to what is tested.
-    fn file_with_bounds(path: &str, min: i32, max: i32) -> IcebergDataFileInfo {
-        let mut file = IcebergDataFileInfo::for_test(path, 128, 10);
-        file.column_stats = Some(HashMap::from([(
-            "id".to_string(),
-            IcebergColumnStats {
-                field_id: Some(7),
-                null_count: Some(0),
-                value_count: Some(10),
-                column_size: None,
-                lower_bound: Some(min.to_le_bytes().to_vec()),
-                upper_bound: Some(max.to_le_bytes().to_vec()),
-            },
-        )]));
-        file
-    }
-
-    fn id_eq(value: i32) -> IcebergPhysicalPredicate {
-        IcebergPhysicalPredicate {
-            column: "id".to_string(),
-            field_id: 7,
-            domain: IcebergPhysicalPredicateDomain::Range {
-                op: IcebergPhysicalPredicateOp::Eq,
-                value: IcebergPhysicalPredicateValue::Int32(value),
-            },
-        }
-    }
-
-    fn plan(
-        provider: &IcebergMetadata,
-        files: Vec<IcebergDataFileInfo>,
-        predicates: Vec<IcebergPhysicalPredicate>,
-    ) -> ConnectorSplitPlanningMetrics {
-        let payload = IcebergScanPayload {
-            table: IcebergTablePayload {
-                namespace: "ns".to_string(),
-                table: "t".to_string(),
-                metadata_location: None,
-                table_info: None,
-                metadata_columns: Vec::new(),
-                metadata_table_type: None,
-                prepared_files: Vec::new(),
-                explicit_files: Some(files),
-            },
-            snapshot_id: None,
-            table_uuid: None,
-            projection: vec![0],
-            limit: None,
-            purpose: IcebergReadPurposeV1::Query,
-            fact_columns: Vec::new(),
-            physical_predicates: predicates,
-            mode: IcebergScanModeV1::Snapshot,
-        };
-        let context = context();
-        let handle = ConnectorScanHandle::try_new(
-            ConnectorInstanceId::parse("ice").expect("instance"),
-            encode_payload(&payload, "scan handle", context.max_handle_payload_bytes())
-                .expect("encode scan handle"),
-        )
-        .expect("scan handle");
-        provider
-            .plan_splits(
-                &handle,
-                ConnectorSplitPlanningRequest {
-                    target_parallelism: NonZeroUsize::new(1).expect("parallelism"),
-                    max_split_bytes: None,
-                    context,
-                },
-            )
-            .expect("plan splits")
-            .metrics
-    }
-
-    #[test]
-    fn planning_reports_the_files_it_pruned() {
-        let (_executor, _warehouse, provider) = provider();
-        let metrics = plan(
-            &provider,
-            vec![
-                file_with_bounds("s3://bucket/a.orc", 1, 5),
-                file_with_bounds("s3://bucket/b.orc", 10, 20),
-                file_with_bounds("s3://bucket/c.orc", 100, 200),
-            ],
-            vec![id_eq(12)],
-        );
-        assert_eq!(metrics.candidate_units_considered, 3);
-        assert_eq!(metrics.candidate_units_pruned, 2);
-        assert_eq!(metrics.scan_units_planned, 1);
-    }
-
-    /// A zero count must mean "nothing was prunable", never "pruning did not
-    /// run" -- otherwise the metric cannot be read at all.
-    #[test]
-    fn planning_reports_zero_pruned_when_every_file_may_match() {
-        let (_executor, _warehouse, provider) = provider();
-        let metrics = plan(
-            &provider,
-            vec![
-                file_with_bounds("s3://bucket/a.orc", 10, 20),
-                file_with_bounds("s3://bucket/b.orc", 11, 13),
-            ],
-            vec![id_eq(12)],
-        );
-        assert_eq!(metrics.candidate_units_considered, 2);
-        assert_eq!(metrics.candidate_units_pruned, 0);
-        assert_eq!(metrics.scan_units_planned, 2);
-    }
-
-    #[test]
-    fn planning_without_predicates_prunes_nothing() {
-        let (_executor, _warehouse, provider) = provider();
-        let metrics = plan(
-            &provider,
-            vec![
-                file_with_bounds("s3://bucket/a.orc", 1, 5),
-                file_with_bounds("s3://bucket/b.orc", 100, 200),
-            ],
-            Vec::new(),
-        );
-        assert_eq!(metrics.candidate_units_considered, 2);
-        assert_eq!(metrics.candidate_units_pruned, 0);
-        assert_eq!(metrics.scan_units_planned, 2);
-    }
-
-    /// `candidate_units_considered` counts the pinned snapshot, so it must not
-    /// shrink when pruning removes every file.
-    #[test]
-    fn considered_counts_the_snapshot_even_when_everything_is_pruned() {
-        let (_executor, _warehouse, provider) = provider();
-        let metrics = plan(
-            &provider,
-            vec![
-                file_with_bounds("s3://bucket/a.orc", 1, 5),
-                file_with_bounds("s3://bucket/b.orc", 100, 200),
-            ],
-            vec![id_eq(12)],
-        );
-        assert_eq!(metrics.candidate_units_considered, 2);
-        assert_eq!(metrics.candidate_units_pruned, 2);
-        assert_eq!(metrics.scan_units_planned, 0);
-    }
-    mod prepared_source_phase_support {
+    pub(super) mod prepared_source_phase_support {
         use super::*;
         use crate::iceberg::spec::{DataContentType, DataFileFormat, Struct};
         use novarocks_connector_api::connector::{
@@ -4377,7 +4117,7 @@ mod plan_splits_pruning_tests {
         use novarocks_resource_api::SharedDependency;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::task::{Context, Poll, Waker};
-        pub(super) struct OriginalScope(pub(super) Instant);
+        pub(in crate::metadata) struct OriginalScope(pub(in crate::metadata) Instant);
         impl ConnectorOriginalResultScopeCheck for OriginalScope {
             fn original_deadline(&self) -> Instant {
                 self.0
@@ -4388,9 +4128,9 @@ mod plan_splits_pruning_tests {
         }
         // Explicit SPI resource-cell fixture. It observes the real FileIO
         // requests; it does not certify a WC Root, a CPU offer or worker exit.
-        pub(super) struct IoFixture {
-            pub(super) in_cpu: Arc<AtomicBool>,
-            pub(super) owned_reads: AtomicUsize,
+        pub(in crate::metadata) struct IoFixture {
+            pub(in crate::metadata) in_cpu: Arc<AtomicBool>,
+            pub(in crate::metadata) owned_reads: AtomicUsize,
         }
         struct IoCell;
         impl ConnectorIoRequestSource for IoCell {
@@ -4461,11 +4201,11 @@ mod plan_splits_pruning_tests {
                 Ok(ConnectorPayloadRetentionGuard::new(()))
             }
         }
-        pub(super) struct PhasePort {
-            pub(super) in_cpu: Arc<AtomicBool>,
-            pub(super) descriptor: ConnectorInstanceDescriptor,
-            pub(super) incarnation: ProviderBindingEpoch,
-            pub(super) calls: AtomicUsize,
+        pub(in crate::metadata) struct PhasePort {
+            pub(in crate::metadata) in_cpu: Arc<AtomicBool>,
+            pub(in crate::metadata) descriptor: ConnectorInstanceDescriptor,
+            pub(in crate::metadata) incarnation: ProviderBindingEpoch,
+            pub(in crate::metadata) calls: AtomicUsize,
         }
         impl ProviderMetadataCpuPort for PhasePort {
             fn submit_metadata_in(
@@ -4497,7 +4237,7 @@ mod plan_splits_pruning_tests {
                 None
             }
         }
-        pub(super) fn written(
+        pub(in crate::metadata) fn written(
             table: &crate::iceberg::table::Table,
             label: &str,
         ) -> crate::commit::WrittenFile {
@@ -4528,7 +4268,7 @@ mod plan_splits_pruning_tests {
     }
     mod prepared_split_execution_tests;
 
-    fn prepared_source_fixture_control(
+    pub(super) fn prepared_source_fixture_control(
         provider: &IcebergMetadata,
         context: &ConnectorRequestContext,
     ) -> novarocks_connector_api::connector::read_stack::ConnectorReadRequestControl {
@@ -4553,7 +4293,7 @@ mod plan_splits_pruning_tests {
             .unwrap()
     }
 
-    async fn prepared_source_fixture_metadata(
+    pub(super) async fn prepared_source_fixture_metadata(
         provider: &IcebergMetadata,
         namespace: &str,
         context: &ConnectorRequestContext,
@@ -4578,7 +4318,7 @@ mod plan_splits_pruning_tests {
         .unwrap()
     }
 
-    fn prepared_source_fixture_window(
+    pub(super) fn prepared_source_fixture_window(
         provider: &IcebergMetadata,
         metadata: &ConnectorTableMetadata,
         namespace: &str,
