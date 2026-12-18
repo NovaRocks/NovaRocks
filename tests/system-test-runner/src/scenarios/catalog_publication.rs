@@ -292,6 +292,10 @@ fn require_catalog_activity(context: &ScenarioContext) -> Result<()> {
         .with_context(|| {
             format!("active publication catalog has no connector observation: {activity}")
         })?["observation"];
+    ensure!(
+        scope["connector_name"] == "iceberg" && scope["catalog"] == CATALOG,
+        "nested observation must identify the active Iceberg catalog: {scope}"
+    );
     let generations = scope["generations"]
         .as_array()
         .context("missing generations")?;

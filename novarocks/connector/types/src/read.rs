@@ -17,6 +17,7 @@
 
 use crate::{CatalogHandle, ConnectorName};
 
+// Design: ADR-0352 (docs/adr/ADR-0352-name-node-execution-connector-bindings-and-operators.md)
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorReadBinding {
     catalog: CatalogHandle,

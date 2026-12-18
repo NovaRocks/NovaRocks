@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0352
+    scope: "The private final node execution observation RPC changes its name and path. Other RPC and configuration rules remain active."
+    link: "ADR-0352-name-node-execution-connector-bindings-and-operators.md"
   - id: ADR-0346
     scope: "Remove migration diagnostics for retired NovaRocks keys. Preserve current names and external configuration contracts."
     link: "ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md"

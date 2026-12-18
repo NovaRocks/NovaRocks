@@ -279,11 +279,10 @@ impl fmt::Display for TaskIdentity {
     }
 }
 
-/// Exact reference to the shared execution context of one query on one
-/// backend process.
-///
-/// A backend holds at most one query context per reference. A creation header
-/// may be admitted before the first assigned Task reaches the backend.
+// Design: ADR-0352 (docs/adr/ADR-0352-name-node-execution-connector-bindings-and-operators.md)
+/// Identity of one query execution's shared protocol state on a Worker process.
+/// Tasks across stages can share this reference. A creation header can arrive
+/// before the first Task, and an abort can precede creation.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct NodeExecutionRef {
     query_execution_id: QueryExecutionId,

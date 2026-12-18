@@ -211,6 +211,7 @@ fn explain_uses_the_answer_and_original_projection_of_each_self_join_scan() {
         },
     );
     assert_eq!(expected.len(), 2);
+    assert!(expected.iter().any(|(scan, _, _)| *scan != 0));
     assert_ne!(expected[0].2, expected[1].2);
     let contract = plan.render_explain_lines().unwrap();
     assert!(
@@ -218,6 +219,14 @@ fn explain_uses_the_answer_and_original_projection_of_each_self_join_scan() {
             .iter()
             .any(|line| line.contains("DISPLAY ANNOTATIONS"))
     );
+    for (scan, _, _) in &expected {
+        assert!(
+            contract
+                .iter()
+                .any(|line| line.contains(&format!("occurrence=cr{scan}, relation="))),
+            "{contract:?}"
+        );
+    }
     for lines in [
         tree(&plan, ExplainLevel::Normal),
         tree(&plan, ExplainLevel::Verbose),

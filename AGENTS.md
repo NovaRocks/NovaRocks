@@ -135,7 +135,11 @@ SQL client
    进程间调用采用 RPC，逻辑执行与 BE 交互的事实和效果采用 Backend，见
    [ADR-0297](docs/adr/ADR-0297-name-engine-concepts-by-responsibility.md)。
    语句分派、操作排队、Connector 调用、可能写入与请求发送分别命名，阶段不能证明调用次数，见 [ADR-0331](docs/adr/ADR-0331-name-sends-by-observed-facts.md)。
-   遵循 [ADR-0216](docs/adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md)：
+   节点执行、连接器和算子命名见 [ADR-0352](docs/adr/ADR-0352-name-node-execution-connector-bindings-and-operators.md)。
+   Connector 指实现，Provider 标明具体能力。已绑定读写的目录名和版本从同一 CatalogHandle 读取。
+   ConnectorSplitSource 面向引擎取批，ConnectorSplitEnumerator 在连接器内推进枚举。
+   算子实例与工厂分别使用 Operator、OperatorFactory 后缀。
+   [ADR-0216](docs/adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md) 的 Task 与句柄规则继续有效。
    NodeExecution 指同一次查询执行在一个 Worker 进程上共享的协议状态和工作，QueryContext 只指查询资源上下文；Task 只指协议 task，
    plan fragment 与 commit fragment 保留。execution、worker、control-runtime 中的 driver
    只指 pipeline driver，调度单元为 DriverRunner。Lease 只用于限时、可续约的授予；
@@ -1346,8 +1350,8 @@ System 场景归组。功能及 suite 表由原生列举生成，见 [测试治�
 SQL 用已准备 runner 的 `--list-suites` 与所选 suite manifest；成本记录实际拓扑、fixture 与退出，
 不沿用固定二进制、suite 或 case 数量作为当前事实。
 
-**Investigate timing failures with evidence.** Credential-expiration checks
-such as `provider_pool_evicts_vended_connector_at_credential_expiration`
+**Investigate timing failures with evidence.** Idle-expiration checks
+such as `provider_pool_janitor_actively_expires_idle_entries`
 (`novarocks/storage/fs/src/access.rs`) and the `managed_process` family
 (`tests/test-support/src/managed_process.rs`) can warrant investigating load,
 readiness and signal timing. Their names or time constants do not establish a

@@ -582,6 +582,38 @@ mod tests {
             4_000,
         );
 
+        let raw = fragment.to_tree();
+        let [pipeline] = raw.root.children.as_slice() else {
+            panic!("one pipeline")
+        };
+        assert_eq!(pipeline.name, "Pipeline (id=0)");
+        let [left, right] = pipeline.children.as_slice() else {
+            panic!("two parallel drivers")
+        };
+        assert_eq!(left.name, "Driver (id=0)");
+        assert_eq!(right.name, "Driver (id=1)");
+        for driver in [left, right] {
+            assert_eq!(driver.children[0].name, "SCAN (plan_node_id=2)");
+        }
+
+        let merged = crate::runtime::profile::merge_pipeline_profiles(&fragment);
+        let children = merged.children();
+        let [merged_pipeline] = children.as_slice() else {
+            panic!("one merged pipeline")
+        };
+        assert_eq!(merged_pipeline.name(), "Pipeline (id=0)");
+        let children = merged_pipeline.children();
+        let [scan] = children.as_slice() else {
+            panic!("drivers fold into one scan")
+        };
+        assert_eq!(scan.name(), "SCAN (plan_node_id=2)");
+        let children = scan.children();
+        let [metrics] = children.as_slice() else {
+            panic!("scan common counters")
+        };
+        assert_eq!(metrics.name(), "CommonMetrics");
+        assert_eq!(metrics.counter_value(OUTPUT_ROWS_COUNTER), Some(500));
+
         let projection = project_operator_stats(&fragment.to_tree());
 
         let entries = projection.statistics();

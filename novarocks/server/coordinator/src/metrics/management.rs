@@ -1089,6 +1089,10 @@ mod tests {
         assert_eq!(document["catalogs"].as_array().unwrap().len(), 3);
         assert_eq!(document["unsupported_catalogs"], 1);
         assert_eq!(document["schema_version"], 2);
+        for row in &document["catalogs"].as_array().unwrap()[..2] {
+            assert_eq!(row["connector_name"], "iceberg");
+            assert_eq!(row["observation"]["connector_name"], row["connector_name"]);
+        }
         let scope = &document["catalogs"][0]["observation"];
         for sample in [&document, scope, &scope["generations"][0]] {
             for name in ["publication_preparation", "publication_execution"] {

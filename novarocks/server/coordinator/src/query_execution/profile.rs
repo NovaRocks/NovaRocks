@@ -2082,10 +2082,16 @@ mod tests {
                     vec![
                         OperatorStats::new(3, SafeDetail::new("ConnectorScan").expect("detail"))
                             .with_rows(0, 6)
-                            .with_counters(vec![OperatorCounter::new(
-                                SafeDetail::new("ConnectorPageSourcesOpened").expect("detail"),
-                                2,
-                            )]),
+                            .with_counters(vec![
+                                OperatorCounter::new(
+                                    SafeDetail::new("ConnectorPageSourcesOpened").unwrap(),
+                                    2,
+                                ),
+                                OperatorCounter::new(
+                                    SafeDetail::new("ConnectorSplitsRead").unwrap(),
+                                    5,
+                                ),
+                            ]),
                     ],
                 ),
                 FragmentId::new(7),
@@ -2101,10 +2107,10 @@ mod tests {
         assert_eq!(
             super::format_counter_sums_from_profile_trees(
                 &trees,
-                &["ConnectorPageSourcesOpened"],
+                &["ConnectorPageSourcesOpened", "ConnectorSplitsRead"],
                 "ConnectorMetrics",
             ),
-            Some("ConnectorMetrics: ConnectorPageSourcesOpened=2".to_owned()),
+            Some("ConnectorMetrics: ConnectorPageSourcesOpened=2 ConnectorSplitsRead=5".to_owned()),
         );
     }
 

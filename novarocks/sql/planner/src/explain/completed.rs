@@ -4903,6 +4903,43 @@ mod tests {
             table_with_views,
         );
         let contract = completed.render_explain_lines().unwrap();
+        // Use the scan's actual value IDs, independent of the EXPLAIN formatter.
+        let outputs = completed
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|fragment| fragment.nodes().values())
+            .find_map(|node| match &node.kind {
+                novarocks_physical_plan::NodeKind::Scan {
+                    connector_outputs, ..
+                } => Some(connector_outputs),
+                _ => None,
+            })
+            .expect("one scan");
+        assert_eq!(outputs.len(), 3);
+        let ids = outputs
+            .iter()
+            .map(|(_, value)| format!("v{}", value.get()))
+            .collect::<Vec<_>>();
+        let expected = format!("connector-outputs=[{}],", ids.join(", "));
+        assert!(
+            contract
+                .iter()
+                .any(|line| line.trim_start().starts_with(&expected)),
+            "{contract:#?}"
+        );
+        for (i, id) in ids.iter().enumerate() {
+            assert!(
+                contract.iter().any(|line| line
+                    .contains(&format!("connector-output[{i}] column="))
+                    && line
+                        .split_once(" -> ")
+                        .is_some_and(
+                            |(_, output)| output.split(['{', ' ']).next() == Some(id.as_str())
+                        )),
+                "{contract:#?}"
+            );
+        }
         assert!(contract.iter().any(|line| line.contains("type=Utf8View")));
         assert!(contract.iter().any(|line| line.contains("type=BinaryView")));
         let lines = crate::compiler::render_completed_plan_tree(
@@ -5805,10 +5842,14 @@ mod tests {
         assert!(exact.contains("kind=exact"), "{exact}");
         assert!(pruning.contains("kind=pruning-only"), "{pruning}");
         assert!(pruning.contains("residual root=n"), "{pruning}");
+        assert!(
+            pruning.contains("occurrence=cr0, relation=data"),
+            "{pruning}"
+        );
         assert!(pruning.contains("relation-field[0] column="), "{pruning}");
         assert!(pruning.contains("connector-output[0] column="), "{pruning}");
         assert!(
-            pruning.contains("connector-read={connector=iceberg"),
+            pruning.contains("connector-read={connector=iceberg, catalog=lakehouse, catalog-version=0303030303030303, input-version="),
             "{pruning}"
         );
         assert!(

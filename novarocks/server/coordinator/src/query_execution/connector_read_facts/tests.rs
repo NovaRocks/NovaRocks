@@ -97,6 +97,35 @@ fn single_metadata_unit_preserves_unconstrained_static_distribution() {
     ));
 }
 
+#[test]
+fn ordering_uses_the_requested_price_ordinal_and_rejects_a_missing_projection() {
+    use novarocks_connector_types::ConnectorReadOrderingKey;
+
+    let (_, [id, price]) = read_settings::negotiation_handles();
+    let properties = ConnectorReadProperties::try_new(
+        ConnectorReadDistribution::Unconstrained,
+        vec![ConnectorReadOrderingKey::new(
+            price.clone(),
+            ConnectorReadSortDirection::Descending,
+            ConnectorReadNullOrdering::First,
+        )],
+    )
+    .unwrap();
+    let mut projected = BTreeMap::from([(id, 0), (price.clone(), 1)]);
+    let frozen = read_properties(&properties, &projected, "orders").unwrap();
+    let [key] = frozen.ordering.as_ref() else {
+        panic!("one price ordering key")
+    };
+    assert_eq!(key.request_ordinal, 1);
+    assert_eq!(key.direction, SortDirection::Descending);
+    assert_eq!(key.null_ordering, NullOrdering::First);
+
+    projected.remove(&price);
+    assert!(matches!(read_properties(&properties, &projected, "orders"),
+        Err(ConnectorReadError::Contract(detail)) if detail == "connector read of orders orders by a column it does not project"
+    ));
+}
+
 /// One read of one column, with one predicate and a limit, so both
 /// responsibilities below have something to be decided about.
 fn a_need(limit: Option<u64>) -> ConnectorReadNeed {
