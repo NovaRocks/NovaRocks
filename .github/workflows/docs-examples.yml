@@ -1,0 +1,47 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+name: Documentation examples
+on:
+  pull_request:
+    paths:
+      - 'docs/zh/user-guide/getting-started/README.md'
+      - 'tools/ci/docs-examples.py'
+      - '.github/workflows/docs-examples.yml'
+      - 'novarocks-server/library/src/deployment_config/**'
+      - 'novarocks-server/library/src/command.rs'
+      - 'novarocks/query/trino-http/src/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  first-query:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang cmake libclang-dev libssl-dev pkg-config
+      - run: cargo build --locked -p novarocks-server --bin novarocks
+      - run: python3 tools/ci/docs-examples.py target/debug/novarocks

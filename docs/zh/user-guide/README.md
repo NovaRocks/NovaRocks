@@ -25,14 +25,7 @@ under the License.
 
 ## 第一次运行
 
-以下步骤使用仓库自带的 `lake` 示例。请准备 [Rust 构建环境](../../../README.md#prerequisites)、Trino CLI 和 Docker Compose。示例中的 Iceberg 连接配置需要从本地测试环境读取服务地址和凭据。
-
-1. 从仓库根目录[启动本地 Iceberg REST、MinIO 和 Spark](../../../docker/iceberg-rest/README.md#从新工作树准备共享环境)。完成配置生成后，确认 `docker/iceberg-rest/runtime/local/env.sh` 已生成。
-2. 按[本地部署](../../guides/deployment/standalone.md#编译)编译程序。保留终端并继续执行该页的准备和启动步骤。`all-in-one` 会同时启动 FE 与 BE。
-3. 在另一个终端按[连接示例](../../guides/deployment/standalone.md#启动)向 FE 发送 `SELECT 1`，预期返回一行，值为 `1`。这一步可以检查客户端连接，读表权限还需要用真实查询验证。
-4. 完成试用后，按照[停止与排障](../../guides/deployment/standalone.md#停止与排障)结束本次进程。共用已有测试环境时，保留其他使用者的服务和数据。
-
-**查不到示例 Catalog 时，先看启动命令。** 上面的命令使用仓库自带的 [FE](../../../novarocks-coordinator.example/catalog/lake.properties) 和 [BE](../../../novarocks-worker.example/catalog/lake.properties) 目录，Catalog 名为 `lake`。如果改用[本地环境生成的目录](../../guides/deployment/standalone.md#本地-iceberg-rest-环境)，其中的测试 Catalog 名为 `ice_rest`。执行 `SHOW CATALOGS` 可查看本次连接可见的名称。
+从[第一次运行](getting-started/README.md)开始，用 Trino CLI 对三笔销售额做分组。不需要 Docker 或存储凭据。已有运行中的 FE 时，直接查看 [CLI、JDBC 和 HTTP](clients/README.md)。
 
 ## 部署集群
 

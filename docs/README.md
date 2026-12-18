@@ -23,7 +23,7 @@ NovaRocks 是用 Rust 编写的分布式 SQL 查询引擎。你可以用 Trino �
 
 | 我想做什么 | 从这里开始 |
 |---|---|
-| 第一次运行 | [在本机执行第一条 SQL](zh/user-guide/README.md#第一次运行)。当前仓库示例需要 Docker、Iceberg REST 和对象存储。 |
+| 第一次运行 | [在本机执行第一条 SQL](zh/user-guide/getting-started/README.md)。从源码构建，无需数据湖。 |
 | 部署集群 | [独立启动协调节点和计算节点](zh/user-guide/README.md#部署集群)，检查每个节点是否能接收查询。 |
 | 查 SQL 和配置 | [查 Iceberg 操作、Catalog 和配置项](zh/user-guide/README.md#查-sql-和配置)，了解客户端、引擎和数据源各自的支持范围。 |
 | 参与开发 | [从源码到验证](zh/developer-guide/README.md)，定位一次查询涉及的模块，选择适合改动的测试。 |

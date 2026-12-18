@@ -164,6 +164,8 @@ Configure RPC trust with the same
 
 ## Run
 
+[Run your first query without a data lake](docs/zh/user-guide/getting-started/README.md) using two local role directories and the Trino CLI. The examples below include a lake catalog.
+
 ### Coordinator and workers
 
 A role directory's `coordinator` property selects the role. Installations
