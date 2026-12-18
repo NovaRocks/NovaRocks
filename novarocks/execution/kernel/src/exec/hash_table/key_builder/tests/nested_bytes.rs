@@ -15,7 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
+use super::super::*;
+use super::construction_owner;
 use crate::{
     exec::{
         hash_table::partition_keys::prepare_canonical_tuple,
@@ -26,6 +27,7 @@ use crate::{
 use arrow::array::DictionaryArray;
 use arrow::datatypes::{Field, Int32Type};
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
+use novarocks_failure_types::FailureProjection;
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
 use std::cell::Cell;
@@ -42,20 +44,11 @@ impl novarocks_functions::KernelEvaluationControl for Control {
         panic!("canonical byte decoding never waits")
     }
 }
+
 fn owner() -> Box<dyn InputConstructionOwner> {
-    let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-        crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        LayoutProbe::new("canonical nested byte construction"),
-        Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
-    ).unwrap();
-    let declaration = crate::exec::chunk::typed_fixture::layout(
-        Arc::new(arrow::datatypes::Schema::empty()),
-        &[],
-        &[],
-    );
-    let schema = factory.create_compiled_chunk_schema(&declaration).unwrap();
-    factory.begin_typed_construction(&schema).unwrap()
+    construction_owner("canonical nested byte construction")
 }
+
 fn nullable(payload: &[u8]) -> Vec<u8> {
     let mut result = vec![1];
     result.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());

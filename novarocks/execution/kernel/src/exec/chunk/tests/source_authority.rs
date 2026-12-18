@@ -15,18 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#[cfg(test)]
-use crate::runtime::layout_probe::LayoutProbe;
 use std::sync::Arc;
 
 use arrow::array::{Array, Int64Array, RecordBatch};
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_local_program::SlotId;
 
-use super::{Chunk, ChunkSchema};
+use super::super::{Chunk, ChunkSchema};
 use crate::exec::pipeline::async_writer::tests::provider_chunk_with_original_token;
+use crate::runtime::layout_probe::LayoutProbe;
 
-pub(crate) fn input() -> RecordBatch {
+fn input() -> RecordBatch {
     RecordBatch::try_new(
         Arc::new(Schema::new(vec![Field::new(
             "value",
@@ -171,6 +170,7 @@ fn direct_capture_last_buffer(chunk: Chunk, source_tracker: Arc<LayoutProbe>, st
     assert_eq!(wrap_tracker.current(), 0);
     assert_eq!(wrap_tracker.allocated(), wrap_tracker.deallocated());
 }
+
 #[test]
 fn source_authority_direct_capture_is_held_by_last_cross_thread_buffer() {
     let tracker = LayoutProbe::new("direct input");
@@ -178,6 +178,7 @@ fn source_authority_direct_capture_is_held_by_last_cross_thread_buffer() {
     let stock = tracker.current();
     direct_capture_last_buffer(chunk, tracker, stock);
 }
+
 #[test]
 fn source_authority_direct_provider_capture_is_held_by_last_cross_thread_buffer() {
     let tracker = LayoutProbe::new("direct provider input");

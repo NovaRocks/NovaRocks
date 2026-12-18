@@ -34,8 +34,6 @@ pub use construction_failure::{ChunkConstructionFailure, ChunkSchemaViolation};
 mod slot_layout;
 mod source_authority;
 #[cfg(test)]
-pub(crate) mod source_authority_tests;
-#[cfg(test)]
 mod tests;
 pub mod type_compatibility;
 mod typed_array_normalization;

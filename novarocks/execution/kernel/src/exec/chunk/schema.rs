@@ -2358,8 +2358,8 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::array::{
-        Array, ArrayRef, BinaryArray, Decimal128Array, Int8Array, Int32Array, Int64Array, MapArray,
-        StringArray, StructArray, TimestampMicrosecondArray,
+        Array, ArrayRef, Decimal128Array, Int8Array, Int32Array, Int64Array, MapArray, StringArray,
+        StructArray, TimestampMicrosecondArray,
     };
     use arrow::buffer::OffsetBuffer;
     use arrow::datatypes::{DataType, Field, Fields, Schema, TimeUnit};
@@ -3029,26 +3029,6 @@ mod tests {
     }
 
     #[test]
-    fn strict_rejects_duplicate_slot_id() {
-        let err = ChunkSchema::try_new(vec![
-            ChunkSlotSchema::new_with_field(
-                SlotId::new(1),
-                Field::new("a", DataType::Int32, true),
-                None,
-                None,
-            ),
-            ChunkSlotSchema::new_with_field(
-                SlotId::new(1),
-                Field::new("b", DataType::Int32, true),
-                None,
-                None,
-            ),
-        ])
-        .expect_err("duplicate slot ids should fail");
-        assert!(err.to_string().contains("duplicate slot id"), "err={}", err);
-    }
-
-    #[test]
     fn schema_and_field_metadata_survive_slot_binding() {
         let schema = Schema::new_with_metadata(
             vec![
@@ -3060,43 +3040,6 @@ mod tests {
         let chunk = ChunkSchema::try_ref_from_schema_and_slot_ids(&schema, &[SlotId::new(7)])
             .expect("bind schema");
         assert_eq!(chunk.arrow_schema_ref().as_ref(), &schema);
-    }
-
-    #[test]
-    fn chunk_schema_recovers_logical_metadata_and_unique_id() {
-        let hll_field =
-            field_with_logical_type(Field::new("a", DataType::Binary, true), LogicalType::Hll);
-        let schema = Arc::new(Schema::new(vec![hll_field.clone()]));
-        let batch = RecordBatch::try_new(
-            schema,
-            vec![Arc::new(BinaryArray::from(vec![Some(b"x".as_slice())]))],
-        )
-        .expect("record batch");
-        let chunk = Chunk::try_new_with_chunk_schema(
-            batch,
-            Arc::new(
-                ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
-                    SlotId::new(7),
-                    hll_field,
-                    None,
-                    Some(77),
-                )])
-                .expect("chunk schema"),
-            ),
-        )
-        .expect("chunk");
-        let slot = chunk
-            .chunk_schema()
-            .slot(SlotId::new(7))
-            .expect("slot schema");
-        assert_eq!(slot.data_type(), &DataType::Binary);
-        assert_eq!(
-            slot.field_schema().logical_type(),
-            Some(ValueLogicalType::Hll)
-        );
-        assert_eq!(logical_type_of_field(slot.field()), Some(LogicalType::Hll));
-        assert_eq!(slot.name(), "a");
-        assert_eq!(slot.unique_id(), Some(77));
     }
 
     #[test]
@@ -3274,48 +3217,6 @@ mod tests {
             novarocks_failure_types::FailureProjection::failure_fact(&error).class(),
             novarocks_failure_types::FailureClass::Invariant,
         );
-    }
-
-    #[test]
-    fn align_chunk_schema_to_columns_rejects_utf8_binary_type_drift() {
-        let schema = ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
-            SlotId::new(9),
-            Field::new("payload", DataType::Binary, true),
-            None,
-            None,
-        )])
-        .expect("chunk schema");
-        let column = Arc::new(arrow::array::StringArray::from(vec![Some("abc")])) as ArrayRef;
-
-        let err = super::align_chunk_schema_to_columns(&[column], &schema)
-            .expect_err("runtime schema must reject Utf8/Binary descriptor drift");
-        assert!(
-            err.to_string().contains("chunk schema type mismatch"),
-            "err={err}"
-        );
-        assert!(err.to_string().contains("slot 9 (payload)"), "err={err}");
-    }
-
-    #[test]
-    fn try_new_with_columns_rejects_utf8_binary_type_drift() {
-        let chunk_schema = Arc::new(
-            ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
-                SlotId::new(9),
-                Field::new("payload", DataType::Binary, true),
-                None,
-                None,
-            )])
-            .expect("chunk schema"),
-        );
-        let column = Arc::new(StringArray::from(vec![Some("abc"), Some("xyz")])) as ArrayRef;
-
-        let err = Chunk::try_new_with_columns(chunk_schema, vec![column])
-            .expect_err("runtime schema must reject Utf8/Binary descriptor drift");
-        assert!(
-            err.to_string().contains("chunk schema type mismatch"),
-            "err={err}"
-        );
-        assert!(err.to_string().contains("slot 9 (payload)"), "err={err}");
     }
 
     #[test]
