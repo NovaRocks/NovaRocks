@@ -52,13 +52,13 @@
   ],
   "remaining": "Cancellation extension frozen before execution. Normal and boundary protocol matrix passed in v7; OpenDAL and real cross-provider CL remain pending.",
   "correction_of": {
-    "path": "docs/testing/mem-1-m07/inputs/cl-listing-freeze-v1.json",
+    "path": "tests/system-test-runner/fixtures/mem-1-m07/inputs/cl-listing-freeze-v1.json",
     "sha256": "b161c0ec87caf7eacb72fe2da7bd6d4fb3da2e7e1cb965ab87407cc1714185a2",
     "reason": "v6 reached an unsupported SHOW TABLES parser surface. Exact 65536 listing acceptance uses the existing supported SHOW VIEWS surface; normal N/M/concurrency, all numeric boundaries, and refusal gates remain identical."
   },
   "cancellation_extension_of": {
-    "path": "docs/testing/mem-1-m07/inputs/cl-listing-freeze-v2.json",
-    "sha256": "0f289a3f4f650507f7196be524b769cd246ba3f7b9d318265336bc3c15ec7419"
+    "path": "tests/system-test-runner/fixtures/mem-1-m07/inputs/cl-listing-freeze-v2.json",
+    "sha256": "476826ad1f9e4d67c85637c2c59cdac50a6833d830c6da1b9bc8fc4f4063f551"
   },
   "cancellation": {
     "provider_page_delay_seconds": 2,
