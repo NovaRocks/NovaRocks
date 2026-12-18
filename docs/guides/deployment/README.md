@@ -22,6 +22,7 @@ under the License.
 生产部署由一个 coordinator 和一个或多个 worker 组成。coordinator 接收 Trino HTTP 请求并协调查询，worker 执行 fragment。每个实例使用同一发布版本的二进制和独立配置目录。
 
 - [分布式部署及节点诊断](distributed.md)
+- [从源码手动部署 1 FE 和 3 BE，运行 SSB SF1](manual-ssb.md)
 - [all-in-one 本地部署](standalone.md)
 - [内部通信、JWT 与 TLS](internal-communication.md)
 - [角色本地 Catalog 部署](catalogs.md)
