@@ -293,7 +293,9 @@ fn wait_evidence(
                     );
                     closed && starts == 1
                 }
-                Phase::DelayedCleanup => closed && sealed && replies == 1,
+                // The reply and even the profile can precede the start of
+                // physical cleanup. Require both before releasing its gate.
+                Phase::DelayedCleanup => closed && sealed && replies == 1 && job.is_finished(),
                 Phase::ReadTimeout | Phase::OrdinaryPage => {
                     closed && sealed && starts == 1 && replies == 0
                 }
@@ -304,7 +306,7 @@ fn wait_evidence(
             }
         }
         ensure!(
-            !job.is_finished() || phase == Phase::OrdinaryPage,
+            !job.is_finished() || matches!(phase, Phase::OrdinaryPage | Phase::DelayedCleanup),
             "profile completed before {phase:?} evidence: {hit:?}"
         );
         thread::sleep(
