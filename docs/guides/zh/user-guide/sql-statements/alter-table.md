@@ -23,6 +23,8 @@ under the License.
 
 对已存在的表演进结构、调整属性或发起表过程。先保存 SHOW CREATE 结果，再检查所依赖的视图、写入方和分区字段。
 
+用[普通表属性](../connectors/iceberg/table-properties.md#从声明到结果)区分省略、DEFAULT 与显式 NULL。
+
 ## 语法
 
 ```text

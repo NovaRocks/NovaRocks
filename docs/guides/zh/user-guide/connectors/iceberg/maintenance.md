@@ -42,6 +42,8 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 语句按相应业务结果结算。取消或失败时，等待受[本地终止期限](../../administration/resources.md#本地终止期限)限制。
 未退出的工作仍由原执行来源或回收器持有。快照过期的物理回收与元数据提交各自取证。
 
+调整维护策略前核对 [`gc_enabled`](table-properties.md#gc_enabled) 和 [`maintenance_enabled`](table-properties.md#maintenance_enabled)。
+
 ## 执行边界
 
 - Frontend 的 governed Action 冻结语句开始时间、会话、准确表对象与 catalog generation，

@@ -23,6 +23,8 @@ under the License.
 
 一次建表并写入查询结果，通常简称 CTAS。要求目标 REST Catalog 具备暂存建表与发布能力。
 
+[对照 CTAS 和普通表](../connectors/iceberg/table-properties.md#新表与版本)，核对目标的格式和分区。
+
 ## 语法
 
 ```text

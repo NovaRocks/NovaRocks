@@ -34,11 +34,15 @@ export function sections(file, text) {
       .map(t => t.content).join(''));
     const marker = blocks[i + 3];
     if (marker?.type !== 'html_block' || !marker.content.startsWith('<!-- doc:')) continue;
-    const match = marker.content.trim().match(/^<!-- doc:(function|config|session)(?: (.+))? -->$/);
+    const match = marker.content.trim().match(/^<!-- doc:(function|config|session|table)(?: (.+))? -->$/);
     const name = tokens.find(t => t.type === 'code_inline')?.content;
     const at = file + ':' + (block.map[0] + 1);
     if (!match || !name) throw Error(at + ': invalid reference heading or marker');
     const [, kind, selector = ''] = match;
+    if (kind === 'table' && (file !== 'connectors/iceberg/table-properties.md' ||
+        !['公开', '受限'].includes(selector))) {
+      throw Error(at + ': expected an ordinary Iceberg table property with a single status');
+    }
     for (const scope of selector.split(' | ')) {
       entries.push({ file, anchor, at, name, kind, scope });
     }
@@ -50,6 +54,7 @@ export const files = {
   function: 'functions/index.md',
   session: 'configuration/session.md',
   config: 'configuration/config-support.md',
+  table: 'connectors/iceberg/table-property-index.md',
 };
 export const keys = 'configuration/keys.md';
 
@@ -67,6 +72,7 @@ export function render(sources, entries, required) {
   for (const [kind, file] of Object.entries(files)) {
     let section = '';
     let lastFile = '';
+    const tableNames = new Set();
     let total = 0;
     let linked = 0;
     output[file] = sources[file].split('\n').map((raw, index) => {
@@ -75,7 +81,13 @@ export function render(sources, entries, required) {
       if (!row.startsWith('| `')) return row;
       const [name, type, value, status] = row.slice(1, -1).split(/(?<!\\)\|/).map(cell);
       let scope;
-      if (kind === 'function') {
+      if (kind === 'table') {
+        const at = file + ':' + (index + 1);
+        if (!['公开', '受限'].includes(type)) throw Error(at + ': unknown table property status ' + type);
+        if (tableNames.has(name)) throw Error(at + ': duplicate table property ' + name);
+        tableNames.add(name);
+        scope = type;
+      } else if (kind === 'function') {
         scope = '(' + (value === '—' ? '' : value) + ')';
       } else if (kind === 'session') {
         if (['无执行效果', '不支持'].includes(value)) return row;

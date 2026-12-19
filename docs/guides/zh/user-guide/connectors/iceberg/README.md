@@ -27,6 +27,8 @@ under the License.
 
 想实际操作一次，可用[三笔交易](changes.md)验证分支内试写、主分支合并和按标签回查。已有表需要排查慢查询时，先核实[分区规则](partitioning.md)和[文件清单](metadata-tables.md)。
 
+[按名称查普通表属性](table-property-index.md) · [用 20,000 行对照目标文件和行组](table-properties.md#逐步验证)
+
 ## 选择表版本
 
 下表针对普通 Parquet 数据和可写的 REST Catalog。表已有特殊列、分区或删除文件时，继续检查对应专题。用 `SHOW CREATE TABLE` 查看表定义，建表时可用 `WITH (format_version = 3)` 明确指定。

@@ -35,6 +35,7 @@ under the License.
 
 | 发布页面 | 来源 |
 |---|---|
+| [普通表属性](../../user-guide/connectors/iceberg/table-property-index.md) | 参考程序的 `table` 子命令调用 [Iceberg 普通表声明](../../../../../novarocks/connector/iceberg/src/table_properties.rs) |
 | [部署配置矩阵](../../user-guide/configuration/config-support.md) | `novarocks --config-support`，配置声明在[服务配置](../../../../../novarocks-server/library/src/deployment_config/) |
 | [Session 属性](../../user-guide/configuration/session.md) | [会话注册表](../../../../../novarocks/query/statements/src/sql/session/registry.rs)和[Connector 清单](../../../../../novarocks-server/library/src/connector_manifest.rs) |
 | [公开函数签名](../../user-guide/functions/index.md) | [实际安装的公开重载](../../../../../novarocks/scalar/functions/src/pure_catalogue.rs)，由[开发示例程序](../../../../../novarocks-server/library/examples/documentation.rs)读取 |

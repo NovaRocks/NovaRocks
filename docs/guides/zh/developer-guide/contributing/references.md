@@ -62,6 +62,12 @@ under the License.
 
 同名函数全部重载共享一节时写 `<!-- doc:function -->`。要分开解释时使用签名索引中的参数类型，多个精确选择用 ` | ` 分隔，例如 `(char(x)) | (varchar(x))`。无参形式写 `()`。同名跨族的各节都用精确选择。Catalog 属性按生成索引的分组写 `<!-- doc:session Iceberg -->`。配置按矩阵的文件列区分，例如 `catalog/*.properties`。兼容占位和已拒绝项在原始清单中保留状态，不声明可执行入口。
 
+## 普通表属性
+
+只在[普通表属性正文](../../user-guide/connectors/iceberg/table-properties.md)使用紧随名称标题的 `<!-- doc:table 公开 -->` 或 `<!-- doc:table 受限 -->`。一个 SQL 名对应一处解释。修改属性时同步检查默认值、类型、重置以及实际消费路径。MV 存储和过程选项不参与。
+
+生成器直接调用 `table_property_declarations()`，跳过隐藏声明，另外读取 `UNSUPPORTED_TABLE_PROPERTY_NAMES`。修改名称、可见性或名单后运行 `tools/ci/docs-reference.sh write` 并查看[差异](../../user-guide/connectors/iceberg/table-property-index.md)。出现未知条目时先查声明归属。不要给隐藏键加公开标记，也不要只编辑生成文件。
+
 ## 验证一次修改
 
 在仓库根使用 Node.js 22，首次安装依赖后按改动选择命令。
@@ -76,7 +82,7 @@ npm --prefix tools/ci/docs-links run check
 
 `gaps` 从当前索引列出缺少解释的对象。`reference` 用现有声明行更新跳转，保留部署矩阵的字节内容，单独生成[按键查阅页](../../user-guide/configuration/keys.md)。移动标题时要同时更新普通入链。重复声明、指向不存在的对象和过时的链接都需要修正。代码块里的示例不会成为条目。
 
-修改产品声明、生成逻辑或输出时再执行[完整重建](README.md#维护生成资料)。它从同版产品取得三份原始结果，再与正文合成导航。检查函数、部署和会话的实际声明位置是否被[工作流](../../../../../.github/workflows/docs-examples.yml)覆盖。例如 Iceberg 的[会话属性](../../../../../novarocks-server/library/src/connector_manifest.rs)变化也要重建。链接检查只能发现结构问题，语义、适用范围和示例结果仍要用同版运行或已有测试核对。
+修改产品声明、生成逻辑或输出时再执行[完整重建](README.md#维护生成资料)。它从同版产品取得四份原始结果，再与正文合成导航。检查函数、部署、会话和普通表属性的实际声明位置是否被[工作流](../../../../../.github/workflows/docs-examples.yml)覆盖。例如 Iceberg 的[会话属性](../../../../../novarocks-server/library/src/connector_manifest.rs)变化也要重建。链接检查只能发现结构问题，语义、适用范围和示例结果仍要用同版运行或已有测试核对。
 
 ## 用检查器演示缺一个重载
 
@@ -90,6 +96,7 @@ import { files, render, sections } from './tools/ci/docs-links/reference.js';
 const catalog = {
   [files.function]: '| `reverse` | scalar | `varchar(x)` | `varchar(x)` |\n' +
                     '| `reverse` | scalar | `varbinary` | `varbinary` |\n',
+  [files.table]: readFileSync('docs/guides/zh/user-guide/' + files.table, 'utf8'),
   [files.config]: readFileSync('docs/guides/zh/user-guide/' + files.config, 'utf8'),
   [files.session]: readFileSync('docs/guides/zh/user-guide/' + files.session, 'utf8')
 };

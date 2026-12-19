@@ -25,6 +25,8 @@ under the License.
 
 本文以 Trino 484 方言为参照，核对 NovaRocks 源码版本 `8a8a46725f`。先用 `novarocks --build-info` 记录自己的版本。能连接客户端、能解析 SQL、能在某个 Catalog 上执行，分别需要验证。
 
+迁移含 `sorted_by` 的 DDL 时先查[普通表受限项](../connectors/iceberg/table-properties.md#sorted_by)，不要套用物化视图的存储属性。
+
 ## 先复现一个结果差异
 
 ```sql
