@@ -1130,7 +1130,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.invalid_function_argument" => InvalidFunctionArgument,
         "sql.analyze.missing_argument" => MissingArgument,
         "sql.analyze.expression_not_constant" => ExpressionNotConstant,
-        "sql.analyze.invalid_argument" => InvalidArguments,
+        "sql.analyze.invalid_argument" | "query.execution.invalid_arguments" => InvalidArguments,
         "sql.analyze.invalid_type_argument" => InvalidFunctionArgument,
         "sql.admit.invalid_table_procedure_arguments" => InvalidArguments,
         "sql.admit.table_procedure_not_found" | "sql.admit.procedure_not_found" => {

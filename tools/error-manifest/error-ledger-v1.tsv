@@ -13,6 +13,7 @@ query.execution.division_by_zero	Execution	Active
 query.execution.exceeded_function_memory_limit	Execution	Active
 query.execution.exceeded_global_memory_limit	Execution	Active
 query.execution.exceeded_local_memory_limit	Execution	Active
+query.execution.invalid_arguments	Execution	Active
 query.execution.invalid_cast_argument	Execution	Active
 query.execution.invalid_data	Execution	Active
 query.execution.invalid_function_argument	Execution	Active

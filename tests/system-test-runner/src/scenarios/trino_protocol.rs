@@ -934,6 +934,64 @@ fn wide_prepared_description(actor: &TrinoClient) -> Result<()> {
     Ok(())
 }
 
+fn temporal_language_effects(actor: &TrinoClient) -> Result<()> {
+    let sql = "SELECT id, format_datetime(ts,'MMMM'),
+        to_iso8601(parse_datetime(format_datetime(ts,'dd MMMM yyyy'),'dd MMMM yyyy')),
+        to_iso8601(from_iso8601_timestamp_nanos('2024-03-01T00:00:00.123456789'))
+        FROM (SELECT id,from_unixtime(DOUBLE '1709251200'+id,'UTC') ts
+              FROM trc1_catalog.first.items) AS events ORDER BY id";
+    thread::scope(|scope| -> Result<()> {
+        let mut requests = Vec::new();
+        for (language, zone, month, suffix) in [
+            ("en-US", "UTC", "March", "Z"),
+            ("fr-FR", "Europe/Paris", "mars", "+01:00"),
+            ("zh-CN", "Asia/Shanghai", "三月", "+08:00"),
+        ] {
+            let client = actor.with_session(&[
+                ("x-trino-language", language),
+                ("x-trino-time-zone", zone),
+                ("x-trino-client-capabilities", "PARAMETRIC_DATETIME"),
+            ]);
+            requests.push(scope.spawn(move || -> Result<()> {
+                let (columns, rows) = result_rows_and_columns(&client, sql)?;
+                let expected = [7, 11].map(|id| {
+                    json!([
+                        id,
+                        month,
+                        format!("2024-03-01T00:00:00.000{suffix}"),
+                        format!("2024-03-01T00:00:00.123456789{suffix}")
+                    ])
+                });
+                ensure!(
+                    rows == expected
+                        && columns[2]["type"] == "varchar(32)"
+                        && columns[3]["type"] == "varchar(38)",
+                    "Unexpected {language}/{zone} temporal result: {columns} {rows:?}"
+                );
+                Ok(())
+            }));
+        }
+        for request in requests {
+            request
+                .join()
+                .map_err(|_| anyhow::anyhow!("Temporal session request panicked"))??;
+        }
+        Ok(())
+    })?;
+    let client = actor.with_session(&[("x-trino-language", "ar-EG")]);
+    let (_, rows) = result_rows_and_columns(
+        &client,
+        "SELECT to_iso8601(DATE '2024-03-01'), IF(false, format_datetime(TIMESTAMP '2024-03-01 00:00:00','MMMM'), 'ok')",
+    )?;
+    ensure!(rows == [json!(["2024-03-01", "ok"])]);
+    failed_query(
+        &client,
+        "SELECT TRY(format_datetime(TIMESTAMP '2024-03-01 00:00:00','MMMM'))",
+        (13, "NOT_SUPPORTED", "USER_ERROR"),
+    )?;
+    Ok(())
+}
+
 fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     configured_session_defaults(actor)?;
     context.action("checked the FE deployment defaults, independent connection, resets and immediate query expiry");
@@ -1027,6 +1085,7 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
         }
     }
     session_time_zone_effects(actor)?;
+    temporal_language_effects(actor)?;
     context.action("verified typed time zone assignment and LOCAL reset across client requests");
     let pages = success(actor, "SET SESSION query_max_run_time = '1s'")?;
     let end = terminal(&pages)?;

@@ -53,8 +53,13 @@ fn frozen_statement_time_survives_independent_worker_preparations() {
     let _allocator = novarocks_server_application::memory_observation::snapshot();
     let start = StatementStartUtc::try_new(1_704_067_200, 123_456_789).unwrap();
     let zone = TimeZoneKey::parse("America/New_York").unwrap();
-    let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default()
-        .with_statement_time(StatementTimeEnvironment { start, zone });
+    let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default().with_statement_time(
+        StatementTimeEnvironment {
+            start,
+            zone,
+            locale: novarocks_scalar_types::TemporalLocale::English,
+        },
+    );
     let source = novarocks_sql_testkit::sql_source_with_semantics_in(
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         "SELECT now(), CURRENT_TIMESTAMP(12), from_unixtime(k)
