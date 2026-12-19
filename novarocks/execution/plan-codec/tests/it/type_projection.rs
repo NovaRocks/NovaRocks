@@ -83,7 +83,7 @@ fn sql_dependency_type_host_abort_all_original_control_checkpoints_preserve_firs
 fn all_definition_source_borrowed_type_encoder_keeps_nested_connector_and_nominal_identity() {
     // Connector attributes and dictionary descriptors use SourceFieldTable.
     // Their exact original (-37, ordered=true) source round-trip is covered by
-    // physical_type_v2::source_fields_tests::original_nested_connector_source_attributes_and_dictionary_identity.
+    // physical_type_v2::tests::source_fields::original_nested_connector_source_attributes_and_dictionary_identity.
     let dictionary = Arc::new(Field::new("dictionary", DataType::Utf8, false));
     let nested = Arc::new(Field::new(
         "nested",

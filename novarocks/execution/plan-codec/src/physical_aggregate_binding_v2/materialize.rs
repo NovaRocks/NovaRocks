@@ -520,7 +520,6 @@ pub fn materialize_aggregate_bindings_in<'loan, 'headers, 'source>(
 }
 
 #[cfg(test)]
-#[path = "materialize_tests.rs"]
 mod tests;
 
 /// Create the already validated aggregate table under the original host.

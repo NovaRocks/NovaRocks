@@ -1053,3 +1053,5 @@ fn pool_projection_covers_full_unaligned_typed_descriptor_and_utf8_fallback() {
         pool_prefixes(&checked, &ty, constant_policy(), &control.trace());
     }
 }
+
+mod reader;

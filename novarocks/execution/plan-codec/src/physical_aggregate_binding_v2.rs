@@ -817,9 +817,4 @@ fn encode(
 }
 
 #[cfg(test)]
-#[path = "physical_aggregate_binding_v2/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "physical_aggregate_binding_v2/state_interpretation_tests.rs"]
-mod state_interpretation_tests;

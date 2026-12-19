@@ -779,7 +779,6 @@ fn prepare_schemas_decode_core<'loan, 'control, H>(
     })
 }
 #[cfg(test)]
-#[path = "physical_schema_v2/tests.rs"]
 mod tests;
 
 /// Independent source schema owners, original metadata provenance and finite

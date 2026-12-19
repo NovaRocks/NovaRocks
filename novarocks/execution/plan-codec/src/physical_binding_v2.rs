@@ -424,10 +424,6 @@ pub fn encode_function_bindings_with_host_in<'loan, 'source, H>(
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-#[path = "physical_binding_v2/owner_tests.rs"]
-mod owner_tests;
-
 impl<H> From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>
     for crate::host_projection_v2::ProjectionFailure<BindingCodecError, H>
 {

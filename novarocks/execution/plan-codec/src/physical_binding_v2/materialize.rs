@@ -1094,7 +1094,6 @@ pub fn materialize_function_bindings_in<'loan, 'source>(
 }
 
 #[cfg(test)]
-#[path = "materialize_tests.rs"]
 mod tests;
 
 /// Strong consumer of the original token. Numeric facts remain structural

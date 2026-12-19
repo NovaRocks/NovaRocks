@@ -16,8 +16,7 @@
 // under the License.
 
 use super::*;
-#[path = "source_reference_tests.rs"]
-mod source_reference_tests;
+mod source_reference;
 use novarocks_connector_types::ConnectorCodecCategory;
 use std::sync::{Mutex, atomic::AtomicUsize};
 const SOURCE: usize = 1024 * 1024;

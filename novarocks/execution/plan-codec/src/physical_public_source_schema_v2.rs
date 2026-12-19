@@ -927,5 +927,4 @@ fn decode_core<H, F: ValueSchemaCreationFactory<H>>(
 }
 
 #[cfg(test)]
-#[path = "physical_public_source_schema_v2_tests.rs"]
 mod tests;

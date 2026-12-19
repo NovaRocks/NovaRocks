@@ -1323,3 +1323,16 @@ fn captured_root_known_refusal_precedes_matched_completed_quantum() {
         );
     }
 }
+
+mod borrowed_sender;
+mod constant_source;
+mod depth_profile;
+mod fields;
+mod graph;
+mod node;
+mod package_graph;
+mod receiver;
+pub(crate) mod sender;
+pub(crate) mod source_fields;
+mod sources;
+mod typed_binding;

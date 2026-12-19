@@ -704,3 +704,5 @@ fn table_source_identity_uses_actual_sparse_aliases_and_rejects_equal_foreign_ow
         Err(BindingCodecError::InvalidShape(_))
     ));
 }
+
+mod owner;

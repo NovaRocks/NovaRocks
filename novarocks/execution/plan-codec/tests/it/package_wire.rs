@@ -264,3 +264,44 @@ fn every_actual_decode_callback_preserves_control_identity_without_late_footer()
         }
     }
 }
+
+#[test]
+fn production_wire_projection_counts_legal_occurrences_without_a_second_quota() {
+    use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
+    use novarocks_plan_codec::resource_preflight_v2::{DecodeProjectionLimits, ResourceModelError};
+    use novarocks_proto::physical_package_v2::FragmentPackage;
+
+    // Lawful unknown varints fit the existing carrier. Their
+    // number is accounted for, but is not a separate allocation quota.
+    // Required package semantics remain the regular receiver's concern.
+    const OCCURRENCES: usize = 1_000_001;
+    let mut field = Vec::new();
+    encode_key(100_000, WireType::Varint, &mut field);
+    encode_varint(0, &mut field);
+    let raw = field.repeat(OCCURRENCES);
+    let model = FragmentDecodeResourceModel::try_new(&super::fixtures::Control).unwrap();
+    let limits = PackageDecodeLimits::FROZEN.wire;
+    let projection = model
+        .preflight(&raw, limits, &super::fixtures::Control)
+        .unwrap();
+    assert_eq!(projection.status, ResourceCursorStatus::Complete);
+    assert_eq!(projection.usage.field_occurrences, OCCURRENCES);
+    assert_eq!(projection.usage.input_bytes, raw.len());
+    FragmentPackage::decode(raw.as_slice()).expect("the pinned decoder accepts lawful fields");
+
+    // Explicit caller policies are still enforced. Only the unexplained
+    // production default quota was removed, not the caller's authority.
+    assert!(matches!(
+        model.preflight(
+            &raw,
+            DecodeProjectionLimits {
+                max_field_occurrences: OCCURRENCES - 1,
+                ..limits
+            },
+            &super::fixtures::Control,
+        ),
+        Err(ResourceModelError::Limit(
+            "protobuf field occurrences exceed caller limit"
+        ))
+    ));
+}

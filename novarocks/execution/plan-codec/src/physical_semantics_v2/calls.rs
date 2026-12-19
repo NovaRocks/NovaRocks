@@ -1177,7 +1177,6 @@ pub(crate) fn decode_expression_claims_in<H>(
     Ok((entries, facts))
 }
 #[cfg(test)]
-#[path = "calls/tests.rs"]
 mod tests;
 
 fn validate_wire_source_extent(source: &wire::TemporalSourcePlan) -> Result<(), E> {
@@ -1313,11 +1312,3 @@ fn decode_temporal_source<P: CallProjection>(
         .map_err(|_| E::InvalidShape("invalid temporal source structure"))?;
     Ok(plan)
 }
-
-#[cfg(test)]
-#[path = "temporal_source_codec_tests.rs"]
-mod temporal_source_codec_tests;
-
-#[cfg(test)]
-#[path = "calls/writer_projection_creator_tests.rs"]
-mod writer_projection_creator_tests;

@@ -1645,5 +1645,4 @@ fn decode_fragment_package_factory_core<
 }
 
 #[cfg(test)]
-#[path = "decode/tests.rs"]
 mod tests;

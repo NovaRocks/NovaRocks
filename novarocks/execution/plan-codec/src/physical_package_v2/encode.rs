@@ -876,5 +876,4 @@ fn grow<T>(
 }
 
 #[cfg(test)]
-#[path = "encode/tests.rs"]
 pub(super) mod tests;

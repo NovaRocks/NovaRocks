@@ -1801,40 +1801,7 @@ fn validate_type_with_scratch_host_observed<'source, H>(
 }
 
 #[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod fields_tests;
-
-#[cfg(test)]
-mod sources_tests;
-
-#[cfg(test)]
-mod node_tests;
-
-#[cfg(test)]
-mod graph_tests;
-
-#[cfg(test)]
-mod package_graph_tests;
-
-#[cfg(test)]
-mod receiver_tests;
-
-#[cfg(test)]
-mod borrowed_sender_tests;
-#[cfg(test)]
-pub(crate) mod sender_tests;
-
-#[cfg(test)]
-mod constant_source_tests;
-
-#[cfg(test)]
-mod typed_binding_tests;
-
-#[cfg(test)]
-#[path = "physical_type_v2/source_fields_tests.rs"]
-pub(crate) mod source_fields_tests;
+pub(crate) mod tests;
 
 /// Explicit pure sender: both namespaces borrow their real original authors.
 /// No receiving memory/work profile or source invoice is minted for FE.
@@ -1907,6 +1874,3 @@ pub(crate) fn encode_borrowed_type_namespaces_sources_in<'source>(
         writers,
     })
 }
-
-#[cfg(test)]
-mod depth_profile_tests;

@@ -15,12 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use arrow::array::{
-    ArrayRef, DictionaryArray, FixedSizeListArray, Int8Array, Int32Array, StringArray,
-};
-use arrow::datatypes::{DataType, Field, Int8Type};
 use novarocks_physical_plan::ConstantPoolId;
 use novarocks_plan_codec::host_projection_v2::{AdmissionRefusal, ProjectionFailure};
+use novarocks_plan_codec::physical_constant_v2::testkit::dictionary_and_fixed_list;
 use novarocks_plan_codec::physical_constant_v2::{
     PhysicalConstantCodecError, prepare_constant_record_write_in,
     prepare_constant_record_write_with_host_in,
@@ -31,7 +28,6 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, ValueLogicalType,
 };
 use std::convert::Infallible;
-use std::sync::Arc;
 
 #[test]
 fn sql_dependency_constant_host_abort_all_three_compile_causes_keep_no_failure_footer() {
@@ -101,20 +97,7 @@ fn sql_dependency_constant_host_abort_different_original_control_refuses_before_
 
 #[test]
 fn sql_dependency_constant_host_abort_explicit_unsupported_profiles_keep_old_codec_error() {
-    let dictionary: ArrayRef = Arc::new(
-        DictionaryArray::<Int8Type>::try_new(
-            Int8Array::from(vec![0i8, 1]),
-            Arc::new(StringArray::from(vec!["a", "b"])),
-        )
-        .unwrap(),
-    );
-    let fixed: ArrayRef = Arc::new(FixedSizeListArray::new(
-        Arc::new(Field::new("item", DataType::Int32, true)),
-        1,
-        Arc::new(Int32Array::from(vec![1, 2])),
-        None,
-    ));
-    for array in [dictionary, fixed] {
+    for array in dictionary_and_fixed_list() {
         let pool = pool(array, ValueLogicalType::Physical);
         let control = Control::new(None);
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();

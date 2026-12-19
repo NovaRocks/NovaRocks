@@ -417,5 +417,4 @@ pub fn decode_frozen_pruning_observed(
 }
 
 #[cfg(test)]
-#[path = "pruning/tests.rs"]
 mod tests;

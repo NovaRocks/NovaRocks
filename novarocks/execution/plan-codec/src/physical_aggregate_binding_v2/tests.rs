@@ -675,3 +675,5 @@ fn aggregate_source_identity_uses_original_pointer_and_first_sparse_alias() {
     ));
     work.finish().unwrap();
 }
+
+mod state_interpretation;
