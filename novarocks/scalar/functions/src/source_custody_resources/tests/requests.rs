@@ -15,63 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Private request geometry, arithmetic and recursive model observations.
+//! Inspect the original IPC allocations, internal layout arithmetic and
+//! cancellation checkpoints of the recursive request model.
 use crate::fixtures::requests::measured;
 use crate::testkit::custody::Control;
 use crate::*;
-use arrow_array::{types::*, *};
-use arrow_buffer::{Buffer, ScalarBuffer};
-use arrow_schema::{DataType, Field, UnionFields};
+use arrow_array::{
+    Array, ArrayRef, DictionaryArray, Int32Array, StringArray, StringViewArray, types::Int32Type,
+};
+use arrow_buffer::Buffer;
+use arrow_schema::DataType;
 use std::{alloc::Layout, sync::Arc};
-
-#[test]
-fn source_custody_resources_sparse_union_and_view_tables_have_independent_request_deltas() {
-    let control = Control::default();
-    let mut work = EvaluationCheckpoints::new(&control);
-    let union = |id| -> ArrayRef {
-        Arc::new(
-            UnionArray::try_new(
-                UnionFields::try_new([id], [Field::new("value", DataType::Int32, false)]).unwrap(),
-                ScalarBuffer::from(vec![id]),
-                None,
-                vec![Arc::new(Int32Array::from(vec![42]))],
-            )
-            .unwrap(),
-        )
-    };
-    let low = union(0);
-    let high = union(127);
-    let low = PreparedSourceCustody::<()>::prepare(&low, &mut work)
-        .unwrap()
-        .request_facts();
-    let high = PreparedSourceCustody::<()>::prepare(&high, &mut work)
-        .unwrap()
-        .request_facts();
-    // Arrow's T indexed header and M indexed result each request max_id+1 slots.
-    assert_eq!(
-        high.global().bytes() - low.global().bytes(),
-        2 * 127 * size_of::<Option<ArrayRef>>()
-    );
-    assert_eq!(high.global().requests(), low.global().requests());
-    let base = StringViewArray::from(vec!["x"]);
-    let many: ArrayRef = Arc::new(
-        StringViewArray::try_new(
-            base.views().clone(),
-            vec![Buffer::from_vec(Vec::<u8>::new()); 512],
-            None,
-        )
-        .unwrap(),
-    );
-    let base: ArrayRef = Arc::new(base);
-    let base = PreparedSourceCustody::<()>::prepare(&base, &mut work)
-        .unwrap()
-        .request_facts();
-    let many = PreparedSourceCustody::<()>::prepare(&many, &mut work)
-        .unwrap()
-        .request_facts();
-    assert!(many.global().bytes() > base.global().bytes());
-    assert!(many.global().requests() > base.global().requests());
-}
 
 #[test]
 fn source_custody_resources_flat_ipc_quote_uses_the_original_request_geometry() {

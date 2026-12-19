@@ -22,9 +22,9 @@ pub mod constants;
 mod control;
 mod counting_allocator;
 pub mod custody;
-pub mod selected_copy;
 pub mod invocation;
 pub mod scalar;
+pub mod selected_copy;
 
 pub use call::*;
 pub use control::*;

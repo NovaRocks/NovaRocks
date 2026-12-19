@@ -16,6 +16,8 @@
 // under the License.
 
 //! Compare the private typed host ledger with shared metadata estimates and actual last release.
+mod requests;
+
 use crate::fixtures::requests::measured;
 use crate::opaque_memory::OpaqueRetainedCharge;
 use crate::testkit::custody::{Control, Host};

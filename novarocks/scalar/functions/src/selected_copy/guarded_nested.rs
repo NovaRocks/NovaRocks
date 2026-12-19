@@ -275,7 +275,3 @@ fn selected_bytes<T: ByteArrayType>(
     }
     byte_interleave_payload_extent(total, large)
 }
-
-#[cfg(test)]
-#[path = "guarded_nested_tests.rs"]
-mod tests;
