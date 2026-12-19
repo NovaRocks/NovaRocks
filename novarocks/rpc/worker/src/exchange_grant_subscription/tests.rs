@@ -1008,12 +1008,27 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
         base.destination().worker_process_id(),
     );
     let request = codec::encode_grant_subscription(subscription(base, 1));
+    let deadline = crate::task_protocol::TaskIngressTiming::test_deadline();
+    assert_eq!(
+        plane
+            .subscribe_unit_grants(
+                request.clone(),
+                sender,
+                CONTROL_REPLY,
+                std::time::Instant::now()
+            )
+            .err()
+            .unwrap()
+            .code(),
+        Code::DeadlineExceeded
+    );
     assert_eq!(
         plane
             .subscribe_unit_grants(
                 request.clone(),
                 novarocks_cluster_types::testkit::worker_process_id(),
-                CONTROL_REPLY
+                CONTROL_REPLY,
+                deadline,
             )
             .err()
             .unwrap()
@@ -1024,7 +1039,7 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
     zero.generation = 0;
     assert_eq!(
         plane
-            .subscribe_unit_grants(zero, sender, CONTROL_REPLY)
+            .subscribe_unit_grants(zero, sender, CONTROL_REPLY, deadline)
             .err()
             .unwrap()
             .code(),
@@ -1036,7 +1051,7 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
         base.destination().worker_process_id(),
     );
     let error = unavailable
-        .subscribe_unit_grants(request, sender, CONTROL_REPLY)
+        .subscribe_unit_grants(request, sender, CONTROL_REPLY, deadline)
         .err()
         .unwrap();
     let expected = UnavailableExchangeReceiverPort
@@ -1084,7 +1099,7 @@ fn caller_projection_requires_verified_backend_extension() {
     );
 }
 
-struct UnusedIngress;
+pub(crate) struct UnusedIngress;
 #[tonic::async_trait]
 impl crate::task_protocol::TaskExecutionIngress for UnusedIngress {
     #[cfg(novarocks_dev_controls)]
@@ -1976,6 +1991,14 @@ pub(crate) fn start_real_unit_receiver_service(
         Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
     )
     .unwrap();
+    let manifest =
+        Arc::new(novarocks_execution_types::CatalogManifest::try_from_handles([]).unwrap());
+    let backend = backend
+        .with_catalog_manifest(novarocks_execution_types::CatalogManifestCommitment::new(
+            novarocks_execution_types::CatalogManagementMode::Static,
+            manifest.root(),
+        ))
+        .unwrap();
     let service = crate::worker_rpc_service::WorkerRpcService::new(
         Arc::new(UnusedIngress),
         Arc::new(UnusedIngress),
@@ -1986,7 +2009,9 @@ pub(crate) fn start_real_unit_receiver_service(
             backend,
             Arc::new(novarocks_worker::WorkerDrainState::new()),
         ),
-    );
+    )
+    .with_catalog_manifest(manifest)
+    .unwrap();
     let config = crate::rpc_server::RpcIngressConfig {
         worker_threads: 2,
         max_blocking_threads,

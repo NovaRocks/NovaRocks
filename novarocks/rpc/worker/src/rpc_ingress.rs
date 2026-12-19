@@ -64,6 +64,70 @@ pub struct RpcIngressOwnership {
 
 impl novarocks_worker::WorkerIngressBacking for RpcIngressOwnership {}
 
+pub(crate) fn check_deadline(deadline: Instant) -> Result<(), Status> {
+    if Instant::now() >= deadline {
+        return Err(Status::deadline_exceeded(
+            "RPC ingress deadline elapsed before dispatch",
+        ));
+    }
+    Ok(())
+}
+
+/// Created once per data listener, before the service is cloned. Merely
+/// receiving a request never occupies the blocking executor.
+#[derive(Clone)]
+pub(crate) struct DataJobs(Arc<Semaphore>);
+
+impl DataJobs {
+    pub(crate) fn new(threads: usize) -> Self {
+        Self(Arc::new(Semaphore::new(threads)))
+    }
+
+    pub(crate) fn close(&self) {
+        self.0.close();
+    }
+
+    pub(crate) fn try_submit(
+        &self,
+        method: &'static str,
+        deadline: Instant,
+    ) -> Result<DataJob, Status> {
+        use tokio::sync::TryAcquireError;
+        check_deadline(deadline)?;
+        let permit = match self.0.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(TryAcquireError::Closed) => {
+                return Err(Status::unavailable("data executor closed"));
+            }
+            Err(TryAcquireError::NoPermits) => {
+                check_deadline(deadline)?;
+                worker_metrics::data_job_event(method, "full");
+                return Err(
+                    novarocks_rpc_transport::ingress::IngressRejection::DataJobsFull
+                        .status("data executor busy"),
+                );
+            }
+        };
+        worker_metrics::data_job_change(method, 1);
+        Ok(DataJob {
+            method,
+            _permit: permit,
+        })
+    }
+}
+
+pub(crate) struct DataJob {
+    method: &'static str,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl Drop for DataJob {
+    fn drop(&mut self) {
+        worker_metrics::data_job_change(self.method, -1);
+        worker_metrics::data_job_event(self.method, "exited");
+    }
+}
+
 impl RpcIngressOwnership {
     pub fn arrival(&self) -> Instant {
         self.arrival
@@ -285,6 +349,7 @@ impl MethodClass {
 // Design: ADR-0157 (docs/adr/ADR-0157-native-rpc-ingress-cost-boundaries.md)
 #[derive(Clone)]
 pub struct RpcIngressService<S> {
+    data_jobs: Option<DataJobs>,
     inner: S,
     ordinary: Gate,
     config: RpcIngressConfig,
@@ -294,6 +359,10 @@ pub struct RpcIngressService<S> {
 }
 
 impl<S> RpcIngressService<S> {
+    pub(crate) fn data_jobs(&self) -> Option<DataJobs> {
+        self.data_jobs.clone()
+    }
+
     /// Install one explicit endpoint domain. The service name is diagnostic;
     /// only exact frozen manifest paths admit requests. Metrics never select
     /// admission behavior.
@@ -322,6 +391,8 @@ impl<S> RpcIngressService<S> {
             }
         }
         Self {
+            data_jobs: (domain == RpcEndpointDomain::WorkerData)
+                .then(|| DataJobs::new(config.max_blocking_threads)),
             inner,
             ordinary: Gate::new(
                 if domain == RpcEndpointDomain::WorkerData {
@@ -428,6 +499,12 @@ where
             .map(|role| role.incoming_stream(method));
         let gate = (class == MethodClass::Ordinary).then(|| self.ordinary.clone());
         let config = self.config;
+        let data_jobs = match method {
+            RpcMethod::DeliverExchangeUnit
+            | RpcMethod::TransmitRuntimeFilterEnvelope
+            | RpcMethod::PruneCatalogs => self.data_jobs.clone(),
+            _ => None,
+        };
         let worker_metrics = self.worker_metrics;
         let mut inner = self.inner.clone();
         let admitted = async move {
@@ -499,6 +576,9 @@ where
                     worker_metrics,
                 )),
             );
+            if let Some(jobs) = data_jobs {
+                request.extensions_mut().insert(jobs);
+            }
             request.extensions_mut().insert(Arc::clone(&ownership));
             // Bound the complete receive and unary dispatch, including a
             // client that stops sending body frames after acquiring a slot.

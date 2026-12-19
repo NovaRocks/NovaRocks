@@ -25,11 +25,11 @@ use novarocks_execution::runtime::task::io::ExchangeReceiverPort;
 use novarocks_execution_types::CatalogManifest;
 use novarocks_proto::{catalog, filter, novarocks as proto};
 
-use crate::rpc_ingress::RpcIngressOwnership;
+use crate::rpc_ingress::{DataJob, DataJobs, RpcIngressOwnership, check_deadline};
 use crate::{
     catalog_prune_rpc::handle_prune_catalogs,
     exchange_data_plane::RpcExchangeDataPlane,
-    runtime_filter_rpc::handle_runtime_filter_envelope,
+    runtime_filter_rpc::handle_runtime_filter_envelope_until,
     task_protocol::{TaskExecutionIngress, TaskIngressTiming, TaskStatusEventStream},
     worker_catalog_manifest::{WorkerCatalogManifestAuthority, authenticate_manifest_coordinator},
     worker_heartbeat::WorkerHeartbeatResponder,
@@ -154,6 +154,8 @@ fn ingress_ownership<T>(request: &tonic::Request<T>) -> Option<Arc<RpcIngressOwn
 }
 
 struct RpcBlockingDispatch<F> {
+    // Held through the handler and through observed destruction on cancellation.
+    _job: Option<DataJob>,
     observation: Option<novarocks_memory::LaneShards>,
     handler: Option<F>,
 }
@@ -190,7 +192,12 @@ fn serve_blocking<T: Send + 'static>(
     observation: Option<novarocks_memory::LaneShards>,
     handler: impl FnOnce() -> T + Send + 'static,
 ) -> tokio::task::JoinHandle<T> {
-    serve_blocking_on(&tokio::runtime::Handle::current(), observation, handler)
+    serve_blocking_on(
+        &tokio::runtime::Handle::current(),
+        None,
+        observation,
+        handler,
+    )
 }
 
 #[expect(
@@ -199,14 +206,48 @@ fn serve_blocking<T: Send + 'static>(
 )]
 fn serve_blocking_on<T: Send + 'static>(
     runtime: &tokio::runtime::Handle,
+    job: Option<DataJob>,
     observation: Option<novarocks_memory::LaneShards>,
     handler: impl FnOnce() -> T + Send + 'static,
 ) -> tokio::task::JoinHandle<T> {
     let dispatch = RpcBlockingDispatch {
+        _job: job,
         observation,
         handler: Some(handler),
     };
     runtime.spawn_blocking(move || dispatch.run())
+}
+
+fn data_dispatch<T>(
+    request: &tonic::Request<T>,
+) -> Result<(DataJobs, Arc<RpcIngressOwnership>), tonic::Status> {
+    let jobs = request
+        .extensions()
+        .get::<DataJobs>()
+        .cloned()
+        .ok_or_else(|| tonic::Status::internal("missing data executor"))?;
+    let ownership = ingress_ownership(request)
+        .ok_or_else(|| tonic::Status::internal("missing data ingress"))?;
+    Ok((jobs, ownership))
+}
+
+fn submit_data_job<T: Send + 'static>(
+    jobs: &DataJobs,
+    method: &'static str,
+    deadline: Instant,
+    observation: Option<novarocks_memory::LaneShards>,
+    handler: impl FnOnce() -> Result<T, tonic::Status> + Send + 'static,
+) -> Result<tokio::task::JoinHandle<Result<T, tonic::Status>>, tonic::Status> {
+    let job = jobs.try_submit(method, deadline)?;
+    Ok(serve_blocking_on(
+        &tokio::runtime::Handle::current(),
+        Some(job),
+        observation,
+        move || {
+            check_deadline(deadline)?;
+            handler()
+        },
+    ))
 }
 
 #[tonic::async_trait]
@@ -224,11 +265,12 @@ impl WorkerService for WorkerRpcService {
         request: tonic::Request<proto::DeliverExchangeUnitRequest>,
     ) -> Result<tonic::Response<proto::DeliverExchangeUnitResponse>, tonic::Status> {
         let caller = crate::exchange_data_plane::authenticated_unit_sender(&request)?;
-        let ownership = ingress_ownership(&request);
+        let (jobs, ownership) = data_dispatch(&request)?;
+        let deadline = ownership.deadline();
         let kernel = self.exchange_data_plane.clone();
         let raw = request.into_inner();
         let queued_at = Instant::now();
-        let response = serve_blocking(self.observation.clone(), move || {
+        let response = submit_data_job(&jobs, "exchange_unit", deadline, self.observation.clone(), move || {
             let queue_wait = queued_at.elapsed();
             crate::metrics::rpc_blocking_queue_wait("exchange_unit", queue_wait);
             let _ownership = ownership;
@@ -240,7 +282,7 @@ impl WorkerService for WorkerRpcService {
                 let destination_task_key = novarocks_cluster_types::UniqueId::new(raw.task_key_hi, raw.task_key_lo);
                 let sender_ordinal = raw.sender_ordinal;
                 let node_id = raw.node_id;
-                let response = kernel.deliver_unit(raw, caller);
+                let response = kernel.deliver_unit_until(raw, caller, deadline);
                 if let Ok(response) = &response {
                     tracing::trace!(
                         target: "novarocks::exchange_delivery",
@@ -253,8 +295,8 @@ impl WorkerService for WorkerRpcService {
                 }
                 return response;
             }
-            kernel.deliver_unit(raw, caller)
-        })
+            kernel.deliver_unit_until(raw, caller, deadline)
+        })?
         .await
         .map_err(|_| tonic::Status::internal("exchange unit handler panicked"))??;
         Ok(tonic::Response::new(response))
@@ -265,17 +307,21 @@ impl WorkerService for WorkerRpcService {
         request: tonic::Request<proto::RegisterExchangeDemandRequest>,
     ) -> Result<tonic::Response<proto::RegisterExchangeDemandResponse>, tonic::Status> {
         let caller = crate::exchange_data_plane::authenticated_unit_sender(&request)?;
-        let ownership = ingress_ownership(&request);
+        let ownership = ingress_ownership(&request)
+            .ok_or_else(|| tonic::Status::internal("missing demand ingress"))?;
+        let deadline = ownership.deadline();
+        check_deadline(deadline)?;
         let kernel = self.exchange_data_plane.clone();
         let raw = request.into_inner();
         let queued_at = Instant::now();
         let control = self.exchange_demand_runtime.as_ref().ok_or_else(|| {
             tonic::Status::internal("Exchange demand dispatch has no control runtime")
         })?;
-        let response = serve_blocking_on(control, self.observation.clone(), move || {
+        let response = serve_blocking_on(control, None, self.observation.clone(), move || {
             crate::metrics::rpc_blocking_queue_wait("exchange_demand", queued_at.elapsed());
             let _ownership = ownership;
-            kernel.register_unit_demands(raw, caller)
+            check_deadline(deadline)?;
+            kernel.register_unit_demands_until(raw, caller, deadline)
         })
         .await
         .map_err(|_| tonic::Status::internal("exchange demand handler panicked"))??;
@@ -287,13 +333,13 @@ impl WorkerService for WorkerRpcService {
         request: tonic::Request<proto::SubscribeExchangeGrantsRequest>,
     ) -> Result<tonic::Response<Self::SubscribeExchangeGrantsStream>, tonic::Status> {
         let caller = crate::exchange_data_plane::authenticated_unit_sender(&request)?;
-        let response_max_bytes = ingress_ownership(&request)
-            .ok_or_else(|| tonic::Status::internal("missing exchange subscription ingress"))?
-            .response_max_bytes();
+        let ownership = ingress_ownership(&request)
+            .ok_or_else(|| tonic::Status::internal("missing exchange subscription ingress"))?;
         let stream = self.exchange_data_plane.subscribe_unit_grants(
             request.into_inner(),
             caller,
-            response_max_bytes,
+            ownership.response_max_bytes(),
+            ownership.deadline(),
         )?;
         Ok(tonic::Response::new(Box::pin(stream)))
     }
@@ -305,14 +351,21 @@ impl WorkerService for WorkerRpcService {
         request: tonic::Request<filter::RuntimeFilterEnvelope>,
     ) -> Result<tonic::Response<filter::RuntimeFilterEnvelopeResponse>, tonic::Status> {
         let ingress = Arc::clone(&self.runtime_filter_ingress);
-        let ownership = ingress_ownership(&request);
+        let (jobs, ownership) = data_dispatch(&request)?;
+        let deadline = ownership.deadline();
         let raw = request.into_inner();
         let queued_at = Instant::now();
-        let response = serve_blocking(self.observation.clone(), move || {
-            crate::metrics::rpc_blocking_queue_wait("runtime_filter", queued_at.elapsed());
-            let _ownership = ownership;
-            handle_runtime_filter_envelope(ingress, raw)
-        })
+        let response = submit_data_job(
+            &jobs,
+            "runtime_filter",
+            deadline,
+            self.observation.clone(),
+            move || {
+                crate::metrics::rpc_blocking_queue_wait("runtime_filter", queued_at.elapsed());
+                let _ownership = ownership;
+                handle_runtime_filter_envelope_until(ingress, raw, deadline)
+            },
+        )?
         .await
         .map_err(|error| {
             tonic::Status::internal(format!(
@@ -327,14 +380,21 @@ impl WorkerService for WorkerRpcService {
         request: tonic::Request<catalog::PruneCatalogsRequest>,
     ) -> Result<tonic::Response<catalog::PruneCatalogsResponse>, tonic::Status> {
         let authority = Arc::clone(&self.catalog_reachability);
-        let ownership = ingress_ownership(&request);
+        let (jobs, ownership) = data_dispatch(&request)?;
+        let deadline = ownership.deadline();
         let raw = request.into_inner();
         let queued_at = Instant::now();
-        let response = serve_blocking(self.observation.clone(), move || {
-            crate::metrics::rpc_blocking_queue_wait("prune_catalogs", queued_at.elapsed());
-            let _ownership = ownership;
-            handle_prune_catalogs(authority.as_ref(), raw)
-        })
+        let response = submit_data_job(
+            &jobs,
+            "prune_catalogs",
+            deadline,
+            self.observation.clone(),
+            move || {
+                crate::metrics::rpc_blocking_queue_wait("prune_catalogs", queued_at.elapsed());
+                let _ownership = ownership;
+                handle_prune_catalogs(authority.as_ref(), raw, deadline)
+            },
+        )?
         .await
         .map_err(|error| {
             tonic::Status::internal(format!("prune_catalogs handler panicked: {error}"))
@@ -352,7 +412,9 @@ impl WorkerService for WorkerRpcService {
         let queued_at = Instant::now();
         let response = serve_blocking(self.observation.clone(), move || {
             crate::metrics::rpc_blocking_queue_wait("heartbeat", queued_at.elapsed());
-            let _ownership = ownership;
+            if let Some(owner) = &ownership {
+                check_deadline(owner.deadline())?;
+            }
             heartbeat.respond(raw)
         })
         .await
@@ -461,6 +523,7 @@ impl WorkerService for WorkerRpcService {
             )
             .await?;
         }
+        check_deadline(ownership.deadline())?;
         // This exact admitted RPC owner remains live while the original
         // Worker request is awaited. No blocking executor owns a second call.
         let response = ingress

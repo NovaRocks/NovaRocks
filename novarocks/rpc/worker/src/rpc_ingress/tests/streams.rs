@@ -805,3 +805,64 @@ async fn subscription_request_exact_wire_size_reaches_the_handler_only_after_pre
     .await
     .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn both_exchange_control_requests_reach_the_data_handler_at_the_exact_control_limit() {
+    use crate::exchange_grant_subscription::tests::{backlog, subscription, unit_range};
+    use novarocks_rpc_codec::{FieldPath, exchange_unit_codec as codec};
+    use prost::Message;
+
+    let stream = crate::exchange_transmitter::tests::unit_frame()
+        .receiver
+        .stream;
+    let demand = codec::encode_demand_request(
+        &[codec::DecodedExchangeDemandEntry {
+            stream,
+            operation: codec::ExchangeDemandOperation::Backlog(backlog(unit_range(1, 0, 3))),
+        }],
+        FieldPath::root("demand"),
+    )
+    .unwrap();
+    let grants = codec::encode_grant_subscription(subscription(stream, 1));
+    let trust = crate::worker_test_support::test_backend_rpc_trust();
+    trust
+        .bind_process_identity(RpcProcessIdentity::Worker(
+            stream.source().task().worker_process_id(),
+        ))
+        .unwrap();
+    let admission = RpcTransportAdmission::new().unwrap();
+    for (method, raw) in [
+        (RpcMethod::RegisterExchangeDemand, demand.encode_to_vec()),
+        (RpcMethod::SubscribeExchangeGrants, grants.encode_to_vec()),
+    ] {
+        let probe = LaneProbe(Default::default());
+        let mut listener = listener_with_limits(
+            &admission,
+            &trust,
+            probe.clone(),
+            RpcEndpointDomain::WorkerData,
+            RpcIngressConfig {
+                ordinary_request_max_bytes: 1,
+                control_request_max_bytes: raw.len(),
+                ..Default::default()
+            },
+        );
+        let mut client = H2Client::connect(listener.bound_addr()).await;
+        let (response, mut body) = client.open(&trust, method).await;
+        let mut frame = vec![0];
+        frame.extend_from_slice(&u32::try_from(raw.len()).unwrap().to_be_bytes());
+        frame.extend(raw);
+        body.send_data(Bytes::from(frame), true).unwrap();
+        let reply = bounded(response).await.unwrap();
+        // The probe reports Unimplemented only from the actual method.
+        assert_eq!(reply.headers()["grpc-status"], "12");
+        assert_eq!(probe.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+        drop((body, reply, client.sender));
+        let _ = bounded(client.connection).await;
+        bounded(tokio::task::spawn_blocking(move || {
+            listener.stop().unwrap()
+        }))
+        .await
+        .unwrap();
+    }
+}

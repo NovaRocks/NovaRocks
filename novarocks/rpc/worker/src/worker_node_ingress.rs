@@ -163,6 +163,13 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     )
                     .await?;
                 }
+                #[cfg(novarocks_dev_controls)]
+                if Instant::now() >= original_deadline {
+                    return Ok(crate::task_protocol::refusal(
+                        identity,
+                        OperationOutcome::OperationTimedOut,
+                    ));
+                }
                 let (request, input, retained) = decoded.into_parts_with_retained_bytes();
                 #[cfg(novarocks_dev_controls)]
                 let task_identity = request.identity();
@@ -515,7 +522,6 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
         let request = header
             .as_neutral()
             .ok_or_else(|| Status::internal("decoded creation header lacks a credential update"))?;
-        #[cfg(novarocks_dev_controls)]
         let original_deadline = deadline;
         let deadline = self.deadline(deadline);
         let node_execution = request.node_execution();
@@ -529,6 +535,12 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 controls,
                 request.node_execution(),
             )?;
+        }
+        if Instant::now() >= original_deadline {
+            return Ok(crate::task_protocol::refusal(
+                identity,
+                OperationOutcome::OperationTimedOut,
+            ));
         }
         match self.control.establish(request, deadline).await {
             Ok(original) => {

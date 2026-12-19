@@ -25,7 +25,6 @@ use crate::control_runtime::{
     actors::WorkerActor,
     control_request::ControlRequestReady,
     establish_executors::{EstablishExecutorHandles, EstablishSubmitError},
-    host_executor::HostSubmitError,
     loading::TaskCreatePayload,
     node_api::WorkerIngressResponsibility,
     preparation::{HostFairnessGroup, QueuedPreparation},
@@ -41,7 +40,6 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::{
     capacity::{ReservationResources, ResourceVector},
     completion::{ConsumerKind, Consumption},
-    fair_queue::FairQueueError,
     identity::{ConsumerId, ScopeId, WorkId},
     mailbox::InputClass,
     owned_storage::OwnedSlotNeed,
@@ -406,6 +404,7 @@ impl Drop for RejectedIngressJob {
     }
 }
 struct Original {
+    pressure: crate::control_runtime::request_ready::handoff::HandoffWait,
     owner: Arc<Custody>,
     pending: Option<RejectedIngressJob>,
     waiting_revision: Option<u64>,
@@ -576,6 +575,7 @@ impl RejectedIngressLane {
                 .insert(
                     key.1,
                     Original {
+                        pressure: Default::default(),
                         owner,
                         pending: Some(job),
                         waiting_revision: None
@@ -675,6 +675,7 @@ impl RejectedIngressLane {
                 }
                 match handles.try_submit_rejected_ingress(job) {
                     Ok(()) => {
+                        original.pressure.clear();
                         original.waiting_revision = None;
                         progress.submitted += 1;
                         // Only the physical job's final notice may schedule
@@ -683,18 +684,21 @@ impl RejectedIngressLane {
                     }
                     Err((error, job)) => {
                         original.pending = Some(job);
-                        if matches!(
-                            error,
-                            EstablishSubmitError::Host(HostSubmitError::Queue(
-                                FairQueueError::Full | FairQueueError::GroupFull
-                            ))
-                        ) {
+                        if let EstablishSubmitError::Host(cause) = error
+                            && crate::control_runtime::request_endpoint::notification_submit_busy(
+                                &cause,
+                            )
+                        {
+                            original.pressure.observe(&self.namespace,
+                                (original.owner.class == InputClass::Ordinary).then_some(crate::control_runtime::request_ready::handoff::Source::ProcessRejection),
+                                cause);
                             original.waiting_revision = Some(before);
                             if self.namespace.source_capacity_revision() != before {
                                 self.ready.mark(key);
                             }
                             continue;
                         }
+                        original.pressure.clear();
                         return Err(RejectedIngressAdvanceError::Submit { work: key, error });
                     }
                 }

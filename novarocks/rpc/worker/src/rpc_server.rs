@@ -147,6 +147,7 @@ pub struct RpcListener {
     failure_rx: mpsc::Receiver<String>,
     join_handle: Option<JoinHandle<()>>,
     stop_requested: Arc<AtomicBool>,
+    pub(crate) data_jobs: Option<crate::rpc_ingress::DataJobs>,
 }
 
 impl RpcListener {
@@ -393,6 +394,7 @@ impl RpcListener {
                                 domain,
                             )
                             .with_lane_streams(Some(admission.admission.clone()));
+                            let data_jobs = app.data_jobs();
                             let app = rpc_trust
                                 .server_admission()
                                 .listener_layer()
@@ -402,7 +404,7 @@ impl RpcListener {
                             // thread owns the runtime and joins its blocking operations
                             // even when their original caller has already gone away.
                             started
-                                .send(tokio::runtime::Handle::current())
+                                .send((tokio::runtime::Handle::current(), data_jobs))
                                 .map_err(|_| format!("{role_label} RPC startup was abandoned"))?;
                             serve_rpc_listener(
                                 listener,
@@ -441,7 +443,7 @@ impl RpcListener {
                 let _ = failure_tx.send(error);
             })
             .map_err(|error| format!("spawn {role_label} gRPC server: {error}"))?;
-        let runtime = match startup.recv() {
+        let (runtime, data_jobs) = match startup.recv() {
             Ok(runtime) => runtime,
             Err(_) => {
                 join_handle
@@ -459,6 +461,7 @@ impl RpcListener {
             failure_rx,
             join_handle: Some(join_handle),
             stop_requested,
+            data_jobs,
         })
     }
 
@@ -481,6 +484,9 @@ impl RpcListener {
     /// Multiple independently owned listeners can all begin stopping first.
     pub fn begin_stop(&mut self) {
         self.stop_requested.store(true, Ordering::Release);
+        if let Some(jobs) = &self.data_jobs {
+            jobs.close();
+        }
         if let Some(shutdown_tx) = self.shutdown_tx.take() {
             let _ = shutdown_tx.send(true);
         }
