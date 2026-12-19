@@ -2514,6 +2514,26 @@ fn assert_distinct_rows_topn_stages() {
 }
 
 #[test]
+fn distinct_keys_follow_separate_outputs_through_distributed_topn() {
+    let sql = "WITH pairs(a, b) AS (VALUES (1, 1), (1, 2), (2, 1))
+        SELECT DISTINCT a AS x, a AS y
+        FROM (SELECT DISTINCT a, b FROM pairs) unique_pairs
+        ORDER BY x, y LIMIT 2";
+    let input = request(installed![Value], sql, SqlCompileIntent::Query);
+    let SqlCompileProgress::Complete(completed) = SqlCompiler::start(
+        input.try_into_completion().unwrap(),
+        &SqlCompileControl::unbounded(),
+    )
+    .expect("compile distinct aliases across hash distribution") else {
+        panic!("values query requires no external inputs");
+    };
+    let port = completed.plan().result_port().expect("result port");
+    assert_eq!(port.fields.len(), 2);
+    assert_eq!(port.fields[0].alias.as_deref(), Some("x"));
+    assert_eq!(port.fields[1].alias.as_deref(), Some("y"));
+}
+
+#[test]
 fn distinct_rows_topn_stages_candidate() {
     assert_distinct_rows_topn_stages();
 }

@@ -82,6 +82,7 @@ SELECT COUNT(*) AS matches_found, SUM(b.v) AS build_sum
 FROM ${case_db}.rf_x_probe p
 JOIN ${case_db}.rf_x_build b ON p.k = b.k;
 
+-- @skip_result_check=true
 RESET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes;
 
 -- The two largest probe keys are 100000 and 99999. Filtering the scan
@@ -115,6 +116,9 @@ FROM (
 ) p
 JOIN ${case_db}.rf_x_build b ON p.k = b.k;
 
+-- @skip_result_check=true
 RESET SESSION enable_dynamic_filtering;
+-- @skip_result_check=true
 RESET SESSION novarocks_global_runtime_filter_build_max_size;
+-- @skip_result_check=true
 RESET SESSION novarocks_global_runtime_filter_probe_min_selectivity;
