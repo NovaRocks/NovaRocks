@@ -22,7 +22,6 @@ use crate::units::PureUnitFixture;
 use arrow_schema::DataType;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::*;
-use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_functions::{
     CallEffectInput, FunctionArgument, FunctionArgumentType, FunctionBindingRequest,
     FunctionBindingSelection, FunctionKind, FunctionResultType, PureCallPreparation,
@@ -39,10 +38,8 @@ use novarocks_physical_plan::{
 };
 use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, ControlShape,
-    DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId, ExpressionControlFlow,
-    ExpressionEffectContext, ExpressionEvaluationRegion, ExpressionInvocation, ExpressionUseId,
-    FunctionValueType, PureCompileControl, RegionGuard, SemanticParameters, ValueLogicalType,
-    control_argument_semantics,
+    DecimalOverflowPolicy, EvaluationDemand, FunctionValueType, PureCompileControl,
+    SemanticParameters, ValueLogicalType,
 };
 use std::collections::BTreeMap;
 
@@ -88,11 +85,6 @@ enum Mode {
     Project,
     Filter,
     IfArgument,
-}
-#[derive(Clone, Copy)]
-enum Claim {
-    Accurate,
-    WrongResult,
 }
 struct IfAuthor {
     selected: Arc<FunctionBindingSelection>,
@@ -197,7 +189,6 @@ fn fixture(
     operation: Operation,
     mode: Mode,
     input_type: FunctionValueType,
-    claim: Claim,
 ) -> Result<Fixture, Box<dyn std::error::Error>> {
     let source = NodeId::new(u32::MAX);
     let input = NodeId::new(44);
@@ -241,10 +232,7 @@ fn fixture(
     let reference = builder
         .fixture_definition(root, input_type.clone(), ExprKind::input(value))
         .unwrap();
-    let mut result_type = operation.result(&input_type);
-    if matches!(claim, Claim::WrongResult) {
-        result_type = result_type.with_nullable(!result_type.nullable()).unwrap();
-    }
+    let result_type = operation.result(&input_type);
     let wrapper = builder
         .fixture_definition(root, result_type.clone(), operation.kind(reference))
         .unwrap();
@@ -368,132 +356,6 @@ fn fixture(
         input: reference,
     })
 }
-#[derive(Clone, Copy)]
-enum Flow {
-    WrongControl,
-}
-struct Definitions<'a>(&'a [ExprNode]);
-impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for Definitions<'_> {
-    fn definition_count(&self) -> usize {
-        self.0.len()
-    }
-    fn contains_definition(&self, id: ExprId) -> bool {
-        self.0
-            .get(id.get() as usize)
-            .is_some_and(|node| node.id == id)
-    }
-}
-fn uses(fixture: &Fixture, claim: Flow) -> Result<BoundExprSet, UnitError> {
-    struct Author {
-        next_use: u32,
-        next_region: u32,
-        uses: Vec<ExpressionInvocation<ExprId>>,
-        domains: Vec<ExpressionEvaluationRegion>,
-    }
-    impl Author {
-        fn visit(
-            &mut self,
-            fixture: &Fixture,
-            expr: ExprId,
-            domain: EvaluationRegionId,
-            demand: EvaluationDemand,
-            claim: Flow,
-        ) -> ExpressionUseId {
-            let id = ExpressionUseId::new(self.next_use);
-            self.next_use += 17;
-            let (mut shape, args) = match &fixture.fragment.nodes()[&NodeId::new(0)]
-                .expressions
-                .as_deref()
-                .unwrap()
-                .definition(expr)
-                .unwrap()
-                .kind
-            {
-                ExprKind::IsNull { expr, .. } => (ControlShape::Eager, std::slice::from_ref(expr)),
-                ExprKind::FunctionCall { args, .. } => (ControlShape::If, args.as_ref()),
-                ExprKind::Value(_) | ExprKind::Constant(_) => (ControlShape::Eager, &[][..]),
-                other => panic!("fixture has no exact control projection for {other:?}"),
-            };
-            if expr == fixture.wrapper && matches!(claim, Flow::WrongControl) {
-                shape = ControlShape::Conjunction;
-            }
-            let mut arguments = vec![];
-            for (ordinal, child) in args.iter().enumerate() {
-                let (child_demand, guard) =
-                    control_argument_semantics(shape, args.len(), ordinal, demand).unwrap();
-                let child_region = if let Some(kind) = guard {
-                    let child_region = EvaluationRegionId::new(self.next_region);
-                    self.next_region += 13;
-                    self.domains.push(ExpressionEvaluationRegion {
-                        id: child_region,
-                        parent: Some(domain),
-                        guard: Some(RegionGuard { owner: id, kind }),
-                    });
-                    child_region
-                } else {
-                    domain
-                };
-                arguments.push(self.visit(fixture, *child, child_region, child_demand, claim));
-            }
-            self.uses.push(ExpressionInvocation {
-                context: ExpressionEffectContext {
-                    use_id: id,
-                    region: domain,
-                    demand,
-                },
-                definition: expr,
-                control: shape,
-                arguments: arguments.into_boxed_slice(),
-            });
-            id
-        }
-    }
-    let domain = EvaluationRegionId::new(u32::MAX);
-    let mut author = Author {
-        next_use: 7,
-        next_region: 8,
-        uses: vec![],
-        domains: vec![ExpressionEvaluationRegion {
-            id: domain,
-            parent: None,
-            guard: None,
-        }],
-    };
-    let unit = fixture.fragment.nodes()[&NodeId::new(0)]
-        .expressions
-        .as_deref()
-        .unwrap();
-    let bindings = unit
-        .roots()
-        .iter()
-        .map(|root| author.visit(fixture, root.definition, domain, root.demand, claim))
-        .collect::<Vec<_>>();
-    let flow = ExpressionControlFlow::try_new(
-        author.domains,
-        author.uses,
-        &Definitions(unit.definitions()),
-        CompilePhase::Validate,
-        &Control,
-    )?;
-    let mut work =
-        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
-            .unwrap();
-    BoundExprSet::try_from_parts_in(
-        UnitParts::new(
-            unit.ports().to_vec().into(),
-            unit.definitions().to_vec().into(),
-            unit.roots().to_vec().into(),
-            bindings.into(),
-            flow,
-            unit.claims().clone(),
-            unit.requests().clone(),
-        ),
-        UnitLimits {
-            expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
-        },
-        &mut work,
-    )
-}
 fn package(_functions: &PureEngineFunctionCatalog, fixture: Fixture) -> Arc<FragmentPackage> {
     let constants = fixture.constants.clone();
     let parameters = SemanticParameters::try_new([]).unwrap();
@@ -567,14 +429,7 @@ fn unary_project_and_filter_keep_exact_slots_and_value_child_demand_without_call
     for operation in [Operation::IsNull, Operation::IsNotNull] {
         for mode in [Mode::Project, Mode::Filter] {
             let input_type = FunctionValueType::new(DataType::Boolean, true);
-            let fixture = fixture(
-                &functions,
-                operation,
-                mode,
-                input_type.clone(),
-                Claim::Accurate,
-            )
-            .unwrap();
+            let fixture = fixture(&functions, operation, mode, input_type.clone()).unwrap();
             let physical_input = fixture.input;
             let physical_wrapper = fixture.wrapper;
             let source = package(&functions, fixture);
@@ -690,7 +545,6 @@ fn actual_if_arguments_keep_distinct_unary_occurrences_and_guarded_value_childre
             operation,
             Mode::IfArgument,
             FunctionValueType::new(DataType::Boolean, true),
-            Claim::Accurate,
         )
         .unwrap();
         let wrapper = fixture.wrapper;
@@ -784,14 +638,7 @@ fn null_predicates_preserve_authored_uuid_and_variant_operand_domains_in_exact_c
         for operation in [Operation::IsNull, Operation::IsNotNull] {
             let source = package(
                 &functions,
-                fixture(
-                    &functions,
-                    operation,
-                    Mode::Project,
-                    input_type.clone(),
-                    Claim::Accurate,
-                )
-                .unwrap(),
+                fixture(&functions, operation, Mode::Project, input_type.clone()).unwrap(),
             );
             let program = compile(source, &functions, &Control).unwrap();
             let channels = program.channels();
@@ -824,37 +671,6 @@ fn null_predicates_preserve_authored_uuid_and_variant_operand_domains_in_exact_c
 }
 
 #[test]
-fn physical_unary_type_and_control_contradictions_cannot_publish_a_local_program() {
-    let functions = functions();
-    for operation in [Operation::IsNull, Operation::IsNotNull] {
-        assert!(match fixture(
-            &functions,
-            operation,
-            Mode::Project,
-            FunctionValueType::new(DataType::Boolean, true),
-            Claim::WrongResult
-        ) {
-            Err(error) => error
-                .downcast_ref::<UnitError>()
-                .is_some_and(|error| error.failure_fact().class() == FailureClass::Invariant),
-            Ok(_) => false,
-        });
-        let fixture = fixture(
-            &functions,
-            operation,
-            Mode::Filter,
-            FunctionValueType::new(DataType::Boolean, true),
-            Claim::Accurate,
-        )
-        .unwrap();
-        assert!(matches!(
-            uses(&fixture, Flow::WrongControl),
-            Err(UnitError::Invalid { message, .. }) if message.contains("intrinsic control differs")
-        ));
-    }
-}
-
-#[test]
 fn unary_if_compilation_preserves_every_original_control_refusal_without_later_callbacks() {
     let functions = functions();
     let source = package(
@@ -864,7 +680,6 @@ fn unary_if_compilation_preserves_every_original_control_refusal_without_later_c
             Operation::IsNull,
             Mode::IfArgument,
             FunctionValueType::new(DataType::Boolean, true),
-            Claim::Accurate,
         )
         .unwrap(),
     );

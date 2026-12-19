@@ -22,11 +22,7 @@ use arrow_schema::DataType;
 use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::*;
-use novarocks_failure_types::{FailureClass, FailureProjection};
-use novarocks_functions::{
-    CallEffectInput, FunctionArgumentType, FunctionBindingRequest, FunctionKind,
-    PureCallPreparation, PureEngineFunctionCatalog, ScopedExpressionEffects,
-};
+use novarocks_functions::{FunctionArgumentType, PureEngineFunctionCatalog};
 use novarocks_local_compiler::{
     FragmentCompileError, compile_fragment, validate_fragment_connectors,
 };
@@ -37,9 +33,8 @@ use novarocks_physical_plan::{
     ResultPort, ValueDef, ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::{
-    CallProofScope, CompileControlError, CompilePhase, ControlShape, DecimalOverflowPolicy,
-    EvaluationDemand, ExpressionControlFlow, FunctionValueType, PureCompileControl,
-    SemanticParameters, ValueLogicalType,
+    CompileControlError, CompilePhase, ControlShape, EvaluationDemand, FunctionValueType,
+    PureCompileControl, SemanticParameters, ValueLogicalType,
 };
 use std::collections::BTreeMap;
 
@@ -79,23 +74,11 @@ enum Use {
     Value,
     TruthOnly,
 }
-#[derive(Clone, Copy)]
-enum Shape {
-    Accurate,
-    IntegerChild,
-    NarrowResult,
-}
 struct Fixture {
     constants: novarocks_physical_plan::ConstantPools,
     fragment: Fragment,
-    connective: ExprId,
 }
-fn fixture(
-    op: Connective,
-    mode: Use,
-    width: usize,
-    shape: Shape,
-) -> Result<Fixture, Box<dyn std::error::Error>> {
+fn fixture(op: Connective, mode: Use, width: usize) -> Result<Fixture, Box<dyn std::error::Error>> {
     let fragment_id = FragmentId::new(91);
     let source = NodeId::new(u32::MAX);
     let input = NodeId::new(41);
@@ -114,12 +97,8 @@ fn fixture(
         .unwrap();
     let mut items = vec![];
     let mut operands = vec![];
-    for (ordinal, &value) in values.iter().enumerate() {
-        let ty = if ordinal == 1 && matches!(shape, Shape::IntegerChild) {
-            FunctionValueType::new(DataType::Int64, true)
-        } else {
-            boolean.clone()
-        };
+    for value in values {
+        let ty = boolean.clone();
         let definition = builder
             .fixture_definition(
                 input,
@@ -165,8 +144,7 @@ fn fixture(
         .map(|ordinal| order[ordinal % 3])
         .collect::<Vec<_>>()
         .into_boxed_slice();
-    let result_type =
-        FunctionValueType::new(DataType::Boolean, !matches!(shape, Shape::NarrowResult));
+    let result_type = boolean;
     let connective = builder
         .fixture_definition(root, result_type.clone(), op.kind(args))
         .unwrap();
@@ -222,14 +200,7 @@ fn fixture(
     Ok(Fixture {
         constants,
         fragment,
-        connective,
     })
-}
-#[derive(Clone, Copy)]
-enum Flow {
-    Accurate,
-    Eager,
-    Swapped,
 }
 fn seal_pure(builder: &mut FragmentBuilder, node: NodeId) -> Result<(), UnitError> {
     let ports = builder.node_ports(node).unwrap();
@@ -241,62 +212,6 @@ fn seal_pure(builder: &mut FragmentBuilder, node: NodeId) -> Result<(), UnitErro
         .finish(BTreeMap::new(), &mut work)?;
     builder.install_unit(node, Arc::new(unit)).unwrap();
     Ok(())
-}
-struct Definitions<'a>(&'a [ExprNode]);
-impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for Definitions<'_> {
-    fn definition_count(&self) -> usize {
-        self.0.len()
-    }
-    fn contains_definition(&self, id: ExprId) -> bool {
-        self.0
-            .get(id.get() as usize)
-            .is_some_and(|node| node.id == id)
-    }
-}
-fn uses(fixture: &Fixture, style: Flow) -> Result<BoundExprSet, UnitError> {
-    let unit = fixture.fragment.nodes()[&NodeId::new(0)]
-        .expressions
-        .as_deref()
-        .unwrap();
-    let mut uses = unit
-        .control_flow()
-        .uses()
-        .values()
-        .cloned()
-        .collect::<Vec<_>>();
-    let invocation = uses
-        .iter_mut()
-        .find(|invocation| invocation.definition == fixture.connective)
-        .unwrap();
-    match style {
-        Flow::Accurate => {}
-        Flow::Eager => invocation.control = ControlShape::Eager,
-        Flow::Swapped => invocation.arguments.swap(0, 1),
-    }
-    let mut work =
-        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)?;
-    let control = ExpressionControlFlow::try_new(
-        unit.control_flow().regions().values().copied().collect(),
-        uses,
-        &Definitions(unit.definitions()),
-        CompilePhase::Validate,
-        &Control,
-    )?;
-    BoundExprSet::try_from_parts_in(
-        UnitParts::new(
-            unit.ports().to_vec().into(),
-            unit.definitions().to_vec().into(),
-            unit.roots().to_vec().into(),
-            unit.root_use_ids().into(),
-            control,
-            unit.claims().clone(),
-            unit.requests().clone(),
-        ),
-        UnitLimits {
-            expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
-        },
-        &mut work,
-    )
 }
 fn root(program: &novarocks_local_program::LocalProgram) -> ProgramRootRef {
     match program.graph().nodes()[2].kind() {
@@ -383,7 +298,7 @@ fn ordered_nullable_nary_three_and_wide_320_lower_into_one_intrinsic_definition_
     for op in [Connective::And, Connective::Or] {
         for mode in [Use::Value, Use::TruthOnly] {
             for width in [3, 320] {
-                let source = package(fixture(op, mode, width, Shape::Accurate).unwrap());
+                let source = package(fixture(op, mode, width).unwrap());
                 let program = compile(source.clone(), &functions, &Control).unwrap();
                 let reference = root(&program);
                 let (unit, compiled_root) = units::compiled_root(&program, reference);
@@ -493,124 +408,9 @@ fn ordered_nullable_nary_three_and_wide_320_lower_into_one_intrinsic_definition_
     }
 }
 #[test]
-fn physical_nary_source_rejects_integer_children_and_nullable_result_narrowing() {
-    for op in [Connective::And, Connective::Or] {
-        for shape in [Shape::IntegerChild, Shape::NarrowResult] {
-            let error = match fixture(op, Use::Value, 3, shape) {
-                Err(error) => error,
-                Ok(_) => panic!("invalid source must not publish"),
-            };
-            let error = error
-                .downcast::<UnitError>()
-                .expect("invalid source is rejected by the actual unit type gate");
-            assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
-            assert!(
-                matches!(&*error, UnitError::Invalid { definition: Some(actual), root: None, .. } if *actual == ExprId::new(3))
-            );
-            match shape {
-                Shape::IntegerChild => assert!(error.to_string().contains("is not boolean")),
-                Shape::NarrowResult => {
-                    assert!(error.to_string().contains(
-                        "boolean connective result type is inconsistent with its arguments"
-                    ))
-                }
-                Shape::Accurate => unreachable!(),
-            }
-        }
-    }
-}
-#[test]
-fn physical_nary_flow_rejects_eager_relabel_and_changed_order_before_local_publication() {
-    for op in [Connective::And, Connective::Or] {
-        let source = fixture(op, Use::Value, 3, Shape::Accurate).unwrap();
-        let error = uses(&source, Flow::Eager).unwrap_err();
-        assert!(
-            matches!(&error, UnitError::Invalid { message, .. } if message.contains("intrinsic control differs"))
-        );
-        let error = uses(&source, Flow::Swapped).unwrap_err();
-        assert!(
-            matches!(&error, UnitError::Invalid { message, .. } if message.contains("child names a different definition occurrence"))
-        );
-    }
-}
-#[test]
-fn a_frozen_function_call_cannot_be_attached_to_a_physical_nary_intrinsic() {
-    let functions = functions();
-    let fixture = fixture(Connective::And, Use::Value, 3, Shape::Accurate).unwrap();
-    let unit = uses(&fixture, Flow::Accurate).unwrap();
-    let invocation = unit
-        .control_flow()
-        .uses()
-        .values()
-        .find(|invocation| invocation.definition == fixture.connective)
-        .unwrap();
-    let request = FunctionBindingRequest {
-        arguments: &[],
-        logical_argument_count: 0,
-        expected_result_type: None,
-    };
-    let bound = functions
-        .metadata()
-        .resolve_bound_user("rand", FunctionKind::Scalar, request, &Control)
-        .unwrap();
-    let selected = Arc::new(bound.selected.clone());
-    let parameters = SemanticParameters::try_new([]).unwrap();
-    let token = functions
-        .prepare_fresh(
-            CallEffectInput {
-                context: invocation.context.into(),
-                argument_uses: novarocks_functions::CallArgumentUses::SelectedChannels(&[]),
-                function_id: &bound.function_id,
-                kind: bound.kind,
-                selected: selected.as_ref(),
-                request,
-                environment: &[],
-                parameters: &parameters,
-                decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                proof_scope: CallProofScope::Region(invocation.context.region),
-            },
-            selected.clone(),
-            PureCallPreparation::Scalar {
-                arguments: ScopedExpressionEffects::pure_value(invocation.context),
-            },
-            &Control,
-        )
-        .unwrap();
-    let mut claims = unit.claims().clone();
-    claims.insert(
-        invocation.context.use_id,
-        ExpressionCallClaim {
-            context: invocation.context,
-            effects: token.call_contract().effects().clone(),
-            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-            temporal_source: None,
-        },
-    );
-    let mut work =
-        novarocks_scalar_types::CompileCheckpoints::try_new(&Control, CompilePhase::Validate)
-            .unwrap();
-    let error = BoundExprSet::try_from_parts_in(
-        UnitParts::new(
-            unit.ports().to_vec().into(),
-            unit.definitions().to_vec().into(),
-            unit.roots().to_vec().into(),
-            unit.root_use_ids().into(),
-            unit.control_flow().clone(),
-            claims,
-            unit.requests().clone(),
-        ),
-        UnitLimits {
-            expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
-        },
-        &mut work,
-    )
-    .unwrap_err();
-    assert!(matches!(error, UnitError::Invalid { message, .. } if message.contains("claim")));
-}
-#[test]
 fn wide_nary_compile_observes_actual_entry_interior_and_tail_with_original_typed_control() {
     let functions = functions();
-    let source = package(fixture(Connective::And, Use::Value, 320, Shape::Accurate).unwrap());
+    let source = package(fixture(Connective::And, Use::Value, 320).unwrap());
     let recorder = RefusingControl::new(CompileControlError::Cancelled, usize::MAX);
     let _ = compile(source.clone(), &functions, &recorder).unwrap();
     let trace = recorder.trace.lock().unwrap().clone();

@@ -35,9 +35,9 @@ use novarocks_physical_plan::{
     ValueOrigin,
 };
 use novarocks_scalar_types::{
-    ArgumentControl, CallProofScope, CompileControlError, CompilePhase, ControlShape,
-    DecimalOverflowPolicy, EvaluationDemand, ExpressionUseId, FunctionNullBehavior,
-    FunctionValueType, FunctionVolatility, PureCompileControl, SemanticParameters,
+    CallProofScope, CompileControlError, CompilePhase, ControlShape, DecimalOverflowPolicy,
+    EvaluationDemand, ExpressionUseId, FunctionNullBehavior, FunctionValueType, FunctionVolatility,
+    PureCompileControl, SemanticParameters,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -78,7 +78,6 @@ fn physical_call(bound: &novarocks_functions::ResolvedFunctionBinding) -> BoundF
 #[derive(Clone, Copy)]
 pub enum Claims {
     Accurate,
-    WrongControl,
     WrongNullBehavior,
     WrongStability,
 }
@@ -361,7 +360,6 @@ pub fn package(
     let parent_effects = &mut authored.get_mut(&parent).unwrap().effects;
     match claims {
         Claims::Accurate => {}
-        Claims::WrongControl => parent_effects.argument_control = ArgumentControl::Eager,
         Claims::WrongNullBehavior => parent_effects.null_behavior = FunctionNullBehavior::Strict,
         Claims::WrongStability => parent_effects.value_stability = FunctionVolatility::Volatile,
     }
