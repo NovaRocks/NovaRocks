@@ -26,6 +26,14 @@ use crate::deployment_config::{EffectiveReport, PluginState};
 const PASSWORD: &str = "alice:$2y$10$BqTb8hScP5DfcpmHo5PeyugxHz5Ky/qf3wrpD7SNm8sWuA3VlGqsa\n";
 
 fn prepare(root: &Path, role: ClusterRole, settings: &str) -> (HttpPolicy, EffectiveReport) {
+    try_prepare(root, role, settings).unwrap()
+}
+
+fn try_prepare(
+    root: &Path,
+    role: ClusterRole,
+    settings: &str,
+) -> Result<(HttpPolicy, EffectiveReport), Diagnostic> {
     let etc = root.join("role");
     fs::create_dir_all(&etc).unwrap();
     fs::write(
@@ -47,11 +55,15 @@ fn prepare(root: &Path, role: ClusterRole, settings: &str) -> (HttpPolicy, Effec
         &root.join("install"),
         role,
         cfg!(novarocks_dev_controls),
-        |key| (key == "AUTH_PASSWORD_PATH").then(|| "passwords".into()),
+        |key| match key {
+            "AUTH_PASSWORD_PATH" => Some("passwords".into()),
+            "LDAP_PATTERN" => Some(" : uid=${USER},ou=${USER} :: cn=${USER} : ".into()),
+            _ => None,
+        },
     )
     .unwrap();
-    let policy = http_policy(&mut directory).unwrap();
-    (policy, directory.finish().unwrap())
+    let policy = http_policy(&mut directory)?;
+    Ok((policy, directory.finish()?))
 }
 
 fn fact<'a>(
@@ -244,5 +256,95 @@ fn role_paths_and_secret_sources_survive_separate_install_data_and_config_roots(
         ] {
             assert!(!printed.contains(private));
         }
+    }
+}
+
+#[test]
+fn selected_ldap_templates_are_validated_after_resolution_and_mode_selection() {
+    for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+        let root = tempfile::tempdir().unwrap();
+        let etc = root.path().join("role");
+        fs::create_dir_all(&etc).unwrap();
+        let plugin = "password-authenticator.name=ldap\nldap.url=ldap://localhost\nldap.allow-insecure=true\nldap.ignore-referrals=true\n";
+        let service = "ldap.bind-dn=private-service\nldap.bind-password=private-password\nldap.user-base-dn=private-base\n";
+        let settings = "http-server.authentication.type=PaSsWoRd,jWt\nhttp-server.process-forwarded=ACCEPT\nhttp-server.authentication.jwt.key-file=etc/private-${KID}.pem\npassword-authenticator.config-files=etc/a,etc/b,etc/c\n";
+        fs::write(
+            etc.join("password-authenticator.properties"),
+            format!("{plugin}ldap.user-bind-pattern=fixed"),
+        )
+        .unwrap();
+        fs::write(
+            etc.join("a"),
+            format!("{plugin}ldap.user-bind-pattern=${ENV:LDAP_PATTERN}"),
+        )
+        .unwrap();
+        fs::write(
+            etc.join("b"),
+            "password-authenticator.name=file\nfile.password-file=etc/passwords",
+        )
+        .unwrap();
+        fs::write(etc.join("passwords"), PASSWORD).unwrap();
+        for (body,key,reason) in [
+            ("ldap.user-bind-pattern=uid=${USER},ou=a:uid=private-fixed,ou=b".to_owned(),"ldap.user-bind-pattern","candidate 2"),
+            ("ldap.user-bind-pattern=${user}".to_owned(),"ldap.user-bind-pattern","${USER}"),
+            ("ldap.user-bind-pattern= : :".to_owned(),"ldap.user-bind-pattern","${USER}"),
+            ("ldap.user-bind-pattern=${USER}\nldap.user-base-dn=private-base\nldap.group-auth-pattern=(uid=private-fixed)".to_owned(),"ldap.group-auth-pattern","${USER}"),
+            (format!("{service}ldap.group-auth-pattern=(uid=private-fixed)"),"ldap.group-auth-pattern","${USER}"),
+            ("file.password-file=private-path".to_owned(),"file.password-file","Unsupported"),
+            ("ldap.user-bind-pattern=uid=${USER}\nldap.ssl.keystore.path=etc/private.jks".to_owned(),"ldap.ssl.keystore.path","PEM"),
+        ] {
+            fs::write(etc.join("c"),format!("{plugin}{body}")).unwrap();
+            let failure = try_prepare(root.path(),role,settings).err().unwrap();
+            assert_eq!(failure.role,Some(role));
+            assert_eq!(failure.source.key.as_deref(), Some(key));
+            assert!(failure.source.path.ends_with("c"));
+            assert!(failure.source.line.is_some());
+            let message=failure.to_string();
+            assert!(message.contains(reason),"{message}");
+            assert!(!message.contains("private-"));
+        }
+        fs::write(etc.join("c"),format!("{plugin}{service}ldap.group-auth-pattern=(uid=${USER})\nldap.user-bind-pattern=private-fixed")).unwrap();
+        let (_, report) = prepare(root.path(), role, settings);
+        assert_eq!(
+            fact(&report, INSECURE).runtime,
+            RuntimeState::Effective("false".into())
+        );
+        for key in [
+            "ldap.bind-password",
+            "ldap.group-auth-pattern",
+            "ldap.user-bind-pattern",
+            "http-server.authentication.jwt.key-file",
+        ] {
+            assert_eq!(fact(&report, key).runtime, RuntimeState::Redacted);
+        }
+        assert!(!format!("{report:?}").contains("private-"));
+    }
+}
+
+#[test]
+fn jwt_requires_a_source_and_rejects_client_overrides() {
+    for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
+        let root = tempfile::tempdir().unwrap();
+        let settings =
+            "http-server.authentication.type=Jwt\nhttp-server.process-forwarded=ACCEPT\n";
+        let failure = try_prepare(root.path(), role, settings).err().unwrap();
+        assert_eq!(
+            failure.source.key.as_deref(),
+            Some("http-server.authentication.jwt.key-file")
+        );
+        let remote =
+            format!("{settings}http-server.authentication.jwt.key-file=https://localhost/keys\n");
+        prepare(root.path(), role, &remote);
+        let failure = try_prepare(
+            root.path(),
+            role,
+            &format!("{remote}jwk.http-client.connect-timeout=2s\n"),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            failure.source.key.as_deref(),
+            Some("jwk.http-client.connect-timeout")
+        );
     }
 }

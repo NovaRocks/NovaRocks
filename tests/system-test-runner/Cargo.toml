@@ -64,6 +64,13 @@ prost.workspace = true
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+ring = "0.17"
+p521 = { version = "0.13.3", features = ["ecdsa"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rcgen.workspace = true
+rustls = { workspace = true, features = ["ring", "tls12"] }
+tokio-rustls.workspace = true
+ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-ring"] }
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }

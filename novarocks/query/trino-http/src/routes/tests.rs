@@ -160,6 +160,7 @@ pub(crate) fn auth() -> Arc<dyn novarocks_http_access::Authenticator> {
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
+        jwt: None,
         passwords: vec![],
         groups: None,
     })
@@ -836,11 +837,15 @@ async fn submitting_with_password_freezes_groups_before_the_first_claim() {
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
-        passwords: vec![PasswordFile {
-            path,
-            refresh: Duration::from_secs(60),
-            cache_size: 1,
-        }],
+        jwt: None,
+        passwords: vec![
+            PasswordFile {
+                path,
+                refresh: Duration::from_secs(60),
+                cache_size: 1,
+            }
+            .into(),
+        ],
         groups: Some(GroupFile {
             path: group_path.clone(),
             refresh: Duration::from_millis(1),

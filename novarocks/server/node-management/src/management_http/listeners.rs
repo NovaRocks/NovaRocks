@@ -160,6 +160,7 @@ pub(crate) fn test_authentication() -> PreparedAuthentication {
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
+        jwt: None,
         passwords: vec![],
         groups: None,
     })

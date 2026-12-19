@@ -37,6 +37,7 @@ fn config() -> AuthenticationConfig {
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
+        jwt: None,
         passwords: vec![],
         groups: None,
     }
@@ -59,7 +60,9 @@ async fn plaintext_and_fixed_management_never_grant_password_identity() {
     let empty = HeaderMap::new();
     assert_eq!(
         role.authenticate(&empty, false, Statement).await,
-        Err(Error::Unauthorized)
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic
+        ))
     );
     assert_eq!(
         role.authenticate(&empty, false, ManagementRead)
@@ -70,12 +73,16 @@ async fn plaintext_and_fixed_management_never_grant_password_identity() {
     );
     assert_eq!(
         role.authenticate(&empty, true, ManagementRead).await,
-        Err(Error::Unauthorized)
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic
+        ))
     );
     assert_eq!(
         role.authenticate(&basic(b"alice:pw"), false, Statement)
             .await,
-        Err(Error::Unauthorized)
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic
+        ))
     );
     assert_eq!(
         role.authenticate(&basic(b"jos\xe9:"), true, Statement)
@@ -122,11 +129,14 @@ async fn password_mapping_is_method_local_and_rewrites_only_the_selected_echo() 
     let mut cfg = config();
     cfg.https_methods = vec![Method::Password, Method::Insecure];
     cfg.password_mapping = Mapping::File(map);
-    cfg.passwords.push(PasswordFile {
-        path,
-        refresh: Duration::from_secs(30),
-        cache_size: 10,
-    });
+    cfg.passwords.push(
+        PasswordFile {
+            path,
+            refresh: Duration::from_secs(30),
+            cache_size: 10,
+        }
+        .into(),
+    );
     let prepared = PreparedAuthentication::prepare(cfg).unwrap();
     assert!(!format!("{prepared:?}").contains("acme"));
     let role = prepared.start(1).unwrap();
@@ -138,7 +148,9 @@ async fn password_mapping_is_method_local_and_rewrites_only_the_selected_echo() 
     assert_eq!(alice.method, Method::Password);
     assert_eq!(
         role.authenticate(&headers, false, Statement).await,
-        Err(Error::Unauthorized)
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic
+        ))
     );
     headers.insert("x-trino-original-user", "ALICE@acme".parse().unwrap());
     assert_eq!(
@@ -160,7 +172,9 @@ async fn password_mapping_is_method_local_and_rewrites_only_the_selected_echo() 
     assert_eq!(
         role.authenticate(&basic(b"bob:wrong"), true, Statement)
             .await,
-        Err(Error::Unauthorized)
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic
+        ))
     );
     assert_eq!(
         role.authenticate(&basic(b"bob:"), true, Statement)
@@ -180,11 +194,14 @@ async fn expired_security_files_fail_closed_and_recover_without_changing_admitte
     let mut cfg = config();
     cfg.https_methods = vec![Method::Password];
     let refresh = Duration::from_millis(1);
-    cfg.passwords.push(PasswordFile {
-        path: path.clone(),
-        refresh,
-        cache_size: 3,
-    });
+    cfg.passwords.push(
+        PasswordFile {
+            path: path.clone(),
+            refresh,
+            cache_size: 3,
+        }
+        .into(),
+    );
     cfg.groups = Some(GroupFile {
         path: group.clone(),
         refresh,
@@ -232,7 +249,9 @@ async fn expired_security_files_fail_closed_and_recover_without_changing_admitte
     tokio::time::sleep(refresh).await;
     assert_eq!(
         role.authenticate(&login, true, Statement).await,
-        Err(Error::Unauthorized)
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic
+        ))
     );
     role.shutdown().await;
 }
@@ -248,10 +267,13 @@ async fn ordered_files_distinguish_rejection_from_a_service_failure() {
     cfg.https_methods = vec![Method::Insecure, Method::Password];
     cfg.passwords = [first.clone(), second.clone()]
         .into_iter()
-        .map(|path| PasswordFile {
-            path,
-            refresh: Duration::from_millis(1),
-            cache_size: 0,
+        .map(|path| {
+            PasswordFile {
+                path,
+                refresh: Duration::from_millis(1),
+                cache_size: 0,
+            }
+            .into()
         })
         .collect();
     let (source, _) = PreparedAuthentication::prepare_with_source(cfg.clone()).unwrap_err();

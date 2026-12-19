@@ -15,6 +15,18 @@ bcrypt = "0.17"
 futures.workspace = true
 hex.workspace = true
 http.workspace = true
+hyper = { workspace = true, features = ["client", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+ldap3 = { version = "0.12.1", default-features = false, features = ["tls-rustls-ring"] }
+p521 = { version = "0.13.3", features = ["ecdsa"] }
+p256 = "0.13"
+p384 = "0.13"
+pem = "3"
+pkcs1 = { version = "0.7", features = ["alloc"] }
+spki = { version = "0.7", features = ["alloc"] }
+rustls-native-certs = "0.8"
+url.workspace = true
+percent-encoding = "2"
 lru = "0.18"
 novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true
@@ -33,6 +45,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 
 [dev-dependencies]
+rand_core = { version = "0.6", features = ["getrandom"] }
 novarocks-rpc-trust.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true

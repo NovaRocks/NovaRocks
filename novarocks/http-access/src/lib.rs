@@ -154,7 +154,9 @@ impl HttpAccess {
                                 AuthenticationError::Disabled
                                 | AuthenticationError::PermissionDenied,
                             ) => return StatusCode::FORBIDDEN.into_response(),
-                            Err(AuthenticationError::Unauthorized) => return unauthorized(),
+                            Err(AuthenticationError::Unauthorized(challenges)) => {
+                                return unauthorized(challenges);
+                            }
                             Err(AuthenticationError::Unavailable) => {
                                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
                             }
@@ -255,16 +257,22 @@ fn is_forwarding_header(name: &header::HeaderName) -> bool {
     name.as_str().starts_with("x-forwarded-")
 }
 
-fn unauthorized() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        [(
-            header::WWW_AUTHENTICATE,
-            HeaderValue::from_static("Basic realm=\"Trino\""),
-        )],
-        "Authentication required",
-    )
-        .into_response()
+fn unauthorized(challenges: Challenges) -> Response {
+    const BASIC: &str = "Basic realm=\"Trino\"";
+    const BEARER: &str = "Bearer realm=\"Trino\", token_type=\"JWT\"";
+    let values: &[&str] = match challenges {
+        Challenges::Basic => &[BASIC],
+        Challenges::Bearer => &[BEARER],
+        Challenges::BasicThenBearer => &[BASIC, BEARER],
+        Challenges::BearerThenBasic => &[BEARER, BASIC],
+    };
+    let mut response = (StatusCode::UNAUTHORIZED, "Authentication required").into_response();
+    for value in values {
+        response
+            .headers_mut()
+            .append(header::WWW_AUTHENTICATE, HeaderValue::from_static(value));
+    }
+    response
 }
 
 #[cfg(test)]

@@ -45,8 +45,13 @@ struct Prepared {
     fixed_https: bool,
     insecure_mapping: UserMapping,
     password_mapping: UserMapping,
-    passwords: Vec<Snapshot<PasswordStore>>,
+    passwords: Vec<PreparedPassword>,
     groups: Option<Snapshot<Groups>>,
+}
+
+enum PreparedPassword {
+    File(Snapshot<PasswordStore>),
+    Ldap(Box<crate::config::LdapConfig>),
 }
 
 impl fmt::Debug for PreparedAuthentication {
@@ -64,6 +69,8 @@ pub enum AuthenticationSource {
     Groups,
     InsecureMapping,
     PasswordMapping,
+    JwtKey,
+    JwtMapping,
 }
 
 impl PreparedAuthentication {
@@ -84,6 +91,9 @@ impl PreparedAuthentication {
                 "expected an ordered list of authentication methods".into(),
             ));
         }
+        if config.https_methods.contains(&Method::Jwt) && config.jwt.is_none() {
+            return Err((JwtKey, "JWT requires verification keys".into()));
+        }
         let password = config.https_methods.contains(&Method::Password);
         if password && config.passwords.is_empty() {
             return Err((Methods, "PASSWORD requires a password authenticator".into()));
@@ -93,9 +103,13 @@ impl PreparedAuthentication {
                 .passwords
                 .into_iter()
                 .enumerate()
-                .map(|(i, file)| {
-                    Snapshot::prepare(file.refresh, move || PasswordStore::load(&file))
-                        .map_err(|e| (Password(i), e))
+                .map(|(i, file)| match file {
+                    crate::config::PasswordConfig::File(file) => {
+                        Snapshot::prepare(file.refresh, move || PasswordStore::load(&file))
+                            .map(PreparedPassword::File)
+                            .map_err(|e| (Password(i), e))
+                    }
+                    crate::config::PasswordConfig::Ldap(ldap) => Ok(PreparedPassword::Ldap(ldap)),
                 })
                 .collect::<Result<_, _>>()?
         } else {
@@ -130,6 +144,15 @@ impl PreparedAuthentication {
         threads: usize,
         observation: Option<novarocks_memory::LaneShards>,
     ) -> Result<Arc<RoleAuthentication>, String> {
+        if self.0.methods.contains(&Method::Jwt)
+            || self
+                .0
+                .passwords
+                .iter()
+                .any(|item| matches!(item, PreparedPassword::Ldap(_)))
+        {
+            return Err("External authentication is not installed".into());
+        }
         let pool = (!self.0.passwords.is_empty())
             .then(|| ComputePool::with_observation(threads, observation.clone()))
             .transpose()?;
@@ -165,6 +188,9 @@ impl RoleAuthentication {
     async fn password_matches(&self, user: &str, password: &SecretValue) -> Result<bool, Error> {
         let pool = self.pool.as_ref().ok_or(Error::Unavailable)?;
         for file in &self.config.passwords {
+            let PreparedPassword::File(file) = file else {
+                return Err(Error::Unavailable);
+            };
             let store = file.current(&self.files).await?;
             if store.verify(user, password, &self.cache_key, pool).await? {
                 return Ok(true);
@@ -270,7 +296,7 @@ impl Authenticator for RoleAuthentication {
                     }
                     (user.as_str(), config.password_mapping.apply(user))
                 }
-                Method::FixedManagement => return Err(Error::Unavailable),
+                Method::Jwt | Method::FixedManagement => return Err(Error::Unavailable),
             };
             if let Some(mapped) = mapped {
                 return self
@@ -278,7 +304,9 @@ impl Authenticator for RoleAuthentication {
                     .await;
             }
         }
-        Err(Error::Unauthorized)
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic,
+        ))
     }
 }
 
@@ -286,10 +314,15 @@ fn header<'a>(headers: &'a HeaderMap, key: &str) -> Result<Option<&'a str>, Erro
     let mut values = headers.get_all(key).iter();
     let value = values.next();
     if values.next().is_some() {
-        return Err(Error::Unauthorized);
+        return Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic,
+        ));
     }
     Ok(value
-        .map(|v| v.to_str().map_err(|_| Error::Unauthorized))
+        .map(|v| {
+            v.to_str()
+                .map_err(|_| Error::Unauthorized(novarocks_http_access::Challenges::Basic))
+        })
         .transpose()?
         .filter(|s| !s.is_empty()))
 }
@@ -308,12 +341,16 @@ fn basic(headers: &HeaderMap) -> Result<Option<(String, Option<SecretValue>)>, E
         base64::engine::general_purpose::PAD
             .with_decode_padding_mode(DecodePaddingMode::Indifferent),
     );
-    let decoded = BASIC.decode(data.trim()).map_err(|_| Error::Unauthorized)?;
+    let decoded = BASIC
+        .decode(data.trim())
+        .map_err(|_| Error::Unauthorized(novarocks_http_access::Challenges::Basic))?;
     let mut parts = decoded.splitn(2, |b| *b == b':');
     let user = parts
         .next()
         .filter(|u| !u.is_empty())
-        .ok_or(Error::Unauthorized)?;
+        .ok_or(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic,
+        ))?;
     let password = parts
         .next()
         .filter(|v| !v.is_empty())

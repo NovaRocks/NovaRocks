@@ -29,6 +29,7 @@ pub struct ConnectionFacts {
 pub enum Method {
     Insecure,
     Password,
+    Jwt,
     FixedManagement,
 }
 
@@ -46,7 +47,7 @@ pub struct RequestIdentity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuthenticationError {
     Disabled,
-    Unauthorized,
+    Unauthorized(Challenges),
     PermissionDenied,
     Unavailable,
 }
@@ -65,4 +66,29 @@ pub trait Authenticator: Send + Sync {
         secure: bool,
         purpose: IdentityUse,
     ) -> Result<RequestIdentity, AuthenticationError>;
+}
+
+/// Nonempty, ordered WWW-Authenticate values for the methods attempted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Challenges {
+    Basic,
+    Bearer,
+    BasicThenBearer,
+    BearerThenBasic,
+}
+
+impl Challenges {
+    pub fn for_methods(methods: &[Method]) -> Self {
+        let mut result = None;
+        for method in methods {
+            result = Some(match (result, method) {
+                (None, Method::Jwt) => Self::Bearer,
+                (None, _) => Self::Basic,
+                (Some(Self::Basic), Method::Jwt) => Self::BasicThenBearer,
+                (Some(Self::Bearer), Method::Insecure | Method::Password) => Self::BearerThenBasic,
+                (Some(current), _) => current,
+            });
+        }
+        result.expect("authentication requires at least one method")
+    }
 }
