@@ -1748,8 +1748,4 @@ fn partition_topn_text(kind: novarocks_physical_plan::PartitionTopNType) -> &'st
 }
 
 #[cfg(test)]
-#[path = "completed_tree_tests.rs"]
-mod legacy;
-
-#[cfg(test)]
 mod tests;

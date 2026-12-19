@@ -33,8 +33,8 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
 
-use super::SqlCompileIntent;
-use super::tests::{complete_with_exact_statistics, frozen_table_statistics};
+use super::super::SqlCompileIntent;
+use super::{complete_with_exact_statistics, frozen_table_statistics};
 use crate::compiler::SqlAuthoredPhysicalPlan;
 use crate::planner::distributed::build::{
     AggregateRuntimeDemand, CheckedAggregateLogicalSourceEntry, SqlSourceJournalError,
@@ -101,7 +101,7 @@ fn completed_query_parts_move_original_plan_and_logical_journal_together() {
         .collect::<Vec<_>>();
     assert!(!original_annotations.is_empty());
     let (owner, intent, annotations) = completed.into_parts();
-    assert!(matches!(intent, super::SqlDisplayIntent::Execute));
+    assert!(matches!(intent, super::super::SqlDisplayIntent::Execute));
     assert!(annotations.is_empty());
     assert_eq!(owner.plan() as *const _, original_address);
     assert_eq!(frozen_table_statistics(owner.plan()), original_annotations);

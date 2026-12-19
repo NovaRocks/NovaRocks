@@ -24,8 +24,8 @@ use novarocks_physical_plan::{
     PropertyProofProjectionLimits, extract_fragment_packages,
 };
 
-use super::SqlCompileIntent;
-use super::tests::complete_with_exact_statistics;
+use super::super::SqlCompileIntent;
+use super::complete_with_exact_statistics;
 use crate::compiler::{SqlAuthoredPhysicalPlan, SqlCompileControl};
 
 // A table-free statement completes on its first step: it has no catalog,
@@ -35,7 +35,7 @@ fn table_free_owner(
     sql: &str,
 ) -> SqlAuthoredPhysicalPlan {
     crate::compiler::SqlCompiler::start(
-        super::tests::request(authors, sql, SqlCompileIntent::Query)
+        super::request(authors, sql, SqlCompileIntent::Query)
             .try_into_completion()
             .expect("completion seed"),
         &SqlCompileControl::unbounded(),

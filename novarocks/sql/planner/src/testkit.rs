@@ -19,6 +19,8 @@
 use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable, SqlViewDefinition};
 use crate::compiler::SqlCatalogSnapshot;
 
+pub mod completion;
+
 /// Use the same limits as the analyzer's internal entry point.
 pub fn test_constant_policy() -> novarocks_constant_types::ConstantValidation {
     crate::constant::test_constant_policy()
@@ -51,4 +53,34 @@ impl SqlCatalogSnapshot for NoCatalog {
     fn planner_table_provider(&self) -> &dyn PlannerTableProvider {
         self
     }
+}
+
+/// Resolve all ordinary tables as missing, keeping the requested table name.
+pub struct EmptyCatalog;
+
+impl PlannerTableProvider for EmptyCatalog {
+    fn resolve_table_for_analysis(
+        &self,
+        catalog: Option<&str>,
+        _database: &str,
+        table: &str,
+    ) -> Result<crate::catalog::ResolvedAnalyzerTable, String> {
+        let _ = catalog;
+        Err(format!("table not found: {table}"))
+    }
+}
+
+/// Return the diagnostic of a known declaration without an installed implementation.
+pub fn unavailable_message(name: &str, arguments: &[novarocks_scalar_types::ValueKind]) -> String {
+    use novarocks_functions::{
+        FunctionBindingError,
+        authoring::{ScalarCallDiagnostic, diagnose_unmatched_scalar},
+    };
+    let Some(ScalarCallDiagnostic::Binding(
+        error @ FunctionBindingError::UnavailableImplementation(_),
+    )) = diagnose_unmatched_scalar(name, None, arguments.iter())
+    else {
+        panic!("expected unavailable declaration for {name}");
+    };
+    error.to_string()
 }

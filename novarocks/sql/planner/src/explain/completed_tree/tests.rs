@@ -18,6 +18,8 @@
 //! The private display index can represent widened, sparse, multi-column
 //! offers independently of which shapes the current optimizer extracts.
 
+mod rendering;
+
 use std::collections::BTreeMap;
 
 use novarocks_connector_api::connector::read_stack::negotiation::ReadPushdownDisposition;

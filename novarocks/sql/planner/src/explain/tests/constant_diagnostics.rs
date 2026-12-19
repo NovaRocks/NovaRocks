@@ -15,7 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
+//! Exercise constant selection and control propagation through private formatters.
+
+use super::super::*;
 use crate::analysis::{BinOp, ExprKind, LiteralValue, ProjectItem, SortItem, TypedExpr};
 use crate::compiler::SqlCompileError;
 use crate::planner::logical::LogicalPlanKind;
@@ -107,15 +109,15 @@ fn format_sort_items(
     items: &[SortItem],
     control: &dyn PureCompileControl,
 ) -> Result<Vec<String>, SqlCompileError> {
-    let diagnostic = super::completed::RenderDiagnostic::new(control);
-    let mut output = super::completed::ExplainRenderOutput::new_observed(
-        super::completed::ExplainRenderBudget::default(),
+    let diagnostic = super::super::completed::RenderDiagnostic::new(control);
+    let mut output = super::super::completed::ExplainRenderOutput::new_observed(
+        super::super::completed::ExplainRenderBudget::default(),
         control,
     )?;
     for item in items {
         let result = output.push(format_args!(
             "{}",
-            super::logical::SortItems(std::slice::from_ref(item), Some(&diagnostic))
+            super::super::logical::SortItems(std::slice::from_ref(item), Some(&diagnostic))
         ));
         if let Some(error) = diagnostic.take_error() {
             return Err(error);

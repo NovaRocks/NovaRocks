@@ -25,6 +25,7 @@ mod binding;
 mod call_dependency_loans;
 mod call_sources;
 mod compile_control;
+mod completion;
 mod constant_folding;
 mod constant_limits;
 mod cte_multicast;

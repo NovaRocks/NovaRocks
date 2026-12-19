@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
+//! Inspect the private traversal, display indexes and streaming budget with
+//! hand-built fragments, including graphs the compiler cannot publish.
+
+use super::super::*;
 use crate::test_constants::{self as checked, FragmentBuilder};
 use novarocks_expression_types::RootScope;
 use novarocks_physical_plan::{

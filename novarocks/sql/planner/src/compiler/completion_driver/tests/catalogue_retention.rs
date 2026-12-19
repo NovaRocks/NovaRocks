@@ -17,10 +17,8 @@
 
 //! Original catalogue ownership through real completion paths.
 
-use super::tests::{
-    answer_catalog, answer_connector, answer_exact_statistics, incomplete, request,
-};
-use super::*;
+use super::super::*;
+use super::{answer_catalog, answer_connector, answer_exact_statistics, incomplete, request};
 use crate::compiler::SessionOptimizerSettings;
 use std::sync::{
     Weak,

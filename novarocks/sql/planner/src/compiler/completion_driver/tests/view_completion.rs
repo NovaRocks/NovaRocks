@@ -17,35 +17,20 @@
 
 //! Real completion transitions for stored-view dependency closure.
 
-use super::*;
-use crate::catalog::{SqlViewColumn, SqlViewDefinition};
+use super::super::*;
+use crate::catalog::SqlViewColumn;
 use crate::compiler::{
     CatalogRelationFact, CatalogRelationNeed, CatalogTimeTravelResolution, CompletionLimits,
     CompletionProtocolError, CompletionResource, DEFAULT_COMPLETION_LIMITS,
     SqlCapturedCatalogPreparation, SqlCompilation, SqlCompileProgress, SqlCompileProgressError,
     SqlFactBatch, SqlNeedBatch,
 };
+use crate::testkit::completion::{selection_reference_facts, view_definition as definition};
 use novarocks_scalar_types::FunctionValueType;
 use std::sync::Arc;
 
-fn definition(need: &crate::compiler::CatalogRelationNeed, sql: &str) -> Arc<SqlViewDefinition> {
-    Arc::new(SqlViewDefinition {
-        identity: need.relation().clone(),
-        origin: crate::catalog::SqlViewOrigin::Session,
-        dialect: crate::catalog::SqlViewDialect::Trino,
-        version: "immutable-version-1".into(),
-        raw_sql: sql.into(),
-        default_catalog: need.relation().catalog.as_str().into(),
-        default_database: need.relation().namespace.as_str().into(),
-        columns: vec![SqlViewColumn {
-            name: "x".into(),
-            value_type: FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
-        }]
-        .into(),
-    })
-}
 fn start(limits: CompletionLimits) -> SqlCompilation {
-    let mut request = super::tests::request(
+    let mut request = super::request(
         installed![Identity],
         "SELECT x FROM v0",
         SqlCompileIntent::Query,
@@ -228,7 +213,7 @@ fn immutable_version_cannot_change_body_when_revisited_by_exact_lookup() {
 
 #[test]
 fn expression_subquery_dependencies_use_saved_context_without_caller_ctes() {
-    let request = super::tests::request(
+    let request = super::request(
         installed![Identity],
         "WITH leaf AS (SELECT 'caller' AS x) SELECT x FROM v0",
         SqlCompileIntent::Query,
@@ -272,7 +257,7 @@ fn query(sql: &str) -> novarocks_sql_parser::ast::Query {
 
 #[test]
 fn implicit_local_and_explicit_external_view_facts_keep_distinct_actual_identities() {
-    let request = super::tests::request(
+    let request = super::request(
         installed![Identity],
         "SELECT a.x, b.x FROM v0 a CROSS JOIN iceberg.db.v0 b",
         SqlCompileIntent::Query,
@@ -310,7 +295,7 @@ fn implicit_local_and_explicit_external_view_facts_keep_distinct_actual_identiti
 
 #[test]
 fn one_statement_cannot_mix_versions_of_one_actual_view_through_different_qualifications() {
-    let request = super::tests::request(
+    let request = super::request(
         installed![Identity],
         "SELECT a.x, b.x FROM v0 a CROSS JOIN iceberg.db.v0 b",
         SqlCompileIntent::Query,
@@ -356,7 +341,7 @@ fn stored_collector_semantic_refusals_reach_the_actual_view_analysis_boundary() 
 
 #[test]
 fn schema_only_closure_uses_current_exchange_bytes_instead_of_accumulating_old_rounds() {
-    use super::super::completion_catalog::CatalogCompletionState;
+    use crate::compiler::completion_catalog::CatalogCompletionState;
     let control = SqlCompileControl::unbounded();
     let mut state = CatalogCompletionState::try_new(
         query("SELECT x FROM v0"),
@@ -387,7 +372,7 @@ fn schema_only_closure_uses_current_exchange_bytes_instead_of_accumulating_old_r
 
 #[test]
 fn legacy_schema_only_terminal_cannot_bypass_incoming_fact_bytes() {
-    let source = super::super::SqlCapturedCatalogPreparation::try_new(
+    let source = crate::compiler::SqlCapturedCatalogPreparation::try_new(
         query("SELECT x FROM missing"),
         Some("iceberg"),
         "db",
@@ -406,7 +391,7 @@ fn legacy_schema_only_terminal_cannot_bypass_incoming_fact_bytes() {
 fn definition_capture_freezes_exact_context_and_recognizes_replacement_before_old_body_io() {
     let installation = installation![Identity];
 
-    use super::super::SqlCapturedCatalogPreparation;
+    use crate::compiler::SqlCapturedCatalogPreparation;
     let target = novarocks_catalog_types::naming::TableIdentity {
         catalog: "iceberg".into(),
         namespace: "db".into(),
@@ -480,21 +465,21 @@ fn unsupported_saved_quoted_identifier_is_not_an_unrequested_fact_protocol_error
 fn dml_and_logical_explain_analyze_the_same_closed_saved_view_facts() {
     let installation = installation![Identity];
 
-    let session = || super::super::SqlSessionContext {
+    let session = || crate::compiler::SqlSessionContext {
         current_catalog: Some("iceberg".into()),
         current_database: "db".into(),
-        optimizer_settings: super::super::SessionOptimizerSettings::default(),
+        optimizer_settings: crate::compiler::SessionOptimizerSettings::default(),
         sql_semantics: crate::sql_mode::SqlSemanticSettings::default(),
     };
     let control = SqlCompileControl::unbounded();
-    let mut dml = super::super::SqlDmlCatalogPreparation::try_new(
-        super::super::SqlStatementInput::parsed_query(Box::new(query("SELECT x FROM v0"))),
+    let mut dml = crate::compiler::SqlDmlCatalogPreparation::try_new(
+        crate::compiler::SqlStatementInput::parsed_query(Box::new(query("SELECT x FROM v0"))),
         session(),
         control.clone(),
-        super::super::RootDistributionRequirement::Any,
+        crate::compiler::RootDistributionRequirement::Any,
     )
     .unwrap();
-    let mut logical = super::super::SqlLogicalExplainCatalog::try_new(
+    let mut logical = crate::compiler::SqlLogicalExplainCatalog::try_new(
         query("SELECT x FROM v0"),
         session(),
         control,
@@ -525,7 +510,7 @@ fn dml_and_logical_explain_analyze_the_same_closed_saved_view_facts() {
                 installation.metadata(),
                 installation.clone(),
                 crate::constant::test_constant_policy(),
-                super::super::SqlPlanningEnvironment::Distributed,
+                crate::compiler::SqlPlanningEnvironment::Distributed,
                 crate::explain::ExplainLevel::Normal,
             )
             .unwrap()
@@ -535,7 +520,7 @@ fn dml_and_logical_explain_analyze_the_same_closed_saved_view_facts() {
 
 #[test]
 fn schema_only_continuation_rejects_an_empty_round_without_outstanding_needs() {
-    let source = super::super::SqlCapturedCatalogPreparation::try_new(
+    let source = crate::compiler::SqlCapturedCatalogPreparation::try_new(
         query("SELECT 1 AS x"),
         Some("iceberg"),
         "db",
@@ -546,27 +531,6 @@ fn schema_only_continuation_rejects_an_empty_round_without_outstanding_needs() {
         source.continue_catalog(Box::default()),
         Err(SqlCompileError::InvalidRequest(_))
     ));
-}
-
-fn selection_reference_facts() -> crate::planning::catalog::SqlTimeTravelReferenceMetadataFacts {
-    use crate::planning::catalog::*;
-    SqlTimeTravelReferenceMetadataFacts::try_new(
-        vec![10, 20],
-        vec![
-            SqlTimeTravelSnapshotLogFacts::new(10, 1000),
-            SqlTimeTravelSnapshotLogFacts::new(20, 2000),
-        ],
-        vec![
-            SqlTimeTravelNamedReferenceFacts::try_new(
-                "backup".into(),
-                SqlTimeTravelReferenceKind::Tag,
-                10,
-            )
-            .unwrap(),
-        ],
-        Some(20),
-    )
-    .unwrap()
 }
 
 fn selection_table(

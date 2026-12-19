@@ -15,8 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Verify the SQL completion protocol with private compiler inputs.
+//! Verify the SQL completion protocol with private compiler inputs.
+//! Check the private physical inputs, retained need bytes and original snapshot identities.
+
+mod catalogue_retention;
+mod owned_plan_movement;
+mod package_semantics;
 mod system_keys;
+mod view_completion;
 
 fn collect_connector_test_needs(
     plan: PhysicalPlanNode,
@@ -41,38 +47,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use arrow::datatypes::DataType;
-use novarocks_connector_types::ConnectorReadBinding;
-use novarocks_connector_types::{
-    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadRelationPayload,
-};
 use novarocks_physical_plan::ValueType;
-use novarocks_physical_plan::{
-    ConnectorColumnReference, ConnectorReadReference, ExactInputVersion, NodeKind,
-    PredicateGuaranteeKind,
-};
+use novarocks_physical_plan::{NodeKind, PredicateGuaranteeKind};
 
 use super::*;
 use crate::catalog::ResolvedAnalyzerTable;
 use crate::compiler::{
-    CatalogRelationFact, CatalogRelationNeed, ConnectorReadColumnFact, ConnectorReadFact,
-    ConnectorReadLimitFact, ConnectorReadPredicateFact, ConnectorReadRequestBinding,
-    DEFAULT_COMPLETION_LIMITS, MaterializedViewFact, ProjectedReadProperties,
-    SessionOptimizerSettings, SqlCancellationObservation, SqlCompilation, SqlCompileProgress,
-    SqlCompileProgressError, SqlFactBatch, StatisticsFact,
+    CatalogRelationFact, CatalogRelationNeed, ConnectorReadFact, ConnectorReadPredicateFact,
+    DEFAULT_COMPLETION_LIMITS, MaterializedViewFact, SqlCancellationObservation, SqlCompilation,
+    SqlCompileProgress, SqlCompileProgressError, SqlFactBatch, StatisticsFact,
 };
 use crate::planner::table::{
     ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector,
 };
 use crate::planning::dml::DmlStatisticsEvidence;
 
-pub(super) fn request(
-    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    sql: &str,
-    intent: SqlCompileIntent,
-) -> SqlFinalPlanCompileRequest {
-    request_with_mv(authors, sql, intent, false)
-}
+use crate::testkit::completion::request;
 
 fn request_with_mv(
     authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -96,31 +86,12 @@ fn request_with_control(
     mv_enabled: bool,
     control: SqlCompileControl,
 ) -> SqlFinalPlanCompileRequest {
-    let optimizer_settings = SessionOptimizerSettings {
-        enable_materialized_view_rewrite: Some(mv_enabled),
-        disabled_rules: vec!["FoldConstant".into()],
-        ..SessionOptimizerSettings::default()
-    };
-    SqlFinalPlanCompileRequest::new(
-        PlanVersionId::try_new([17; 16]).expect("plan version"),
-        SqlStatementInput::parsed_query(crate::compiler::test_query(sql)),
-        intent,
-        SqlSessionContext {
-            sql_semantics: crate::sql_mode::SqlSemanticSettings::default(),
-            current_catalog: Some("iceberg".to_string()),
-            current_database: "db".to_string(),
-            optimizer_settings,
-        },
-        SqlPlanningEnvironment::Distributed,
-        crate::compiler::SqlFunctionCatalog::snapshot(authors.metadata()),
+    crate::testkit::completion::driver_request(
         authors,
-        crate::constant::test_constant_policy(),
+        sql,
+        intent,
+        mv_enabled,
         control,
-        PipelineDopDomain {
-            min: 1,
-            max: 8,
-            requires_power_of_two: true,
-        },
         DEFAULT_COMPLETION_LIMITS,
     )
 }
@@ -561,91 +532,16 @@ pub(super) fn resolved_table(need: &CatalogRelationNeed) -> ResolvedAnalyzerTabl
     )
 }
 
-fn connector_binding() -> ConnectorReadBinding {
-    let connector_name = ConnectorName::parse("iceberg").expect("connector name");
-    let catalog_name = CatalogName::parse("lakehouse").expect("catalog name");
-    ConnectorReadBinding::new(
-        CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
-        connector_name,
-    )
-}
-
-fn encoded(
-    binding: &ConnectorReadBinding,
-    category: ConnectorCodecCategory,
-) -> ConnectorEncodedPayload {
-    ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(
-            binding.connector_name().clone(),
-            binding.catalog_handle().clone(),
-            category,
-        ),
-        vec![category as u8 + 1].into(),
-    )
-}
-
 pub(super) fn connector_contract(need: &ConnectorReadNeed) -> ConnectorReadStaticContract {
-    let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
-        PredicateGuaranteeKind::Exact
+    let coverage: Box<[u8]> = if matches!(
+        need.relation(),
+        crate::compiler::ConnectorReadRelationNeed::Metadata { .. }
+    ) {
+        Box::from(*b"fixture-metadata-coverage")
     } else {
-        PredicateGuaranteeKind::PruningOnly
+        Box::default()
     };
-    let binding = connector_binding();
-    ConnectorReadStaticContract {
-        sql_binding: need.binding(),
-        request: ConnectorReadRequestBinding::from_need(need),
-        read: ConnectorReadReference {
-            binding: binding.clone(),
-            input_version: ExactInputVersion::try_new([9]).expect("input version"),
-            relation: ConnectorReadRelationPayload::new(
-                need.relation().relation_kind(),
-                encoded(&binding, ConnectorCodecCategory::ReadTable),
-                encoded(&binding, ConnectorCodecCategory::ReadView),
-            ),
-        },
-        metadata_kind: matches!(
-            need.relation(),
-            crate::compiler::ConnectorReadRelationNeed::Metadata { .. }
-        )
-        .then(|| {
-            novarocks_connector_types::ConnectorReadMetadataKind::try_new("$fixture-metadata")
-                .expect("fixture metadata kind")
-        }),
-        selection_digest: [8; 32],
-        schema: need
-            .columns()
-            .iter()
-            .map(|column| {
-                ConnectorReadColumnFact::new(
-                    column.ordinal(),
-                    ConnectorColumnReference {
-                        column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn),
-                    },
-                    column.engine_type().clone(),
-                )
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-        predicates: need
-            .predicates()
-            .iter()
-            .map(|predicate| ConnectorReadPredicateFact::new(predicate.occurrence(), guarantee))
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-        limit: need.limit().map_or(
-            ConnectorReadLimitFact::NotRequested,
-            ConnectorReadLimitFact::Exact,
-        ),
-        provided_properties: ProjectedReadProperties::unconstrained(),
-        coverage_evidence: if matches!(
-            need.relation(),
-            crate::compiler::ConnectorReadRelationNeed::Metadata { .. }
-        ) {
-            Box::from(*b"fixture-metadata-coverage")
-        } else {
-            Box::default()
-        },
-    }
+    crate::fixtures::projected_read_contract(need, PredicateGuaranteeKind::Exact, coverage)
 }
 
 fn catalog_facts(compilation: &SqlCompilation) -> SqlFactBatch {
