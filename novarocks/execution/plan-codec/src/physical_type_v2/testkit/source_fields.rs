@@ -25,12 +25,8 @@ use novarocks_scalar_types::CompileControlError;
 use novarocks_scalar_types::CompilePhase;
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_scalar_types::PureCompileControl;
-use novarocks_scalar_types::ValueField;
-use novarocks_scalar_types::ValueKind;
-use novarocks_scalar_types::ValueLayout;
 use novarocks_scalar_types::ValueLogicalType;
 use novarocks_scalar_types::ValueSchemaCreation;
-use novarocks_scalar_types::ValueTypeRef;
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::alloc::Layout;
 

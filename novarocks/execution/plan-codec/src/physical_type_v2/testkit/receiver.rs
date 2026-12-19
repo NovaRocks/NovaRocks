@@ -16,12 +16,9 @@
 // under the License.
 
 use super::super::*;
-use crate::host_projection_v2::ProjectionFailure;
-use arrow::datatypes::Field;
 use novarocks_proto::physical_package_v2 as raw;
 use novarocks_proto::physical_type_v2 as wire;
 use novarocks_proto::plan;
-use novarocks_proto::value_type as logical;
 use novarocks_scalar_types::CompileCheckpoints;
 use novarocks_scalar_types::CompileControlError;
 use novarocks_scalar_types::CompilePhase;
