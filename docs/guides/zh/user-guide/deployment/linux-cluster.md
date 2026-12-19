@@ -277,3 +277,5 @@ DROP SCHEMA lake.orders_check;
 `Not running` 和状态码 3 表示进程不在运行。另查日志有无最终超时、残留进程和仍监听的端口。若只有一个节点需要下线，先看[运行期成员管理](../administration/cluster.md)。
 
 本页的目录、预检、启动、成员变化和读表已在同一台 macOS arm64 主机使用 dev 构建及不同回环端口复核。Linux release 构建、跨机分发、用户权限和网络路径需在目标四机单独验证。
+
+保留初始表继续[替换节点并验证访问权限](../administration/replace-worker.md)。
