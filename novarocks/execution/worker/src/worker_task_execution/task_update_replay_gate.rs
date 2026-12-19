@@ -22,11 +22,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use novarocks_connector_api::connector::ConnectorStopView;
 use novarocks_dev_controls::scope::{ControlCancellation, ProcessBinding};
 use novarocks_execution::connector::SplitQueues;
 use novarocks_execution::connector::scan_queue::TestSplitConsumptionGate;
 use novarocks_execution_types::{TaskDomainUpdate, TaskIdentity, TaskOperationId, UpdateTask};
+use novarocks_resource_api::stop::StopToken;
 use novarocks_worker::TestTaskUpdateConsumptionReservation;
 use tokio::sync::Notify;
 
@@ -117,7 +117,7 @@ pub(super) struct TaskUpdateReplayGate {
     state: Mutex<State>,
     inputs: Vec<Arc<TestSplitConsumptionGate>>,
     control: ControlCancellation,
-    task_stop: ConnectorStopView,
+    task_stop: StopToken,
     claim: Mutex<Option<RpcFaultClaim>>,
     released: Arc<Notify>,
     monitor: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -128,7 +128,7 @@ impl TaskUpdateReplayGate {
         request: &UpdateTask,
         queues: &SplitQueues<S>,
         control: ControlCancellation,
-        task_stop: ConnectorStopView,
+        task_stop: StopToken,
     ) -> Result<Arc<Self>, ReplayReservationFailure> {
         if control.process() != ProcessBinding::Worker(request.identity().worker_process_id())
             || !control.is_active()
@@ -378,7 +378,6 @@ mod tests {
         Controlled, bind_fixture, controlled, controlled_replay, end_fixture, task,
     };
     use novarocks_cluster_types::UniqueId;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_dev_controls::QueryLifecycleFaultKind;
     use novarocks_execution::connector::{
         ScheduledSplitFacts, SplitPoll, SplitQueueConfig, SplitQueueKey, SplitQueueRegistry,
@@ -387,6 +386,7 @@ mod tests {
         CodecOwnedContent, ContentFingerprint, PlanNodeId, SplitAssignmentIntent, SplitOffer,
         SplitSequence,
     };
+    use novarocks_resource_api::stop::StopSource;
 
     #[derive(Debug)]
     struct Content;
@@ -488,7 +488,7 @@ mod tests {
             &request,
             &queues,
             target.cancellation(),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
         )
         .unwrap();
         let runtime = runtime();
@@ -577,7 +577,7 @@ mod tests {
             &request,
             &queues,
             target.cancellation(),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
         )
         .unwrap();
         let runtime = runtime();
@@ -637,7 +637,7 @@ mod tests {
             &request,
             &queues,
             target.cancellation(),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
         )
         .unwrap();
         let queue = queues.queue(0);
@@ -692,7 +692,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
             let queues = queues(&fixture);
-            let task_stop = ConnectorStopOwner::new();
+            let task_stop = StopSource::new();
             let gate = TaskUpdateReplayGate::reserve(
                 &request,
                 &queues,
@@ -760,7 +760,7 @@ mod tests {
             &request,
             &queues,
             target.cancellation(),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
         )
         .unwrap();
         let runtime = runtime();
@@ -794,7 +794,7 @@ mod tests {
             &request,
             &queues,
             target.cancellation(),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
         )
         .unwrap();
         let runtime = runtime();

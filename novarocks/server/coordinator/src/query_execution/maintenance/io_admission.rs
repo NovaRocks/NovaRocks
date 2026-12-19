@@ -1679,7 +1679,8 @@ mod original_governor_tests {
 
     #[test]
     fn connector_retention_and_publication_fact_survive_the_original_progress_loan() {
-        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::ConnectorRequestContext;
+        use novarocks_resource_api::stop::StopSource;
         let (control, root) = original_governor();
         let scope = root.owner.scope();
         let bytes = MetadataIoAdmission::body_metadata_bytes().unwrap();
@@ -1691,7 +1692,7 @@ mod original_governor_tests {
         )
         .unwrap();
         let source = MetadataIoAdmission::new(scope.clone(), profile, bytes).unwrap();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(10),
             stop.view(),
@@ -1943,8 +1944,9 @@ mod original_governor_tests {
     #[test]
     fn positive_payload_and_original_publication_control_survive_business_cancellation() {
         use novarocks_connector_api::connector::{
-            ConnectorOperationControl, ConnectorRequestContext, ConnectorStopOwner,
+            ConnectorOperationControl, ConnectorRequestContext,
         };
+        use novarocks_resource_api::stop::StopSource;
         let (control, root) = original_governor();
         let source = MetadataIoAdmission::for_original_source(
             &root.owner,
@@ -1962,7 +1964,7 @@ mod original_governor_tests {
         }
         assert!(ready);
         let binding = source.root_capacity().unwrap();
-        let business_stop = ConnectorStopOwner::new();
+        let business_stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(10),
             business_stop.view(),
@@ -1979,7 +1981,7 @@ mod original_governor_tests {
         source.publication_obligation_started();
         let ordinary =
             super::super::rewrite_capture::borrow_positive_capture(&source, &context).unwrap();
-        let obligation_stop = ConnectorStopOwner::new();
+        let obligation_stop = StopSource::new();
         let obligation =
             context.for_existing_obligation(context.deadline(), obligation_stop.view());
         root.owner
@@ -2075,7 +2077,8 @@ mod original_governor_tests {
 
     #[test]
     fn owned_metadata_inventory_sums_independent_contexts_and_keeps_backing_aliases() {
-        use novarocks_connector_api::connector::{ConnectorOwnedMetadata, ConnectorStopOwner};
+        use novarocks_connector_api::connector::ConnectorOwnedMetadata;
+        use novarocks_resource_api::stop::StopSource;
         use std::time::{Duration, Instant};
 
         let (control, root) = original_governor();
@@ -2088,7 +2091,7 @@ mod original_governor_tests {
         )
         .unwrap();
         let source = MetadataIoAdmission::new(root.owner.scope(), profile, source_bytes).unwrap();
-        let stopped = ConnectorStopOwner::new();
+        let stopped = StopSource::new();
         let new_context = || {
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
@@ -2674,7 +2677,8 @@ mod original_governor_tests {
 
     #[test]
     fn selected_request_survives_the_same_original_progress_body_loan() {
-        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::ConnectorRequestContext;
+        use novarocks_resource_api::stop::StopSource;
 
         let (control, root) = original_governor();
         let source_bytes = MetadataIoAdmission::body_metadata_bytes().unwrap();
@@ -2686,7 +2690,7 @@ mod original_governor_tests {
         )
         .unwrap();
         let source = MetadataIoAdmission::new(root.owner.scope(), profile, source_bytes).unwrap();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(10),
             stop.view(),

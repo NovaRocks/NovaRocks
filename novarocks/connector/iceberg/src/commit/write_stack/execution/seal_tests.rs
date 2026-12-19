@@ -30,11 +30,11 @@ use arrow::array::{BinaryArray, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_connector_api::connector::{
     ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceLedger,
-    ConnectorStopOwner,
 };
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{CatalogName, CatalogVersion, ConnectorName};
 use novarocks_failure_types::{FailureClass, FailureProjection};
+use novarocks_resource_api::stop::StopSource;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -82,22 +82,14 @@ impl Fixture {
     async fn writer(
         &self,
         branch: IcebergWriteBranch,
-    ) -> (
-        Box<dyn ConnectorBatchWriter>,
-        RecordBatch,
-        ConnectorStopOwner,
-    ) {
+    ) -> (Box<dyn ConnectorBatchWriter>, RecordBatch, StopSource) {
         self.writer_with_data_input(branch, None).await
     }
     async fn writer_with_data_input(
         &self,
         branch: IcebergWriteBranch,
         data_input: Option<(String, RecordBatch)>,
-    ) -> (
-        Box<dyn ConnectorBatchWriter>,
-        RecordBatch,
-        ConnectorStopOwner,
-    ) {
+    ) -> (Box<dyn ConnectorBatchWriter>, RecordBatch, StopSource) {
         self.writer_with_options(branch, data_input, WriterOptions::default())
             .await
     }
@@ -106,11 +98,7 @@ impl Fixture {
         branch: IcebergWriteBranch,
         data_input: Option<(String, RecordBatch)>,
         options: WriterOptions,
-    ) -> (
-        Box<dyn ConnectorBatchWriter>,
-        RecordBatch,
-        ConnectorStopOwner,
-    ) {
+    ) -> (Box<dyn ConnectorBatchWriter>, RecordBatch, StopSource) {
         let root = format!("file://{}", self.directory.path().display());
         let table = IcebergWriteTableFacts::try_new(
             "6f7c3a0e-0000-4000-8000-000000000001".into(),
@@ -218,7 +206,7 @@ impl Fixture {
             }
             _ => unreachable!("fixture uses data or equality-delete writers"),
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let writer = self
             .execution
             .open_writer(ConnectorOpenWriterRequest {

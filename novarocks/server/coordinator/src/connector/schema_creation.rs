@@ -226,7 +226,7 @@ pub(crate) fn declared_test_metadata_with_creation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_resource_api::stop::StopSource;
 
     #[test]
     fn original_schema_control_source_keeps_its_author_and_interruption_role() {
@@ -243,7 +243,7 @@ mod tests {
 
     #[test]
     fn a_connector_refusal_keeps_its_original_classification_when_stop_arrives_at_return() {
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let failure = with_schema_creation::<()>(&context, |_| {
             stop.request_stop();
@@ -260,7 +260,7 @@ mod tests {
 
     #[test]
     fn successful_preparation_observes_the_original_stop_before_returning() {
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let failure = with_schema_creation(&context, |_| {
             stop.request_stop();
@@ -370,8 +370,7 @@ mod tests {
             table: identity.clone(),
             resolution:
                 novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
-            context: crate::connector::connector_request_context(ConnectorStopOwner::new().view())
-                .unwrap(),
+            context: crate::connector::connector_request_context(StopSource::new().view()).unwrap(),
         };
         let mut load = Box::pin(load_coordinator_table_async(&connector, request));
         fn assert_send<T: Send>(_: &T) {}

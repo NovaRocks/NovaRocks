@@ -69,6 +69,10 @@ async fn batch_decisions_and_counts_precede_cross_root_reentrant_callbacks() {
     let first_view = first.owner.scope().cancellation().unwrap();
     let existing_view = existing.owner.scope().cancellation().unwrap();
     let sealed_view = sealed.owner.scope().cancellation().unwrap();
+    let first_stop = first_view.stop_token();
+    let child_stop = child_view.stop_token();
+    let sealed_stop = sealed_view.stop_token();
+    assert!(existing_view.stop_token().is_stopped());
     let wake = Arc::new(SealAnother {
         sealer: second.owner.success_sealer(),
         outcome: Mutex::new(None),
@@ -91,6 +95,9 @@ async fn batch_decisions_and_counts_precede_cross_root_reentrant_callbacks() {
             CancellationReason::CoordinatorDrainDeadlineExceeded
         ))
     );
+    assert!(first_stop.is_stopped());
+    assert!(child_stop.is_stopped());
+    assert!(!sealed_stop.is_stopped());
     assert_eq!(existing_view.reason(), Some(original));
     assert_eq!(sealed_view.reason(), None);
     assert_eq!(

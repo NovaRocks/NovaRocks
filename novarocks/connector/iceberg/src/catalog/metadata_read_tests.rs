@@ -21,13 +21,14 @@ use super::{CatalogMetadataLoad, CatalogTableName, NovaRocksCatalog};
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog_runtime::RestAccessDelegationMode;
 use crate::rest_protocol::test_server::{BodyPlan, Reply, Script, TestServer};
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::ConnectorErrorKind;
+use novarocks_resource_api::stop::StopSource;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-fn request_context(budget: Duration, stop: &ConnectorStopOwner) -> ConnectorRequestContext {
+fn request_context(budget: Duration, stop: &StopSource) -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + budget,
         stop.view(),
@@ -148,7 +149,7 @@ async fn real_vended_owner_reads_all_and_returns_typed_304_without_storage_mater
         )),
     )
     .await;
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let read = binding(request_context(Duration::from_secs(5), &stop));
     let CatalogMetadataLoad::Complete {
         base,
@@ -220,7 +221,7 @@ async fn validators_never_cross_generation_warehouse_prefix_or_table_scope() {
                 Reply::json(200, &response()).with_header("etag", "\"shared\""),
             ),
     );
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let read = binding(request_context(Duration::from_secs(5), &stop));
     let original = owner(&server, &[("warehouse", "warehouse-a")]).await;
     let CatalogMetadataLoad::Complete {
@@ -272,7 +273,7 @@ async fn no_etag_stays_unconditional_and_unsolicited_304_is_refused() {
             ),
     );
     let catalog = owner(&server, &[]).await;
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let read = binding(request_context(Duration::from_secs(5), &stop));
     assert!(matches!(
         catalog
@@ -316,7 +317,7 @@ async fn original_stop_prohibits_io_and_original_deadline_bounds_streamed_body()
             ),
     );
     let catalog = owner(&server, &[]).await;
-    let stopped = ConnectorStopOwner::new();
+    let stopped = StopSource::new();
     stopped.request_stop();
     let error = catalog
         .load_complete_metadata_for_read(
@@ -329,10 +330,10 @@ async fn original_stop_prohibits_io_and_original_deadline_bounds_streamed_body()
     assert_eq!(error.kind(), ConnectorErrorKind::Cancelled);
     assert!(server.requests().is_empty());
     // Establish the unchanged session before the short read interval.
-    let warm_stop = ConnectorStopOwner::new();
+    let warm_stop = StopSource::new();
     let warm = binding(request_context(Duration::from_secs(5), &warm_stop));
     let _ = catalog.table_exists_for_read(table(), warm).await;
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let started = Instant::now();
     assert!(
         catalog
@@ -354,7 +355,7 @@ async fn original_stop_prohibits_io_and_original_deadline_bounds_streamed_body()
 async fn rest_path_uses_real_request_bound_metadata_without_an_etag() {
     use crate::iceberg::TableCreation;
     let fixture = crate::testkit::rest_catalog::RestTestCatalog::start();
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let read = binding(request_context(Duration::from_secs(5), &stop));
     let catalog = fixture.production_owner(read.clone()).await;
     let created = crate::catalog::admission_test_support::create_static_fixture_table_with_owner(
@@ -389,7 +390,7 @@ async fn rest_path_uses_real_request_bound_metadata_without_an_etag() {
 async fn missing_or_expired_original_context_is_refused_before_session_io() {
     let server = TestServer::start(Script::new());
     let catalog = owner(&server, &[]).await;
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let with_context = binding(request_context(Duration::from_millis(20), &stop));
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert_eq!(

@@ -27,7 +27,7 @@ pub use decision::{
 #[derive(Default)]
 struct QueryCancellationState {
     reason: OnceLock<QueryCancellationReason>,
-    changed: tokio::sync::Notify,
+    stop: novarocks_resource_api::stop::StopSource,
 }
 
 /// The actor that first requested cancellation for a statement.
@@ -89,7 +89,7 @@ impl QueryCancellationSource {
     }
 
     pub(crate) fn notify(&self) {
-        self.state.changed.notify_waiters();
+        self.state.stop.request_stop();
     }
 
     pub(crate) fn record(&self, reason: QueryCancellationReason) -> QueryCancellationRequestResult {
@@ -189,6 +189,13 @@ impl QueryCancellationView {
         }
     }
 
+    pub fn stop_token(&self) -> novarocks_resource_api::stop::StopToken {
+        match &self.inner {
+            QueryCancellationViewInner::Legacy(state) => state.stop.view(),
+            QueryCancellationViewInner::Governed { view, .. } => view.stop_token(),
+        }
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.reason().is_some()
     }
@@ -216,15 +223,17 @@ impl QueryCancellationView {
     /// subscription setup.
     pub async fn cancelled(&self) -> QueryCancellationReason {
         match &self.inner {
-            QueryCancellationViewInner::Legacy(state) => loop {
-                let changed = state.changed.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                if let Some(reason) = state.reason.get().cloned() {
-                    return reason;
+            QueryCancellationViewInner::Legacy(state) => {
+                if let Some(reason) = state.reason.get() {
+                    return reason.clone();
                 }
-                changed.await;
-            },
+                state.stop.view().stopped().await;
+                state
+                    .reason
+                    .get()
+                    .expect("reason precedes stop delivery")
+                    .clone()
+            }
             QueryCancellationViewInner::Governed { view, timeout_ms } => governed_reason(
                 view.cancelled().await,
                 governed_timeout_ms(view, *timeout_ms),

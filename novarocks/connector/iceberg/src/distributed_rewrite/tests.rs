@@ -365,7 +365,7 @@ fn same_generation_rewrite_and_write_begin_declare_the_same_original_rest_route(
 fn admission_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+        novarocks_resource_api::stop::StopSource::new().view(),
         1024,
         4096,
         novarocks_connector_types::testkit::statement_operation_identity(),

@@ -27,11 +27,12 @@ use arrow::array::{ArrayRef, Int64Array};
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
 use arrow::record_batch::RecordBatch;
 use novarocks_connector_api::connector::{
-    ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorStopOwner,
-    ConnectorTableRequest, ConnectorTableResolution,
+    ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorTableRequest,
+    ConnectorTableResolution,
 };
 use novarocks_connector_types::ConnectorAddFilesRecursion;
 use novarocks_connector_types::ConnectorTableIdentity;
+use novarocks_resource_api::stop::StopSource;
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use std::path::{Path, PathBuf};
@@ -81,7 +82,7 @@ impl ConnectorPayloadByteBudget for Budget {
     }
 }
 
-fn context(stop: &ConnectorStopOwner) -> ConnectorRequestContext {
+fn context(stop: &StopSource) -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(120),
         stop.view(),
@@ -190,7 +191,7 @@ fn execute(
         &adapter,
         connector,
         location,
-        context(&ConnectorStopOwner::new()),
+        context(&StopSource::new()),
         budget,
     );
     adapter.execute(req).unwrap()
@@ -518,7 +519,7 @@ fn cancellation_during_source_stat_keeps_the_original_until_actual_exit() {
     let target = rest::RestTarget::with_s3(source.config());
     let connector = Arc::clone(&target.connector);
     let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&connector)).unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let budget = Budget::new(8 * 1024 * 1024);
     let req = request(
         &adapter,
@@ -577,7 +578,7 @@ fn registration_uses_the_planned_version_gate_during_a_concurrent_upgrade() {
         &adapter,
         &connector,
         source,
-        context(&ConnectorStopOwner::new()),
+        context(&StopSource::new()),
         &budget,
     );
     let table = read_table(&connector);
@@ -676,7 +677,7 @@ fn run_footer_stop(use_deadline: bool) {
     let connector = Arc::clone(&target.connector);
     let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&connector)).unwrap();
     let budget = Budget::new(8 * 1024 * 1024);
-    let owner = ConnectorStopOwner::new();
+    let owner = StopSource::new();
     let mut req = request(
         &adapter,
         &connector,
@@ -753,7 +754,7 @@ fn registration_refuses_a_rebound_table_before_list_or_footer_admission() {
         &adapter,
         &connector,
         missing,
-        context(&ConnectorStopOwner::new()),
+        context(&StopSource::new()),
         &budget,
     );
     let original = read_table(&connector);

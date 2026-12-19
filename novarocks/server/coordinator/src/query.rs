@@ -1435,8 +1435,7 @@ impl CoordinatorQuerySession {
                 caller.clone(),
             )
         };
-        let connector_context = crate::connector::connector_request_context_for_query_on_runtime(
-            self.service.query_compiler.connector_runtime(),
+        let connector_context = crate::connector::statement_request_context(
             cancellation.clone(),
             novarocks_connector_types::OperationIdentity::Statement(caller),
         )
@@ -2534,8 +2533,7 @@ mod tests {
         ));
         let command = CommandContext::new(
             root.owner.scope(),
-            crate::connector::connector_request_context_for_query_on_runtime(
-                &tokio::runtime::Handle::current(),
+            crate::connector::statement_request_context(
                 cancellation,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )

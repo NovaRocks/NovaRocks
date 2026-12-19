@@ -255,7 +255,7 @@ async fn final_table_failure_rechecks_original_cancellation_and_deadline() {
             ConnectorErrorKind::DeadlineExceeded,
         ] {
             let deadline = ConnectorDeadline::new(Instant::now() + Duration::from_secs(30));
-            let stop = ConnectorStopOwner::new();
+            let stop = novarocks_resource_api::stop::StopSource::new();
             let context = ConnectorRequestContext::try_new_with_query_deadline(
                 &deadline,
                 stop.view(),

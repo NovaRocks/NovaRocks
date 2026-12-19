@@ -394,8 +394,7 @@ impl StatisticsState {
                             .with_test_statement_nomination(nomination.clone())
                             .map_err(service_error)?;
                     }
-                    let context = crate::connector::query_connector_request_context_on_runtime(
-                        &self.ports.runtime,
+                    let context = crate::connector::query_connector_request_context(
                         self.context.deadline(),
                         cancellation,
                         self.context.identity().clone(),

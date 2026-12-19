@@ -31,14 +31,13 @@ use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementOperation, ConnectorDocumentStorageBinding,
     ConnectorDocumentStorageManagement,
 };
-use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorStopOwner,
-};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorMutationOperationId,
     ConnectorName, ConnectorTableIdentity, ConnectorTableObjectId, LakePublicationId,
     LocalConnectorBindingEpoch,
 };
+use novarocks_resource_api::stop::StopSource;
 
 fn catalog_properties(catalog_name: &CatalogName) -> novarocks_connector_types::CatalogProperties {
     novarocks_connector_types::CatalogProperties::new(
@@ -111,7 +110,7 @@ pub(crate) fn publication_admission(
         .expect("test document storage lease");
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        ConnectorStopOwner::new().view(),
+        StopSource::new().view(),
         4096,
         64 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),

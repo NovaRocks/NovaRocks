@@ -29,9 +29,9 @@ use crate::view::{
 use crate::view_service::QueryViewService;
 use novarocks_connector_api::connector::{
     ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorRequestContext,
-    ConnectorStopOwner,
 };
 use novarocks_connector_types::{ConnectorObjectKind, ConnectorStorageTableIdentifier};
+use novarocks_resource_api::stop::StopSource;
 use novarocks_sql_parser::ast::{Query, SetExpr, ShowCreateKind, TrinoStatement};
 
 #[derive(Default)]
@@ -161,7 +161,7 @@ fn connector_context() -> &'static ConnectorRequestContext {
     CONTEXT.get_or_init(|| {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(300),
-            ConnectorStopOwner::new().view(),
+            StopSource::new().view(),
             novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),

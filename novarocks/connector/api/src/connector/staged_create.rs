@@ -4029,7 +4029,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
-            crate::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             super::super::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             super::super::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -5353,7 +5353,7 @@ mod tests {
             let ConnectorStagedCreatePrepareOutcome::Prepared { handle, .. } = prepared else {
                 panic!("actual prepared target")
             };
-            let stop = crate::connector::ConnectorStopOwner::new();
+            let stop = novarocks_resource_api::stop::StopSource::new();
             let cancelled = ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(60),
                 stop.view(),

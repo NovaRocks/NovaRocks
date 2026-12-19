@@ -1153,7 +1153,7 @@ async fn ref_retention_staging_generates_set_ref_assertion_but_requires_explicit
 }
 
 fn artifactless_context(
-    stop: &novarocks_connector_api::connector::ConnectorStopOwner,
+    stop: &novarocks_resource_api::stop::StopSource,
 ) -> novarocks_connector_api::connector::ConnectorRequestContext {
     novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
@@ -1168,7 +1168,7 @@ fn artifactless_context(
 #[test]
 fn artifactless_existing_schema_stages_canonical_ids_and_parent_requirements_without_io() {
     let base = fixture(FormatVersion::V2);
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let attempt = AttemptToken::new(token(), 9);
     let schema = Schema::builder()
         .with_fields(vec![
@@ -1225,7 +1225,7 @@ fn artifactless_existing_schema_stages_canonical_ids_and_parent_requirements_wit
 #[test]
 fn artifactless_ref_retention_requires_exact_remove_assertion_and_rejects_artifact_shapes() {
     let base = fixture(FormatVersion::V2);
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = artifactless_context(&stop);
     let freeze = |shape, change| {
         freeze_existing_change(
@@ -1269,9 +1269,10 @@ fn artifactless_ref_retention_requires_exact_remove_assertion_and_rejects_artifa
 
 #[test]
 fn artifactless_preparation_stop_preserves_original_typed_reason() {
-    use novarocks_connector_api::connector::{ConnectorMutationFailureKind, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorMutationFailureKind;
+    use novarocks_resource_api::stop::StopSource;
     let base = fixture(FormatVersion::V2);
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let context = artifactless_context(&stop);
     stop.request_stop();
     let error = freeze_existing_change(
@@ -1295,7 +1296,7 @@ fn freeze_uuid_fixture(
     requirements: Vec<TableRequirement>,
 ) -> crate::iceberg::Result<FrozenRequest> {
     let base = fixture(FormatVersion::V2);
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     freeze_existing_change(
         TableIdent::from_strs(["db", "t"]).unwrap(),
         "main",

@@ -5,13 +5,14 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
     ConnectorExpireSnapshotsExecute, ConnectorMetadataMaintenanceOperation,
-    ConnectorMetadataMaintenancePlanningRequest, ConnectorRequestContext, ConnectorStopOwner,
+    ConnectorMetadataMaintenancePlanningRequest, ConnectorRequestContext,
 };
 use novarocks_connector_types::{
     CatalogName, ConnectorDataSize, ConnectorMaintenanceDuration, ConnectorMaintenanceRetention,
     ConnectorMutationOperationId, ConnectorTableHandle, LocalConnectorBindingEpoch,
     LocalConnectorBindingKey,
 };
+use novarocks_resource_api::stop::StopSource;
 
 #[test]
 fn data_size_parser_preserves_the_original_control_failure() {
@@ -42,7 +43,7 @@ fn expire_snapshots_v2_request_digest_retains_original_duration_unit() {
     };
     let table =
         ConnectorTableHandle::try_new(selected_catalog_name, Bytes::from_static(b"table")).unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),

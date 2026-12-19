@@ -17,11 +17,11 @@
 
 //! Type construction uses the original stop view and the active Task or
 //! NodeExecution allocation scope. Tests can observe logical layout lifetimes.
-use novarocks_connector_api::connector::ConnectorStopView;
 #[cfg(any(test, novarocks_dev_controls))]
 use novarocks_execution::runtime::layout_probe::LayoutProbe;
 #[cfg(test)]
 use novarocks_plan_codec::host_projection_v2::AdmissionRefusal;
+use novarocks_resource_api::stop::StopToken;
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueTypeStorageLifetime,
     owned_resources::layout::LayoutResourceError,
@@ -278,7 +278,7 @@ pub(crate) struct TypeConstruction<'control> {
 }
 enum ConstructionControl<'control> {
     Task {
-        stop: ConnectorStopView,
+        stop: StopToken,
         preparation_stop: novarocks_worker::TaskPreparationView,
     },
     Borrowed(&'control dyn PureCompileControl),
@@ -303,7 +303,7 @@ impl PureCompileControl for ConstructionControl<'_> {
 }
 impl<'control> TypeConstruction<'control> {
     pub(crate) fn try_new(
-        stop: ConnectorStopView,
+        stop: StopToken,
         preparation_stop: novarocks_worker::TaskPreparationView,
     ) -> Result<Self, TypeConstructionError> {
         Self::try_from_control(ConstructionControl::Task {

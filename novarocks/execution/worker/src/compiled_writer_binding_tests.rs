@@ -28,7 +28,6 @@ use arrow::datatypes::{DataType, Field};
 use bytes::Bytes;
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::ConnectorWriteRecipeCompiler;
-use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_connector_types::{
     CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorError, ConnectorName, ConnectorWriteBinding,
@@ -36,6 +35,7 @@ use novarocks_connector_types::{
     ConnectorWriteRecipeDraft, PureConnectorCompileError,
 };
 use novarocks_execution_types::QueryExecutionId;
+use novarocks_resource_api::stop::StopSource;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
 use super::*;
@@ -128,7 +128,7 @@ fn bind(
             runtime,
             task_key: FINST,
             query_options: &options,
-            stop: ConnectorStopOwner::new().view(),
+            stop: StopSource::new().view(),
             physical_written_bytes: Default::default(),
         },
     )
@@ -230,7 +230,7 @@ fn a_compiled_finish_binds_the_canonical_carrier_validator() {
             runtime: &runtime,
             task_key: FINST,
             query_options: &options,
-            stop: ConnectorStopOwner::new().view(),
+            stop: StopSource::new().view(),
             physical_written_bytes: Default::default(),
         },
     )

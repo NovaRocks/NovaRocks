@@ -391,7 +391,7 @@ mod tests {
     use novarocks_connector_api::connector::{
         ConnectorCatalogMutation, ConnectorCatalogMutationReceipt,
         ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
-        ConnectorMutationFailure, ConnectorMutationFailureKind as FailureKind, ConnectorStopOwner,
+        ConnectorMutationFailure, ConnectorMutationFailureKind as FailureKind,
         ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
         ExternalMutationOutcome,
     };
@@ -399,6 +399,7 @@ mod tests {
         CatalogConnectorBinding, ConnectorError, LocalConnectorBindingEpoch,
     };
     use novarocks_query::api::StatementExternalEffectDisposition as Disposition;
+    use novarocks_resource_api::stop::StopSource;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -480,7 +481,7 @@ mod tests {
                 false,
             ),
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),

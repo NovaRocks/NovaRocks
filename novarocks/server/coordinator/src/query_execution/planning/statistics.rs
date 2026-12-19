@@ -733,7 +733,7 @@ mod unified_tests {
     }
 
     fn request_context(deadline: Instant, cancelled: bool) -> ConnectorRequestContext {
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         if cancelled {
             stop.request_stop();
         }
@@ -773,7 +773,7 @@ mod unified_tests {
         );
         let captured = bindings.captured_bindings();
         let connector_context = crate::connector::connector_request_context(
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
         )
         .expect("connector context");
         let evidence = project_statistics_evidence_async(

@@ -599,7 +599,6 @@ fn build_coordinator_query_session_factory_from_role_products(
             unified_statistics,
             mv_storage_observation,
             mv_rewrite.index.clone(),
-            Handle::current(),
             host.constant_policy(),
             host.static_plan_carrier(),
             view_service.clone(),

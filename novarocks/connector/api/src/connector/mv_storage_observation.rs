@@ -1288,7 +1288,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            crate::connector::ConnectorStopOwner::new().view(),
+            novarocks_resource_api::stop::StopSource::new().view(),
             1024,
             4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
@@ -1352,7 +1352,7 @@ mod tests {
             .kind(),
             ConnectorErrorKind::CorruptData
         );
-        let stop = crate::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         stop.request_stop();
         let cancelled = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),

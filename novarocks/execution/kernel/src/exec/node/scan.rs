@@ -187,14 +187,14 @@ impl ScanStreamSource for UnusedScanStream {
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestScanExit {
-    requested: novarocks_connector_api::connector::ConnectorStopOwner,
-    release: std::sync::Mutex<Option<novarocks_connector_api::connector::ConnectorStopOwner>>,
+    requested: novarocks_resource_api::stop::StopSource,
+    release: std::sync::Mutex<Option<novarocks_resource_api::stop::StopSource>>,
 }
 
 #[cfg(test)]
 impl TestScanExit {
-    pub(crate) fn hold(&self) -> novarocks_connector_api::connector::ConnectorStopOwner {
-        let release = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    pub(crate) fn hold(&self) -> novarocks_resource_api::stop::StopSource {
+        let release = novarocks_resource_api::stop::StopSource::new();
         assert!(
             self.release
                 .lock()
@@ -220,7 +220,7 @@ impl TestScanExit {
                 .lock()
                 .unwrap()
                 .as_ref()
-                .is_none_or(novarocks_connector_api::connector::ConnectorStopOwner::is_stopped)
+                .is_none_or(novarocks_resource_api::stop::StopSource::is_stopped)
     }
 
     pub(crate) fn observe(&self) -> BoxFuture<'static, ScanExitProof> {
@@ -230,7 +230,7 @@ impl TestScanExit {
             .lock()
             .unwrap()
             .as_ref()
-            .map(novarocks_connector_api::connector::ConnectorStopOwner::view);
+            .map(novarocks_resource_api::stop::StopSource::view);
         Box::pin(async move {
             requested.stopped().await;
             if let Some(release) = release {

@@ -167,7 +167,7 @@ fn refusal_fixture(
     )
 }
 
-fn context(stop: &ConnectorStopOwner) -> ConnectorRequestContext {
+fn context(stop: &novarocks_resource_api::stop::StopSource) -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),
@@ -202,7 +202,7 @@ fn invoke(
 #[test]
 fn attempt_guard_collects_with_retained_catalog_and_original_sink() {
     let (lease, connector) = fixture(true);
-    let stop = ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let sink: Arc<dyn ConnectorVendedCredentialLeaseSink> = Arc::new(UnusedSink);
     let original = context(&stop).with_vended_credential_lease_sink(sink.clone());
     assert!(original.vended_credential_lease_collection().is_none());
@@ -243,7 +243,7 @@ fn attempt_guard_collects_with_retained_catalog_and_original_sink() {
 fn control_guard_does_not_require_execution_properties_or_mint_an_attempt() {
     let (lease, connector) = fixture(false);
     assert!(lease.binding().catalog_properties().is_err());
-    let original = context(&ConnectorStopOwner::new());
+    let original = context(&novarocks_resource_api::stop::StopSource::new());
     assert!(
         invoke(&lease, original.clone(), "guard_catalog").contains("guard test table is absent")
     );
@@ -262,8 +262,8 @@ fn control_guard_does_not_require_execution_properties_or_mint_an_attempt() {
 #[test]
 fn mismatched_catalog_is_rejected_before_connector_capture() {
     let (lease, connector) = fixture(true);
-    let original =
-        context(&ConnectorStopOwner::new()).with_vended_credential_lease_sink(Arc::new(UnusedSink));
+    let original = context(&novarocks_resource_api::stop::StopSource::new())
+        .with_vended_credential_lease_sink(Arc::new(UnusedSink));
     assert!(
         invoke(&lease, original, "another_catalog").contains("does not match the target connector")
     );
@@ -373,7 +373,7 @@ async fn asynchronous_guard_connector_cause_survives_cleanup_product_and_service
                 namespace: "db".into(),
                 table: "table".into(),
             };
-            let stop = ConnectorStopOwner::new();
+            let stop = novarocks_resource_api::stop::StopSource::new();
             let error = if governed {
                 super::reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async(
                     &UnavailableMvStorageObservationPort,
@@ -625,7 +625,7 @@ async fn guard_with_observed_documents(
         namespace: "db".into(),
         table: "table".into(),
     };
-    let stop = ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     if asynchronous {
         super::reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async(
             &UnavailableMvStorageObservationPort,

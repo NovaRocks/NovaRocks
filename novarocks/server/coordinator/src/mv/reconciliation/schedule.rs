@@ -22,8 +22,8 @@ use std::hash::{BuildHasher, RandomState};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use novarocks_connector_api::connector::{ConnectorStopOwner, ConnectorStopView};
 use novarocks_connector_types::{CatalogName as Catalog, ConnectorControlRuntimeId as Runtime};
+use novarocks_resource_api::stop::{StopSource, StopToken};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
@@ -35,7 +35,7 @@ pub(crate) struct AdmissionWake {
     pending: Mutex<BTreeSet<Catalog>>,
     changed: Notify,
     publication: Mutex<()>,
-    stop: ConnectorStopOwner,
+    stop: StopSource,
 }
 
 impl CatalogAdmissionObserver for AdmissionWake {
@@ -57,7 +57,7 @@ impl AdmissionWake {
         }
     }
 
-    pub(crate) fn stop_view(&self) -> ConnectorStopView {
+    pub(crate) fn stop_view(&self) -> StopToken {
         self.stop.view()
     }
 
