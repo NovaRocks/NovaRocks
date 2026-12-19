@@ -353,3 +353,6 @@ mod owned_tests;
 #[cfg(test)]
 #[path = "write_recipe/borrowed_tests.rs"]
 mod borrowed_tests;
+
+#[cfg(test)]
+mod tests;
