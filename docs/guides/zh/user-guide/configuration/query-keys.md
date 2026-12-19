@@ -133,7 +133,7 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 
 该项仅在 BE 显式设置。当前 FE 虽能识别声明，显式设置会因无法提供这一保护而报 `UnfulfilledProtection`。由 worker 约束每个查询的节点内存，不能超过节点池容量。会话还可降低，不能把它当成集群总量。
 
-`config.properties` · FE、BE，资源保护 · 正的百分比或数据量 · 省略时按 P 的 30% 计算。示例为 `query.max-memory-per-node=25%`。
+`config.properties` · 只在 BE 显式设置 · 正的百分比或数据量。BE 省略时按 P 的 30% 计算。可用 `query.max-memory-per-node=25%` 做[分角色预检](lookup.md#声明角色和允许设置的角色)。
 
 ### `query.max-memory`
 

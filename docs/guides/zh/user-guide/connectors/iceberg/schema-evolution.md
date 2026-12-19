@@ -45,7 +45,7 @@ ALTER TABLE t DROP COLUMN c;
 ALTER TABLE t DROP COLUMN address.street;
 ```
 
-DROP 是逻辑删除：新 schema 中移除字段，老 data file 中的对应列被读端忽略。Equality-delete 文件引用该列时会 reject（避免读路径无法解释 delete 行）；StarRocks MV 引用该列时也 reject。
+删除列会改变表定义。旧数据文件仍可能含有该字段，按新定义读取时不再呈现它。先检查等值删除所用的字段 ID、分区字段和[物化视图依赖](materialized-views.md)。即使允许改表，依赖旧定义的查询也可能失效。不要靠重新添加同名列恢复历史值。
 
 ## ✅ RENAME COLUMN
 

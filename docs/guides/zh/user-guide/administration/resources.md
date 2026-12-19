@@ -204,7 +204,7 @@ unsafe 的地址、别名和生命周期要求继续由模型/Miri 与静态复�
 Worker 用进程内存上界 P 解释 `memory.heap-headroom-per-node` 与
 `query.max-memory-per-node` 的百分比。两项默认各为 P 的 30%，节点池默认容量为
 P 的 70%。两项也支持固定字节数。配置文件缓存后，节点池容量为 P 减去 headroom 和缓存预算。单查询上限须为正且不能超过节点池容量。
-coordinator 保留进程内存观测，并以条数和最小寿命约束查询历史。节点查询限制由 Worker 执行。
+coordinator 保留进程内存观测，并以条数和最小寿命约束查询历史。节点查询限制由 Worker 执行。FE 请省略 `query.max-memory-per-node`，显式填写会被拒绝，见[按角色预检](../configuration/lookup.md#声明角色和允许设置的角色)。
 
 内存监控改用池容量、已计、残留和 Query 汇总指标，旧 Work 与结清指标的对照见
 [指标迁移](metrics-migration.md#worker-池指标迁移)。会话属性 `query_max_memory_per_node` 可降低本条语句在每个 Worker 上的上限。

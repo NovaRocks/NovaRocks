@@ -63,7 +63,7 @@ export function render(sources, entries, required) {
   const counts = {};
   const navigation = ['# 按键查部署配置', '',
     '[配置文件](README.md) · [完整支持矩阵](config-support.md) · [怎样判断生效条件](lookup.md)', '',
-    '按文件和角色选择同名键。部分键只接受关闭状态。明确拒绝或接受后无效果的键请查完整矩阵。本页由文档工具生成。'];
+    '声明角色列只列出程序声明。显式设置前先查生效条件，例如 [`query.max-memory-per-node`](lookup.md#声明角色和允许设置的角色) 只允许在 BE 配置。部分键只接受关闭状态。明确拒绝或接受后无效果的键请查完整矩阵。本页由文档工具生成。'];
   for (const [kind, file] of Object.entries(files)) {
     let section = '';
     let lastFile = '';
@@ -84,7 +84,7 @@ export function render(sources, entries, required) {
         if (status === 'accepted-no-effect' || status.startsWith('unsupported (')) return row;
         scope = type;
         if (scope !== lastFile) {
-          navigation.push('', '## `' + scope + '`', '', '| 键 | 角色 | 状态 |', '|---|---|---|');
+          navigation.push('', '## `' + scope + '`', '', '| 键 | 声明角色 | 状态 |', '|---|---|---|');
           lastFile = scope;
         }
       }

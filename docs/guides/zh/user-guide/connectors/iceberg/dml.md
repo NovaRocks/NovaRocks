@@ -84,24 +84,23 @@ ALTER TABLE lake.sales.orders EXECUTE add_files(
 
 ## ✅ INSERT INTO
 
+在已选择的独占 Schema 中运行，确认没有同名表。
+
 ```sql
--- VALUES
-INSERT INTO orders VALUES (1, 1001, 19.90, '2026-05-01');
-
--- SELECT
-INSERT INTO orders SELECT id, user_id, amount * 1.1, ts FROM orders_staging;
-
--- 显式列表（配合 default value 自动 fill）
+CREATE TABLE orders (id INTEGER, user_id INTEGER, amount DECIMAL(10,2), order_day DATE) WITH (format_version=3);
+INSERT INTO orders VALUES (1, 1001, 19.90, DATE '2026-05-01');
 INSERT INTO orders (id, user_id, amount) VALUES (2, 1002, 30.00);
+INSERT INTO orders SELECT id+10, user_id, amount, order_day FROM orders WHERE id=1;
+SELECT id,amount,order_day FROM orders ORDER BY id;
 ```
+
+三个 INSERT 各返回 1。订单 2 未指定日期，结果为 NULL。订单 11 的金额和日期与订单 1 相同。核对后在本次独占 Schema 中删除 orders。后续小节为独立片段。
 
 输出为零行时跳过提交。v3 的新逻辑行在提交时分配 `first_row_id`，snapshot 的 row range 取实际 manifest-list 分配量，见 [row-lineage](row-lineage.md)。
 
 ## 迁移旧覆盖写
 
-全表清空使用 `TRUNCATE TABLE`，再按需执行 `INSERT INTO`。按条件替换可用
-`DELETE ... WHERE` 加 `INSERT INTO`，或将适用的匹配更新、删除和新增表达为 `MERGE`。
-由两条语句完成的替换会进行两次独立提交。
+`INSERT OVERWRITE` 在解析阶段返回 `SYNTAX_ERROR`。需要按键变更时先验证来源键唯一，再看能否用一条 [MERGE](../../sql-statements/merge-into.md) 表达。`TRUNCATE TABLE` 或 `DELETE` 成功后再 `INSERT INTO` 是两次独立提交。第二句失败时，读者可能只看到已清空的表或缺行的数据。要求原子替换时不要拆成两步。断连时[核对每次发布](lake-publication.md#不确定提交)。
 
 ## ✅ DELETE FROM
 
