@@ -216,12 +216,12 @@ mod input;
 mod phased_probe;
 mod tail;
 
-pub(crate) use finalize::CompiledJoinFinalizeSourceFactory;
+pub(crate) use finalize::JoinFinalizeSourceOperatorFactory;
 pub(crate) use frame::CompiledJoinFrame;
 #[cfg(test)]
 pub(crate) use frame::{frame_fixture_chunks, frame_fixture_inputs};
-pub(crate) use input::CompiledJoinInputSinkFactory;
-pub(crate) use phased_probe::CompiledJoinProbeProcessorFactory;
+pub(crate) use input::JoinInputSinkOperatorFactory;
+pub(crate) use phased_probe::JoinProbeOperatorFactory;
 
 /// The scope retains the probe then build slots and complete frozen fields.
 pub(crate) fn validate_join_scope(
@@ -267,7 +267,7 @@ pub(crate) fn validate_join_scope(
     }
 }
 
-pub(crate) use tail::CompiledJoinTailSourceFactory;
+pub(crate) use tail::JoinTailSourceOperatorFactory;
 
 #[cfg(test)]
 mod tests;

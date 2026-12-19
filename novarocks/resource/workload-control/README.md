@@ -1,7 +1,7 @@
 # Workload control
 
 This crate owns one role's process-local work admission and responsibility.
-It does not own SQL, MV, statistics, maintenance, Task, or provider state machines.
+It does not own SQL, MV, statistics, maintenance, Task, or connector state machines.
 Construct it in role composition with validated policy and actual local memory
 configuration. `WorkloadControl::try_new_split` returns one non-cloneable
 process owner plus three narrow capabilities: cloneable root admission,
@@ -102,7 +102,7 @@ charges to result/Exchange/scan buffers and their true shared backing ownership;
 FE integration must cover preparation, decoded output, and in-flight result
 reservations. Passing sampled tracker bytes to governance is not that integration.
 Allocator metadata/fragmentation, thread stacks, unwrapped Arrow allocations,
-provider/runtime internals, and caches without an adapter remain outside this
+connector/runtime internals, and caches without an adapter remain outside this
 accounting. The API does not claim complete RSS or remote physical-memory safety.
 
 Policy queues, scope records, obligations, and control mailboxes are bounded.

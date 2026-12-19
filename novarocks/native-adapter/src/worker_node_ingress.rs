@@ -29,14 +29,14 @@ use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::{
     operation::{
         DecodedOperation, encode_abort_cause_field, encode_create_task_ack,
-        encode_participation_ack, encode_receipt, encode_release_ack,
+        encode_node_execution_ack, encode_receipt, encode_release_ack,
     },
     status::encode_task_status,
 };
 use novarocks_worker::{
     WorkerAbortDelivery, WorkerCancelOutcome, WorkerControlDelivery, WorkerControlReplyBody,
     WorkerCreateDelivery, WorkerCreateReply, WorkerIngressResponsibility, WorkerMonotonicInstant,
-    WorkerParticipationDelivery, WorkerParticipationReplyBody, WorkerRequestError,
+    WorkerNodeExecutionDelivery, WorkerNodeExecutionReplyBody, WorkerRequestError,
     WorkerRequestRefusal, WorkerRequestResult, WorkerTaskControl, WorkerTaskDelivery,
 };
 use std::{
@@ -55,7 +55,7 @@ pub struct WorkerNodeTaskIngress {
     control: WorkerTaskControl,
     wait_caps: novarocks_execution_types::OperationWaitCaps,
     static_package_admission: Arc<StaticPackageAdmission>,
-    participation_host: Arc<crate::worker_task_execution::RpcParticipationHost>,
+    node_execution_host: Arc<crate::worker_task_execution::RpcNodeExecutionHost>,
     #[cfg(novarocks_dev_controls)]
     test_controls: std::sync::OnceLock<Arc<crate::test_controls::RpcTestControls>>,
     #[cfg(novarocks_dev_controls)]
@@ -68,13 +68,13 @@ impl WorkerNodeTaskIngress {
         control: WorkerTaskControl,
         wait_caps: novarocks_execution_types::OperationWaitCaps,
         static_package_admission: Arc<StaticPackageAdmission>,
-        participation_host: Arc<crate::worker_task_execution::RpcParticipationHost>,
+        node_execution_host: Arc<crate::worker_task_execution::RpcNodeExecutionHost>,
     ) -> Arc<Self> {
         Arc::new(Self {
             control,
             wait_caps,
             static_package_admission,
-            participation_host,
+            node_execution_host,
             #[cfg(novarocks_dev_controls)]
             test_controls: std::sync::OnceLock::new(),
             #[cfg(novarocks_dev_controls)]
@@ -147,7 +147,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     // input until the exact creation hold actually releases.
                     crate::task_protocol_fault::wait_for_restart_after_creation_header_async(
                         controls,
-                        decoded.request().participation(),
+                        decoded.request().node_execution(),
                         original_deadline,
                     )
                     .await?;
@@ -195,8 +195,8 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                         #[cfg(novarocks_dev_controls)]
                         let original_outcome = if let Some(controls) = self.test_controls.get() {
                             check_operation(identity, original.operation())?;
-                            if let WorkerCreateReply::Participation(
-                                WorkerParticipationReplyBody::Create { outcome, receipt },
+                            if let WorkerCreateReply::NodeExecution(
+                                WorkerNodeExecutionReplyBody::Create { outcome, receipt },
                             ) = original.reply()
                             {
                                 if receipt.identity() != task_identity {
@@ -248,15 +248,15 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     Err(error) => request_error(identity, error),
                 }
             }
-            DecodedOperation::UpdateParticipation(decoded) => {
+            DecodedOperation::UpdateNodeExecution(decoded) => {
                 let request = decoded.as_neutral();
                 #[cfg(novarocks_dev_controls)]
-                let participation = request.participation();
+                let node_execution = request.node_execution();
                 #[cfg(novarocks_dev_controls)]
                 let mut claim = match self.test_controls.get() {
                     Some(controls) => controls
-                        .claim_participation_owner_panic(
-                            participation,
+                        .claim_node_execution_owner_panic(
+                            node_execution,
                             request.envelope().operation_id(),
                         )
                         .map_err(Status::failed_precondition)?,
@@ -269,7 +269,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 #[cfg(not(novarocks_dev_controls))]
                 let result = self
                     .control
-                    .advance_participation_domain(
+                    .advance_node_execution_domain(
                         request,
                         deadline,
                         WorkerIngressResponsibility::from_admitted(ownership),
@@ -278,7 +278,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 #[cfg(novarocks_dev_controls)]
                 let result = self
                     .control
-                    .advance_participation_domain_selected(
+                    .advance_node_execution_domain_selected(
                         request,
                         deadline,
                         WorkerIngressResponsibility::from_admitted(ownership),
@@ -300,18 +300,18 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                         .matches(WorkerRequestResult::Outcome(OperationOutcome::Accepted))
                         && let Some(controls) = self.test_controls.get()
                         && let Some(mut claim) = controls
-                            .claim_participation_work_failure(participation, identity)
+                            .claim_node_execution_work_failure(node_execution, identity)
                             .map_err(Status::failed_precondition)?
                     {
                         self.control
-                            .report_selected_work_failure(participation)
+                            .report_selected_work_failure(node_execution)
                             .map_err(Status::failed_precondition)?;
                         claim.record_hit().map_err(Status::failed_precondition)?;
                     }
                 }
                 match result {
                     Ok(original) => {
-                        encode_participation(identity, original, ReplyKind::Participation)
+                        encode_node_execution(identity, original, ReplyKind::NodeExecution)
                     }
                     Err(error) => request_error(identity, error),
                 }
@@ -322,25 +322,25 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     Err(error) => request_error(identity, error),
                 }
             }
-            DecodedOperation::AbortParticipation(request) => {
+            DecodedOperation::AbortNodeExecution(request) => {
                 match self.control.abort(request, deadline).await {
                     Ok(WorkerAbortDelivery::Hosted(original)) => {
-                        encode_participation(identity, original, ReplyKind::Participation)
+                        encode_node_execution(identity, original, ReplyKind::NodeExecution)
                     }
                     Ok(WorkerAbortDelivery::Directory(original)) => {
                         #[cfg(novarocks_dev_controls)]
-                        if let WorkerControlReplyBody::Participation(ack) = original.body()
+                        if let WorkerControlReplyBody::NodeExecution(ack) = original.body()
                             && ack.outcome == OperationOutcome::Accepted
                             && let Some(controls) = self.test_controls.get()
                             && let Some(scope) = controls
-                                .held_header(ack.receipt.participation())
+                                .held_header(ack.receipt.node_execution())
                                 .map_err(Status::failed_precondition)?
                         {
                             check_operation(identity, original.operation())?;
-                            let execution = ack.receipt.participation().query_execution_id();
+                            let execution = ack.receipt.node_execution().query_execution_id();
                             eprintln!(
                                 "{} execution_id={}:{}:{} backend_index={} token={}",
-                                novarocks_observation_markers::PARTICIPATION_EARLY_ABORT_ACCEPTED,
+                                novarocks_observation_markers::NODE_EXECUTION_EARLY_ABORT_ACCEPTED,
                                 execution.query_id().high(),
                                 execution.query_id().low(),
                                 execution.attempt_id().get(),
@@ -353,13 +353,16 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     Err(error) => request_error(identity, error),
                 }
             }
-            DecodedOperation::ReleaseParticipation(request) => {
+            DecodedOperation::ReleaseNodeExecution(request) => {
                 #[cfg(novarocks_dev_controls)]
-                let participation = request.participation();
+                let node_execution = request.node_execution();
                 #[cfg(novarocks_dev_controls)]
                 let mut claim = match self.test_controls.get() {
                     Some(controls) => controls
-                        .claim_release_owner_panic(participation, request.envelope().operation_id())
+                        .claim_release_owner_panic(
+                            node_execution,
+                            request.envelope().operation_id(),
+                        )
                         .map_err(Status::failed_precondition)?,
                     None => None,
                 };
@@ -387,28 +390,29 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 }
                 match result {
                     Ok(original) => {
-                        let receipt = encode_participation(identity, original, ReplyKind::Release)?;
+                        let receipt =
+                            encode_node_execution(identity, original, ReplyKind::Release)?;
                         #[cfg(novarocks_dev_controls)]
                         if let Some(controls) = self.test_controls.get()
                             && matches!(receipt.result.as_ref(),Some(proto::task_operation_receipt::Result::Verdict(v))
-                                if matches!(v.ack.as_ref(),Some(proto::task_operation_verdict::Ack::ReleaseParticipation(_))))
+                                if matches!(v.ack.as_ref(),Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(_))))
                         {
                             use novarocks_dev_controls::QueryLifecycleFaultKind;
                             use novarocks_observation_markers::{
-                                PARTICIPATION_RELEASE_ACK_DROPPED, PARTICIPATION_RELEASE_ACK_HELD,
+                                NODE_EXECUTION_RELEASE_ACK_DROPPED, NODE_EXECUTION_RELEASE_ACK_HELD,
                             };
-                            crate::task_protocol_fault::hold_participation(
+                            crate::task_protocol_fault::hold_node_execution(
                                 controls,
-                                participation,
-                                QueryLifecycleFaultKind::ParticipationReleaseAckHold,
-                                PARTICIPATION_RELEASE_ACK_HELD,
+                                node_execution,
+                                QueryLifecycleFaultKind::NodeExecutionReleaseAckHold,
+                                NODE_EXECUTION_RELEASE_ACK_HELD,
                             )
                             .await?;
-                            if crate::task_protocol_fault::participation_fault(
+                            if crate::task_protocol_fault::node_execution_fault(
                                 controls,
-                                participation,
-                                QueryLifecycleFaultKind::ParticipationReleaseAckDrop,
-                                PARTICIPATION_RELEASE_ACK_DROPPED,
+                                node_execution,
+                                QueryLifecycleFaultKind::NodeExecutionReleaseAckDrop,
+                                NODE_EXECUTION_RELEASE_ACK_DROPPED,
                             )?
                             .is_some()
                             {
@@ -425,9 +429,12 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
             DecodedOperation::UpdateTask(decoded) => {
                 let request = decoded.into_request();
                 let task = request.identity();
-                let participation = self.control.participation_for_task(task).ok_or_else(|| {
-                    Status::failed_precondition("the Node does not hold this Task's Participation")
-                })?;
+                let node_execution =
+                    self.control.node_execution_for_task(task).ok_or_else(|| {
+                        Status::failed_precondition(
+                            "the Node does not hold this Task's NodeExecution",
+                        )
+                    })?;
                 #[cfg(novarocks_dev_controls)]
                 let terminal_nonempty = request.domains().iter().any(|domain| {
                     matches!(domain,
@@ -462,7 +469,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 match self
                     .control
                     .update_task(
-                        participation,
+                        node_execution,
                         request,
                         deadline,
                         WorkerIngressResponsibility::from_admitted(ownership),
@@ -507,58 +514,58 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
         #[cfg(novarocks_dev_controls)]
         let original_deadline = deadline;
         let deadline = self.deadline(deadline);
-        let participation = request.participation();
+        let node_execution = request.node_execution();
         let query_deadline = request.query_deadline();
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = self.test_controls.get() {
-            crate::task_protocol_fault::hold_participation(controls, participation,
-                novarocks_dev_controls::QueryLifecycleFaultKind::ParticipationHeaderBeforeWorkerHold,
-                novarocks_observation_markers::PARTICIPATION_HEADER_BEFORE_WORKER_HELD).await?;
+            crate::task_protocol_fault::hold_node_execution(controls, node_execution,
+                novarocks_dev_controls::QueryLifecycleFaultKind::NodeExecutionHeaderBeforeWorkerHold,
+                novarocks_observation_markers::NODE_EXECUTION_HEADER_BEFORE_WORKER_HELD).await?;
             crate::task_protocol_fault::arm_restart_after_creation_header(
                 controls,
-                request.participation(),
+                request.node_execution(),
             )?;
         }
         match self.control.establish(request, deadline).await {
             Ok(original) => {
                 check_operation(identity, original.operation())?;
-                if let (Some(query_deadline), WorkerControlReplyBody::Participation(ack)) =
+                if let (Some(query_deadline), WorkerControlReplyBody::NodeExecution(ack)) =
                     (query_deadline, original.body())
-                    && ack.receipt.participation() == participation
+                    && ack.receipt.node_execution() == node_execution
                     && matches!(
                         ack.outcome,
                         OperationOutcome::Accepted | OperationOutcome::Idempotent
                     )
                 {
-                    self.participation_host
-                        .shorten_query_deadline(participation, query_deadline);
+                    self.node_execution_host
+                        .shorten_query_deadline(node_execution, query_deadline);
                 }
                 #[cfg(novarocks_dev_controls)]
                 if let Some(controls) = self.test_controls.get() {
-                    if let WorkerControlReplyBody::Participation(ack) = original.body() {
-                        if ack.receipt.participation() != participation {
-                            controls.disarm_restart(participation);
+                    if let WorkerControlReplyBody::NodeExecution(ack) = original.body() {
+                        if ack.receipt.node_execution() != node_execution {
+                            controls.disarm_restart(node_execution);
                             return Err(Status::internal(
-                                "original creation header receipt has a foreign Participation",
+                                "original creation header receipt has a foreign NodeExecution",
                             ));
                         }
                         // Keep this exact Worker's delivery through
                         // the asynchronous runner rendezvous.
                         let held_for_drain = self.worker_drain_process.get().filter(|_| {
                             ack.outcome == OperationOutcome::Accepted
-                                && controls.restart_claim(participation).is_some()
+                                && controls.restart_claim(node_execution).is_some()
                         });
                         let outcome = ack.outcome;
                         crate::task_protocol_fault::restart_after_creation_header_async(
                             controls,
-                            participation,
+                            node_execution,
                             outcome,
                             original_deadline,
                         )
                         .await?;
                         if let Some(process) = held_for_drain {
                             let encoded = encode_control(identity, original)?;
-                            let execution = participation.query_execution_id();
+                            let execution = node_execution.query_execution_id();
                             eprintln!(
                                 "{} process_id={process} execution_id={}:{}:{} operation_id={identity} outcome={outcome:?}",
                                 novarocks_observation_markers::WORKER_DRAIN_HEADER_DELIVERY,
@@ -569,7 +576,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                             return Ok(encoded);
                         }
                     } else {
-                        controls.disarm_restart(participation);
+                        controls.disarm_restart(node_execution);
                     }
                 }
                 encode_control(identity, original)
@@ -577,7 +584,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
             Err(error) => {
                 #[cfg(novarocks_dev_controls)]
                 if let Some(controls) = self.test_controls.get() {
-                    controls.disarm_restart(participation);
+                    controls.disarm_restart(node_execution);
                 }
                 #[cfg(novarocks_dev_controls)]
                 if let Some(process) = self.worker_drain_process.get()
@@ -602,7 +609,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
 #[derive(Clone, Copy)]
 enum ReplyKind {
     Create,
-    Participation,
+    NodeExecution,
     Release,
 }
 fn check_operation(expected: TaskOperationId, actual: TaskOperationId) -> Result<(), Status> {
@@ -647,11 +654,11 @@ fn encode_create(
 ) -> Result<Receipt, Status> {
     check_operation(operation, original.operation())?;
     match original.reply() {
-        WorkerCreateReply::Participation(body) => {
-            project_participation(operation, body, ReplyKind::Create)
+        WorkerCreateReply::NodeExecution(body) => {
+            project_node_execution(operation, body, ReplyKind::Create)
         }
-        WorkerCreateReply::Root(WorkerControlReplyBody::CreateParticipation(body)) => {
-            project_participation(operation, body, ReplyKind::Create)
+        WorkerCreateReply::Root(WorkerControlReplyBody::CreateNodeExecution(body)) => {
+            project_node_execution(operation, body, ReplyKind::Create)
         }
         WorkerCreateReply::Root(WorkerControlReplyBody::Verdict(result)) => {
             encode_result(operation, *result)
@@ -677,16 +684,15 @@ fn encode_control(
 ) -> Result<Receipt, Status> {
     check_operation(operation, original.operation())?;
     match original.body() {
-        WorkerControlReplyBody::Participation(ack) => {
-            tracing::debug!(participation = ?ack.receipt.participation(), state = ?ack.receipt.state(), outcome = ?ack.outcome, "Worker returned original Participation acknowledgement");
-            let body =
-                encode_participation_ack(&ack.receipt, ack.termination_cause).ok_or_else(|| {
-                    Status::internal("original Participation acknowledgement has no wire state")
-                })?;
+        WorkerControlReplyBody::NodeExecution(ack) => {
+            tracing::debug!(node_execution = ?ack.receipt.node_execution(), state = ?ack.receipt.state(), outcome = ?ack.outcome, "Worker returned original NodeExecution acknowledgement");
+            let body = encode_node_execution_ack(&ack.receipt, ack.termination_cause).ok_or_else(
+                || Status::internal("original NodeExecution acknowledgement has no wire state"),
+            )?;
             Ok(verdict(
                 operation,
                 ack.outcome,
-                Some(Ack::Participation(body)),
+                Some(Ack::NodeExecution(body)),
             ))
         }
         WorkerControlReplyBody::Domain(refusal) => Ok(encode_receipt(
@@ -702,13 +708,13 @@ fn encode_control(
         )),
     }
 }
-fn encode_participation(
+fn encode_node_execution(
     operation: TaskOperationId,
-    original: WorkerParticipationDelivery,
+    original: WorkerNodeExecutionDelivery,
     kind: ReplyKind,
 ) -> Result<Receipt, Status> {
     check_operation(operation, original.operation())?;
-    project_participation(operation, original.body(), kind)
+    project_node_execution(operation, original.body(), kind)
 }
 fn encode_cancel(
     operation: TaskOperationId,
@@ -716,7 +722,7 @@ fn encode_cancel(
 ) -> Result<Receipt, Status> {
     match original {
         WorkerCancelOutcome::Task(original) => encode_task(operation, original),
-        WorkerCancelOutcome::Participation(original) => {
+        WorkerCancelOutcome::NodeExecution(original) => {
             check_operation(operation, original.operation())?;
             project_cancel(operation, original.body())
         }
@@ -747,16 +753,16 @@ fn encode_task(
 }
 fn project_cancel(
     operation: TaskOperationId,
-    body: &WorkerParticipationReplyBody,
+    body: &WorkerNodeExecutionReplyBody,
 ) -> Result<Receipt, Status> {
     match body {
-        WorkerParticipationReplyBody::Task { outcome, status } => Ok(verdict(
+        WorkerNodeExecutionReplyBody::Task { outcome, status } => Ok(verdict(
             operation,
             *outcome,
             Some(Ack::CancelTask(encode_task_status(status))),
         )),
-        WorkerParticipationReplyBody::Verdict(result) => encode_result(operation, *result),
-        WorkerParticipationReplyBody::Domain(refusal) => Ok(encode_receipt(
+        WorkerNodeExecutionReplyBody::Verdict(result) => encode_result(operation, *result),
+        WorkerNodeExecutionReplyBody::Domain(refusal) => Ok(encode_receipt(
             operation,
             OperationResult::DomainFailure {
                 outcome: refusal.outcome,
@@ -768,16 +774,16 @@ fn project_cancel(
         )),
     }
 }
-fn project_participation(
+fn project_node_execution(
     operation: TaskOperationId,
-    original: &WorkerParticipationReplyBody,
+    original: &WorkerNodeExecutionReplyBody,
     kind: ReplyKind,
 ) -> Result<Receipt, Status> {
     let (outcome, ack) = match (kind, original) {
-        (_, WorkerParticipationReplyBody::Verdict(result)) => {
+        (_, WorkerNodeExecutionReplyBody::Verdict(result)) => {
             return encode_result(operation, *result);
         }
-        (_, WorkerParticipationReplyBody::Domain(refusal)) => {
+        (_, WorkerNodeExecutionReplyBody::Domain(refusal)) => {
             return Ok(encode_receipt(
                 operation,
                 OperationResult::DomainFailure {
@@ -786,50 +792,50 @@ fn project_participation(
                 },
             ));
         }
-        (ReplyKind::Create, WorkerParticipationReplyBody::Create { outcome, receipt }) => (
+        (ReplyKind::Create, WorkerNodeExecutionReplyBody::Create { outcome, receipt }) => (
             *outcome,
             Ack::CreateTask(encode_create_task_ack(receipt).ok_or_else(|| {
                 Status::internal("original Create acknowledgement has no wire state")
             })?),
         ),
-        (ReplyKind::Participation, WorkerParticipationReplyBody::Participation(ack))
+        (ReplyKind::NodeExecution, WorkerNodeExecutionReplyBody::NodeExecution(ack))
         | (
-            ReplyKind::Participation,
-            WorkerParticipationReplyBody::ParticipationDomain {
+            ReplyKind::NodeExecution,
+            WorkerNodeExecutionReplyBody::NodeExecutionDomain {
                 acknowledgement: ack,
                 ..
             },
         ) => (
             ack.outcome,
-            Ack::Participation(
-                encode_participation_ack(&ack.receipt, ack.termination_cause).ok_or_else(|| {
-                    Status::internal("original Participation acknowledgement has no wire state")
-                })?,
+            Ack::NodeExecution(
+                encode_node_execution_ack(&ack.receipt, ack.termination_cause).ok_or_else(
+                    || Status::internal("original NodeExecution acknowledgement has no wire state"),
+                )?,
             ),
         ),
         (
             ReplyKind::Release,
-            WorkerParticipationReplyBody::Release {
-                participation,
+            WorkerNodeExecutionReplyBody::Release {
+                node_execution,
                 release,
                 state,
                 termination_cause,
             },
         ) => {
             let mut ack =
-                encode_release_ack(*participation, *release, *state).ok_or_else(|| {
+                encode_release_ack(*node_execution, *release, *state).ok_or_else(|| {
                     Status::internal("original Release acknowledgement has no wire state")
                 })?;
             ack.termination_cause = termination_cause.map(encode_abort_cause_field);
             let outcome = match release {
                 ReleaseOutcome::Released => OperationOutcome::Accepted,
-                ReleaseOutcome::AlreadyTerminal => OperationOutcome::ParticipationTerminalReceipt,
+                ReleaseOutcome::AlreadyTerminal => OperationOutcome::NodeExecutionTerminalReceipt,
             };
-            (outcome, Ack::ReleaseParticipation(ack))
+            (outcome, Ack::ReleaseNodeExecution(ack))
         }
         _ => {
             return Err(Status::internal(
-                "original Worker Participation reply has another body shape",
+                "original Worker NodeExecution reply has another body shape",
             ));
         }
     };
@@ -911,9 +917,9 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         let header = request
             .creation_header
             .as_ref()
-            .and_then(|h| h.participation.as_ref())
+            .and_then(|h| h.node_execution.as_ref())
             .and_then(|p| {
-                novarocks_rpc_codec::identity::decode_participation_ref(
+                novarocks_rpc_codec::identity::decode_node_execution_ref(
                     p,
                     novarocks_rpc_codec::FieldPath::root("original_header"),
                 )
@@ -927,11 +933,11 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         )
         .await?;
         #[cfg(novarocks_dev_controls)]
-        if let (Some(controls), Some(participation)) = (self.test_controls.get(), header) {
+        if let (Some(controls), Some(node_execution)) = (self.test_controls.get(), header) {
             crate::task_protocol_fault::completed_first_batch(
                 controls,
                 self.control.worker_process_id(),
-                participation,
+                node_execution,
                 &response,
             )?;
         }
@@ -987,26 +993,26 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
             FieldPath::root("fetch_task_dynamic_filters"),
         )
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
-        let participation = self
+        let node_execution = self
             .control
-            .participation_for_task(request.identity())
+            .node_execution_for_task(request.identity())
             .ok_or_else(|| {
-                Status::failed_precondition("the Node does not hold this Task's Participation")
+                Status::failed_precondition("the Node does not hold this Task's NodeExecution")
             })?;
         let original = self
             .control
-            .get_dynamic_filters(participation, request, self.deadline(deadline))
+            .get_dynamic_filters(node_execution, request, self.deadline(deadline))
             .await
             .map_err(request_status)?;
         check_operation(request.envelope().operation_id(), original.operation())?;
         match original.body() {
             // This is the actual Core's no-payload decision, not a default for
             // an unprojectable or missing versioned payload.
-            WorkerParticipationReplyBody::Verdict(WorkerRequestResult::Outcome(
+            WorkerNodeExecutionReplyBody::Verdict(WorkerRequestResult::Outcome(
                 OperationOutcome::Idempotent,
             )) => crate::task_protocol::encode_dynamic_filter_read(request.identity(), None)
                 .map_err(host_rejection_status),
-            WorkerParticipationReplyBody::ReadPayload { version, .. } => {
+            WorkerNodeExecutionReplyBody::ReadPayload { version, .. } => {
                 let (selected, payload) = original.dynamic_filter_payload().ok_or_else(|| {
                     Status::internal("the original selected dynamic-filter loan is missing")
                 })?;
@@ -1016,7 +1022,7 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
                     ));
                 }
                 // Codec getters run on this original RPC thread, outside the
-                // Participation/Task/store locks. `original` retains the same R pin.
+                // NodeExecution/Task/store locks. `original` retains the same R pin.
                 let domain = novarocks_rpc_codec::domain::encode_task_dynamic_filter_domain(
                     selected, payload,
                 )
@@ -1029,11 +1035,11 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
                     domains: vec![domain],
                 })
             }
-            WorkerParticipationReplyBody::Verdict(WorkerRequestResult::Outcome(_))
-            | WorkerParticipationReplyBody::Domain(_) => Err(Status::failed_precondition(
+            WorkerNodeExecutionReplyBody::Verdict(WorkerRequestResult::Outcome(_))
+            | WorkerNodeExecutionReplyBody::Domain(_) => Err(Status::failed_precondition(
                 "the original Worker refused the dynamic-filter read",
             )),
-            WorkerParticipationReplyBody::Verdict(WorkerRequestResult::TimeoutWhileAccepted) => {
+            WorkerNodeExecutionReplyBody::Verdict(WorkerRequestResult::TimeoutWhileAccepted) => {
                 Err(Status::deadline_exceeded(
                     "the original dynamic-filter request timed out while accepted",
                 ))
@@ -1043,31 +1049,31 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
             )),
         }
     }
-    async fn get_final_participation_info(
+    async fn get_final_node_execution_info(
         &self,
-        request: proto::GetFinalParticipationInfoRequest,
+        request: proto::GetFinalNodeExecutionInfoRequest,
         timing: crate::task_protocol::TaskIngressTiming,
         max_bytes: usize,
-    ) -> Result<proto::GetFinalParticipationInfoResponse, Status> {
+    ) -> Result<proto::GetFinalNodeExecutionInfoResponse, Status> {
         use novarocks_rpc_codec::operation::{
-            decode_final_participation_read, encode_final_participation_info,
+            decode_final_node_execution_read, encode_final_node_execution_info,
         };
         use prost::Message;
-        let request = decode_final_participation_read(
+        let request = decode_final_node_execution_read(
             &request,
-            novarocks_rpc_codec::FieldPath::root("get_final_participation_info"),
+            novarocks_rpc_codec::FieldPath::root("get_final_node_execution_info"),
         )
         .map_err(|err| Status::invalid_argument(err.to_string()))?;
-        let participation = request.participation;
+        let node_execution = request.node_execution;
         let limit = max_bytes.min(request.response_max_bytes.get() as usize);
         let deadline = timing.operation_deadline(request.max_wait.get());
         #[cfg(novarocks_dev_controls)]
         if self.test_controls.get().is_some() {
-            let execution = participation.query_execution_id();
+            let execution = node_execution.query_execution_id();
             eprintln!(
                 "{} backend={} execution_id={}:{}:{} event=started",
-                novarocks_observation_markers::PARTICIPATION_FINAL_READ,
-                participation.worker_process_id(),
+                novarocks_observation_markers::NODE_EXECUTION_FINAL_READ,
+                node_execution.worker_process_id(),
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get()
@@ -1075,30 +1081,30 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         }
         let response = match self
             .control
-            .get_final_participation_info(participation, deadline)
+            .get_final_node_execution_info(node_execution, deadline)
             .await
         {
             Ok(evidence) => {
                 let data = crate::task_shared_facts::final_runtime_filter_telemetry(&evidence)
                     .map_err(host_rejection_status)?;
-                encode_final_participation_info(
-                    participation,
+                encode_final_node_execution_info(
+                    node_execution,
                     data.as_ref().ok_or(OperationOutcome::NotReady),
                 )
             }
-            Err(reason) => encode_final_participation_info(participation, Err(reason)),
+            Err(reason) => encode_final_node_execution_info(node_execution, Err(reason)),
         };
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = self.test_controls.get() {
-            crate::task_protocol_fault::hold_participation(
+            crate::task_protocol_fault::hold_node_execution(
                 controls,
-                participation,
-                novarocks_dev_controls::QueryLifecycleFaultKind::FinalParticipationReadHold,
-                novarocks_observation_markers::FINAL_PARTICIPATION_READ_HELD,
+                node_execution,
+                novarocks_dev_controls::QueryLifecycleFaultKind::FinalNodeExecutionReadHold,
+                novarocks_observation_markers::FINAL_NODE_EXECUTION_READ_HELD,
             )
             .await?;
-            let execution = participation.query_execution_id();
-            use proto::get_final_participation_info_response::Result as Reply;
+            let execution = node_execution.query_execution_id();
+            use proto::get_final_node_execution_info_response::Result as Reply;
             let event = match response.result.as_ref() {
                 Some(Reply::Unavailable(reason))
                     if *reason == proto::TaskOperationOutcome::OperationTimedOut as i32
@@ -1110,8 +1116,8 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
             };
             eprintln!(
                 "{} backend={} execution_id={}:{}:{} event={event}",
-                novarocks_observation_markers::PARTICIPATION_FINAL_READ,
-                participation.worker_process_id(),
+                novarocks_observation_markers::NODE_EXECUTION_FINAL_READ,
+                node_execution.worker_process_id(),
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get()
@@ -1120,8 +1126,8 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         if response.encoded_len() <= limit {
             return Ok(response);
         }
-        let refusal = encode_final_participation_info(
-            participation,
+        let refusal = encode_final_node_execution_info(
+            node_execution,
             Err(OperationOutcome::ReplyCapacityExceeded),
         );
         if refusal.encoded_len() <= limit {
@@ -1145,20 +1151,20 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
             FieldPath::root("get_final_task_info"),
         )
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
-        let participation = self
+        let node_execution = self
             .control
-            .participation_for_task(request.identity())
+            .node_execution_for_task(request.identity())
             .ok_or_else(|| {
-                Status::failed_precondition("the Node does not hold this Task's Participation")
+                Status::failed_precondition("the Node does not hold this Task's NodeExecution")
             })?;
         let original = self
             .control
-            .get_final_task_info(participation, request, self.deadline(deadline))
+            .get_final_task_info(node_execution, request, self.deadline(deadline))
             .await
             .map_err(request_status)?;
         check_operation(request.envelope().operation_id(), original.operation())?;
         let result = match original.body() {
-            WorkerParticipationReplyBody::FinalInfo(info) => {
+            WorkerNodeExecutionReplyBody::FinalInfo(info) => {
                 if info.key() != request.key() {
                     return Err(Status::internal(
                         "the original final-info reply has a different Task or stop version",
@@ -1168,19 +1174,19 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
                     novarocks_rpc_codec::status::encode_final_task_info(info),
                 )
             }
-            WorkerParticipationReplyBody::Verdict(WorkerRequestResult::Outcome(outcome)) => {
+            WorkerNodeExecutionReplyBody::Verdict(WorkerRequestResult::Outcome(outcome)) => {
                 proto::get_final_task_info_response::Result::Unavailable(
                     novarocks_rpc_codec::operation::encode_operation_outcome(*outcome),
                 )
             }
-            WorkerParticipationReplyBody::Domain(refusal) => {
+            WorkerNodeExecutionReplyBody::Domain(refusal) => {
                 proto::get_final_task_info_response::Result::Unavailable(
                     novarocks_rpc_codec::operation::encode_operation_outcome(
                         refusal.outcome.outcome(),
                     ),
                 )
             }
-            WorkerParticipationReplyBody::Verdict(WorkerRequestResult::TimeoutWhileAccepted) => {
+            WorkerNodeExecutionReplyBody::Verdict(WorkerRequestResult::TimeoutWhileAccepted) => {
                 return Err(Status::deadline_exceeded(
                     "the original final-info request timed out while accepted",
                 ));
@@ -1204,7 +1210,7 @@ fn encode_task_domain(
 ) -> Result<Receipt, Status> {
     check_operation(operation, original.operation())?;
     match original.body() {
-        WorkerParticipationReplyBody::TaskDomain { outcome, receipts } => {
+        WorkerNodeExecutionReplyBody::TaskDomain { outcome, receipts } => {
             let accepted_domains = receipts
                 .iter()
                 .map(novarocks_rpc_codec::operation::encode_task_domain_receipt)
@@ -1221,8 +1227,8 @@ fn encode_task_domain(
                 })),
             ))
         }
-        WorkerParticipationReplyBody::Verdict(result) => encode_result(operation, *result),
-        WorkerParticipationReplyBody::Domain(refusal) => Ok(encode_receipt(
+        WorkerNodeExecutionReplyBody::Verdict(result) => encode_result(operation, *result),
+        WorkerNodeExecutionReplyBody::Domain(refusal) => Ok(encode_receipt(
             operation,
             OperationResult::DomainFailure {
                 outcome: refusal.outcome,
@@ -1242,10 +1248,10 @@ fn drop_task_update_ack(
     controls: &crate::test_controls::RpcTestControls,
     task: novarocks_execution_types::TaskIdentity,
     terminal_nonempty: bool,
-    original: &WorkerParticipationReplyBody,
+    original: &WorkerNodeExecutionReplyBody,
     reservation: &mut Option<Box<dyn novarocks_worker::TestTaskUpdateConsumptionReservation>>,
 ) -> Result<(), Status> {
-    let WorkerParticipationReplyBody::TaskDomain { outcome, .. } = original else {
+    let WorkerNodeExecutionReplyBody::TaskDomain { outcome, .. } = original else {
         return Ok(());
     };
     let result = crate::task_protocol_fault::task_update_terminal_ack_dropped(
@@ -1282,8 +1288,8 @@ mod task_update_ack_tests {
     use crate::test_controls::tests::{bind_fixture, controlled, controlled_replay, task};
     use novarocks_dev_controls::QueryLifecycleFaultKind;
 
-    fn domain(outcome: OperationOutcome) -> WorkerParticipationReplyBody {
-        WorkerParticipationReplyBody::TaskDomain {
+    fn domain(outcome: OperationOutcome) -> WorkerNodeExecutionReplyBody {
+        WorkerNodeExecutionReplyBody::TaskDomain {
             outcome,
             receipts: Arc::new(Vec::new()),
         }
@@ -1301,7 +1307,7 @@ mod task_update_ack_tests {
             (true, domain(OperationOutcome::InvalidStateOrRequest)),
             (
                 true,
-                WorkerParticipationReplyBody::Verdict(WorkerRequestResult::Outcome(
+                WorkerNodeExecutionReplyBody::Verdict(WorkerRequestResult::Outcome(
                     OperationOutcome::Accepted,
                 )),
             ),

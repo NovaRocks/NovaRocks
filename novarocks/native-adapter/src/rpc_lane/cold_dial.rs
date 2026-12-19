@@ -66,7 +66,7 @@ impl RpcTransportAdmission {
 impl CoordinatorDialReservation {
     /// Register the first dial once. Reconnects register independently
     /// with the original role until close.
-    /// The typed connector continues to own DNS and TLS.
+    /// The connector continues to own DNS and TLS.
     pub fn into_connector(
         self,
         connector: novarocks_rpc_trust::RpcEndpointConnector,

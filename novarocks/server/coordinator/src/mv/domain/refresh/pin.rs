@@ -18,11 +18,11 @@
 //! Refresh-scoped snapshot pin for iceberg-backed materialized views.
 //!
 //! `RefreshSnapshotPin` stores, for one refresh, the ordered D relation
-//! occurrence, its `current_snapshot_id`, and its opaque provider object ID.
+//! occurrence, its `current_snapshot_id`, and its opaque connector object ID.
 //! Repeated references to one physical table remain distinct. The pin is the
 //! single source of truth for snapshot ids during the refresh:
 //!
-//! * provider change-window planning uses pin[occurrence] as its `to_snapshot_id`
+//! * connector change-window planning uses pin[occurrence] as its `to_snapshot_id`
 //! * `begin_mv_refresh_intent` records pin as the refresh target
 //! * publication binds each D relation occurrence to its exact captured input
 //!
@@ -42,7 +42,7 @@ use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorTableOb
 use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 
-/// One persisted D relation occurrence and the exact provider facts captured
+/// One persisted D relation occurrence and the exact connector facts captured
 /// for it at refresh entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefreshSnapshotPinOccurrence {
@@ -102,9 +102,9 @@ impl RefreshSnapshotPinOccurrence {
         &self.table_object_id
     }
 
-    /// The provider's own exact revision for this occurrence, frozen by the
+    /// The connector's own exact revision for this occurrence, frozen by the
     /// same observation that produced the object ID. It stays opaque: the
-    /// numeric selector beside it is the provider's fact, never a decode.
+    /// numeric selector beside it is the connector's fact, never a decode.
     pub const fn semantic_revision(&self) -> &ConnectorExactSemanticRevision {
         &self.semantic_revision
     }
@@ -505,8 +505,8 @@ fn test_occurrence(
         ConnectorTableObjectId::try_new(bytes::Bytes::copy_from_slice(object_id))
             .expect("test object ID is bounded"),
         ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("test provider ID"),
+            novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("test connector name"),
             &ConnectorTableObjectId::try_new(bytes::Bytes::copy_from_slice(object_id))
                 .expect("test object ID is bounded"),
             Some(snapshot_id),
@@ -687,7 +687,7 @@ mod tests {
             assert_eq!(last.quoted, quoted);
             assert_eq!(&sql[last.span.start()..last.span.end()], spelling);
             let prepared =
-                analysis::prepare_mv_select_for_catalog_provider(&query, Some("ice"), "db")
+                analysis::prepare_mv_select_for_catalog_connector(&query, Some("ice"), "db")
                     .unwrap();
             assert_eq!(
                 prepared.resolved_refs(),

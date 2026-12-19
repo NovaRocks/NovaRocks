@@ -78,7 +78,7 @@ struct EventPlan {
     assigned: Vec<Option<AssignedValue>>,
 }
 
-pub struct CompiledChangeEventProcessorFactory {
+pub struct ChangeEventOperatorFactory {
     name: String,
     node: ProgramNodeId,
     program: Arc<LocalProgram>,
@@ -89,7 +89,7 @@ pub struct CompiledChangeEventProcessorFactory {
     error: Arc<RuntimeErrorState>,
 }
 
-impl CompiledChangeEventProcessorFactory {
+impl ChangeEventOperatorFactory {
     pub(crate) fn try_new(
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
@@ -229,13 +229,13 @@ impl CompiledChangeEventProcessorFactory {
     }
 }
 
-impl OperatorFactory for CompiledChangeEventProcessorFactory {
+impl OperatorFactory for ChangeEventOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(CompiledChangeEventProcessor {
+        Box::new(Transform::hydrating(ChangeEventOperator {
             name: self.name.clone(),
             program: Arc::clone(&self.program),
             sites: self.sites.clone(),
@@ -254,7 +254,7 @@ impl OperatorFactory for CompiledChangeEventProcessorFactory {
     }
 }
 
-struct CompiledChangeEventProcessor {
+struct ChangeEventOperator {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
@@ -321,7 +321,7 @@ impl From<ChangeEventFailure> for ExecutionFailure {
     }
 }
 
-impl CompiledChangeEventProcessor {
+impl ChangeEventOperator {
     fn alive(&self) -> ExecutionResult<()> {
         if self.failed {
             Err(ChangeEventFailure::AlreadyFailed.into())
@@ -470,7 +470,7 @@ impl CompiledChangeEventProcessor {
     }
 }
 
-impl OperatorLifecycle for CompiledChangeEventProcessor {
+impl OperatorLifecycle for ChangeEventOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -523,8 +523,8 @@ impl OperatorLifecycle for CompiledChangeEventProcessor {
     }
 }
 
-impl InputEncodingPolicy for CompiledChangeEventProcessor {}
-impl TransformKernel for CompiledChangeEventProcessor {
+impl InputEncodingPolicy for ChangeEventOperator {}
+impl TransformKernel for ChangeEventOperator {
     fn apply(
         &mut self,
         _: &mut DriverStep<'_>,

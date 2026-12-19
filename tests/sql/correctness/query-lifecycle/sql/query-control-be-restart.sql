@@ -39,10 +39,10 @@ INSERT INTO ${case_db}.be_restart VALUES ROW(2, 3);
 INSERT INTO ${case_db}.be_restart VALUES ROW(3, 3);
 
 -- query 5
--- @restart_be_after_participation_creation_header_index=1
+-- @restart_be_after_node_execution_creation_header_index=1
 -- @native_observation_attempts=1
--- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_OBSERVED,1
--- @be_log_count_at_least=NOVAROCKS_PARTICIPATION_HEADER_APPLIED,1
+-- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_OBSERVED,1
+-- @be_log_count_at_least=NOVAROCKS_NODE_EXECUTION_HEADER_APPLIED,1
 -- @expect_trino_error=REMOTE_HOST_GONE,INTERNAL_ERROR
 SELECT COUNT(*)
 FROM ${case_db}.be_restart

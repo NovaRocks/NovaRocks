@@ -18,7 +18,7 @@
 //! Typed value vocabulary shared by the connector read stack.
 //!
 //! The predicate algebra in [`super::predicate`] is defined over these values.
-//! They are transport-neutral: no provider, file format, Arrow, or generated
+//! They are transport-neutral: no connector, file format, Arrow, or generated
 //! wire type appears here. Every value carries its exact type, and comparison
 //! is only defined between two values of the same exact type.
 
@@ -207,7 +207,7 @@ impl ConnectorValue {
 }
 
 /// An exactly typed endpoint. Text and binary payloads may refer directly to
-/// provider storage even when the value is too large to send over the wire.
+/// connector storage even when the value is too large to send over the wire.
 #[derive(Clone, Copy, Debug)]
 pub enum ConnectorValueRef<'a> {
     Boolean(bool),

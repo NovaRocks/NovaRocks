@@ -29,16 +29,16 @@ use novarocks_connector_api::connector::{
     ConnectorRequestContext, ConnectorTableMetadata, ConnectorTableRequest, ExternalMutationEffect,
     ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
 };
-use novarocks_connector_types::PureProviderCompileError;
+use novarocks_connector_types::PureConnectorCompileError;
+use novarocks_connector_types::{
+    CatalogConnectorBinding, CatalogName, ConnectorControlRuntimeId, ConnectorError,
+    ConnectorErrorKind, ConnectorMutationOperationId, ConnectorName, ConnectorTableHandle,
+    ConnectorTableIdentity, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
+};
 use novarocks_connector_types::{
     ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutationOperation,
     ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt,
-    MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES,
-};
-use novarocks_connector_types::{
-    ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderBindingKey,
-    ConnectorProviderId, ConnectorTableHandle, ConnectorTableIdentity, ProviderBindingEpoch,
+    MAX_CONNECTOR_DATA_MUTATION_CONNECTOR_PAYLOAD_BYTES,
 };
 
 fn context() -> ConnectorRequestContext {
@@ -53,12 +53,12 @@ fn context() -> ConnectorRequestContext {
 }
 
 struct FakeMetadata {
-    instance_id: ConnectorInstanceId,
+    catalog_name: CatalogName,
 }
 
 impl ConnectorMetadata for FakeMetadata {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
     fn namespace_exists(&self, _: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
@@ -80,7 +80,7 @@ impl ConnectorMetadata for FakeMetadata {
         &self,
         _: ConnectorTableRequest,
         _: &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<ConnectorTableMetadata, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorTableMetadata, PureConnectorCompileError<ConnectorError>> {
         unreachable!()
     }
 }
@@ -94,24 +94,24 @@ enum ExecuteMode {
 }
 
 struct FakeDataMutation {
-    descriptor: ConnectorInstanceDescriptor,
-    key: ConnectorProviderBindingKey,
+    descriptor: CatalogConnectorBinding,
+    key: LocalConnectorBindingKey,
     plans: Mutex<HashMap<ConnectorMutationOperationId, ([u8; 32], ConnectorDataMutationPlan)>>,
     mode: Mutex<ExecuteMode>,
     execute_calls: Mutex<usize>,
 }
 
 impl FakeDataMutation {
-    fn new(provider: &str, instance: &str, incarnation: [u8; 16]) -> Arc<Self> {
-        let instance_id = ConnectorInstanceId::parse(instance).expect("instance ID");
+    fn new(connector: &str, selected_catalog_name: &str, incarnation: [u8; 16]) -> Arc<Self> {
+        let catalog_name = CatalogName::parse(selected_catalog_name).expect("catalog name");
         Arc::new(Self {
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse(provider).expect("provider ID"),
-                instance_id: instance_id.clone(),
+            descriptor: CatalogConnectorBinding {
+                connector_name: ConnectorName::parse(connector).expect("connector name"),
+                catalog_name: catalog_name.clone(),
             },
-            key: ConnectorProviderBindingKey {
-                instance_id,
-                incarnation: ProviderBindingEpoch::from_bytes(incarnation),
+            key: LocalConnectorBindingKey {
+                catalog_name,
+                incarnation: LocalConnectorBindingEpoch::from_bytes(incarnation),
             },
             plans: Mutex::new(HashMap::new()),
             mode: Mutex::new(ExecuteMode::Committed),
@@ -125,7 +125,7 @@ impl FakeDataMutation {
             ConnectorControlRuntimeId::from_bytes([1; 16]),
             self.key.incarnation,
             Arc::new(FakeMetadata {
-                instance_id: self.key.instance_id.clone(),
+                catalog_name: self.key.catalog_name.clone(),
             }),
             self.clone(),
             || {},
@@ -136,7 +136,7 @@ impl FakeDataMutation {
     fn receipt(
         &self,
         plan: &ConnectorDataMutationPlan,
-        descriptor: ConnectorInstanceDescriptor,
+        descriptor: CatalogConnectorBinding,
     ) -> ConnectorDataMutationReceipt {
         ConnectorDataMutationReceipt::try_new(
             descriptor,
@@ -166,11 +166,11 @@ impl FakeDataMutation {
 }
 
 impl ConnectorDataMutation for FakeDataMutation {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn binding_key(&self) -> &ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &LocalConnectorBindingKey {
         &self.key
     }
 
@@ -229,9 +229,9 @@ impl ConnectorDataMutation for FakeDataMutation {
                 effect: ExternalMutationEffect::Applied,
                 receipt: self.receipt(
                     &request.plan,
-                    ConnectorInstanceDescriptor {
-                        provider_id: self.descriptor.provider_id.clone(),
-                        instance_id: ConnectorInstanceId::parse("foreign").expect("foreign"),
+                    CatalogConnectorBinding {
+                        connector_name: self.descriptor.connector_name.clone(),
+                        catalog_name: CatalogName::parse("foreign").expect("foreign"),
                     },
                 ),
                 finalization: ExternalMutationFinalization::Complete,
@@ -266,7 +266,7 @@ fn planning_request(
     source: &str,
 ) -> ConnectorDataMutationPlanningRequest {
     let table = ConnectorTableHandle::try_new(
-        fake.key.instance_id.clone(),
+        fake.key.catalog_name.clone(),
         Bytes::from_static(b"secret-table-handle"),
     )
     .expect("table handle");
@@ -285,7 +285,7 @@ fn planning_request(
 }
 
 #[test]
-fn two_non_iceberg_providers_obey_replay_conflict_and_redaction_contracts() {
+fn two_non_iceberg_connectors_obey_replay_conflict_and_redaction_contracts() {
     for fake in [
         FakeDataMutation::new("fake-alpha", "alpha", [1; 16]),
         FakeDataMutation::new("fake-beta", "beta", [2; 16]),
@@ -308,7 +308,7 @@ fn two_non_iceberg_providers_obey_replay_conflict_and_redaction_contracts() {
         );
 
         let debug = format!("{plan:?}");
-        assert!(debug.contains("provider_payload_len"));
+        assert!(debug.contains("connector_payload_len"));
         assert!(!debug.contains("secret-plan"));
         assert!(!debug.contains("secret-table-handle"));
     }
@@ -398,7 +398,7 @@ fn bounds_and_exact_generation_fail_closed() {
                 ConnectorDataMutationPlanSummary::default(),
                 Bytes::from(vec![
                     0;
-                    MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES + 1
+                    MAX_CONNECTOR_DATA_MUTATION_CONNECTOR_PAYLOAD_BYTES + 1
                 ]),
             )
             .expect_err("payload bound")
@@ -410,9 +410,9 @@ fn bounds_and_exact_generation_fail_closed() {
         ConnectorDataMutationSession::new(
             fake.descriptor.clone(),
             ConnectorControlRuntimeId::from_bytes([2; 16]),
-            ProviderBindingEpoch::from_bytes([9; 16]),
+            LocalConnectorBindingEpoch::from_bytes([9; 16]),
             Arc::new(FakeMetadata {
-                instance_id: fake.key.instance_id.clone(),
+                catalog_name: fake.key.catalog_name.clone(),
             }),
             fake,
             || {},
@@ -428,15 +428,15 @@ fn plan(
     format: ConnectorAddFilesFormat,
     recursion: ConnectorAddFilesRecursion,
 ) -> ConnectorDataMutationPlan {
-    let instance_id = ConnectorInstanceId::parse("analytics").expect("instance ID");
+    let catalog_name = CatalogName::parse("analytics").expect("catalog name");
     let request = ConnectorDataMutationPlanningRequest::try_new(
         ConnectorMutationOperationId::from_bytes([3; 16]),
-        ConnectorProviderBindingKey {
-            instance_id: instance_id.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([4; 16]),
+        LocalConnectorBindingKey {
+            catalog_name: catalog_name.clone(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([4; 16]),
         },
         ConnectorDataMutationOperation::register_existing_files(
-            ConnectorTableHandle::try_new(instance_id, Bytes::from_static(b"table"))
+            ConnectorTableHandle::try_new(catalog_name, Bytes::from_static(b"table"))
                 .expect("table"),
             Some("s3://bucket/source".into()),
             Some(format),
@@ -495,9 +495,9 @@ fn data_mutation_receipt_wire_rejects_trailing_data() {
         ConnectorAddFilesRecursion::Fail,
     );
     let receipt = ConnectorDataMutationReceipt::try_new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("provider ID"),
-            instance_id: plan.owner().instance_id.clone(),
+        CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").expect("connector name"),
+            catalog_name: plan.owner().catalog_name.clone(),
         },
         plan.owner().incarnation,
         plan.operation_id(),
@@ -523,12 +523,12 @@ fn data_mutation_receipt_wire_rejects_trailing_data() {
 fn delete_request_binds_the_original_predicate_digest_and_generation() {
     use novarocks_connector_api::connector::ConnectorProcessLocalPayload;
     use novarocks_connector_types::ConnectorDeleteCondition;
-    let instance_id = ConnectorInstanceId::parse("analytics").unwrap();
-    let owner = ConnectorProviderBindingKey {
-        instance_id: instance_id.clone(),
-        incarnation: ProviderBindingEpoch::from_bytes([4; 16]),
+    let catalog_name = CatalogName::parse("analytics").unwrap();
+    let owner = LocalConnectorBindingKey {
+        catalog_name: catalog_name.clone(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([4; 16]),
     };
-    let table = ConnectorTableHandle::try_new(instance_id, Bytes::from_static(b"table")).unwrap();
+    let table = ConnectorTableHandle::try_new(catalog_name, Bytes::from_static(b"table")).unwrap();
     let request = |condition, payload| {
         ConnectorDataMutationPlanningRequest::try_new_with_process_local(
             ConnectorMutationOperationId::from_bytes([3; 16]),
@@ -552,9 +552,9 @@ fn delete_request_binds_the_original_predicate_digest_and_generation() {
     assert!(request(sealed(1), None).is_err());
     assert!(request(ConnectorDeleteCondition::AllRows, Some(payload)).is_err());
     let wrong = ConnectorProcessLocalPayload::new(
-        ConnectorProviderBindingKey {
-            instance_id: owner.instance_id.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([5; 16]),
+        LocalConnectorBindingKey {
+            catalog_name: owner.catalog_name.clone(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([5; 16]),
         },
         Arc::new("proof"),
     );
@@ -570,9 +570,9 @@ fn delete_receipt_preserves_an_optional_bigint_count() {
     );
     let receipt = |kind| {
         ConnectorDataMutationReceipt::try_new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: plan.owner().instance_id.clone(),
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: plan.owner().catalog_name.clone(),
             },
             plan.owner().incarnation,
             plan.operation_id(),

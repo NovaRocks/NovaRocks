@@ -21,7 +21,7 @@ under the License.
 
 [Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
 
-> Metadata table 用 `<tbl>$<metatype>` 查询同一份冻结 Iceberg metadata 中的 snapshot、ref、manifest、文件和分区统计。`$partitions` 是 SQL 对 `$files` 的聚合视图；其余已支持的关系由 provider 枚举工作单元，经运行期 split 交给 BE 读取。
+> Metadata table 用 `<tbl>$<metatype>` 查询同一份冻结 Iceberg metadata 中的 snapshot、ref、manifest、文件和分区统计。`$partitions` 是 SQL 对 `$files` 的聚合视图；其余已支持的关系由 connector 枚举工作单元，经运行期 split 交给 BE 读取。
 
 | 能力 | 状态 | 备注 |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ under the License.
 实现入口：
 
 - SQL metadata 名称解析与分区视图：`novarocks/sql/planner/src/analyzer/iceberg_metadata.rs`、`resolve_from.rs`、`iceberg_partitions.rs`。
-- Provider 工作单元与冻结身份：`novarocks/connector/iceberg/src/typed_read/system_table.rs`、`typed_boundary.rs`。
+- Connector 工作单元与冻结身份：`novarocks/connector/iceberg/src/typed_read/system_table.rs`、`typed_boundary.rs`。
 - BE metadata 页读取：`novarocks/connector/iceberg/src/typed_read/system_page_source.rs`，使用 Rust 与 vendored iceberg-rust 0.11。
 - 统一 partition ROW：`novarocks/connector/iceberg/src/partition_row.rs`，分析期 schema、冻结事实与 BE 输出共用按 partition field ID 构造的布局。
 

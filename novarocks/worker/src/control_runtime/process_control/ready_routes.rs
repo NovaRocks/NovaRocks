@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Coalesced runnable Participation addresses in actual readiness order. The
+//! Coalesced runnable NodeExecution addresses in actual readiness order. The
 //! existing pure fair queue stores a unit marker, never Work or an RPC owner.
 
 use novarocks_control_runtime_core::fair_queue::{FairQueueError, FairWorkQueue};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 
 pub(super) struct ReadyRoutes {
-    queue: FairWorkQueue<ParticipationRef, ()>,
+    queue: FairWorkQueue<NodeExecutionRef, ()>,
 }
 impl ReadyRoutes {
     pub(super) fn new() -> Self {
@@ -30,29 +30,29 @@ impl ReadyRoutes {
             queue: FairWorkQueue::with_per_group_limit(1),
         }
     }
-    pub(super) fn mark(&mut self, participation: ParticipationRef) {
-        match self.queue.enqueue(participation, ()) {
+    pub(super) fn mark(&mut self, node_execution: NodeExecutionRef) {
+        match self.queue.enqueue(node_execution, ()) {
             Ok(()) | Err(FairQueueError::DuplicateWork) => {}
             Err(error) => {
                 panic!("invalid Root route marker: {error:?}")
             }
         }
     }
-    pub(super) fn forget(&mut self, participation: ParticipationRef) {
-        match self.queue.remove_queued(participation, ()) {
+    pub(super) fn forget(&mut self, node_execution: NodeExecutionRef) {
+        match self.queue.remove_queued(node_execution, ()) {
             Ok(()) | Err(FairQueueError::UnknownWork) => {}
             Err(error) => panic!("Root route readiness lost its original marker: {error:?}"),
         }
     }
-    pub(super) fn pop(&mut self) -> Option<ParticipationRef> {
-        let (participation, ()) = self.queue.pop()?;
+    pub(super) fn pop(&mut self) -> Option<NodeExecutionRef> {
+        let (node_execution, ()) = self.queue.pop()?;
         // Finish only the selected metadata marker before the owner attempts
         // its route. A still-runnable owner is re-enqueued at the tail. This
         // neither starts nor exits the original R, source, callback or Work.
         self.queue
-            .finish(participation, ())
+            .finish(node_execution, ())
             .expect("the selected readiness marker exists");
-        Some(participation)
+        Some(node_execution)
     }
     pub(super) fn is_empty(&self) -> bool {
         self.queue.is_empty()

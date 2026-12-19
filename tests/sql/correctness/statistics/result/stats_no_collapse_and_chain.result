@@ -18,13 +18,13 @@ PLAN FRAGMENT 1
 1:PROJECT [payload] stats={rows=2555}
   2:SCAN ${case_db}.oq12_stats_and_chain stats={rows=2555}
        TABLE: ${case_db}.oq12_stats_and_chain
-       provider-filter scan=pr0 disposition=pruning-only
-         provider-constraint occurrence=0 column=c1 ordinal=0 values=[0,80] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
-         provider-constraint occurrence=1 column=c2 ordinal=1 values=[0,75] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
-         provider-constraint occurrence=2 column=c3 ordinal=2 values=[0,65] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
-         provider-constraint occurrence=3 column=c4 ordinal=3 values=[0,55] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
-         provider-constraint occurrence=4 column=c5 ordinal=4 values=[0,45] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
-         provider-constraint occurrence=5 column=c6 ordinal=5 values=[0,35] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
+       connector-filter scan=cr0 disposition=pruning-only
+         connector-constraint occurrence=0 column=c1 ordinal=0 values=[0,80] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
+         connector-constraint occurrence=1 column=c2 ordinal=1 values=[0,75] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
+         connector-constraint occurrence=2 column=c3 ordinal=2 values=[0,65] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
+         connector-constraint occurrence=3 column=c4 ordinal=3 values=[0,55] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
+         connector-constraint occurrence=4 column=c5 ordinal=4 values=[0,45] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
+         connector-constraint occurrence=5 column=c6 ordinal=5 values=[0,35] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
        columns: c1, c2, c3, c4, c5, c6, payload
        min-max stats
        predicates: 0 <= c1 AND c1 <= 80 AND 0 <= c2 AND c2 <= 75 AND 0 <= c3 AND c3 <= 65 AND 0 <= c4 AND c4 <= 55 AND 0 <= c5 AND c5 <= 45 AND 0 <= c6 AND c6 <= 35

@@ -16,12 +16,12 @@
 // under the License.
 
 use super::*;
+use crate::physical_connector_binding_v2::{
+    ConnectorBindingProjectionLimits, ConnectorBindingSource, decode_connector_bindings,
+    decode_joint_connector_bindings, encode_joint_connector_bindings,
+};
 use crate::physical_connector_payload_v2::{
     ConnectorPayloadProjectionLimits, decode_connector_payloads, encode_connector_payloads,
-};
-use crate::physical_provider_binding_v2::{
-    ProviderBindingProjectionLimits, ProviderBindingSource, decode_joint_provider_bindings,
-    decode_provider_bindings, encode_joint_provider_bindings,
 };
 use crate::physical_type_v2::{
     PackageTypeProjectionLimits, WriterTypeSource, decode_package_type_table_observed,
@@ -85,8 +85,8 @@ fn limits() -> WriterRecipeProjectionLimits {
         max_work: usize::MAX / 4,
     }
 }
-fn provider_limits() -> ProviderBindingProjectionLimits {
-    ProviderBindingProjectionLimits {
+fn connector_limits() -> ConnectorBindingProjectionLimits {
+    ConnectorBindingProjectionLimits {
         max_definitions: 1000,
         max_allocation_requests: 100_000,
         max_allocation_request_bytes: 512 * 1024 * 1024,
@@ -116,18 +116,15 @@ fn type_limits() -> PackageTypeProjectionLimits {
     }
 }
 fn draft(input: c::ConnectorWriteInputShape) -> c::ConnectorWriteRecipeDraft {
-    let instance = c::ConnectorInstanceId::try_from_canonical("lake").unwrap();
-    let catalog = c::CatalogHandle::new(instance.clone(), c::CatalogVersion::from_bytes([7; 32]));
-    let provider = c::ConnectorProviderId::parse("iceberg").unwrap();
-    let binding = c::ConnectorWriteBinding::new(
-        c::ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
-        },
-        catalog.clone(),
+    let selected_catalog_name = c::CatalogName::try_from_canonical("lake").unwrap();
+    let catalog = c::CatalogHandle::new(
+        selected_catalog_name.clone(),
+        c::CatalogVersion::from_bytes([7; 32]),
     );
+    let connector = c::ConnectorName::parse("iceberg").unwrap();
+    let binding = c::ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let payload = c::ConnectorEncodedPayload::new(
-        c::ConnectorEnvelopeHeader::new(provider, catalog, c::ConnectorCodecCategory::WriteHandle),
+        c::ConnectorEnvelopeHeader::new(connector, catalog, c::ConnectorCodecCategory::WriteHandle),
         vec![7u8].into(),
     );
     c::ConnectorWriteRecipeDraft::try_new(binding, payload, input).unwrap()
@@ -193,10 +190,10 @@ fn with_encoded_storage_roots<T>(
     duplicate_storage: bool,
     run: impl FnOnce(WriterRecipeEncodeContext<'_, '_, '_>) -> T,
 ) -> T {
-    let providers = recipes
+    let connectors = recipes
         .iter()
         .enumerate()
-        .map(|(i, r)| (i as u32, ProviderBindingSource::Write(r.binding())))
+        .map(|(i, r)| (i as u32, ConnectorBindingSource::Write(r.binding())))
         .collect::<Vec<_>>();
     let payloads = recipes
         .iter()
@@ -241,7 +238,7 @@ fn with_encoded_storage_roots<T>(
         })
         .collect::<Vec<_>>();
     let bindings =
-        encode_joint_provider_bindings(&providers, NAMESPACE_SOURCE, provider_limits(), control)
+        encode_joint_connector_bindings(&connectors, NAMESPACE_SOURCE, connector_limits(), control)
             .unwrap();
     let payloads =
         encode_connector_payloads(&payloads, NAMESPACE_SOURCE, payload_limits(), control).unwrap();
@@ -312,7 +309,7 @@ fn encode_with_views(
 #[derive(Clone)]
 struct Raw {
     type_roots: Vec<wire::FrozenWriterRecipe>,
-    providers: Vec<wire::ProviderBindingDefinition>,
+    connectors: Vec<wire::ConnectorBindingDefinition>,
     payloads: Vec<wire::ConnectorPayloadDefinition>,
     package: wire::FragmentPackage,
 }
@@ -358,7 +355,7 @@ fn raw_with_nodes(
         work.finish().unwrap();
         Raw {
             type_roots: writes.clone(),
-            providers: context.bindings.as_wire().to_vec(),
+            connectors: context.bindings.as_wire().to_vec(),
             payloads: context.payloads.as_wire().to_vec(),
             package: wire::FragmentPackage {
                 types: Some(context.types.as_wire().clone()),
@@ -384,17 +381,17 @@ fn decode_run(
     let control = Control::default();
     let original: &dyn PureCompileControl = &control;
     let bindings = if read_only {
-        decode_provider_bindings(
-            &raw.providers,
+        decode_connector_bindings(
+            &raw.connectors,
             NAMESPACE_SOURCE,
-            provider_limits(),
+            connector_limits(),
             original,
         )
     } else {
-        decode_joint_provider_bindings(
-            &raw.providers,
+        decode_joint_connector_bindings(
+            &raw.connectors,
             NAMESPACE_SOURCE,
-            provider_limits(),
+            connector_limits(),
             original,
         )
     }
@@ -494,6 +491,105 @@ fn five_ids() -> Vec<Vec<u32>> {
 }
 
 #[test]
+fn write_layout_resolves_sparse_binding_and_payload_ids_independently() {
+    let connector = c::ConnectorName::parse("iceberg").unwrap();
+    let binding = |name, version| {
+        c::ConnectorWriteBinding::new(
+            c::CatalogHandle::new(
+                c::CatalogName::parse(name).unwrap(),
+                c::CatalogVersion::from_bytes([version; 32]),
+            ),
+            connector.clone(),
+        )
+    };
+    let selected = binding("lake", 7);
+    let other_catalog = binding("other", 7);
+    let other_version = binding("lake", 8);
+    let payload = c::ConnectorEncodedPayload::new(
+        c::ConnectorEnvelopeHeader::new(
+            connector.clone(),
+            selected.catalog_handle().clone(),
+            c::ConnectorCodecCategory::WriteLayout,
+        ),
+        vec![0x42].into(),
+    );
+    let layout = c::ConnectorWriteLayoutRecipeDraft::try_new(
+        selected,
+        payload,
+        vec![
+            c::ConnectorWriteFieldToken::from_bytes([5; 32]),
+            c::ConnectorWriteFieldToken::from_bytes([2; 32]),
+        ],
+    )
+    .unwrap();
+    let node = NodeId::new(12);
+    let sources = std::collections::BTreeMap::from([(node, layout)]);
+    let original = &sources[&node];
+    let controls = Control::default();
+    let inputs = [
+        (0, ConnectorBindingSource::Write(&other_catalog)),
+        (u32::MAX, ConnectorBindingSource::Write(original.binding())),
+        (37, ConnectorBindingSource::Write(&other_version)),
+    ];
+    let contents = [(73, original.payload())];
+    let bindings =
+        encode_joint_connector_bindings(&inputs, NAMESPACE_SOURCE, connector_limits(), &controls)
+            .unwrap();
+    let payloads =
+        encode_connector_payloads(&contents, NAMESPACE_SOURCE, payload_limits(), &controls)
+            .unwrap();
+    let mut work = CompileCheckpoints::try_new(&controls, CompilePhase::Encode).unwrap();
+    let (mut wire, _) =
+        encode_write_layouts_in(&sources, &bindings, &payloads, SOURCE, limits(), &mut work)
+            .unwrap();
+    work.finish().unwrap();
+    assert_eq!(wire.len(), 1);
+    assert_eq!(wire[0].node_id, Some(12));
+    assert_eq!(wire[0].connector_binding_id, Some(u32::MAX));
+    assert_eq!(wire[0].recipe_payload_id, Some(73));
+    assert_eq!(wire[0].input_field_tokens, [[5; 32], [2; 32]].concat());
+    let decoded_bindings = decode_joint_connector_bindings(
+        bindings.as_wire(),
+        NAMESPACE_SOURCE,
+        connector_limits(),
+        &controls,
+    )
+    .unwrap();
+    let decoded_payloads = decode_connector_payloads(
+        payloads.as_wire(),
+        NAMESPACE_SOURCE,
+        payload_limits(),
+        &controls,
+    )
+    .unwrap();
+    let decode = |wire: &[wire::FrozenWriteLayoutRecipe]| {
+        let mut work = CompileCheckpoints::try_new(&controls, CompilePhase::Decode).unwrap();
+        let result = decode_write_layouts_in(
+            wire,
+            &decoded_bindings,
+            &decoded_payloads,
+            SOURCE,
+            limits(),
+            &mut work,
+        );
+        work.finish().unwrap();
+        result
+    };
+    assert_eq!(decode(&wire).unwrap().0, sources);
+    for id in [0, 37] {
+        wire[0].connector_binding_id = Some(id);
+        assert!(
+            matches!(decode(&wire), Err(E::Connector(e)) if e.kind() == c::ConnectorErrorKind::InvalidRequest)
+        );
+    }
+    wire[0].connector_binding_id = Some(73);
+    assert!(matches!(
+        decode(&wire),
+        Err(E::InvalidShape("write layout connector binding is missing"))
+    ));
+}
+
+#[test]
 fn all_five_shapes_have_independent_wire_and_owned_role_oracles() {
     let recipes = five();
     let ids = five_ids();
@@ -507,7 +603,7 @@ fn all_five_shapes_have_independent_wire_and_owned_role_oracles() {
         .enumerate()
         .map(|(i, input)| wire::FrozenWriterRecipe {
             node_id: Some(if i == 0 { u32::MAX } else { i as u32 - 1 }),
-            provider_binding_id: Some(i as u32),
+            connector_binding_id: Some(i as u32),
             handle_payload_id: Some(if i == 0 { u32::MAX } else { i as u32 }),
             input: Some(input),
         })
@@ -639,7 +735,7 @@ fn structural_presence_unknown_references_and_original_token_name_laws_refuse() 
         let mut bad = original.clone();
         match case {
             0 => bad.package.writes[0].node_id = None,
-            1 => bad.package.writes[0].provider_binding_id = None,
+            1 => bad.package.writes[0].connector_binding_id = None,
             2 => bad.package.writes[0].handle_payload_id = None,
             3 => bad.package.writes[0].input = None,
             4 => bad.package.writes[0].input.as_mut().unwrap().kind = None,
@@ -647,7 +743,7 @@ fn structural_presence_unknown_references_and_original_token_name_laws_refuse() 
             6 => first_field(&mut bad).field_token.pop().map(|_| ()).unwrap(),
             7 => first_field(&mut bad).field_token.push(0),
             8 => bad.package.writes.push(bad.package.writes[0].clone()),
-            9 => bad.package.writes[0].provider_binding_id = Some(99),
+            9 => bad.package.writes[0].connector_binding_id = Some(99),
             10 => bad.package.writes[0].handle_payload_id = Some(99),
             11 => first_field(&mut bad).source_field_id = Some(99),
             _ => {
@@ -669,7 +765,7 @@ fn structural_presence_unknown_references_and_original_token_name_laws_refuse() 
         assert!(
             matches!(
                 result,
-                Err(E::InvalidShape(_) | E::Index(_) | E::Provider(_))
+                Err(E::InvalidShape(_) | E::Index(_) | E::Connector(_))
             ),
             "case {case}: {result:?}"
         );
@@ -678,7 +774,7 @@ fn structural_presence_unknown_references_and_original_token_name_laws_refuse() 
     assert!(matches!(
         result,
         Err(E::InvalidShape(
-            "writer provider binding ID is absent from namespace"
+            "writer connector binding ID is absent from namespace"
         ))
     ));
     // Distinct tokens still cannot turn one original Field name into two roles.
@@ -698,7 +794,7 @@ fn structural_presence_unknown_references_and_original_token_name_laws_refuse() 
     v.fields.push(repeated);
     assert!(matches!(
         decode_run(&names, None, limits(), false).0,
-        Err(E::Provider(_))
+        Err(E::Connector(_))
     ));
 }
 
@@ -733,7 +829,7 @@ fn actual_namespace_provenance_and_write_handle_category_are_not_fallbacks() {
     // and is then refused by the original Writer Draft WriteHandle expectation.
     let other = c::ConnectorEncodedPayload::new(
         c::ConnectorEnvelopeHeader::new(
-            original.payload().header().provider_id().clone(),
+            original.payload().header().connector_name().clone(),
             original.binding().catalog_handle().clone(),
             c::ConnectorCodecCategory::ReadTable,
         ),
@@ -746,7 +842,7 @@ fn actual_namespace_provenance_and_write_handle_category_are_not_fallbacks() {
     wrong.payloads = payloads.as_wire().to_vec();
     assert!(matches!(
         decode_run(&wrong, None, limits(), false).0,
-        Err(E::Provider(_))
+        Err(E::Connector(_))
     ));
 }
 
@@ -1277,7 +1373,7 @@ fn explicit_storage_declaration_is_not_lost_on_non_data_roles() {
     input.equality_fields[0].storage_value_type_id = Some(0);
     let (decoded, _) = decode_run(&raw, None, limits(), false);
     assert!(
-        matches!(decoded, Err(E::Provider(ref error)) if error.message().contains("only admitted for data fields"))
+        matches!(decoded, Err(E::Connector(ref error)) if error.message().contains("only admitted for data fields"))
     );
 }
 
@@ -1344,7 +1440,7 @@ fn shared_original_storage_loan_can_have_multiple_stable_root_ids() {
             assert_eq!(data.fields[0].storage_value_type_id, Some(aliases[0]));
             let raw = Raw {
                 type_roots: encoded.clone(),
-                providers: context.bindings.as_wire().to_vec(),
+                connectors: context.bindings.as_wire().to_vec(),
                 payloads: context.payloads.as_wire().to_vec(),
                 package: wire::FragmentPackage {
                     types: Some(context.types.as_wire().clone()),

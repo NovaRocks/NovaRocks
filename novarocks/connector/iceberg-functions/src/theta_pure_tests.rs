@@ -121,7 +121,7 @@ fn context() -> RelationEffectContext {
 }
 fn catalog() -> PureEngineFunctionCatalog {
     let mut builder = EngineFunctionCatalogBuilder::new();
-    // The real bundle installs the same provider-owned definition used by the
+    // The real bundle installs the same connector-owned definition used by the
     // server; these independent records describe only this installed family.
     IcebergFunctionBundle.contribute(&mut builder).unwrap();
     builder

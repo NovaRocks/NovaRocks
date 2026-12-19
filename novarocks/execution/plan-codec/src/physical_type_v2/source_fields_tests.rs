@@ -744,11 +744,11 @@ fn actual_wide_empty_metadata_constructor_fits_original_work_envelope() {
     }
 }
 
-// The original provider-root positive formerly used execution FieldDefinition
+// The original connector-root positive formerly used execution FieldDefinition
 // annotations. SourceFieldTable is now the sole owner of these opaque facts.
 #[test]
 #[allow(deprecated)]
-fn original_nested_provider_source_attributes_and_dictionary_identity() {
+fn original_nested_connector_source_attributes_and_dictionary_identity() {
     use wire::carrier_type_definition::Kind;
     let table = wire::SourceFieldTable {
         shape: Some(wire::TypeTable {

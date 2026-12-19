@@ -22,11 +22,11 @@ use crate::testkit::unit_fixture::DefinitionFixture;
 use crate::*;
 use arrow_schema::DataType;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
-    ConnectorReadRelationRecipeDraft, ConnectorValue, ConnectorValueType, Domain,
-    FrozenConnectorRead, FrozenConnectorScan, ScanColumnId, StaticScanAssignment, TupleDomain,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationKind,
+    ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft, ConnectorValue,
+    ConnectorValueType, Domain, FrozenConnectorRead, FrozenConnectorScan, ScanColumnId,
+    StaticScanAssignment, TupleDomain,
 };
 use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
 use novarocks_scalar_types::{
@@ -73,7 +73,7 @@ pub fn encoded(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -85,22 +85,19 @@ pub fn append_scan(
     residual: bool,
     fixture_constants: &mut crate::testkit::constant_fixture::ConstantFixture,
 ) -> (NodeId, ValueId) {
-    let instance = ConnectorInstanceId::parse("pruning-fixture").unwrap();
+    let selected_catalog_name = CatalogName::parse("pruning-fixture").unwrap();
     let binding = ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let node = builder.reserve_node_id().unwrap();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 3),
     };
     let value = builder
         .add_value(
             ty(DataType::Int64),
-            ValueOrigin::ProviderField {
+            ValueOrigin::ConnectorField {
                 scan_node: node,
                 field: column.clone(),
             },
@@ -116,7 +113,7 @@ pub fn append_scan(
         )
     });
     let relation = Relation::Data(DataRelation {
-        read: ProviderReadReference {
+        read: ConnectorReadReference {
             binding: binding.clone(),
             input_version: ExactInputVersion::try_new(vec![9]).unwrap(),
             relation: ConnectorReadRelationPayload::new(
@@ -152,9 +149,9 @@ pub fn append_scan(
                 columns: Box::from([value]),
             },
             kind: NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(17),
+                occurrence: ConnectorReadOccurrenceId::new(17),
                 relation: Box::new(relation),
-                provider_outputs: Box::from([(column, value)]),
+                connector_outputs: Box::from([(column, value)]),
                 residuals: predicate.into_iter().collect(),
             },
         })
@@ -224,7 +221,7 @@ pub fn public_read(
     use novarocks_connector_types::*;
     let NodeKind::Scan {
         relation,
-        provider_outputs,
+        connector_outputs,
         ..
     } = &fragment.nodes()[&scan_id].kind
     else {
@@ -235,7 +232,7 @@ pub fn public_read(
         Distribution::Unconstrained => ConnectorReadDistribution::Unconstrained,
         Distribution::Singleton => ConnectorReadDistribution::Singleton,
         Distribution::RoundRobin => ConnectorReadDistribution::RoundRobin,
-        _ => unreachable!("fixture uses no provider partitioned guarantee"),
+        _ => unreachable!("fixture uses no connector partitioned guarantee"),
     };
     let ordering = properties
         .ordering
@@ -243,7 +240,7 @@ pub fn public_read(
         .map(|key| {
             ConnectorReadOrderingKey::new(
                 ScanColumnId::new(
-                    provider_outputs
+                    connector_outputs
                         .iter()
                         .position(|(_, value)| *value == key.value)
                         .unwrap(),
@@ -413,7 +410,7 @@ pub fn fixture(
         target: PruningDomainSite {
             fragment: package.fragment().id(),
             scan,
-            occurrence: ProviderReadOccurrenceId::new(17),
+            occurrence: ConnectorReadOccurrenceId::new(17),
             field: PruningDomainField::Enforced,
         },
         sources: (0..if residual { 1 } else { count })

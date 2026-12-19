@@ -296,7 +296,7 @@ impl ExecutionRuntime {
         Arc::clone(&self.driver_executor)
     }
 
-    /// Reconsider the parked drivers that share this exact Participation clock.
+    /// Reconsider the parked drivers that share this exact NodeExecution clock.
     pub fn query_deadline_shortened(
         &self,
         clock: &crate::runtime::query_options::InstalledQueryDeadline,
@@ -392,7 +392,7 @@ fn test_execution_config(driver_time_slice: Duration) -> ExecutionRuntimeConfig 
     }
 }
 
-/// Construct the ordinary Worker memory owner for provider-free components.
+/// Construct the ordinary Worker memory owner for connector-free components.
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn component_worker_runtime(
     functions: Arc<SealedExecutionFunctionSet>,

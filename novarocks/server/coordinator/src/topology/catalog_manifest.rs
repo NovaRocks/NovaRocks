@@ -35,7 +35,7 @@ use novarocks_rpc_codec::catalog_manifest::{
 };
 
 use super::{
-    ClusterWorkerService, Registration, advance_if_membership_changed, revision_members,
+    CoordinatorNodeManager, Registration, advance_if_membership_changed, revision_members,
     update_endpoint_owner,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
@@ -79,7 +79,7 @@ impl ManifestSource {
     }
 }
 
-impl ClusterWorkerService {
+impl CoordinatorNodeManager {
     pub(super) async fn run_catalog_manifest_collector<Fetch, Read>(
         self: Arc<Self>,
         limits: CatalogManifestFetchLimits,

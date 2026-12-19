@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Immutable catalog permissions for one Participation and its Tasks.
+//! Immutable catalog permissions for one NodeExecution and its Tasks.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -31,7 +31,7 @@ use novarocks_execution_types::failure::{
 };
 use novarocks_execution_types::{CatalogManagementMode, CodecOwnedContent, TaskFailureCategory};
 use novarocks_rpc_codec::FieldPath;
-use novarocks_rpc_codec::catalog::ParticipationCatalogAssignment;
+use novarocks_rpc_codec::catalog::NodeExecutionCatalogAssignment;
 use novarocks_rpc_codec::domain::stored_message;
 use novarocks_worker::{DevMemoryCatalogDefinitions, HostRejection, StaticCatalogDefinitionError};
 
@@ -54,11 +54,11 @@ impl CatalogInstallation {
             return crate::task_shared_facts::catalog_bindings(payload).map(Self::Fixture);
         }
         let raw =
-            stored_message::<novarocks_proto::catalog::ParticipationCatalogAssignment>(payload)
+            stored_message::<novarocks_proto::catalog::NodeExecutionCatalogAssignment>(payload)
                 .ok_or_else(|| rejection(CatalogAuthorityFailure::Carrier))?;
         let local_mode = local_mode.ok_or_else(|| rejection(CatalogAuthorityFailure::Mode))?;
         let assigned =
-            ParticipationCatalogAssignment::from_proto(raw, FieldPath::root("catalog_assignment"))
+            NodeExecutionCatalogAssignment::from_proto(raw, FieldPath::root("catalog_assignment"))
                 .map_err(|error| {
                     HostRejection::from_domain(TaskFailureCategory::Protocol, error)
                 })?;
@@ -66,8 +66,8 @@ impl CatalogInstallation {
             return Err(rejection(CatalogAuthorityFailure::Mode));
         }
         match assigned {
-            ParticipationCatalogAssignment::Static(handles) => Ok(Self::Static(handles.into())),
-            ParticipationCatalogAssignment::DevMemory {
+            NodeExecutionCatalogAssignment::Static(handles) => Ok(Self::Static(handles.into())),
+            NodeExecutionCatalogAssignment::DevMemory {
                 required,
                 definitions,
             } => {
@@ -137,12 +137,12 @@ pub(super) enum CatalogAuthorityFailure {
 impl fmt::Display for CatalogAuthorityFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Carrier => formatter.write_str("Participation catalog binding is not codec-produced"),
-            Self::Mode => formatter.write_str("Participation catalog assignment mode differs from the backend's deployment"),
-            Self::DevelopmentDefinition => formatter.write_str("Participation contains an inadmissible development catalog definition"),
-            Self::CredentialOwner => formatter.write_str("A credential lease owner is outside this Participation's catalog authority"),
+            Self::Carrier => formatter.write_str("NodeExecution catalog binding is not codec-produced"),
+            Self::Mode => formatter.write_str("NodeExecution catalog assignment mode differs from the backend's deployment"),
+            Self::DevelopmentDefinition => formatter.write_str("NodeExecution contains an inadmissible development catalog definition"),
+            Self::CredentialOwner => formatter.write_str("A credential lease owner is outside this NodeExecution's catalog authority"),
             Self::Static(cause) => cause.fmt(formatter),
-            Self::TaskSubset => formatter.write_str("Task catalog handles are absent or outside their Participation's authority"),
+            Self::TaskSubset => formatter.write_str("Task catalog handles are absent or outside their NodeExecution's authority"),
             Self::CompiledBindings => formatter.write_str("Task catalog handles differ from its compiled scan, writer or write layout bindings"),
         }
     }
@@ -220,7 +220,7 @@ pub(super) fn validate_compiled_task_catalogs(
 
 pub(super) struct TaskCatalogStorageResolver {
     pub(super) handles: Arc<[CatalogHandle]>,
-    pub(super) participation: Arc<dyn ConnectorStorageResolver>,
+    pub(super) node_execution: Arc<dyn ConnectorStorageResolver>,
 }
 
 impl ConnectorStorageResolver for TaskCatalogStorageResolver {
@@ -234,24 +234,24 @@ impl ConnectorStorageResolver for TaskCatalogStorageResolver {
                 "vended storage access is unavailable for this Task's catalog",
             ));
         }
-        self.participation.resolve_vended_s3(request)
+        self.node_execution.resolve_vended_s3(request)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId};
+    use novarocks_connector_types::{CatalogName, CatalogVersion};
     use novarocks_proto::catalog::{
-        CatalogHandles, CatalogSet, ParticipationCatalogAssignment as WireAssignment,
-        participation_catalog_assignment::Mode,
+        CatalogHandles, CatalogSet, NodeExecutionCatalogAssignment as WireAssignment,
+        node_execution_catalog_assignment::Mode,
     };
     use novarocks_rpc_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn handle(name: &str, version: u8) -> CatalogHandle {
         CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical(name).unwrap(),
+            CatalogName::try_from_canonical(name).unwrap(),
             CatalogVersion::from_bytes([version; 32]),
         )
     }
@@ -299,7 +299,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let resolver = TaskCatalogStorageResolver {
             handles: Arc::from([alpha.clone()]),
-            participation: Arc::new(CountingResolver(Arc::clone(&calls))),
+            node_execution: Arc::new(CountingResolver(Arc::clone(&calls))),
         };
         let request =
             |owner| StorageAccessRequest::try_new(owner, "s3://bucket/table/file.parquet").unwrap();

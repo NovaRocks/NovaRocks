@@ -58,7 +58,7 @@ use crate::{
 /// Ignoring late registration/revocation/exit would strand original duties.
 pub(crate) trait TaskPendingNotice: Send + Sync {
     fn pending(&self);
-    fn participation_failed(&self) {
+    fn node_execution_failed(&self) {
         self.pending();
     }
 }
@@ -311,7 +311,7 @@ impl ExecutionExitNotice for TaskExitNotice {
             && let Some(pending) = self.pending.upgrade()
         {
             if self.retired.load(Ordering::Acquire) {
-                pending.participation_failed();
+                pending.node_execution_failed();
             } else {
                 pending.pending();
             }
@@ -500,8 +500,8 @@ impl TaskRuntimePort {
         }
         let Some(current_phase) = self.live_failure_phase() else {
             // Loading, rejected and retired rows cannot consume a non-empty
-            // Task summary. Failure still belongs to their Participation.
-            self.pending.participation_failed();
+            // Task summary. Failure still belongs to their NodeExecution.
+            self.pending.node_execution_failed();
             return;
         };
         let phase = match fault.origin() {
@@ -512,7 +512,7 @@ impl TaskRuntimePort {
             ExecutionExitOrigin::Task { .. } | ExecutionExitOrigin::TaskWithoutPhase(_) => {
                 current_phase
             }
-            ExecutionExitOrigin::Local | ExecutionExitOrigin::Participation(_) => {
+            ExecutionExitOrigin::Local | ExecutionExitOrigin::NodeExecution(_) => {
                 unreachable!("Task route")
             }
         };

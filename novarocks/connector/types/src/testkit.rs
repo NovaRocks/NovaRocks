@@ -52,9 +52,9 @@ pub fn connector_control_runtime_id() -> ConnectorControlRuntimeId {
     ConnectorControlRuntimeId::from_bytes(Uuid::now_v7().into_bytes())
 }
 
-/// Generates a fresh identity for one test provider binding.
-pub fn provider_binding_epoch() -> ProviderBindingEpoch {
-    ProviderBindingEpoch::from_bytes(Uuid::now_v7().into_bytes())
+/// Generates a fresh identity for one test connector binding.
+pub fn local_connector_binding_epoch() -> LocalConnectorBindingEpoch {
+    LocalConnectorBindingEpoch::from_bytes(Uuid::now_v7().into_bytes())
 }
 
 /// Generates a fresh identity for one test credential acquisition owner.

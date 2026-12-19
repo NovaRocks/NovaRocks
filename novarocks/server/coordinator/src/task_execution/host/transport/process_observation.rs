@@ -21,7 +21,7 @@ use crate::control_runtime::membership::FrozenMember;
 use novarocks_attempt::input::{ExecutorFact, MembershipObservation};
 use novarocks_control_runtime::actor_turn::Clock;
 use novarocks_coordination_types::{AttemptRequestToken, MonotonicInstant};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationService, WorkerTopologyError,
 };
@@ -34,7 +34,7 @@ pub(crate) struct AttemptProcessObserver {
     source: WorkerProcessObservationService,
     members: Arc<[FrozenMember]>,
     clock: Arc<dyn Clock>,
-    error: Mutex<Option<(AttemptRequestToken, ParticipationRef, WorkerTopologyError)>>,
+    error: Mutex<Option<(AttemptRequestToken, NodeExecutionRef, WorkerTopologyError)>>,
 }
 
 #[derive(Debug)]
@@ -49,7 +49,7 @@ impl AttemptProcessObserver {
         assert!(
             members
                 .windows(2)
-                .all(|pair| pair[0].participation < pair[1].participation)
+                .all(|pair| pair[0].node_execution < pair[1].node_execution)
         );
         Self {
             source,
@@ -62,13 +62,13 @@ impl AttemptProcessObserver {
     pub(super) fn read(
         &self,
         request: AttemptRequestToken,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Result<ExecutorFact, ForeignProcessObservation> {
         let member = self
             .members
-            .binary_search_by_key(&participation, |member| member.participation)
+            .binary_search_by_key(&node_execution, |member| member.node_execution)
             .map_err(|_| ForeignProcessObservation)?;
-        let original = participation.worker_process_id();
+        let original = node_execution.worker_process_id();
         let result = self.members[member].observe(self.source.as_ref());
         let sampled_at = MonotonicInstant::from_origin(Duration::from_nanos(self.clock.now().0));
         let observation = match result {
@@ -80,13 +80,13 @@ impl AttemptProcessObserver {
             }
             Ok(_) => MembershipObservation::Unobserved,
             Err(error) => {
-                *self.error.lock().unwrap() = Some((request, participation, error));
+                *self.error.lock().unwrap() = Some((request, node_execution, error));
                 MembershipObservation::Unobserved
             }
         };
         Ok(ExecutorFact::ProcessSnapshot {
             request,
-            participation,
+            node_execution,
             sampled_at,
             observation,
         })

@@ -592,7 +592,7 @@ fn diagnostic_code(kind: DiagnosticKind) -> &'static str {
         InvalidValue => "invalid-value",
         MissingValue => "missing-value",
         UnsupportedPlugin(_) => "unsupported-plugin",
-        ProviderConfiguration => "provider-configuration",
+        ConnectorConfiguration => "connector-configuration",
         UnfulfilledProtection => "unfulfilled-protection",
         MissingDefaultProtection => "missing-default-protection",
     }
@@ -778,7 +778,7 @@ fn required_changes(
                 changes.push(json!({
                     "action": "skip-catalog", "file": role_relative(etc_dir, &file), "catalog": name,
                     "key": "novarocks.catalog.skip-catalogs", "line": connector.line,
-                    "reason": "No supported provider is registered for this catalog file",
+                    "reason": "No supported connector is registered for this catalog file",
                     "owner": SERVER.name, "recovery": null,
                 }));
             }

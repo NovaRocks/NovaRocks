@@ -20,10 +20,10 @@ use novarocks_expression_types::ExprKind;
 use super::*;
 use crate::values::lower_values;
 use crate::{
-    FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use arrow_array::{Float32Array, LargeBinaryArray, StringArray};
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     KernelAbiVersion, LocalProgram, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId,
@@ -62,11 +62,11 @@ pub(crate) fn compile_options() -> LocalCompileOptions {
         constants: policy(),
     }
 }
-pub(crate) fn providers(package: Arc<FragmentPackage>) -> crate::ProviderValidatedFragment {
+pub(crate) fn connectors(package: Arc<FragmentPackage>) -> crate::ConnectorValidatedFragment {
     let catalog =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control::good())
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control::good())
             .unwrap();
-    validate_fragment_providers(package, &catalog, &Control::good()).unwrap()
+    validate_fragment_connectors(package, &catalog, &Control::good()).unwrap()
 }
 pub(crate) fn build(
     pools: &[ConstantPool],
@@ -393,7 +393,12 @@ fn compile(
     package: Arc<FragmentPackage>,
     control: &dyn PureCompileControl,
 ) -> Result<LocalProgram, FragmentCompileError> {
-    compile_fragment(providers(package), &functions(), compile_options(), control)
+    compile_fragment(
+        connectors(package),
+        &functions(),
+        compile_options(),
+        control,
+    )
 }
 fn values_node_dynamic_refs(
     program: &LocalProgram,

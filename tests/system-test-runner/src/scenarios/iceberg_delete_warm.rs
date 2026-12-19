@@ -19,12 +19,12 @@
 //! snapshot-specific visibility across a private DELETE publication.
 
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
+use super::connector_mysql_actors::{ActorStatements, ConnectorCheck, run_checks};
 use super::iceberg_delete_applicability::{
     CATALOG, delete_launch_config, delete_producer_inputs, produce_delete_receipt, table_name,
     with_cleanup,
 };
 use super::mv_uea7::require_preconfigured_catalog;
-use super::provider_mysql_actors::{ActorStatements, ProviderCheck, run_checks};
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
@@ -334,7 +334,7 @@ fn concurrent_row_bags(
                     )??;
                     verify_row_bag_result(statements.run(connection, &sql)??, &expected)
                 },
-            ) as ProviderCheck
+            ) as ConnectorCheck
         })
         .collect();
     run_checks(context, label, checks)

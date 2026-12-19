@@ -33,7 +33,7 @@ use std::{num::NonZeroU64, time::Duration};
 #[test]
 fn retryable_channel_preparation_reports_the_original_abort_as_unsent() {
     use crate::rpc::transport::ChannelAcquisitionError;
-    use novarocks_execution_types::{AbortCause, AbortParticipation};
+    use novarocks_execution_types::{AbortCause, AbortNodeExecution};
 
     let ledger = RuntimeLedger::new(ResourceVector::default());
     let generation = Generation::new(1).unwrap();
@@ -50,7 +50,7 @@ fn retryable_channel_preparation_reports_the_original_abort_as_unsent() {
         .bind(WorkKind::Settlement)
         .unwrap();
     work.start().unwrap();
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(9, 13), AttemptId::new(1).unwrap()).unwrap(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
@@ -61,9 +61,9 @@ fn retryable_channel_preparation_reports_the_original_abort_as_unsent() {
         generation: effect,
     };
 
-    let intent = OperationIntent::AbortParticipation(AbortParticipation::new(
+    let intent = OperationIntent::AbortNodeExecution(AbortNodeExecution::new(
         key.operation,
-        participation,
+        node_execution,
         AbortCause::QueryFailed,
     ));
     let actor = Arc::new(ActorSendReports::new(
@@ -157,7 +157,7 @@ fn assert_original_preparation_refusal(
     receipts_recorded: bool,
 ) {
     use novarocks_attempt::input::{LocalDispatchResult, OperationReplyResult};
-    use novarocks_execution_types::{AbortCause, AbortParticipation, OperationEnvelope};
+    use novarocks_execution_types::{AbortCause, AbortNodeExecution, OperationEnvelope};
 
     let ledger = RuntimeLedger::new(ResourceVector::default());
     let generation = Generation::new(1).unwrap();
@@ -174,7 +174,7 @@ fn assert_original_preparation_refusal(
         .bind(WorkKind::Settlement)
         .unwrap();
     work.start().unwrap();
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(9, 13), AttemptId::new(1).unwrap()).unwrap(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
@@ -190,13 +190,13 @@ fn assert_original_preparation_refusal(
                 key.operation,
                 OperationKind::CreationHeader,
             ),
-            participation,
+            node_execution,
             material: novarocks_attempt::start::PayloadRef(NonZeroU64::MIN),
         }
     } else {
-        OperationIntent::AbortParticipation(AbortParticipation::new(
+        OperationIntent::AbortNodeExecution(AbortNodeExecution::new(
             key.operation,
-            participation,
+            node_execution,
             AbortCause::QueryFailed,
         ))
     };
@@ -317,7 +317,7 @@ fn assert_original_preparation_refusal(
 
 #[test]
 fn abort_report_preserves_the_raw_worker_receipt_before_input_retirement() {
-    use novarocks_execution_types::{OperationOutcome, ParticipationReceipt, ParticipationState};
+    use novarocks_execution_types::{NodeExecutionReceipt, NodeExecutionState, OperationOutcome};
     let ledger = RuntimeLedger::new(ResourceVector::default());
     let generation = Generation::new(1).unwrap();
     let scope = ledger.open_scope_next(None, generation).unwrap();
@@ -333,7 +333,7 @@ fn abort_report_preserves_the_raw_worker_receipt_before_input_retirement() {
         .bind(WorkKind::Settlement)
         .unwrap();
     work.start().unwrap();
-    let part = ParticipationRef::new(
+    let part = NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(9, 13), AttemptId::new(1).unwrap()).unwrap(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
@@ -345,7 +345,7 @@ fn abort_report_preserves_the_raw_worker_receipt_before_input_retirement() {
     let mut report = SendMemberReport::new(
         BackendReceiptInput::new(
             key,
-            OperationKind::AbortParticipation,
+            OperationKind::AbortNodeExecution,
             inbox.reserve_standing(&work),
         ),
         FailureRecords::default(),
@@ -353,11 +353,11 @@ fn abort_report_preserves_the_raw_worker_receipt_before_input_retirement() {
     report.retain_abort_receipt(part);
     let original = OperationAcknowledgement::worker_receipt(
         key.operation,
-        OperationKind::AbortParticipation,
+        OperationKind::AbortNodeExecution,
         OperationOutcome::Accepted,
-        AckPayload::Participation(ParticipationReceipt::new(
+        AckPayload::NodeExecution(NodeExecutionReceipt::new(
             part,
-            ParticipationState::Aborting,
+            NodeExecutionState::Aborting,
         )),
     );
     report.record(key, original.clone(), false);

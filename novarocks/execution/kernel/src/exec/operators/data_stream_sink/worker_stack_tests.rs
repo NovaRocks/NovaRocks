@@ -24,7 +24,7 @@ use crate::exec::pipeline::{
     global_driver_executor::{DriverGroupCompletion, DriverRunner, GlobalDriverExecutor},
     operator::{Operator, OperatorLifecycle},
     operator_factory::OperatorFactory,
-    pipeline::Pipeline,
+    pipeline::DriverFactory,
     schedule::observer::Observable,
     shape::{Source, SourceKernel},
     step::{StepResult, WaitFact, WaitReason},
@@ -652,7 +652,7 @@ fn run_worker_with_input(
                 .collect::<Vec<_>>(),
         )
         .unwrap();
-    let input = DataStreamSinkFactoryInput::try_from_static_program(
+    let input = DataStreamSinkOperatorFactoryInput::try_from_static_program(
         1,
         partition,
         novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
@@ -660,7 +660,7 @@ fn run_worker_with_input(
         dests,
     )
     .unwrap();
-    let mut sink = DataStreamSinkFactory::new(
+    let mut sink = DataStreamSinkOperatorFactory::new(
         input,
         UniqueId::new(1, 2),
         Some(11),
@@ -677,7 +677,7 @@ fn run_worker_with_input(
             .expect("nonempty compiled Hash root");
     }
     let sender_group = sink.send_group.clone();
-    let pipeline = Pipeline::new(
+    let driver_factory = DriverFactory::new(
         1,
         vec![
             Box::new(OneSourceFactory {
@@ -697,7 +697,7 @@ fn run_worker_with_input(
         None,
         Some(0),
     ));
-    let drivers = pipeline
+    let drivers = driver_factory
         .instantiate_drivers(&context)
         .expect("real runtime-created sink preparation");
     let completion = DriverGroupCompletion::new(drivers.len(), state.error_state());
@@ -880,7 +880,7 @@ fn run_worker_with_input(
     drop(transport.take_frames());
     assert!(sender_group.is_idle());
     assert_eq!(sender_group.retained_payload_bytes(), 0);
-    drop(pipeline);
+    drop(driver_factory);
     drop(context);
     drop(completion);
     drop(frozen);

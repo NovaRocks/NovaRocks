@@ -10,7 +10,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{
-    ConnectorExactSemanticRevision, ConnectorProviderId, IcebergSourcePrimitive, IcebergSourceType,
+    ConnectorExactSemanticRevision, ConnectorName, IcebergSourcePrimitive, IcebergSourceType,
     IcebergSourceTypeNode,
 };
 use std::sync::Arc;
@@ -59,7 +59,7 @@ fn endpoints(binding: &BindingDocument, snapshot: Option<i64>) -> Vec<Publicatio
         .map(|occurrence| {
             let object = restore_persisted_object(&occurrence.object_id).unwrap();
             let revision = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                ConnectorProviderId::parse("iceberg").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
                 &object,
                 snapshot,
             )
@@ -185,7 +185,7 @@ fn selected_type_and_component_order_contribute_to_layout_identity() {
 
 #[test]
 fn wide_sum_and_sketch_bind_their_durable_storage_and_format_parameters() {
-    let wide_type = ProviderSourceType::Iceberg(
+    let wide_type = ConnectorSourceType::Iceberg(
         IcebergSourceType::try_new(vec![IcebergSourceTypeNode::Primitive(
             IcebergSourcePrimitive::Fixed(32),
         )])

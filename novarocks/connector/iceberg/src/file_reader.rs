@@ -48,7 +48,7 @@ pub mod variant;
 /// Re-label an Arrow array with an equivalent Iceberg schema type while
 /// preserving every physical buffer. Iceberg schema evolution can change
 /// nested field metadata without changing the underlying Parquet layout; this
-/// belongs to the provider reader, not to the execution engine.
+/// belongs to the connector reader, not to the execution engine.
 pub fn retag_iceberg_array(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, String> {
     retag_iceberg_array_data(array.to_data(), target).map(make_array)
 }
@@ -158,7 +158,7 @@ fn rebuild_iceberg_array_data(
     })
 }
 
-/// Preserve the connector-neutral error taxonomy at the provider's physical
+/// Preserve the connector-neutral error taxonomy at the connector's physical
 /// filesystem boundary.
 pub fn map_file_error(error: novarocks_fs::FileError) -> ConnectorError {
     ConnectorError::from(error)

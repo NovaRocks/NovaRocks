@@ -17,17 +17,17 @@
 
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::{
-    AttemptId, OperationOutcome, ParticipationRef, QueryExecutionId, QueryId, StageId, TaskId,
+    AttemptId, NodeExecutionRef, OperationOutcome, QueryExecutionId, QueryId, StageId, TaskId,
     TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
 };
 use novarocks_worker_decisions::{
     creation::{
         AdmissionNeed, AdmissionPort, AdmissionRefusal, CreationCost, PayloadId, RequestReplyTag,
     },
-    participation::{
-        HeaderClaim, HeaderDecision, ParticipationCommand, ParticipationConfig, ParticipationCore,
-        ParticipationEffect, ParticipationInput, ParticipationMaterialized,
-        ParticipationRequestSettlement, ParticipationStep,
+    node_execution::{
+        HeaderClaim, HeaderDecision, NodeExecutionCommand, NodeExecutionConfig, NodeExecutionCore,
+        NodeExecutionEffect, NodeExecutionInput, NodeExecutionMaterialized,
+        NodeExecutionRequestSettlement, NodeExecutionStep,
     },
     retention::MonotonicInstant,
 };
@@ -47,15 +47,15 @@ pub(crate) fn at(n: u64) -> MonotonicInstant {
 pub(crate) fn operation(n: u8) -> TaskOperationId {
     TaskOperationId::try_from_bytes(bytes(n)).unwrap()
 }
-pub(crate) fn participation() -> ParticipationRef {
-    ParticipationRef::new(
+pub(crate) fn node_execution() -> NodeExecutionRef {
+    NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(7101, 7102), AttemptId::new(1).unwrap()).unwrap(),
         CoordinatorProcessId::try_from_bytes(bytes(1)).unwrap(),
         WorkerProcessId::try_from_bytes(bytes(2)).unwrap(),
     )
 }
 pub(crate) fn task(n: u32) -> TaskIdentity {
-    let c = participation();
+    let c = node_execution();
     TaskIdentity::new(
         c.query_execution_id(),
         StageId::new(1).unwrap(),
@@ -63,10 +63,10 @@ pub(crate) fn task(n: u32) -> TaskIdentity {
         c.worker_process_id(),
     )
 }
-pub(crate) fn core() -> ParticipationCore {
+pub(crate) fn core() -> NodeExecutionCore {
     core_at(at(0))
 }
-pub(crate) fn core_at(elected_at: MonotonicInstant) -> ParticipationCore {
+pub(crate) fn core_at(elected_at: MonotonicInstant) -> NodeExecutionCore {
     core_with_header(HeaderClaim {
         operation: operation(2),
         payload: PayloadId(1),
@@ -74,19 +74,19 @@ pub(crate) fn core_at(elected_at: MonotonicInstant) -> ParticipationCore {
         elected_at,
     })
 }
-pub(crate) fn core_with_header(header: HeaderClaim) -> ParticipationCore {
-    core_from_original_header(participation(), NonZeroU64::new(1).unwrap(), header)
+pub(crate) fn core_with_header(header: HeaderClaim) -> NodeExecutionCore {
+    core_from_original_header(node_execution(), NonZeroU64::new(1).unwrap(), header)
 }
 pub(crate) fn core_from_original_header(
-    identity: ParticipationRef,
+    identity: NodeExecutionRef,
     generation: NonZeroU64,
     header: HeaderClaim,
-) -> ParticipationCore {
-    ParticipationCore::new(
+) -> NodeExecutionCore {
+    NodeExecutionCore::new(
         identity,
         generation,
         header,
-        ParticipationConfig {
+        NodeExecutionConfig {
             client_timeout: Duration::from_secs(30),
             metric_publish_interval: Duration::from_millis(100),
             info_max_age: Duration::from_secs(120),
@@ -100,8 +100,8 @@ pub(crate) struct Port {
     pub(crate) next: u64,
     pub(crate) reject: Option<OperationOutcome>,
     pub(crate) typed_reject: Option<AdmissionRefusal>,
-    pub(crate) next_participation_input: u64,
-    pub(crate) participation_tokens: std::collections::BTreeMap<TaskOperationId, NonZeroU64>,
+    pub(crate) next_node_execution_input: u64,
+    pub(crate) node_execution_tokens: std::collections::BTreeMap<TaskOperationId, NonZeroU64>,
 }
 impl AdmissionPort for Port {
     fn try_reserve(&mut self, need: AdmissionNeed) -> Result<NonZeroU64, AdmissionRefusal> {
@@ -119,47 +119,47 @@ impl AdmissionPort for Port {
 
 #[derive(Debug)]
 pub(crate) enum FixtureInput {
-    Fact(Box<ParticipationInput>),
-    Rpc(TaskOperationId, Box<ParticipationCommand>),
+    Fact(Box<NodeExecutionInput>),
+    Rpc(TaskOperationId, Box<NodeExecutionCommand>),
 }
-impl From<ParticipationInput> for FixtureInput {
-    fn from(input: ParticipationInput) -> Self {
+impl From<NodeExecutionInput> for FixtureInput {
+    fn from(input: NodeExecutionInput) -> Self {
         Self::Fact(Box::new(input))
     }
 }
-pub(crate) fn rpc(operation: TaskOperationId, command: ParticipationCommand) -> FixtureInput {
+pub(crate) fn rpc(operation: TaskOperationId, command: NodeExecutionCommand) -> FixtureInput {
     FixtureInput::Rpc(operation, Box::new(command))
 }
 impl Port {
     pub(crate) fn request_token(&self, operation: TaskOperationId) -> NonZeroU64 {
         *self
-            .participation_tokens
+            .node_execution_tokens
             .get(&operation)
             .expect("the fixture issued this actual request")
     }
 }
-pub(crate) trait FixtureParticipation {
+pub(crate) trait FixtureNodeExecution {
     fn apply_fixture(
         &mut self,
         now: MonotonicInstant,
         input: impl Into<FixtureInput>,
         port: &mut Port,
-    ) -> Result<ParticipationStep, novarocks_worker_decisions::participation::CoreError>;
+    ) -> Result<NodeExecutionStep, novarocks_worker_decisions::node_execution::CoreError>;
 }
-impl FixtureParticipation for ParticipationCore {
+impl FixtureNodeExecution for NodeExecutionCore {
     fn apply_fixture(
         &mut self,
         now: MonotonicInstant,
         input: impl Into<FixtureInput>,
         port: &mut Port,
-    ) -> Result<ParticipationStep, novarocks_worker_decisions::participation::CoreError> {
+    ) -> Result<NodeExecutionStep, novarocks_worker_decisions::node_execution::CoreError> {
         match input.into() {
             FixtureInput::Fact(input) => self.handle(now, *input, port),
             FixtureInput::Rpc(operation, command) => {
                 // The external fixture issues every token, even for the same wire operation.
-                port.next_participation_input += 1;
-                let token = NonZeroU64::new(1_000_000 + port.next_participation_input).unwrap();
-                port.participation_tokens.insert(operation, token);
+                port.next_node_execution_input += 1;
+                let token = NonZeroU64::new(1_000_000 + port.next_node_execution_input).unwrap();
+                port.node_execution_tokens.insert(operation, token);
                 self.handle_request(
                     now,
                     RequestReplyTag {
@@ -182,11 +182,11 @@ pub(crate) fn cost() -> CreationCost {
         structural_bytes: 7,
     }
 }
-pub(crate) fn activate(core: &mut ParticipationCore, port: &mut Port) {
+pub(crate) fn activate(core: &mut NodeExecutionCore, port: &mut Port) {
     core.handle(
         at(0),
-        ParticipationInput::MaterializationFinished {
-            result: Ok(ParticipationMaterialized {
+        NodeExecutionInput::MaterializationFinished {
+            result: Ok(NodeExecutionMaterialized {
                 initial_credential_resource: 101,
             }),
         },
@@ -194,12 +194,12 @@ pub(crate) fn activate(core: &mut ParticipationCore, port: &mut Port) {
     )
     .unwrap();
 }
-pub(crate) fn create(core: &mut ParticipationCore, port: &mut Port, n: u8) {
+pub(crate) fn create(core: &mut NodeExecutionCore, port: &mut Port, n: u8) {
     core.apply_fixture(
         at(0),
         rpc(
             operation(n),
-            ParticipationCommand::Create {
+            NodeExecutionCommand::Create {
                 task: task(n.into()),
                 payload: PayloadId(n.into()),
             },
@@ -209,22 +209,22 @@ pub(crate) fn create(core: &mut ParticipationCore, port: &mut Port, n: u8) {
     .unwrap();
 }
 pub(crate) struct LoadedSteps {
-    pub(crate) steps: Vec<ParticipationStep>,
+    pub(crate) steps: Vec<NodeExecutionStep>,
 }
 impl LoadedSteps {
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &ParticipationEffect> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &NodeExecutionEffect> {
         self.steps.iter().flat_map(|step| &step.effects)
     }
-    pub(crate) fn requests(&self) -> impl Iterator<Item = &ParticipationRequestSettlement> {
+    pub(crate) fn requests(&self) -> impl Iterator<Item = &NodeExecutionRequestSettlement> {
         self.steps.iter().flat_map(|step| &step.requests)
     }
 }
 
-pub(crate) fn loaded(core: &mut ParticipationCore, port: &mut Port, n: u8) -> LoadedSteps {
+pub(crate) fn loaded(core: &mut NodeExecutionCore, port: &mut Port, n: u8) -> LoadedSteps {
     let step = core
         .handle(
             at(0),
-            ParticipationInput::Loaded {
+            NodeExecutionInput::Loaded {
                 task: task(n.into()),
                 result: Ok(cost()),
             },
@@ -263,7 +263,7 @@ pub(crate) fn status(version: u64) -> TaskStatus {
 pub(crate) fn control() -> novarocks_worker_decisions::control::ControlCore {
     use novarocks_worker_decisions::control::{ControlConfig, ControlCore};
     ControlCore::new(
-        participation().worker_process_id(),
+        node_execution().worker_process_id(),
         ControlConfig {
             info_max_age: Duration::from_secs(120),
         },
@@ -276,7 +276,7 @@ pub(crate) fn active_header_input(
 ) -> novarocks_worker_decisions::control::ControlInput {
     novarocks_worker_decisions::control::ControlInput::CreationHeader {
         request: operation(2),
-        participation: participation(),
+        node_execution: node_execution(),
 
         payload: PayloadId(payload),
         semantics: semantics(),
@@ -287,17 +287,17 @@ pub(crate) fn active_header_input(
 pub(crate) fn routed_header_request(
     step: &novarocks_worker_decisions::control::ControlStep,
 ) -> (
-    ParticipationRef,
-    novarocks_worker_decisions::participation::HeaderReplayRequest,
+    NodeExecutionRef,
+    novarocks_worker_decisions::node_execution::HeaderReplayRequest,
 ) {
     let routes: Vec<_> = step
         .effects
         .iter()
         .filter_map(|effect| match effect {
             novarocks_worker_decisions::control::ControlEffect::RouteHeader {
-                participation,
+                node_execution,
                 request,
-            } => Some((*participation, *request)),
+            } => Some((*node_execution, *request)),
             _ => None,
         })
         .collect();
@@ -316,14 +316,14 @@ pub(crate) fn finish_routed_header(
     route: &novarocks_worker_decisions::control::ControlStep,
     now: u64,
     decided_at: u64,
-    result: Result<OperationOutcome, novarocks_worker_decisions::participation::DomainRefusal>,
+    result: Result<OperationOutcome, novarocks_worker_decisions::node_execution::DomainRefusal>,
 ) -> novarocks_worker_decisions::control::ControlStep {
-    let (participation, request) = routed_header_request(route);
+    let (node_execution, request) = routed_header_request(route);
     control
         .handle(
             at(now),
             novarocks_worker_decisions::control::ControlInput::RoutedHeaderFinished {
-                participation,
+                node_execution,
                 request: request.request,
                 result,
                 acknowledgement: None,
@@ -336,28 +336,28 @@ pub(crate) fn finish_routed_header(
 
 pub(crate) fn active_decision_from_original_materialization(
     step: &novarocks_worker_decisions::control::ControlStep,
-) -> (ParticipationRef, HeaderDecision) {
+) -> (NodeExecutionRef, HeaderDecision) {
     use novarocks_worker_decisions::control::ControlEffect;
     let mut original = step.effects.iter().filter_map(|effect| match effect {
         ControlEffect::Materialize {
-            participation,
+            node_execution,
             generation,
             header,
             ..
-        } => Some((*participation, *generation, *header)),
+        } => Some((*node_execution, *generation, *header)),
         _ => None,
     });
     let (identity, generation, header) = original.next().expect("the original Materialize handoff");
     assert!(
         original.next().is_none(),
-        "one Participation per original handoff"
+        "one NodeExecution per original handoff"
     );
     let mut core = core_from_original_header(identity, generation, header);
     let completed = core
         .handle(
             at(0),
-            ParticipationInput::MaterializationFinished {
-                result: Ok(ParticipationMaterialized {
+            NodeExecutionInput::MaterializationFinished {
+                result: Ok(NodeExecutionMaterialized {
                     initial_credential_resource: 101,
                 }),
             },
@@ -365,54 +365,54 @@ pub(crate) fn active_decision_from_original_materialization(
         )
         .unwrap();
     let mut decisions = completed.effects.iter().filter_map(|effect| match effect {
-        ParticipationEffect::HeaderDecided {
-            participation,
+        NodeExecutionEffect::HeaderDecided {
+            node_execution,
             decision,
             ..
         } => {
-            assert_eq!(*participation, identity);
+            assert_eq!(*node_execution, identity);
             Some(decision.clone())
         }
         _ => None,
     });
     let decision = decisions
         .next()
-        .expect("the same original Participation decided materialization");
+        .expect("the same original NodeExecution decided materialization");
     assert!(decisions.next().is_none());
     (identity, decision)
 }
 
 pub(crate) fn has_verdict(
-    replies: &[ParticipationRequestSettlement],
+    replies: &[NodeExecutionRequestSettlement],
     token: NonZeroU64,
     outcome: OperationOutcome,
 ) -> bool {
     replies.iter().any(|reply| reply.request.token == token
         && reply.result == RequestResult::Outcome(outcome)
-        && matches!(reply.body.as_ref(), ParticipationReplyBody::Verdict(value) if *value == reply.result))
+        && matches!(reply.body.as_ref(), NodeExecutionReplyBody::Verdict(value) if *value == reply.result))
 }
-pub(crate) fn assert_participation_acknowledgement(
-    replies: &[ParticipationRequestSettlement],
+pub(crate) fn assert_node_execution_acknowledgement(
+    replies: &[NodeExecutionRequestSettlement],
     token: NonZeroU64,
     outcome: OperationOutcome,
-    state: ParticipationState,
+    state: NodeExecutionState,
     cause: Option<AbortCause>,
 ) {
     let mut matches = replies.iter().filter(|reply| reply.request.token == token);
-    let reply = matches.next().expect("the original Participation reply");
+    let reply = matches.next().expect("the original NodeExecution reply");
     assert!(matches.next().is_none(), "one reply for the original token");
     assert_eq!(reply.result, RequestResult::Outcome(outcome));
     assert!(reply.task.is_none());
-    let ParticipationReplyBody::Participation(ack) = reply.body.as_ref() else {
-        panic!("the operation retains its complete original Participation acknowledgement")
+    let NodeExecutionReplyBody::NodeExecution(ack) = reply.body.as_ref() else {
+        panic!("the operation retains its complete original NodeExecution acknowledgement")
     };
     assert_eq!(ack.outcome, outcome);
-    assert_eq!(ack.receipt.participation(), participation());
+    assert_eq!(ack.receipt.node_execution(), node_execution());
     assert_eq!(ack.receipt.state(), state);
     assert_eq!(ack.termination_cause, cause);
 }
 pub(crate) fn assert_domain_reply(
-    replies: &[ParticipationRequestSettlement],
+    replies: &[NodeExecutionRequestSettlement],
     token: NonZeroU64,
     expected: &AdmissionRefusal,
 ) {
@@ -425,22 +425,22 @@ pub(crate) fn assert_domain_reply(
     };
     assert_eq!(reply.result, RequestResult::Outcome(outcome.outcome()));
     assert!(
-        matches!(reply.body.as_ref(), ParticipationReplyBody::Domain(actual) if actual.outcome == *outcome && actual.failure == *failure)
+        matches!(reply.body.as_ref(), NodeExecutionReplyBody::Domain(actual) if actual.outcome == *outcome && actual.failure == *failure)
     );
 }
 pub(crate) fn actual_stop_version(
-    step: &ParticipationStep,
+    step: &NodeExecutionStep,
 ) -> novarocks_execution_types::TaskStopVersion {
     step.effects
         .iter()
         .find_map(|effect| match effect {
-            ParticipationEffect::PublishFinalCounters(fact) => Some(fact.version()),
+            NodeExecutionEffect::PublishFinalCounters(fact) => Some(fact.version()),
             _ => None,
         })
         .expect("the first actual-stop receipt")
 }
 pub(crate) fn final_info_reply(
-    step: &ParticipationStep,
+    step: &NodeExecutionStep,
     token: NonZeroU64,
 ) -> std::sync::Arc<novarocks_execution_types::FinalTaskInfo> {
     let reply = step
@@ -453,7 +453,7 @@ pub(crate) fn final_info_reply(
         RequestResult::Outcome(OperationOutcome::Accepted)
     );
     match reply.body.as_ref() {
-        ParticipationReplyBody::FinalInfo(info) => info.clone(),
+        NodeExecutionReplyBody::FinalInfo(info) => info.clone(),
         _ => panic!("the same request retains the original final information"),
     }
 }
@@ -465,25 +465,25 @@ pub(crate) fn proposal(conclusion: TaskConclusion) -> Proposal {
         diagnostic: None,
     }
 }
-pub(crate) fn completion_fixture() -> (ParticipationCore, Port) {
+pub(crate) fn completion_fixture() -> (NodeExecutionCore, Port) {
     let mut core = core();
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
     loaded(&mut core, &mut port, 1);
     for input in [
-        ParticipationInput::Installed { task: task(1) },
-        ParticipationInput::Running { task: task(1) },
+        NodeExecutionInput::Installed { task: task(1) },
+        NodeExecutionInput::Running { task: task(1) },
     ] {
         completion_step(&mut core, &mut port, input);
     }
     (core, port)
 }
 pub(crate) fn completion_step(
-    core: &mut ParticipationCore,
+    core: &mut NodeExecutionCore,
     port: &mut Port,
     input: impl Into<FixtureInput>,
-) -> novarocks_worker_decisions::participation::ParticipationStep {
+) -> novarocks_worker_decisions::node_execution::NodeExecutionStep {
     let input = input.into();
     core.apply_fixture(at(0), input, port).unwrap()
 }
@@ -540,18 +540,18 @@ pub(crate) fn typed_resource_refusal() -> AdmissionRefusal {
 }
 
 use novarocks_execution_types::{
-    AbortCause, ParticipationState, TaskConclusion, TerminationDetail,
+    AbortCause, NodeExecutionState, TaskConclusion, TerminationDetail,
 };
 use novarocks_worker_decisions::{
-    participation::{ParticipationReplyBody, RequestResult},
+    node_execution::{NodeExecutionReplyBody, RequestResult},
     proposal_summary::Proposal,
 };
 pub(crate) mod terminal {
     pub(crate) use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     pub(crate) use novarocks_execution_types::{
         AbortCause, CancelReason, ContentFingerprint, CredentialDomainId, CredentialEpoch,
-        FinalTaskInfo, OperatorStatistics, ParticipationRef, SafeDetail, TaskConclusion,
-        TaskFailure, TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState, TerminationDetail,
+        FinalTaskInfo, NodeExecutionRef, OperatorStats, SafeDetail, TaskConclusion, TaskFailure,
+        TaskIdentity, TaskOperationId, TaskOutputFacts, TaskState, TerminationDetail,
         failure::{FailureClass, FailureEvidence, FailureFact, FailureReason, domain},
     };
     pub(crate) use novarocks_execution_types::{
@@ -563,11 +563,11 @@ pub(crate) mod terminal {
             AdmissionNeed, AdmissionPort, AdmissionRefusal, CreationCost, PayloadId,
             RequestReplyTag,
         },
-        participation::{
-            CoreError, HeaderClaim, ParticipationAbortOrigin, ParticipationClose,
-            ParticipationCommand, ParticipationConfig, ParticipationCore, ParticipationEffect,
-            ParticipationInput, ParticipationMaterialized, ParticipationReplyBody,
-            ParticipationStep, PhysicalFact, TerminalIntent, TerminalObservation,
+        node_execution::{
+            CoreError, HeaderClaim, NodeExecutionAbortOrigin, NodeExecutionClose,
+            NodeExecutionCommand, NodeExecutionConfig, NodeExecutionCore, NodeExecutionEffect,
+            NodeExecutionInput, NodeExecutionMaterialized, NodeExecutionReplyBody,
+            NodeExecutionStep, PhysicalFact, TerminalIntent, TerminalObservation,
             TerminalStatistics,
         },
         proposal_summary::{Proposal, SourceId},
@@ -589,20 +589,20 @@ pub(crate) mod terminal {
     pub(crate) fn at(seconds: u64) -> MonotonicInstant {
         MonotonicInstant::from_origin(Duration::from_secs(seconds))
     }
-    pub(crate) fn participation() -> ParticipationRef {
-        ParticipationRef::new(
+    pub(crate) fn node_execution() -> NodeExecutionRef {
+        NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(7303, 7304), AttemptId::new(1).unwrap()).unwrap(),
             CoordinatorProcessId::try_from_bytes(bytes(1)).unwrap(),
             WorkerProcessId::try_from_bytes(bytes(2)).unwrap(),
         )
     }
     pub(crate) fn task() -> TaskIdentity {
-        let participation = participation();
+        let node_execution = node_execution();
         TaskIdentity::new(
-            participation.query_execution_id(),
+            node_execution.query_execution_id(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            participation.worker_process_id(),
+            node_execution.worker_process_id(),
         )
     }
     #[derive(Default)]
@@ -616,7 +616,7 @@ pub(crate) mod terminal {
         }
     }
     pub(crate) struct Model {
-        pub(crate) core: ParticipationCore,
+        pub(crate) core: NodeExecutionCore,
         pub(crate) port: Port,
         pub(crate) now: MonotonicInstant,
         next_request: u64,
@@ -635,8 +635,8 @@ pub(crate) mod terminal {
                 credential_domain_id: CredentialDomainId::new(1),
                 credential_epoch: CredentialEpoch::FIRST,
             };
-            let core = ParticipationCore::new(
-                participation(),
+            let core = NodeExecutionCore::new(
+                node_execution(),
                 NonZeroU64::new(1).unwrap(),
                 HeaderClaim {
                     operation: operation(2),
@@ -644,7 +644,7 @@ pub(crate) mod terminal {
                     semantics,
                     elected_at: at(0),
                 },
-                ParticipationConfig {
+                NodeExecutionConfig {
                     client_timeout: Duration::from_secs(30),
                     metric_publish_interval: Duration::from_millis(100),
                     info_max_age: Duration::from_secs(120),
@@ -658,19 +658,19 @@ pub(crate) mod terminal {
                 next_request: 1,
                 stop_version: None,
             };
-            model.apply(ParticipationInput::MaterializationFinished {
-                result: Ok(ParticipationMaterialized {
+            model.apply(NodeExecutionInput::MaterializationFinished {
+                result: Ok(NodeExecutionMaterialized {
                     initial_credential_resource: 101,
                 }),
             });
             model.request(
                 operation(3),
-                ParticipationCommand::Create {
+                NodeExecutionCommand::Create {
                     task: task(),
                     payload: PayloadId(3),
                 },
             );
-            let loaded = model.apply(ParticipationInput::Loaded {
+            let loaded = model.apply(NodeExecutionInput::Loaded {
                 task: task(),
                 result: Ok(CreationCost {
                     input_retained_bytes: 1,
@@ -679,15 +679,15 @@ pub(crate) mod terminal {
                 }),
             });
             assert_eq!(loaded.requests.len(), 1);
-            model.apply(ParticipationInput::Installed { task: task() });
-            model.apply(ParticipationInput::Running { task: task() });
+            model.apply(NodeExecutionInput::Installed { task: task() });
+            model.apply(NodeExecutionInput::Running { task: task() });
             model
         }
         pub(crate) fn request(
             &mut self,
             operation: TaskOperationId,
-            command: ParticipationCommand,
-        ) -> ParticipationStep {
+            command: NodeExecutionCommand,
+        ) -> NodeExecutionStep {
             let token = NonZeroU64::new(self.next_request).unwrap();
             self.next_request += 1;
             self.core
@@ -703,29 +703,29 @@ pub(crate) mod terminal {
                 )
                 .unwrap()
         }
-        pub(crate) fn apply(&mut self, input: ParticipationInput) -> ParticipationStep {
+        pub(crate) fn apply(&mut self, input: NodeExecutionInput) -> NodeExecutionStep {
             let step = self.core.handle(self.now, input, &mut self.port).unwrap();
             for effect in &step.effects {
-                if let ParticipationEffect::PublishFinalCounters(fact) = effect {
+                if let NodeExecutionEffect::PublishFinalCounters(fact) = effect {
                     assert!(self.stop_version.replace(fact.version()).is_none());
                 }
             }
             step
         }
-        pub(crate) fn observe(&mut self, observation: TerminalObservation) -> ParticipationStep {
-            self.apply(ParticipationInput::TerminalObservation {
+        pub(crate) fn observe(&mut self, observation: TerminalObservation) -> NodeExecutionStep {
+            self.apply(NodeExecutionInput::TerminalObservation {
                 task: task(),
                 observation,
             })
         }
-        pub(crate) fn physical(&mut self, fact: PhysicalFact) -> ParticipationStep {
-            self.apply(ParticipationInput::Physical { task: task(), fact })
+        pub(crate) fn physical(&mut self, fact: PhysicalFact) -> NodeExecutionStep {
+            self.apply(NodeExecutionInput::Physical { task: task(), fact })
         }
         pub(crate) fn complete(
             &mut self,
             operators: Option<TerminalStatistics>,
-        ) -> ParticipationStep {
-            self.apply(ParticipationInput::CompletionExited {
+        ) -> NodeExecutionStep {
+            self.apply(NodeExecutionInput::CompletionExited {
                 task: task(),
                 operators,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -737,7 +737,7 @@ pub(crate) mod terminal {
                 .expect("the original completion issued an actual-stop receipt");
             self.request(
                 operation(request),
-                ParticipationCommand::GetFinalInfo {
+                NodeExecutionCommand::GetFinalInfo {
                     task: task(),
                     stop_version,
                 },
@@ -745,7 +745,7 @@ pub(crate) mod terminal {
             .requests
             .into_iter()
             .find_map(|reply| match reply.body.as_ref() {
-                ParticipationReplyBody::FinalInfo(info) => {
+                NodeExecutionReplyBody::FinalInfo(info) => {
                     assert_eq!(reply.request.operation, operation(request));
                     assert_eq!(reply.task, Some(task()));
                     assert!(reply.body.matches(reply.result));
@@ -767,8 +767,8 @@ pub(crate) mod terminal {
             }
         }
     }
-    pub(crate) fn statistics(rows: u64) -> Vec<OperatorStatistics> {
-        vec![OperatorStatistics::new(1, SafeDetail::truncating("scan")).with_output_rows(rows)]
+    pub(crate) fn statistics(rows: u64) -> Vec<OperatorStats> {
+        vec![OperatorStats::new(1, SafeDetail::truncating("scan")).with_output_rows(rows)]
     }
     pub(crate) fn success(output_released: bool) -> TerminalObservation {
         TerminalObservation {
@@ -824,9 +824,9 @@ pub(crate) mod terminal {
             diagnostic: None,
         }
     }
-    pub(crate) fn has_retire(step: &ParticipationStep) -> bool {
+    pub(crate) fn has_retire(step: &NodeExecutionStep) -> bool {
         step.effects
             .iter()
-            .any(|effect| matches!(effect, ParticipationEffect::RetireTask { .. }))
+            .any(|effect| matches!(effect, NodeExecutionEffect::RetireTask { .. }))
     }
 }

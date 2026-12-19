@@ -334,7 +334,7 @@ fn recursive_list_struct_map_keeps_only_the_surviving_leaf_domain() {
 }
 
 #[test]
-fn rebuilt_fields_drop_provider_decoration_but_equal_type_fast_path_is_unchanged() {
+fn rebuilt_fields_drop_connector_decoration_but_equal_type_fast_path_is_unchanged() {
     let decorated = logical("item", DataType::LargeBinary, false, LogicalType::Json).with_metadata(
         std::collections::HashMap::<String, String>::from([
             (NR_LOGICAL_TYPE_KEY.to_owned(), "json".to_owned()),
@@ -418,11 +418,11 @@ fn recognized_markers_use_existing_normalization_but_invalid_storage_is_not_prop
     assert_eq!(item(&merged).metadata()[NR_LOGICAL_TYPE_KEY], "invalid");
 }
 
-/// The same type with a provider's own decoration taken off its nested fields.
+/// The same type with a connector's own decoration taken off its nested fields.
 ///
 /// A plan's value type is a logical SQL type: a list of a type, a map of two,
 /// a struct of named types. Which Parquet field a nested column came from is
-/// the provider's fact about its read -- Iceberg hands it over on its column
+/// the connector's fact about its read -- Iceberg hands it over on its column
 /// handle, and Trino likewise keeps field ids out of `io.trino.spi.type.Type`
 /// -- and a plan that repeated it would make the same value two different
 /// types depending on where it was read, disagreeing with every function
@@ -443,7 +443,7 @@ fn undecorated_nested_type(data_type: &DataType) -> DataType {
         );
         // A field's logical type says what it is -- a JSON string is not a
         // string -- so it survives; everything else in the metadata is the
-        // provider's bookkeeping about where the column came from.
+        // connector's bookkeeping about where the column came from.
         match source.metadata().get(NR_LOGICAL_TYPE_KEY) {
             Some(logical) => Arc::new(field.with_metadata(std::collections::HashMap::from([(
                 NR_LOGICAL_TYPE_KEY.to_string(),

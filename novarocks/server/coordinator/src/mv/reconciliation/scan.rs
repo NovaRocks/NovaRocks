@@ -70,7 +70,7 @@ pub(super) async fn scan(
         calls: Calls::default(),
     };
     let result = reader.read().await;
-    tracing::info!(catalog=?pin.binding().descriptor().instance_id, runtime=?pin.control_runtime_id(),
+    tracing::info!(catalog=?pin.binding().descriptor().catalog_name, runtime=?pin.control_runtime_id(),
         calls=?reader.calls, elapsed=?start.elapsed(), error=?result.as_ref().err().map(ConnectorError::kind),
         "MV reconciliation catalog observations");
     result
@@ -105,7 +105,7 @@ impl Reader<'_> {
                     coverage.failed_views.extend(part.failed_views);
                 }
                 Err(error) => {
-                    tracing::warn!(catalog=?self.pin.binding().descriptor().instance_id,?namespace,
+                    tracing::warn!(catalog=?self.pin.binding().descriptor().catalog_name,?namespace,
                         page_call=self.calls.view_pages,kind=?error.kind(),"MV reconciliation retained namespace");
                     coverage.failed_namespaces.insert(namespace);
                 }
@@ -115,7 +115,7 @@ impl Reader<'_> {
     }
 
     async fn namespaces(&mut self) -> Result<BTreeSet<Arc<str>>, ConnectorError> {
-        let instance_id = &self.pin.binding().descriptor().instance_id;
+        let catalog_name = &self.pin.binding().descriptor().catalog_name;
         let mut names = BTreeSet::new();
         let mut tokens = HashSet::new();
         let mut page_token = None;
@@ -128,7 +128,7 @@ impl Reader<'_> {
                 .metadata()
                 .list_namespace_page(ConnectorNamespacePageRequest {
                     listing: ConnectorListNamespacesRequest {
-                        instance_id: instance_id.clone(),
+                        catalog_name: catalog_name.clone(),
                         page_size: ConnectorListingPageSize::DEFAULT,
                         context,
                     },
@@ -136,7 +136,7 @@ impl Reader<'_> {
                 })
                 .await?;
             for item in page.namespaces {
-                if item.instance_id != *instance_id
+                if item.catalog_name != *catalog_name
                     || item.namespace.is_empty()
                     || !names.insert(item.namespace)
                 {

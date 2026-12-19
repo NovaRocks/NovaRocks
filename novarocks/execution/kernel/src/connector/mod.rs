@@ -15,18 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Execution-side adapters for the typed connector read stack.
+//! Execution-side adapters for the connector read stack.
 //!
-//! Two provider-neutral pieces live here, matching the two runtime boundaries a
-//! typed connector scan crosses:
+//! Two connector-neutral pieces live here, matching the two runtime boundaries a
+//! connector scan crosses:
 //!
 //! - [`scan_queue`] owns the split stream a scan receives after its plan was
 //!   frozen, one queue per (task attempt, plan node).
 //! - [`page_adapter`] owns the `SourcePage` to [`Chunk`](crate::exec::chunk::Chunk)
 //!   conversion on the way out of a connector.
 //!
-//! Neither interprets a provider variant, holds an opaque payload, or names a
-//! provider, so this module compiles with no provider crate in the dependency
+//! Neither interprets a connector variant, holds an opaque payload, or names a
+//! connector, so this module compiles with no connector crate in the dependency
 //! graph. Neither owns a lifecycle: both are created by, and die with, the
 //! query-scoped state that already owns the attempt.
 

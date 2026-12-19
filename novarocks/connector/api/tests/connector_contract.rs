@@ -20,23 +20,24 @@ use novarocks_connector_api::connector::{
     ConnectorRequestContext, ExternalMutationEvidence, StatisticsArtifactDraft,
 };
 use novarocks_connector_types::{
+    CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorErrorKind,
+    ConnectorIdentityError, ConnectorMutationOperationId, ConnectorName, ConnectorScanHandle,
+    ConnectorSplit, ConnectorTableHandle, LocalConnectorBindingEpoch,
+    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+};
+use novarocks_connector_types::{
     ConnectorCommittedVersion, MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_METRICS,
     MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES, MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
     StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricRequest,
-};
-use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorIdentityError, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId, ConnectorScanHandle,
-    ConnectorSplit, ConnectorTableHandle, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, ProviderBindingEpoch,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 #[test]
-fn provider_id_rejects_non_canonical_values() {
+fn connector_name_rejects_non_canonical_values() {
     assert_eq!(
-        ConnectorProviderId::parse("iceberg")
-            .expect("canonical provider ID")
+        ConnectorName::parse("iceberg")
+            .expect("canonical connector name")
             .as_str(),
         "iceberg"
     );
@@ -48,30 +49,30 @@ fn provider_id_rejects_non_canonical_values() {
         "iceberg!",
     ] {
         assert!(matches!(
-            ConnectorProviderId::parse(invalid).expect_err("non-canonical provider ID must fail"),
-            ConnectorIdentityError::InvalidProviderId
+            ConnectorName::parse(invalid).expect_err("non-canonical connector name must fail"),
+            ConnectorIdentityError::InvalidConnectorName
         ));
     }
 }
 
 #[test]
-fn provider_and_catalog_identities_keep_their_own_contracts() {
+fn connector_and_catalog_identities_keep_their_own_contracts() {
     let name = format!("café.catalog-{}", "東".repeat(64));
-    let instance =
-        ConnectorInstanceId::parse(&name.to_uppercase()).expect("valid SQL catalog name");
-    assert_eq!(instance.as_str(), name);
+    let selected_catalog_name =
+        CatalogName::parse(&name.to_uppercase()).expect("valid SQL catalog name");
+    assert_eq!(selected_catalog_name.as_str(), name);
     assert_eq!(
-        ConnectorInstanceId::try_from_canonical(&name).expect("exact catalog name"),
-        instance
+        CatalogName::try_from_canonical(&name).expect("exact catalog name"),
+        selected_catalog_name
     );
 
     assert_eq!(
-        ConnectorProviderId::parse(&"a".repeat(65)),
-        Err(ConnectorIdentityError::InvalidProviderId)
+        ConnectorName::parse(&"a".repeat(65)),
+        Err(ConnectorIdentityError::InvalidConnectorName)
     );
     assert_eq!(
-        ConnectorInstanceId::parse(""),
-        Err(ConnectorIdentityError::InvalidInstanceId)
+        CatalogName::parse(""),
+        Err(ConnectorIdentityError::InvalidCatalogName)
     );
 }
 
@@ -82,7 +83,7 @@ fn committed_version_is_bounded_and_redacted() {
             .expect("bounded committed version");
     version.validate().expect("stable committed version digest");
     assert_eq!(version.snapshot_id(), Some(42));
-    assert!(!format!("{version:?}").contains("provider-private"));
+    assert!(!format!("{version:?}").contains("connector-private"));
     assert_eq!(
         ConnectorCommittedVersion::try_new(Bytes::new(), Some(0))
             .expect_err("zero snapshot ID is invalid")
@@ -113,7 +114,7 @@ fn cleanup_context_never_replaces_the_primary_read_error() {
 
 #[test]
 fn connector_handles_preserve_their_typed_owner() {
-    let owner = ConnectorInstanceId::parse("lake.catalog").expect("instance ID");
+    let owner = CatalogName::parse("lake.catalog").expect("catalog name");
     let table = ConnectorTableHandle::try_new(owner.clone(), Bytes::from_static(b"table-v1"))
         .expect("bounded table handle");
     let scan = ConnectorScanHandle::try_new(owner.clone(), Bytes::from_static(b"scan-v1"))
@@ -135,7 +136,7 @@ fn connector_handles_preserve_their_typed_owner() {
 
 #[test]
 fn handle_payload_over_the_hard_limit_is_rejected() {
-    let owner = ConnectorInstanceId::parse("file").expect("instance ID");
+    let owner = CatalogName::parse("file").expect("catalog name");
     let oversized = Bytes::from(vec![0_u8; MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES + 1]);
 
     assert_eq!(
@@ -183,14 +184,14 @@ fn request_context_allows_a_query_budget_for_multiple_handles() {
 
 #[test]
 fn external_mutation_evidence_is_bounded_and_redacted() {
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").expect("provider ID"),
-        instance_id: ConnectorInstanceId::parse("lake.catalog").expect("instance ID"),
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("iceberg").expect("connector name"),
+        catalog_name: CatalogName::parse("lake.catalog").expect("catalog name"),
     };
     let evidence = ExternalMutationEvidence::try_new(
         1,
         descriptor,
-        ProviderBindingEpoch::from_bytes([7; 16]),
+        LocalConnectorBindingEpoch::from_bytes([7; 16]),
         ConnectorMutationOperationId::from_bytes([9; 16]),
         "create-table",
         Bytes::from_static(b"secret-provider-payload"),
@@ -198,7 +199,7 @@ fn external_mutation_evidence_is_bounded_and_redacted() {
     .expect("bounded evidence");
     assert_eq!(evidence.digest(), evidence.digest());
     let debug = format!("{evidence:?}");
-    assert!(debug.contains("provider_payload_len"));
+    assert!(debug.contains("connector_payload_len"));
     assert!(!debug.contains("secret-provider-payload"));
 
     assert_eq!(

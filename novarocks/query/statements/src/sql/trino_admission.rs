@@ -426,7 +426,7 @@ pub fn admit_persisted_definition_semantics(
     ))
 }
 
-/// Select an ordinary statement owner before any provider or session effects.
+/// Select an ordinary statement owner before any connector or session effects.
 /// Request dispatch uses `admit_trino_statement_request` to retain source and bindings.
 pub fn admit_trino_statement(
     source: &str,

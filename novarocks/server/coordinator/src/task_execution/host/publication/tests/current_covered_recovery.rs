@@ -93,7 +93,7 @@ use novarocks_coordination_types::{
     LogicalToAttempt, LogicalToAttemptBody, MonotonicClock, MonotonicInstant,
 };
 use novarocks_execution_types::{
-    CancelReason, ParticipationRef, ParticipationState, TaskIdentity, TaskOutputFacts, TaskState,
+    CancelReason, NodeExecutionRef, NodeExecutionState, TaskIdentity, TaskOutputFacts, TaskState,
     TaskStatus, TaskStatusVersion, TerminationDetail,
 };
 use novarocks_logical_execution::{
@@ -145,7 +145,7 @@ struct Trace {
     effects: VecDeque<AttemptEffect>,
     last: BTreeMap<NonZeroU64, Arc<SubscriptionRequest>>,
     deadline: Option<MonotonicInstant>,
-    seal_payload: Option<Arc<[novarocks_coordination_types::ResultParticipationWithdrawal]>>,
+    seal_payload: Option<Arc<[novarocks_coordination_types::ResultNodeExecutionWithdrawal]>>,
     // Passive public Core turn summaries only; no private decision state.
     turns: Vec<String>,
     phases: Vec<novarocks_attempt::input::SubscriptionPhaseSnapshot>,
@@ -375,7 +375,7 @@ impl TestActor for CurrentCore {
                     | EffectBody::CloseSubscription { .. }
                     | EffectBody::PrepareLocalConvergence
                     | EffectBody::ReleaseCreationPayload { .. }
-                    | EffectBody::CollectParticipationInfo { .. }
+                    | EffectBody::CollectNodeExecutionInfo { .. }
                     | EffectBody::ConfirmReadState { .. } => {
                         self.trace.lock().unwrap().effects.push_back(effect);
                     }
@@ -486,9 +486,9 @@ impl ObservationMetadataAuthor for Metadata {
     fn retain(
         &self,
         required: ObservationMetadataLayout,
-        participants: usize,
+        node_execution_count: usize,
     ) -> Result<Box<dyn ObservationMetadataObligation>, ObservationError> {
-        assert_eq!((required.total_positions, participants), (3, 1));
+        assert_eq!((required.total_positions, node_execution_count), (3, 1));
         Ok(Box::new(Backing(self.0.lock().unwrap().take())))
     }
 }
@@ -517,7 +517,7 @@ struct Rig {
     root: TaskIdentity,
     tasks: Vec<TaskIdentity>,
     scans: BTreeMap<TaskIdentity, Vec<novarocks_execution_types::PlanNodeId>>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     author: Arc<Mutex<Option<InputAuthor>>>,
     trace: Arc<Mutex<Trace>>,
     next: Arc<Mutex<Option<CoordinatorEffect>>>,
@@ -544,7 +544,7 @@ impl Rig {
     fn with_mode(mode: SeedMode) -> Self {
         let graph = crate::task_execution::tests::unstarted_chain_graph();
         let root = graph.root_identity();
-        let participation = graph.task(root.task_id()).unwrap().participation();
+        let node_execution = graph.task(root.task_id()).unwrap().node_execution();
         let tasks = graph
             .tasks()
             .map(|task| task.identity())
@@ -557,7 +557,7 @@ impl Rig {
         assert!(
             graph
                 .tasks()
-                .all(|task| task.participation() == participation)
+                .all(|task| task.node_execution() == node_execution)
         );
         let plan = novarocks_query::api::PlanSeal::Version(
             novarocks_physical_plan::PlanVersionId::try_new([192; 16]).unwrap(),
@@ -583,7 +583,7 @@ impl Rig {
         let mut start = crate::task_execution::host::adapter::tests::start();
         let mut material = *start.plan.headers.values().next().unwrap();
         // Failure never puts the client in Finishing. An enabled lifecycle
-        // consumer still needs the original participation's final counters.
+        // consumer still needs the original node execution's final counters.
         if mode.failure().is_some() {
             start.observe_lifecycle_diagnostics = true;
             material.has_runtime_filter = true;
@@ -591,7 +591,7 @@ impl Rig {
         start.activation.identity =
             AttemptActivationIdentity::from_parts(92, root.query_execution_id(), 1);
         start.plan.graph = frozen;
-        start.plan.headers = [(participation, material)].into();
+        start.plan.headers = [(node_execution, material)].into();
         // Physical LP source 2 is frozen independently from actual AP actor 1.
         start.sources.owner = AttemptSourceId(n(2));
         start.sources.publication = AttemptSourceId(n(3));
@@ -755,7 +755,7 @@ impl Rig {
                 .unwrap()
         };
         let credits =
-            ObservationCredits::bind(budget, [participation], &work, &mut payer, None).unwrap();
+            ObservationCredits::bind(budget, [node_execution], &work, &mut payer, None).unwrap();
         let mut capture = payer.take_position(OwnedSlotKind::Capture).unwrap();
         capture.bind().unwrap();
         let progress_role = runtime
@@ -769,12 +769,12 @@ impl Rig {
             .into_standing_input()
             .unwrap();
         let progress_id = progress_role.id();
-        let progress = ReadProgressInput::new(&ap, participation, progress_role);
+        let progress = ReadProgressInput::new(&ap, node_execution, progress_role);
         let pool = BoundObservationSource::new(
             binding.clone(),
             roots.clone(),
             credits,
-            [(participation, progress.clone())].into(),
+            [(node_execution, progress.clone())].into(),
             Arc::new(Metadata(Mutex::new(Some(capture)))),
         );
         let control = runtime
@@ -863,7 +863,7 @@ impl Rig {
             root,
             tasks,
             scans,
-            participation,
+            node_execution,
             author: root_author,
             trace,
             next,
@@ -917,7 +917,7 @@ impl Rig {
             };
             let EffectBody::ConfirmReadState {
                 token,
-                participation,
+                node_execution,
                 generation,
                 requested_at,
             } = effect.body
@@ -929,7 +929,7 @@ impl Rig {
                 .as_ref()
                 .unwrap()
                 .borrow_read_confirmation(StreamKey {
-                    participation,
+                    node_execution,
                     generation,
                 })
                 .unwrap();
@@ -1080,12 +1080,12 @@ impl Rig {
             if let Some(effect) = process {
                 let EffectBody::ObserveProcess {
                     request,
-                    participation,
+                    node_execution,
                 } = effect.body
                 else {
                     unreachable!("selected the same original process request")
                 };
-                assert_eq!(participation, self.participation);
+                assert_eq!(node_execution, self.node_execution);
                 // This finite protocol component owns no membership sampler.
                 // Explicitly return Unobserved for this SAME original request;
                 // no Current/replacement/closure or actual process exit is authored.
@@ -1093,7 +1093,7 @@ impl Rig {
                     self.sources.process,
                     AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
                         request,
-                        participation,
+                        node_execution,
                         sampled_at: self.clock.now(),
                         observation: novarocks_attempt::input::MembershipObservation::Unobserved,
                     }),
@@ -1286,8 +1286,8 @@ fn preinstalled_protocol(
     };
 
     use novarocks_execution_types::{
-        CreateTaskReceipt, DomainProgression, OperationKind, OperationOutcome,
-        ParticipationReceipt, TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
+        CreateTaskReceipt, DomainProgression, NodeExecutionReceipt, OperationKind,
+        OperationOutcome, TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
     };
     let sources = start.sources;
     let activation = start.activation.identity;
@@ -1308,7 +1308,7 @@ fn preinstalled_protocol(
         .find(|edge| edge.destinations.as_ref() == [root])
         .expect("the original chain has one edge into the Root")
         .producers[0];
-    let participation = start.plan.graph.tasks[&root.task_id()].participation;
+    let node_execution = start.plan.graph.tasks[&root.task_id()].node_execution;
     let mut core = Core::new(start).unwrap();
     let mut next = 1u64;
 
@@ -1345,13 +1345,13 @@ fn preinstalled_protocol(
             (sources.actor, AttemptInput::Timer)
         } else if pending.is_empty() && created.len() == required && original_open.is_some() {
             if !prefix && mode.failure().is_some() {
-                use novarocks_execution_types::{AbortCause, AbortParticipation};
+                use novarocks_execution_types::{AbortCause, AbortNodeExecution};
                 let mut logical_ids = novarocks_coordination_types::OperationIds::new(
                     novarocks_coordination_types::IdSeed::new(1_000_000, 100),
                 );
-                let request = AbortParticipation::new(
+                let request = AbortNodeExecution::new(
                     logical_ids.issue(),
-                    participation,
+                    node_execution,
                     AbortCause::QueryFailed,
                 );
                 let action = AttemptActionId::new(n(500_001));
@@ -1406,7 +1406,7 @@ fn preinstalled_protocol(
                 ]
                 .into_iter()
                 .map(|event| ReceivedObservation {
-                    participation,
+                    node_execution,
                     generation: n(1),
                     received_at: MonotonicInstant::ORIGIN,
                     opening: ObservationOpening {
@@ -1484,9 +1484,9 @@ fn preinstalled_protocol(
                 };
                 assert!(
                     matches!(&effect.body,EffectBody::Port(port) if matches!(&port.body,
-                AttemptToLogicalBody::AbortSettlement {abort_action,operation_id,participation:exact,
+                AttemptToLogicalBody::AbortSettlement {abort_action,operation_id,node_execution:exact,
                     receipt_generation:Some(_),settlement:novarocks_attempt::port_output::AbortIssueSettlement::Worker(OperationOutcome::Accepted),..}
-                    if *abort_action==action&&*operation_id==request.envelope().operation_id()&&*exact==participation))
+                    if *abort_action==action&&*operation_id==request.envelope().operation_id()&&*exact==node_execution))
                 );
                 retained.push(effect);
                 continue;
@@ -1523,9 +1523,9 @@ fn preinstalled_protocol(
                 }
                 EffectBody::Port(port) => match port.body {
                     AttemptToLogicalBody::HeaderDispatch {
-                        participation: exact,
+                        node_execution: exact,
                         ..
-                    } => assert_eq!(exact, participation),
+                    } => assert_eq!(exact, node_execution),
                     AttemptToLogicalBody::RootStatus(_) => post(
                         sources.publication,
                         AttemptInput::Executor(ExecutorFact::PublicationApplied {
@@ -1545,10 +1545,10 @@ fn preinstalled_protocol(
                     );
                     for operation in batch.operations.iter() {
                         let payload = match operation {
-                            OperationIntent::CreationHeader { participation, .. } => {
-                                AckPayload::Participation(ParticipationReceipt::new(
-                                    *participation,
-                                    ParticipationState::Active,
+                            OperationIntent::CreationHeader { node_execution, .. } => {
+                                AckPayload::NodeExecution(NodeExecutionReceipt::new(
+                                    *node_execution,
+                                    NodeExecutionState::Active,
                                 ))
                             }
                             OperationIntent::CreateTask { identity, .. } => {
@@ -1581,14 +1581,14 @@ fn preinstalled_protocol(
                                 // Task terminal still requires its observation.
                                 AckPayload::None
                             }
-                            OperationIntent::AbortParticipation(request) => {
+                            OperationIntent::AbortNodeExecution(request) => {
                                 let Some((_, original)) = closing else {
                                     panic!("no original logical Abort");
                                 };
                                 assert_eq!(request.envelope(), original.envelope());
-                                AckPayload::Participation(ParticipationReceipt::new(
-                                    participation,
-                                    ParticipationState::Aborting,
+                                AckPayload::NodeExecution(NodeExecutionReceipt::new(
+                                    node_execution,
+                                    NodeExecutionState::Aborting,
                                 ))
                             }
                             other => panic!("unexpected pristine RPC protocol operand: {other:?}"),
@@ -1634,7 +1634,7 @@ fn preinstalled_protocol(
                             sources.subscription,
                             AttemptInput::Executor(ExecutorFact::SubscriptionProgress(
                                 SubscriptionPhaseSnapshot {
-                                    participation: request.participation,
+                                    node_execution: request.node_execution,
                                     generation: request.generation,
                                     opening_started_at: MonotonicInstant::ORIGIN,
                                     opened_at: Some(MonotonicInstant::ORIGIN),
@@ -1655,14 +1655,14 @@ fn preinstalled_protocol(
                     }
                 }
                 EffectBody::CloseSubscription {
-                    participation: exact,
+                    node_execution: exact,
                     generation,
                 } => {
                     assert!(
                         mode.failure().is_none(),
-                        "terminal Core requested Close before actual participation proof"
+                        "terminal Core requested Close before actual node execution proof"
                     );
-                    assert_eq!(exact, participation);
+                    assert_eq!(exact, node_execution);
                     assert_eq!(generation, n(1));
                     // Pure virtual-prefix input only: there is no actual Backend
                     // job, Work, Scope or Join to claim here, before any binding.
@@ -1670,7 +1670,7 @@ fn preinstalled_protocol(
                         sources.subscription,
                         AttemptInput::Executor(ExecutorFact::SubscriptionExited {
                             effect: original_open.unwrap(),
-                            participation,
+                            node_execution,
                             generation,
                         }),
                     );
@@ -1714,7 +1714,7 @@ impl Rig {
                 .into_standing_input()
                 .unwrap(),
             StreamKey {
-                participation: request.participation,
+                node_execution: request.node_execution,
                 generation: request.generation,
             },
             project,
@@ -1760,7 +1760,7 @@ impl Rig {
         let failure = SubscriptionFailureRecord::new(
             effect,
             StreamKey {
-                participation: request.participation,
+                node_execution: request.node_execution,
                 generation: request.generation,
             },
         );
@@ -1989,7 +1989,7 @@ async fn settle_original(
     let applied = source.reap_generation(original.request.generation);
     if applied.is_err() {
         let key = StreamKey {
-            participation: original.request.participation,
+            node_execution: original.request.node_execution,
             generation: original.request.generation,
         };
         eprintln!(
@@ -2013,13 +2013,13 @@ async fn settle_original(
         );
     }
     let applied = applied.unwrap();
-    assert_eq!(applied.participation, original.request.participation);
+    assert_eq!(applied.node_execution, original.request.node_execution);
     // ONLY the actual F/captures/Join/report and phase/claims exit author this fact.
     rig.post(
         rig.sources.subscription,
         AttemptInput::Executor(ExecutorFact::SubscriptionExited {
             effect: original.effect,
-            participation: original.request.participation,
+            node_execution: original.request.node_execution,
             generation: original.request.generation,
         }),
     );
@@ -2138,7 +2138,7 @@ async fn covered_loopback_backpressure_recovery_settles_actual_root_seal() {
     );
     c.source = Some(
         SubscriptionSource::from_parent(
-            rig.participation,
+            rig.node_execution,
             &scope,
             rig.ingress.as_ref().unwrap().clone(),
         )
@@ -2148,7 +2148,7 @@ async fn covered_loopback_backpressure_recovery_settles_actual_root_seal() {
     let source_scope = source.scope().unwrap();
     c.data_runtime = Some(CoordinatorDataRuntime::new(Handle::current()));
     let client = Client::for_backend_in(
-        Arc::from([peer.descriptor(rig.participation.worker_process_id())]),
+        Arc::from([peer.descriptor(rig.node_execution.worker_process_id())]),
         0,
         c.data_runtime.as_ref().unwrap().clone(),
     );
@@ -2165,7 +2165,7 @@ async fn covered_loopback_backpressure_recovery_settles_actual_root_seal() {
     // Real queue=1/positions=3: two accepted original claims stop the third read.
     let probe = rig.ingress.as_ref().unwrap().test_probe();
     let second_key = StreamKey {
-        participation: rig.participation,
+        node_execution: rig.node_execution,
         generation: n(2),
     };
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -2205,7 +2205,7 @@ async fn covered_loopback_backpressure_recovery_settles_actual_root_seal() {
             .unwrap()
             .phases
             .iter()
-            .any(|phase| phase.participation == rig.participation
+            .any(|phase| phase.node_execution == rig.node_execution
                 && phase.generation == n(2)
                 && phase.opened_at.is_some()),
         "the SAME actual H2 opening phase reached the public AP Core"
@@ -2400,7 +2400,7 @@ async fn covered_loopback_backpressure_recovery_settles_actual_root_seal() {
     });
     rig.drain(&[&second.phase]);
     assert!(rig.trace.lock().unwrap().effects.iter().any(|e| matches!(&e.body,EffectBody::SendBatch{batch}
-        if batch.operations.iter().any(|op|matches!(op,novarocks_attempt::effect::OperationIntent::ReleaseParticipation(_))))));
+        if batch.operations.iter().any(|op|matches!(op,novarocks_attempt::effect::OperationIntent::ReleaseNodeExecution(_))))));
     source.close_generation(n(3)).unwrap();
     settle_original(rig, source, second).await;
     assert_eq!(

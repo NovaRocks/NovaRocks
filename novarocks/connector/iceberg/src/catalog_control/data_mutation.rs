@@ -17,7 +17,7 @@
 
 //! Generation-local Iceberg implementation of the connector data-mutation contract.
 //!
-//! Planning, commit send, and reconciliation use only the exact provider
+//! Planning, commit send, and reconciliation use only the exact connector
 //! runtime supplied by the control factory. No catalog-name registry or
 //! process-global async runtime participates in this path.
 
@@ -39,13 +39,13 @@ use novarocks_connector_api::connector::{
     ExternalMutationFinalization, ExternalMutationOutcome,
 };
 use novarocks_connector_types::{
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId,
+    LocalConnectorBindingKey,
+};
+use novarocks_connector_types::{
     ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutationOperation,
     ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt,
     ConnectorDeleteCondition, DELETE_KIND,
-};
-use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId,
-    ConnectorProviderBindingKey,
 };
 
 use super::add_files::procedure_error;
@@ -74,7 +74,7 @@ const TRUNCATE_OPERATION_KIND: &str = "truncate";
 const MAX_DURABLE_TRUNCATE_EVIDENCE_HEX_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_DURABLE_ICEBERG_TRUNCATE_EVIDENCE_WIRE_BYTES: usize =
     MAX_DURABLE_TRUNCATE_EVIDENCE_HEX_BYTES / 2;
-const MAX_DURABLE_ICEBERG_TRUNCATE_RECEIPT_PROVIDER_PAYLOAD_BYTES: usize = 64;
+const MAX_DURABLE_ICEBERG_TRUNCATE_RECEIPT_CONNECTOR_PAYLOAD_BYTES: usize = 64;
 const MARKER_PROPERTY: &str = "novarocks.connector.data-mutation.v1";
 const IDENTITY_DIGEST_DOMAIN: &[u8] = b"novarocks.iceberg.data-mutation.identity.v1\0";
 const TRUNCATE_STATE_DIGEST_DOMAIN: &[u8] = b"novarocks.iceberg.data-mutation.truncate-state.v1\0";
@@ -135,10 +135,10 @@ impl IcebergDeletePlanPayloadV1 {
 
 fn delete_fact<'a>(
     payload: &'a ConnectorProcessLocalPayload,
-    key: &ConnectorProviderBindingKey,
+    key: &LocalConnectorBindingKey,
 ) -> Result<&'a Arc<IcebergDeleteConditionFact>, ConnectorError> {
     payload.validate_owner(key)?;
-    payload.value::<IcebergDeleteConditionFact>(key.instance_id.as_str())
+    payload.value::<IcebergDeleteConditionFact>(key.catalog_name.as_str())
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -234,7 +234,7 @@ enum PlannedIcebergMutation {
 }
 
 impl PlannedIcebergMutation {
-    fn provider_payload(&self) -> Result<Bytes, ConnectorError> {
+    fn connector_payload(&self) -> Result<Bytes, ConnectorError> {
         match self {
             Self::RegisterExistingFiles { payload, .. } => {
                 canonical_json(payload, "Iceberg registration plan")
@@ -296,7 +296,7 @@ impl PlannedIcebergMutation {
     fn execution_delete_fact(
         &self,
         request: &ConnectorDataMutationExecuteRequest,
-        key: &ConnectorProviderBindingKey,
+        key: &LocalConnectorBindingKey,
     ) -> Result<Option<Arc<IcebergDeleteConditionFact>>, ConnectorError> {
         let presented = request.delete_condition();
         match (self, presented) {
@@ -439,8 +439,8 @@ impl MutationRecoverySource {
 
 #[derive(Clone)]
 struct MutationRecoveryTemplate {
-    descriptor: ConnectorInstanceDescriptor,
-    key: ConnectorProviderBindingKey,
+    descriptor: CatalogConnectorBinding,
+    key: LocalConnectorBindingKey,
     plan: ConnectorDataMutationPlan,
     source: MutationRecoverySource,
     summary: ConnectorDataMutationPlanSummary,
@@ -448,8 +448,8 @@ struct MutationRecoveryTemplate {
 
 impl MutationRecoveryTemplate {
     fn new(
-        descriptor: ConnectorInstanceDescriptor,
-        key: ConnectorProviderBindingKey,
+        descriptor: CatalogConnectorBinding,
+        key: LocalConnectorBindingKey,
         plan: ConnectorDataMutationPlan,
         source: MutationRecoverySource,
     ) -> Self {
@@ -632,8 +632,8 @@ trait IcebergDataMutationBackend: Send + Sync {
         &self,
         planned: &PlannedIcebergMutation,
         request: &ConnectorDataMutationExecuteRequest,
-        descriptor: &ConnectorInstanceDescriptor,
-        key: &ConnectorProviderBindingKey,
+        descriptor: &CatalogConnectorBinding,
+        key: &LocalConnectorBindingKey,
     ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError>;
 
     fn evidence_policy(&self) -> crate::catalog::publication::CatalogEvidencePolicy;
@@ -666,15 +666,15 @@ enum MarkerLookup {
 }
 
 struct RegisteredIcebergDataMutationBackend {
-    provider: Arc<IcebergMetadata>,
+    connector: Arc<IcebergMetadata>,
     runtime: Arc<IcebergMetadataContext>,
 }
 
 impl RegisteredIcebergDataMutationBackend {
-    fn new(provider: Arc<IcebergMetadata>) -> Self {
+    fn new(connector: Arc<IcebergMetadata>) -> Self {
         Self {
-            runtime: Arc::clone(provider.runtime()),
-            provider,
+            runtime: Arc::clone(connector.runtime()),
+            connector,
         }
     }
 
@@ -696,7 +696,7 @@ impl RegisteredIcebergDataMutationBackend {
 
 impl IcebergDataMutationBackend for RegisteredIcebergDataMutationBackend {
     fn admit(&self, request: &ConnectorDataMutationPlanningRequest) -> Result<(), ConnectorError> {
-        let target = self.provider.table_payload(request.operation().table())?;
+        let target = self.connector.table_payload(request.operation().table())?;
         if target.metadata_table_type.is_some() {
             return Err(invalid(
                 "Iceberg data mutation requires a base table handle",
@@ -755,7 +755,7 @@ impl IcebergDataMutationBackend for RegisteredIcebergDataMutationBackend {
         ),
         ConnectorError,
     > {
-        let table_payload = self.provider.table_payload(request.operation().table())?;
+        let table_payload = self.connector.table_payload(request.operation().table())?;
         if table_payload.metadata_table_type.is_some() {
             return Err(invalid(
                 "Iceberg data mutation requires a base table handle",
@@ -881,8 +881,8 @@ impl IcebergDataMutationBackend for RegisteredIcebergDataMutationBackend {
         &self,
         planned: &PlannedIcebergMutation,
         request: &ConnectorDataMutationExecuteRequest,
-        descriptor: &ConnectorInstanceDescriptor,
-        key: &ConnectorProviderBindingKey,
+        descriptor: &CatalogConnectorBinding,
+        key: &LocalConnectorBindingKey,
     ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError> {
         self.publish_registration(planned, request, descriptor, key)
     }
@@ -962,7 +962,7 @@ fn plan_delete(
         || info.location != source.location()
         || info.namespace != table.namespace
         || info.table != table.table
-        || info.catalog != request.owner().instance_id.as_str()
+        || info.catalog != request.owner().catalog_name.as_str()
     {
         return Err(invalid(
             "Iceberg DELETE target differs from its original metadata",
@@ -1063,32 +1063,32 @@ fn find_marker(
 }
 
 pub struct IcebergDataMutationAdapter {
-    key: ConnectorProviderBindingKey,
-    descriptor: ConnectorInstanceDescriptor,
+    key: LocalConnectorBindingKey,
+    descriptor: CatalogConnectorBinding,
     backend: Arc<dyn IcebergDataMutationBackend>,
     plans: Mutex<HashMap<ConnectorMutationOperationId, CachedPlan>>,
     terminal: Mutex<HashMap<ConnectorMutationOperationId, TerminalRecord>>,
 }
 
 impl IcebergDataMutationAdapter {
-    pub(crate) fn try_new(provider: Arc<IcebergMetadata>) -> Result<Self, ConnectorError> {
-        let key = ConnectorProviderBindingKey {
-            instance_id: provider.descriptor().instance_id.clone(),
-            incarnation: provider.incarnation(),
+    pub(crate) fn try_new(connector: Arc<IcebergMetadata>) -> Result<Self, ConnectorError> {
+        let key = LocalConnectorBindingKey {
+            catalog_name: connector.descriptor().catalog_name.clone(),
+            incarnation: connector.incarnation(),
         };
         Self::new_with_backend(
             key,
-            Arc::new(RegisteredIcebergDataMutationBackend::new(provider)),
+            Arc::new(RegisteredIcebergDataMutationBackend::new(connector)),
         )
     }
 
     fn new_with_backend(
-        key: ConnectorProviderBindingKey,
+        key: LocalConnectorBindingKey,
         backend: Arc<dyn IcebergDataMutationBackend>,
     ) -> Result<Self, ConnectorError> {
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")?,
-            instance_id: key.instance_id.clone(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")?,
+            catalog_name: key.catalog_name.clone(),
         };
         Ok(Self {
             key,
@@ -1099,7 +1099,7 @@ impl IcebergDataMutationAdapter {
         })
     }
 
-    fn ensure_owner(&self, owner: &ConnectorProviderBindingKey) -> Result<(), ConnectorError> {
+    fn ensure_owner(&self, owner: &LocalConnectorBindingKey) -> Result<(), ConnectorError> {
         if owner != &self.key {
             return Err(invalid(
                 "Iceberg data mutation does not match the exact connector generation",
@@ -1147,11 +1147,11 @@ impl IcebergDataMutationAdapter {
 }
 
 impl ConnectorDataMutation for IcebergDataMutationAdapter {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn binding_key(&self) -> &ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &LocalConnectorBindingKey {
         &self.key
     }
 
@@ -1175,8 +1175,8 @@ impl ConnectorDataMutation for IcebergDataMutationAdapter {
             ));
         }
         let (private, state_digest, summary) = self.backend.plan(&request)?;
-        let provider_payload = private.provider_payload()?;
-        let plan = request.freeze_plan(state_digest, summary, provider_payload)?;
+        let connector_payload = private.connector_payload()?;
+        let plan = request.freeze_plan(state_digest, summary, connector_payload)?;
         if let Some((payload, _)) = private.truncate_parts() {
             self.preflight_durable_truncate_evidence(&plan, payload)?;
         }
@@ -1327,7 +1327,7 @@ impl ConnectorDataMutation for IcebergDataMutationAdapter {
     ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError> {
         self.ensure_owner(&request.owner)?;
         let evidence: IcebergDataMutationEvidenceV4 = decode_canonical_json(
-            request.evidence.provider_payload(),
+            request.evidence.connector_payload(),
             "Iceberg data mutation evidence",
         )?;
         validate_evidence_request(&self.descriptor, &self.key, &request, &evidence)?;
@@ -1513,18 +1513,18 @@ fn durable_receipt_payload(snapshot_id: i64) -> Result<Bytes, ConnectorError> {
         },
         "Iceberg data mutation receipt",
     )?;
-    if payload.len() > MAX_DURABLE_ICEBERG_TRUNCATE_RECEIPT_PROVIDER_PAYLOAD_BYTES {
+    if payload.len() > MAX_DURABLE_ICEBERG_TRUNCATE_RECEIPT_CONNECTOR_PAYLOAD_BYTES {
         return Err(internal(format!(
-            "Iceberg TRUNCATE receipt provider payload exceeds fixed {} byte durable bound",
-            MAX_DURABLE_ICEBERG_TRUNCATE_RECEIPT_PROVIDER_PAYLOAD_BYTES
+            "Iceberg TRUNCATE receipt connector payload exceeds fixed {} byte durable bound",
+            MAX_DURABLE_ICEBERG_TRUNCATE_RECEIPT_CONNECTOR_PAYLOAD_BYTES
         )));
     }
     Ok(payload)
 }
 
 fn validate_evidence_request(
-    descriptor: &ConnectorInstanceDescriptor,
-    key: &ConnectorProviderBindingKey,
+    descriptor: &CatalogConnectorBinding,
+    key: &LocalConnectorBindingKey,
     request: &ConnectorDataMutationReconcileRequest,
     evidence: &IcebergDataMutationEvidenceV4,
 ) -> Result<(), ConnectorError> {
@@ -1613,7 +1613,7 @@ fn anchor_committed_write(
             reason.message().to_string(),
         )),
         crate::catalog::error::CatalogOutcome::KnownUncommitted { failure } => {
-            Err(map_provider_error(failure.to_string()))
+            Err(map_connector_error(failure.to_string()))
         }
         crate::catalog::error::CatalogOutcome::CommitUnknown { failure, .. } => Err(
             ConnectorError::new(ConnectorErrorKind::Unavailable, failure.to_string()),
@@ -1640,8 +1640,8 @@ fn target_snapshot_id(
 }
 
 fn identity_digest(
-    descriptor: &ConnectorInstanceDescriptor,
-    key: &ConnectorProviderBindingKey,
+    descriptor: &CatalogConnectorBinding,
+    key: &LocalConnectorBindingKey,
     plan: &ConnectorDataMutationPlan,
 ) -> [u8; 32] {
     identity_digest_parts(
@@ -1656,8 +1656,8 @@ fn identity_digest(
 }
 
 fn identity_digest_parts(
-    descriptor: &ConnectorInstanceDescriptor,
-    key: &ConnectorProviderBindingKey,
+    descriptor: &CatalogConnectorBinding,
+    key: &LocalConnectorBindingKey,
     operation_id: ConnectorMutationOperationId,
     operation_kind: &str,
     request_digest: [u8; 32],
@@ -1666,8 +1666,8 @@ fn identity_digest_parts(
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(IDENTITY_DIGEST_DOMAIN);
-    digest_bytes(&mut hasher, descriptor.provider_id.as_str().as_bytes());
-    digest_bytes(&mut hasher, descriptor.instance_id.as_str().as_bytes());
+    digest_bytes(&mut hasher, descriptor.connector_name.as_str().as_bytes());
+    digest_bytes(&mut hasher, descriptor.catalog_name.as_str().as_bytes());
     digest_bytes(&mut hasher, &key.incarnation.to_bytes());
     digest_bytes(&mut hasher, &operation_id.to_bytes());
     digest_bytes(&mut hasher, operation_kind.as_bytes());
@@ -1760,7 +1760,7 @@ fn failure(
     ConnectorMutationFailure::new(kind, message)
 }
 
-pub(super) fn map_provider_error(message: impl ToString) -> ConnectorError {
+pub(super) fn map_connector_error(message: impl ToString) -> ConnectorError {
     let message = message.to_string();
     let lower = message.to_ascii_lowercase();
     let kind = if lower.contains("not found") || lower.contains("unknown table") {

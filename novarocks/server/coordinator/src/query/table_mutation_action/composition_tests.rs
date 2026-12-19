@@ -33,10 +33,10 @@ use crate::task_execution::blocking_io::tests::{OriginalExecutorsFixture, origin
 use novarocks_catalog::ConnectorControlHost;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorColumnDefinition,
-    ConnectorDataType, ConnectorError, ConnectorInstanceId, ConnectorMutationOperationId,
-    ConnectorNamespaceIdentity, ConnectorProviderBindingKey, ConnectorProviderId,
-    ConnectorTableIdentity, CreatePolicy, DdlPropertyValue,
+    CatalogHandle, CatalogName, CatalogProperties, CatalogProperty, CatalogVersion,
+    ConnectorColumnDefinition, ConnectorDataType, ConnectorError, ConnectorMutationOperationId,
+    ConnectorName, ConnectorNamespaceIdentity, ConnectorTableIdentity, CreatePolicy,
+    DdlPropertyValue, LocalConnectorBindingKey,
 };
 use novarocks_iceberg::{
     access_binding::IcebergReadBinding,
@@ -91,7 +91,7 @@ impl SqlCancellationObservation for CpuWitness {
 struct Fixture {
     catalog: RestTestCatalog,
     host: ConnectorControlHost,
-    key: ConnectorProviderBindingKey,
+    key: LocalConnectorBindingKey,
     binding_weak: Weak<ConnectorControlBinding>,
     metadata_weak: Weak<dyn ConnectorMetadata>,
     control: WorkloadControl,
@@ -108,18 +108,18 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
-        Self::new_with_provider_setup(|_, _| {})
+        Self::new_with_connector_setup(|_, _| {})
     }
 
-    fn new_with_provider_setup(
-        seed_source: impl FnOnce(&ConnectorCatalogMutationSession, &ConnectorInstanceId),
+    fn new_with_connector_setup(
+        seed_source: impl FnOnce(&ConnectorCatalogMutationSession, &CatalogName),
     ) -> Self {
         Self::new_with_control_role(false, seed_source)
     }
 
     fn new_with_control_role(
         use_role_binding: bool,
-        seed_source: impl FnOnce(&ConnectorCatalogMutationSession, &ConnectorInstanceId),
+        seed_source: impl FnOnce(&ConnectorCatalogMutationSession, &CatalogName),
     ) -> Self {
         let runtime = tokio::runtime::Handle::current();
         let catalog = RestTestCatalog::start();
@@ -133,12 +133,15 @@ impl Fixture {
             ),
             runtime.clone(),
         );
-        let provider_id = ConnectorProviderId::parse("iceberg").unwrap();
-        let instance = ConnectorInstanceId::parse("ice").unwrap();
+        let connector_name = ConnectorName::parse("iceberg").unwrap();
+        let selected_catalog_name = CatalogName::parse("ice").unwrap();
         let properties = catalog.catalog_properties().to_vec();
         let catalog_properties = CatalogProperties::new(
-            CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([0x39; 32])),
-            provider_id.clone(),
+            CatalogHandle::new(
+                selected_catalog_name.clone(),
+                CatalogVersion::from_bytes([0x39; 32]),
+            ),
+            connector_name.clone(),
             1,
             properties
                 .iter()
@@ -154,8 +157,8 @@ impl Fixture {
                 std::num::NonZeroUsize::new(1).unwrap(),
             );
             let catalog = factory.open_catalog(CatalogScopeIdentity::new(
-                provider_id,
-                instance.clone(),
+                connector_name,
+                selected_catalog_name.clone(),
                 uuid::Uuid::now_v7(),
             ));
             let normalized = factory.normalize_and_validate(catalog_properties).unwrap();
@@ -169,20 +172,23 @@ impl Fixture {
             host.register_role_binding(binding).unwrap();
         } else {
             let factory = IcebergConnectorFactory::new(resources);
-            let request =
-                ConnectorControlFactoryRequest::try_new(provider_id, instance.clone(), properties)
-                    .unwrap()
-                    .with_catalog_properties(catalog_properties.clone())
-                    .unwrap();
+            let request = ConnectorControlFactoryRequest::try_new(
+                connector_name,
+                selected_catalog_name.clone(),
+                properties,
+            )
+            .unwrap()
+            .with_catalog_properties(catalog_properties.clone())
+            .unwrap();
             let binding = factory.create_control(request).unwrap().into_binding();
             host.register(binding.with_catalog_properties(catalog_properties).unwrap())
                 .unwrap();
         }
-        // Real Provider setup precedes this statement's Root admission. It is
+        // Real Connector setup precedes this statement's Root admission. It is
         // not counted as the Table Action's execution or resource evidence.
         {
             let setup = host
-                .acquire_current(&instance)
+                .acquire_current(&selected_catalog_name)
                 .unwrap()
                 .derive_mutation_lease()
                 .unwrap();
@@ -192,7 +198,7 @@ impl Fixture {
                     ConnectorCatalogMutationOperation::CreateNamespace {
                         properties: Vec::new(),
                         namespace: ConnectorNamespaceIdentity {
-                            instance_id: instance.clone(),
+                            catalog_name: selected_catalog_name.clone(),
                             namespace: Arc::from("atomic"),
                         },
                         policy: CreatePolicy::FailIfExists,
@@ -209,14 +215,14 @@ impl Fixture {
                     ..
                 }
             ));
-            seed_source(&setup, &instance);
+            seed_source(&setup, &selected_catalog_name);
         }
-        let planning_pin = host.acquire_current(&instance).unwrap();
+        let planning_pin = host.acquire_current(&selected_catalog_name).unwrap();
         if use_role_binding {
             let _documents = planning_pin.derive_document_storage_lease().unwrap();
         }
-        let key = ConnectorProviderBindingKey {
-            instance_id: instance,
+        let key = LocalConnectorBindingKey {
+            catalog_name: selected_catalog_name,
             incarnation: planning_pin.binding().incarnation(),
         };
         let binding_weak = Arc::downgrade(planning_pin.binding());
@@ -244,7 +250,7 @@ impl Fixture {
         })
         .unwrap();
         let scope = owner.scope().clone();
-        let source = creator.runtime().provider_creator_source(&scope).unwrap();
+        let source = creator.runtime().connector_creator_source(&scope).unwrap();
         assert!(
             owner
                 .execution_owner_slot()
@@ -271,7 +277,7 @@ impl Fixture {
         .unwrap();
         let (physical, supervisor) = original_executors(runtime);
         supervisor
-            .install_provider_creator_cpu(creator.runtime())
+            .install_connector_creator_cpu(creator.runtime())
             .unwrap();
         let planning = CoordinatorPlanningCpuSource::new(physical.dispatcher());
         Self {
@@ -303,11 +309,11 @@ impl Fixture {
         like_columns: Option<Vec<novarocks_sql::semantic::TableColumnDef>>,
         continued_io: Option<Arc<MetadataIoAdmission>>,
     ) -> (Action, ConnectorMutationOperationId) {
-        let planning_pin = self.host.acquire_current(&self.key.instance_id).unwrap();
+        let planning_pin = self.host.acquire_current(&self.key.catalog_name).unwrap();
         assert_eq!(planning_pin.binding().incarnation(), self.key.incarnation);
         let binding = CatalogTablePropertyBinding::try_new(
             ConnectorTableIdentity {
-                instance_id: self.key.instance_id.clone(),
+                catalog_name: self.key.catalog_name.clone(),
                 namespace: Arc::from("atomic"),
                 table: Arc::from("events"),
             },
@@ -422,11 +428,11 @@ impl Fixture {
         let parts = novarocks_query::sql::lower_object_name(&name).parts;
         assert_eq!(parts, ["ice", "atomic", "events"]);
         let table = ConnectorTableIdentity {
-            instance_id: self.key.instance_id.clone(),
+            catalog_name: self.key.catalog_name.clone(),
             namespace: Arc::from(parts[1].as_str()),
             table: Arc::from(parts[2].as_str()),
         };
-        let pin = self.host.acquire_current(&self.key.instance_id).unwrap();
+        let pin = self.host.acquire_current(&self.key.catalog_name).unwrap();
         assert_eq!(pin.binding().incarnation(), self.key.incarnation);
         let command = self.command.as_ref().unwrap().clone();
         let (interpreter, functions) =
@@ -488,7 +494,7 @@ impl Fixture {
     }
     // Setup and first progress now run in the same poll. Stop between the
     // original calls so cancellation still covers each side of installation.
-    fn setup_before_provider(&mut self, action: &mut Action, install: bool) {
+    fn setup_before_connector(&mut self, action: &mut Action, install: bool) {
         let mut context = self.owner.action_context(self.window.as_ref());
         let source = action.source.as_mut().unwrap();
         source.setup(&mut context);
@@ -506,7 +512,7 @@ impl Fixture {
                 .execute
                 .receiving
                 .observation()
-                .provider_call_started()
+                .connector_call_started()
         );
     }
     async fn finish_action(
@@ -524,13 +530,13 @@ impl Fixture {
             }),
         )
         .await
-        .expect("same Action/Provider/CPU/IO must actually finish")
+        .expect("same Action/Connector/CPU/IO must actually finish")
     }
     fn retire_current(&mut self) {
         assert!(!self.retired);
-        self.host.retire_current(&self.key.instance_id).unwrap();
+        self.host.retire_current(&self.key.catalog_name).unwrap();
         self.retired = true;
-        assert!(self.host.acquire_current(&self.key.instance_id).is_err());
+        assert!(self.host.acquire_current(&self.key.catalog_name).is_err());
     }
     async fn close(mut self, mut action: Action, cancelled: bool) {
         assert!(action.delivered);
@@ -539,7 +545,7 @@ impl Fixture {
             assert_eq!(
                 self.owner.decision().facts().disposition,
                 Some(Effect::KnownCommitted),
-                "the original SQL decision must see the Provider's commit",
+                "the original SQL decision must see the Connector's commit",
             );
         }
         assert_actual_closed(&action);
@@ -651,7 +657,7 @@ fn applied_receipt(
 ) -> ConnectorCatalogMutationReceipt {
     let source = action.source.as_ref().unwrap();
     let observed = source.execute.receiving.observation();
-    assert!(observed.provider_exited());
+    assert!(observed.connector_call_exited());
     assert!(!source.execute.receiving.foreign_exit_unproven());
     let Some(Ok(Outcome::KnownCommitted {
         effect: ExternalMutationEffect::Applied,
@@ -679,7 +685,7 @@ fn assert_published_metadata_file(location: &str, metadata: &TableMetadata) {
 async fn real_rest_create_keeps_same_source_after_borrowed_wait_drop_and_releases_owners() {
     let mut fixture = Fixture::new();
     let (mut action, operation_id) = fixture.action().await;
-    // Drive existing facts only before each poll, so a new Provider/CPU/IO
+    // Drive existing facts only before each poll, so a new Connector/CPU/IO
     // request cannot be mistaken for an already-observed completion.
     tokio::time::timeout(
         Duration::from_secs(10),
@@ -687,7 +693,7 @@ async fn real_rest_create_keeps_same_source_after_borrowed_wait_drop_and_release
             let result = fixture.poll(&mut action, cx);
             assert!(
                 result.is_pending(),
-                "the test must observe a real pending Provider cut"
+                "the test must observe a real pending Connector cut"
             );
             let source = action.source.as_ref().unwrap();
             if source.execute.started && !source.execute.closed() {
@@ -719,7 +725,7 @@ async fn real_rest_create_keeps_same_source_after_borrowed_wait_drop_and_release
             .execute
             .receiving
             .observation()
-            .provider_exited()
+            .connector_call_exited()
     );
     fixture.retire_current();
     assert!(fixture.host.take_ready_retires().unwrap().is_empty());
@@ -788,13 +794,13 @@ async fn real_rest_create_keeps_same_source_after_borrowed_wait_drop_and_release
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn guarded_set_properties_uses_the_original_retained_generation_and_metadata_cpu() {
-    let mut fixture = Fixture::new_with_control_role(true, |setup, instance| {
+    let mut fixture = Fixture::new_with_control_role(true, |setup, selected_catalog_name| {
         let outcome = setup
             .execute_operation(
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ConnectorCatalogMutationOperation::CreateTable {
                     table: ConnectorTableIdentity {
-                        instance_id: instance.clone(),
+                        catalog_name: selected_catalog_name.clone(),
                         namespace: Arc::from("atomic"),
                         table: Arc::from("events"),
                     },
@@ -867,10 +873,10 @@ async fn guarded_set_properties_uses_the_original_retained_generation_and_metada
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn real_uninstalled_bootstrap_withdraws_without_provider_entry() {
+async fn real_uninstalled_bootstrap_withdraws_without_connector_entry() {
     let mut fixture = Fixture::new();
     let (mut action, _) = fixture.action().await;
-    fixture.setup_before_provider(&mut action, false);
+    fixture.setup_before_connector(&mut action, false);
     fixture
         .owner
         .execution_owner_slot()
@@ -894,7 +900,7 @@ async fn real_uninstalled_bootstrap_withdraws_without_provider_entry() {
             .execute
             .receiving
             .observation()
-            .provider_call_started()
+            .connector_call_started()
     );
     assert!(matches!(
         source.io.as_ref().unwrap().root_capacity(),
@@ -915,7 +921,7 @@ async fn real_uninstalled_bootstrap_withdraws_without_provider_entry() {
 async fn real_installed_bootstrap_requires_actual_quiescence_after_cancel() {
     let mut fixture = Fixture::new();
     let (mut action, _) = fixture.action().await;
-    fixture.setup_before_provider(&mut action, true);
+    fixture.setup_before_connector(&mut action, true);
     assert!(
         action
             .source

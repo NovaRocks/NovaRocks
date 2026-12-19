@@ -492,7 +492,7 @@ fn fixed_key_count_varies_only_byte_blocks_with_all_layouts_returned() {
 }
 
 #[test]
-fn alternating_partitions_reuse_only_their_own_provider_buckets() {
+fn alternating_partitions_reuse_only_their_own_connector_buckets() {
     use crate::iceberg::spec::{Literal, Struct, Transform};
     let f = Fixture::new();
     let schema = table_schema();

@@ -269,7 +269,7 @@ fn assert_opened_bounds_once(program: &Arc<LocalProgram>, expected: &[Option<i12
     use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
     let nodes = program.graph().nodes();
     let input = nodes[0].output_layout();
-    let mut source = super::values_source::CompiledValuesSourceFactory::try_new(
+    let mut source = super::values_source::ValuesOperatorFactory::try_new(
         Arc::clone(program),
         ProgramNodeId::new(0),
         Arc::new(RuntimeErrorState::default()),
@@ -526,9 +526,9 @@ fn compiled_generate_series_source_complete_signed_endpoints_nonzero_pool_and_hi
 
 #[test]
 fn compiled_generate_series_compile_three_causes_return_at_original_callback_prefix() {
-    use novarocks_connector_api::PureProviderProgramCatalog;
+    use novarocks_connector_api::PureConnectorProgramCatalog;
     use novarocks_local_compiler::{
-        FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
+        FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_connectors,
     };
     use novarocks_local_program::KernelAbiVersion;
     use novarocks_scalar_types::{CompileControlError, PureCompileControl};
@@ -552,8 +552,8 @@ fn compiled_generate_series_compile_three_causes_return_at_original_callback_pre
     }
     let source = literal_source([Some(1), Some(7), Some(2)], true, false);
     let functions = crate::test_catalogue::random();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     let options = LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(8).unwrap(),
@@ -567,7 +567,7 @@ fn compiled_generate_series_compile_three_causes_return_at_original_callback_pre
         cause: CompileControlError::Cancelled,
     };
     let validated =
-        validate_fragment_providers(Arc::clone(&source), &providers, &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::clone(&source), &connectors, &FixtureControl).unwrap();
     compile_fragment(validated, &functions, options, &baseline).unwrap();
     let trace = baseline.trace.lock().unwrap().clone();
     assert!(!trace.is_empty());
@@ -583,7 +583,7 @@ fn compiled_generate_series_compile_three_causes_return_at_original_callback_pre
                 cause: cause.clone(),
             };
             let validated =
-                validate_fragment_providers(Arc::clone(&source), &providers, &FixtureControl)
+                validate_fragment_connectors(Arc::clone(&source), &connectors, &FixtureControl)
                     .unwrap();
             let error = compile_fragment(validated, &functions, options, &control).unwrap_err();
             assert!(matches!(error,FragmentCompileError::Control(actual) if actual==cause));
@@ -595,14 +595,14 @@ fn compiled_generate_series_compile_three_causes_return_at_original_callback_pre
 #[test]
 fn compiled_generate_series_batch_uses_actual_creator_through_last_buffer_alias() {
     use crate::exec::chunk::{Chunk, ChunkSchema};
-    use crate::exec::operators::compiled_generate_series::CompiledGenerateSeriesProcessorFactory;
+    use crate::exec::operators::compiled_generate_series::GenerateSeriesOperatorFactory;
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
     use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
     use crate::runtime::task::ExecutionFailureCause;
     let program = compile(literal_source([Some(1), Some(3), Some(1)], true, false), 8);
     let weak = Arc::downgrade(&program);
-    let factory = CompiledGenerateSeriesProcessorFactory::try_new(
+    let factory = GenerateSeriesOperatorFactory::try_new(
         Arc::clone(&program),
         program.graph().root(),
         Arc::new(RuntimeErrorState::default()),
@@ -675,13 +675,13 @@ fn compiled_generate_series_batch_uses_actual_creator_through_last_buffer_alias(
 
 #[test]
 fn compiled_series_prepare_keeps_typed_first_memory_refusal_without_later_construction() {
-    use crate::exec::operators::compiled_generate_series::CompiledGenerateSeriesProcessorFactory;
+    use crate::exec::operators::compiled_generate_series::GenerateSeriesOperatorFactory;
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::ExecutionFailureCause;
     let program = compile(literal_source([Some(1), Some(3), Some(1)], true, false), 8);
-    let factory = CompiledGenerateSeriesProcessorFactory::try_new(
+    let factory = GenerateSeriesOperatorFactory::try_new(
         Arc::clone(&program),
         program.graph().root(),
         Arc::new(RuntimeErrorState::default()),
@@ -719,7 +719,7 @@ fn compiled_series_prepare_keeps_typed_first_memory_refusal_without_later_constr
 #[test]
 fn compiled_generate_series_batch_allocation_refusal_is_observed_before_publication() {
     use crate::exec::chunk::{Chunk, ChunkSchema};
-    use crate::exec::operators::compiled_generate_series::CompiledGenerateSeriesProcessorFactory;
+    use crate::exec::operators::compiled_generate_series::GenerateSeriesOperatorFactory;
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
     use crate::runtime::runtime_state::RuntimeState;
@@ -728,7 +728,7 @@ fn compiled_generate_series_batch_allocation_refusal_is_observed_before_publicat
     let bounds = [i64::MIN, i64::MAX, 1];
     let program = compile(literal_source(bounds.map(Some), true, false), 1);
     let state = RuntimeState::default();
-    let factory = CompiledGenerateSeriesProcessorFactory::try_new(
+    let factory = GenerateSeriesOperatorFactory::try_new(
         Arc::clone(&program),
         program.graph().root(),
         state.error_state(),

@@ -381,7 +381,7 @@ impl<T: Send + 'static> HostDisposal<T> {
     }
 
     /// Only first-party passive metadata returns use this mode. Rich Drop,
-    /// provider close and RPC IO continue through the blocking launch.
+    /// connector close and RPC IO continue through the blocking launch.
     pub(crate) fn start_future<F>(
         runtime: &Handle,
         original: ReportedWork,

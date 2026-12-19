@@ -16,7 +16,7 @@
 // under the License.
 
 //! Response bytes retain their original backing through the actual socket flush.
-use crate::entry::Page;
+use crate::entry::QueryResultsResponse;
 use axum::{body::Body, response::Response};
 use bytes::Bytes;
 use hyper::body::{Body as HttpBody, Frame, SizeHint};
@@ -39,7 +39,7 @@ struct ResponseCustody {
 }
 struct PageCustodyInner {
     _wire: Option<novarocks_workload_control::ResponseBytes>,
-    _page: Option<Arc<Page>>,
+    _page: Option<Arc<QueryResultsResponse>>,
     progress: Arc<Notify>,
 }
 impl Drop for PageCustodyInner {
@@ -51,7 +51,7 @@ impl Drop for PageCustodyInner {
     }
 }
 
-pub(crate) fn response(page: Arc<Page>, progress: Arc<Notify>) -> Response {
+pub(crate) fn response(page: Arc<QueryResultsResponse>, progress: Arc<Notify>) -> Response {
     let remaining = page
         .chunks
         .iter()
@@ -85,7 +85,7 @@ pub(crate) fn retain_until_flush(response: &mut Response, owner: Arc<dyn Send + 
         .insert(ResponseCustody { _owner: owner });
 }
 struct PageBody {
-    page: Arc<Page>,
+    page: Arc<QueryResultsResponse>,
     next: usize,
     remaining: u64,
 }
@@ -278,7 +278,7 @@ mod tests {
     use futures::{FutureExt, future::poll_fn};
     #[tokio::test]
     async fn body_drop_preserves_original_page_until_actual_flush() {
-        let page = Arc::new(Page {
+        let page = Arc::new(QueryResultsResponse {
             chunks: vec![Bytes::from_static(b"{\"data\":[[1]]}")],
             headers: HeaderMap::new(),
             status: StatusCode::OK,

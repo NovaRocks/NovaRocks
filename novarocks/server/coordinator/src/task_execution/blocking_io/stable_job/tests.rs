@@ -17,13 +17,10 @@
 
 use super::*;
 use novarocks_connector_api::connector::read_stack::adapter::{
-    ProviderReadRuntime, ReadRuntimeAdapter,
+    ReadRuntimeAdapter, TypedConnectorReadRuntime,
 };
 use novarocks_connector_api::connector::read_stack::{ColumnHandle, ConnectorSplit};
-use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderId,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
 use std::thread::ThreadId;
 
 use std::{
@@ -425,7 +422,7 @@ struct TypedCloseSource {
     dropped: Arc<AtomicUsize>,
     calls: Arc<AtomicUsize>,
 }
-impl novarocks_connector_api::connector::read_stack::ConnectorReadSplitSource for TypedCloseSource {
+impl novarocks_connector_api::connector::read_stack::ConnectorSplitSource for TypedCloseSource {
     fn next_batch(
         &mut self,
         _: usize,
@@ -505,7 +502,7 @@ async fn real_source_box_exits_on_original_worker_and_typed_close_header_survive
 struct CanaryColumn;
 impl ColumnHandle for CanaryColumn {}
 
-// A concrete provider Split; the only role-visible value will be ConnectorReadSplit.
+// A concrete connector Split; the only role-visible value will be ConnectorReadSplit.
 struct CanarySplit {
     entered: mpsc::Sender<ThreadId>,
     watchdog_entered: mpsc::Sender<()>,
@@ -515,12 +512,12 @@ struct CanarySplit {
 }
 impl fmt::Debug for CanarySplit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("OpaqueProviderSplitDropCanary")
+        f.write_str("OpaqueConnectorSplitDropCanary")
     }
 }
 impl ConnectorSplit for CanarySplit {
     fn retained_size_in_bytes(&self) -> u64 {
-        // A provider fact about this fixture, not an allocator/whole-graph bound.
+        // A connector fact about this fixture, not an allocator/whole-graph bound.
         std::mem::size_of::<Self>() as u64
     }
 }
@@ -538,22 +535,18 @@ impl Drop for CanarySplit {
     }
 }
 
-struct CanaryProvider {
-    descriptor: ConnectorInstanceDescriptor,
-    catalog: CatalogHandle,
+struct CanaryConnector {
+    binding: novarocks_connector_types::ConnectorReadBinding,
 }
-impl ProviderReadRuntime for CanaryProvider {
+impl TypedConnectorReadRuntime for CanaryConnector {
     type Table = ();
     type Execution = ();
     type Column = CanaryColumn;
     type Transaction = ();
     type Split = CanarySplit;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-        &self.descriptor
-    }
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
     fn transaction(&self) -> Self::Transaction {}
 }
@@ -578,13 +571,12 @@ async fn unclaimed_original_opaque_split_drop_is_retired_off_the_waiter_thread()
         }
         (observed_enter, release_tx.send(()).is_ok())
     });
-    let instance = ConnectorInstanceId::parse("drop.canary").unwrap();
-    let adapter = ReadRuntimeAdapter::new(Arc::new(CanaryProvider {
-        descriptor: ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("drop-canary").unwrap(),
-            instance_id: instance.clone(),
-        },
-        catalog: CatalogHandle::new(instance, CatalogVersion::from_bytes([7; 32])),
+    let selected_catalog_name = CatalogName::parse("drop.canary").unwrap();
+    let adapter = ReadRuntimeAdapter::new(Arc::new(CanaryConnector {
+        binding: novarocks_connector_types::ConnectorReadBinding::new(
+            CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
+            ConnectorName::parse("drop-canary").unwrap(),
+        ),
     }));
     let split = adapter.wrap_split(CanarySplit {
         entered: entered_tx,
@@ -644,7 +636,7 @@ async fn unclaimed_original_opaque_split_drop_is_retired_off_the_waiter_thread()
 }
 
 #[test]
-fn provider_children_share_their_original_window_and_refuse_foreign_windows() {
+fn connector_children_share_their_original_window_and_refuse_foreign_windows() {
     let (first, first_root, first_window) = super::super::tests::admitted();
     let (second, second_root, second_window) = super::super::tests::admitted();
     assert!(matches!(

@@ -276,7 +276,7 @@ pub(crate) struct ScanOp {
     pub stats_ref: Option<StatsRef>,
     pub columns: Vec<OutputColumn>,
     pub predicates: Vec<ScalarId>,
-    /// Exact ordered provider output occurrences materialized by this scan.
+    /// Exact ordered connector output occurrences materialized by this scan.
     pub required_columns: Option<Vec<ColumnId>>,
     /// When this scan was injected by the MvRewrite rule, the source MV name
     /// (shown in EXPLAIN as `rewritten with mv: <name>`). None for all

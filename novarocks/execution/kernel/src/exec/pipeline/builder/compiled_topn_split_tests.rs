@@ -39,10 +39,10 @@ use std::time::Duration;
 
 use arrow::array::{Array, Int64Array};
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LimitScope, LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::{
@@ -566,11 +566,11 @@ fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
 
 fn compile(package: FragmentPackage, pipeline_dop: usize, result: bool) -> Arc<LocalProgram> {
     let functions = crate::test_catalogue::random();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     let validated =
-        validate_fragment_providers(Arc::new(package), &providers, &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::new(package), &connectors, &FixtureControl).unwrap();
     let options = LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(pipeline_dop).unwrap(),
         // Only a Result root has a frozen placement; a stream sink has none.

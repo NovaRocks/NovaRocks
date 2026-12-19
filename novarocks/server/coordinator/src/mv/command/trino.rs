@@ -4,7 +4,7 @@ use super::*;
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationSession, ConnectorControlPlanningPin,
 };
-use novarocks_connector_types::{ConnectorError, ConnectorProviderBindingKey};
+use novarocks_connector_types::{ConnectorError, LocalConnectorBindingKey};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
@@ -89,25 +89,24 @@ impl TrinoMvPropertyPreparation<'_> {
     fn target(
         &self,
         name: &ObjectName,
-    ) -> Result<(Vec<String>, IcebergMvTarget, ConnectorProviderBindingKey), QueryServiceError>
-    {
+    ) -> Result<(Vec<String>, IcebergMvTarget, LocalConnectorBindingKey), QueryServiceError> {
         let (parts, target) =
             resolve_trino_target(name, self.current_catalog, self.current_database)?;
         let binding = self.planning.binding();
-        if binding.descriptor().instance_id.as_str() != target.catalog {
+        if binding.descriptor().catalog_name.as_str() != target.catalog {
             return Err(invariant(
                 "Materialized view property scope names a different catalog",
             ));
         }
-        if binding.descriptor().provider_id.as_str() != "iceberg" {
+        if binding.descriptor().connector_name.as_str() != "iceberg" {
             return Err(unsupported_statement(
                 self.source,
                 name.span,
                 "Materialized view storage in this catalog",
             ));
         }
-        let owner = ConnectorProviderBindingKey {
-            instance_id: binding.descriptor().instance_id.clone(),
+        let owner = LocalConnectorBindingKey {
+            catalog_name: binding.descriptor().catalog_name.clone(),
             incarnation: binding.incarnation(),
         };
         Ok((parts, target, owner))
@@ -121,7 +120,7 @@ impl TrinoMvPropertyPreparation<'_> {
         let mutation = self
             .planning
             .derive_mutation_lease()
-            .map_err(provider_error)?;
+            .map_err(connector_error)?;
         let declarations = match mode {
             DdlPropertyEvaluationMode::Create => self
                 .planning
@@ -129,7 +128,7 @@ impl TrinoMvPropertyPreparation<'_> {
                 .and_then(|staged| staged.mv_storage_property_declarations()),
             DdlPropertyEvaluationMode::Alter => mutation.table_property_declarations(),
         }
-        .map_err(provider_error)?;
+        .map_err(connector_error)?;
         let assignments = properties
             .iter()
             .map(|property| DdlPropertyAssignment {
@@ -204,7 +203,7 @@ impl DdlPropertyNamePolicy for StoragePropertyPolicy<'_> {
     fn check_unknown_property(&mut self, canonical: &str) -> Result<(), QueryServiceError> {
         self.0
             .check_table_property_name(canonical)
-            .map_err(provider_error)
+            .map_err(connector_error)
     }
 }
 
@@ -212,6 +211,6 @@ fn invariant(message: impl Into<String>) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, message)
 }
 
-fn provider_error(error: ConnectorError) -> QueryServiceError {
+fn connector_error(error: ConnectorError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(SharedFailureCause::new(error))
 }

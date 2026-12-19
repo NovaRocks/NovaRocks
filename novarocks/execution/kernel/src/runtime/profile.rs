@@ -59,7 +59,7 @@ pub fn merge_pipeline_profiles(profiler: &Profiler) -> Profiler {
         let grand_children = child.children();
         let has_driver_level = grand_children
             .first()
-            .map(|c| c.name().starts_with("PipelineDriver (id="))
+            .map(|c| c.name().starts_with("Driver (id="))
             .unwrap_or(false);
         if !has_driver_level {
             merged.add_child(child);

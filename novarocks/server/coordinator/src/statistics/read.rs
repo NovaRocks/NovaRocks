@@ -61,7 +61,7 @@ use novarocks_connector_api::connector::{
     OriginalResultCheckError as ScopeFailure, StatisticsCpuPort, StatisticsSummaryReadOriginal,
 };
 use novarocks_connector_types::TableStatisticsSummary;
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
+use novarocks_connector_types::{CatalogName, ConnectorTableIdentity};
 use novarocks_failure_types::FailureProjection;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
@@ -108,7 +108,7 @@ struct StatisticsReadAction {
     cancellation: novarocks_query::cancellation::QueryCancellationView,
     wake: Arc<StatisticsReadWake>,
     cpu: Option<Arc<dyn StatisticsCpuPort>>,
-    metadata_cpu: Option<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>>,
+    metadata_cpu: Option<Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>>,
     source: Option<Arc<dyn StatisticsSummaryReadOriginal>>,
     future: Option<novarocks_connector_api::connector::StatisticsSessionFuture<'static, ()>>,
     outcome: Option<Result<TableStatisticsSummary, novarocks_connector_types::ConnectorError>>,
@@ -205,7 +205,7 @@ impl StatisticsReadService {
         })?;
         let origin = capacity.try_window_alias().map_err(fail)?;
         let planning = self.target_resolver.planning_pin(&target)?;
-        if planning.binding().descriptor().provider_id.as_str() != "iceberg" {
+        if planning.binding().descriptor().connector_name.as_str() != "iceberg" {
             return Err(
                 application::StatisticsApplicationError::from_connector_error(
                     unsupported_relation("non-Iceberg tables"),
@@ -255,7 +255,7 @@ impl StatisticsReadAction {
     fn start(&mut self) -> Result<(), QueryServiceError> {
         let (cpu, metadata) = self
             .blocking
-            .provider_creator_cpu()
+            .connector_creator_cpu()
             .map_err(work_error)?
             .statistics_read_cpu_ports(
                 self.origin_scope(),
@@ -275,8 +275,7 @@ impl StatisticsReadAction {
         });
         let request = ConnectorTableRequest {
             table: ConnectorTableIdentity {
-                instance_id: ConnectorInstanceId::parse(&self.target.catalog)
-                    .map_err(service_error)?,
+                catalog_name: CatalogName::parse(&self.target.catalog).map_err(service_error)?,
                 namespace: Arc::from(self.target.namespace.as_str()),
                 table: Arc::from(self.target.table.as_str()),
             },
@@ -600,7 +599,7 @@ fn target_error(
 async fn read_summary(
     source: Arc<dyn StatisticsSummaryReadOriginal>,
     cpu: Arc<dyn StatisticsCpuPort>,
-    metadata: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+    metadata: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     target: application::StatisticsTableTarget,
     context: ConnectorRequestContext,
@@ -620,7 +619,7 @@ async fn read_summary(
             if let Some(views) = planning.binding().view_metadata() {
                 let request = novarocks_connector_api::connector::ConnectorViewRequest {
                     view: novarocks_connector_types::ConnectorViewIdentity {
-                        instance_id: planning.binding().descriptor().instance_id.clone(),
+                        catalog_name: planning.binding().descriptor().catalog_name.clone(),
                         namespace: target.namespace.as_str().into(),
                         view: target.table.as_str().into(),
                     },

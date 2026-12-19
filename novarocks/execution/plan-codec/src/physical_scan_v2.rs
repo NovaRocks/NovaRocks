@@ -16,7 +16,7 @@
 // under the License.
 
 //! Complete Scan representation through original relation, value and expression
-//! namespaces. Fragment retains provider, residual and graph responsibilities.
+//! namespaces. Fragment retains connector, residual and graph responsibilities.
 
 pub use crate::physical_node_v2::{
     NodeCodecError as ScanNodeCodecError, NodeProjectionFacts as ScanNodeProjectionFacts,
@@ -55,9 +55,9 @@ impl<N: Into<Option<NodeProjectionLimits>>, R: Into<Option<RelationProjectionLim
 }
 type Error = ScanNodeCodecError;
 struct Physical<'a> {
-    occurrence: p::ProviderReadOccurrenceId,
+    occurrence: p::ConnectorReadOccurrenceId,
     relation: &'a p::Relation,
-    columns: &'a [(p::ProviderColumnReference, p::ValueId)],
+    columns: &'a [(p::ConnectorColumnReference, p::ValueId)],
     residuals: &'a [novarocks_expression_types::RootOrdinal],
 }
 fn physical(input: &p::PhysicalNode) -> Result<Physical<'_>, Error> {
@@ -65,12 +65,12 @@ fn physical(input: &p::PhysicalNode) -> Result<Physical<'_>, Error> {
         p::NodeKind::Scan {
             occurrence,
             relation,
-            provider_outputs,
+            connector_outputs,
             residuals,
         } => Ok(Physical {
             occurrence: *occurrence,
             relation,
-            columns: provider_outputs,
+            columns: connector_outputs,
             residuals,
         }),
         _ => Err(invalid("physical node is not Scan")),
@@ -149,7 +149,7 @@ fn physical_model(
     let backing = add(
         bytes::<p::Relation>(1)?,
         add(
-            bytes::<(p::ProviderColumnReference, p::ValueId)>(body.columns.len())?,
+            bytes::<(p::ConnectorColumnReference, p::ValueId)>(body.columns.len())?,
             bytes::<novarocks_expression_types::RootOrdinal>(body.residuals.len())?,
         )?,
     )?;
@@ -164,7 +164,7 @@ fn physical_model(
         )?;
     }
     encode_header_requests(input, &mut model)?;
-    model.request::<wire::ProviderOutput>(body.columns.len(), 1)?;
+    model.request::<wire::ConnectorOutput>(body.columns.len(), 1)?;
     model.request::<u32>(body.residuals.len(), 1)?;
     // The retained relation floor visits at most two fixed-size headers per
     // definition. This conservative source-count term gates it before walking.
@@ -369,13 +369,13 @@ fn prepare_decode_core<'namespace, 'loan, 'wire, 'control>(
                 inputs: input.input_node_ids.len(),
                 items: add(
                     add(input.required_inputs.len(), port.value_ids.len())?,
-                    add(body.provider_outputs.len(), body.residual_roots.len())?,
+                    add(body.connector_outputs.len(), body.residual_roots.len())?,
                 )?,
-                refs: add(port.value_ids.len(), body.provider_outputs.len())?,
+                refs: add(port.value_ids.len(), body.connector_outputs.len())?,
                 ..Model::default()
             };
             let backing = add(
-                bytes::<wire::ProviderOutput>(body.provider_outputs.capacity())?,
+                bytes::<wire::ConnectorOutput>(body.connector_outputs.capacity())?,
                 bytes::<u32>(body.residual_roots.capacity())?,
             )?;
 
@@ -403,15 +403,17 @@ fn prepare_decode_core<'namespace, 'loan, 'wire, 'control>(
         let (mut model, backing) = counted(body, port)?;
         decode_header_requests(input, port, &mut model)?;
         model.request::<p::Relation>(1, 1)?;
-        model
-            .request::<(p::ProviderColumnReference, p::ValueId)>(body.provider_outputs.len(), 2)?;
+        model.request::<(p::ConnectorColumnReference, p::ValueId)>(
+            body.connector_outputs.len(),
+            2,
+        )?;
         model.request::<novarocks_expression_types::RootOrdinal>(body.residual_roots.len(), 2)?;
         model.delegated_work = add(
             mul(relations.source_count(), 8)?,
             add(
                 mul(
                     mul(
-                        body.provider_outputs.len(),
+                        body.connector_outputs.len(),
                         lookup_work(values.payloads().source_count())?,
                     )?,
                     2,
@@ -462,7 +464,7 @@ fn prepare_decode_core<'namespace, 'loan, 'wire, 'control>(
         add(
             mul(
                 mul(
-                    body.provider_outputs.len(),
+                    body.connector_outputs.len(),
                     lookup_work(values.payloads().source_count())?,
                 )?,
                 2,
@@ -487,8 +489,10 @@ fn prepare_decode_core<'namespace, 'loan, 'wire, 'control>(
     if admit.is_none() {
         decode_header_requests(input, port, &mut model)?;
         model.request::<p::Relation>(1, 1)?;
-        model
-            .request::<(p::ProviderColumnReference, p::ValueId)>(body.provider_outputs.len(), 2)?;
+        model.request::<(p::ConnectorColumnReference, p::ValueId)>(
+            body.connector_outputs.len(),
+            2,
+        )?;
         model.request::<novarocks_expression_types::RootOrdinal>(body.residual_roots.len(), 2)?;
     }
     for property in input
@@ -529,7 +533,7 @@ fn prepare_decode_core<'namespace, 'loan, 'wire, 'control>(
         }
         None => model.facts(source, values.count(), limits.node, work)?,
     };
-    for column in &body.provider_outputs {
+    for column in &body.connector_outputs {
         let id = required(column.column_payload_id, work)?;
         let payload = if let Some(callback) = admit.as_mut() {
             values.payloads().payload_captured_in(
@@ -653,7 +657,7 @@ fn emit_encode(
         let id = values
             .payloads()
             .source_id_observed(&column.column_payload, work)?;
-        columns.push(wire::ProviderOutput {
+        columns.push(wire::ConnectorOutput {
             column_payload_id: Some(id),
             value_id: Some(value.get()),
         });
@@ -674,7 +678,7 @@ fn emit_encode(
         kind: Some(wire::physical_node::Kind::Scan(wire::ScanNode {
             occurrence_id: Some(body.occurrence.get()),
             relation_id: Some(relation_id),
-            provider_outputs: columns,
+            connector_outputs: columns,
             residual_roots: residuals,
         })),
     };
@@ -722,15 +726,15 @@ fn emit_decode_core(
     work.flush()?;
     let (inputs, required_inputs, output_properties, output) =
         decode_header(input, source, limits.node, work)?;
-    let mut columns = reserve(body.provider_outputs.len(), work)?;
-    for column in &body.provider_outputs {
+    let mut columns = reserve(body.connector_outputs.len(), work)?;
+    for column in &body.connector_outputs {
         let id = required(column.column_payload_id, work)?;
         let payload = expressions.values().payloads().payload_observed(id, work)?;
         work.step()?;
         let payload =
             payload.ok_or_else(|| invalid("prepared Scan column payload reference is unknown"))?;
         work.flush()?;
-        let column_ref = p::ProviderColumnReference {
+        let column_ref = p::ConnectorColumnReference {
             column_payload: payload.clone(),
         };
         work.flush()?;
@@ -753,9 +757,9 @@ fn emit_decode_core(
         output_properties,
         output,
         kind: p::NodeKind::Scan {
-            occurrence: p::ProviderReadOccurrenceId::new(required(body.occurrence_id, work)?),
+            occurrence: p::ConnectorReadOccurrenceId::new(required(body.occurrence_id, work)?),
             relation,
-            provider_outputs: boxed(columns, work)?,
+            connector_outputs: boxed(columns, work)?,
             residuals: boxed(residuals, work)?,
         },
     };

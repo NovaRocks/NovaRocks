@@ -36,7 +36,7 @@ use novarocks_rpc_codec::catalog::CatalogSet;
 use novarocks_rpc_codec::domain::{WireCredential, stored_credential, stored_message};
 use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use novarocks_worker::{
-    FinalParticipationEvidence, FrozenCodecContent, HostRejection, RuntimeFilterSealObservation,
+    FinalNodeExecutionEvidence, FrozenCodecContent, HostRejection, RuntimeFilterSealObservation,
 };
 
 use crate::query_options::decode_query_options;
@@ -64,7 +64,7 @@ pub fn runtime_filter_install(
 
 pub fn sealed_runtime_filter_evidence(
     telemetry: QueryTerminalProfileContributionTelemetry,
-) -> FinalParticipationEvidence {
+) -> FinalNodeExecutionEvidence {
     let observation = if telemetry.available().is_some() {
         RuntimeFilterSealObservation::Available
     } else {
@@ -79,7 +79,7 @@ pub fn sealed_runtime_filter_evidence(
     let digest = hasher.finalize();
     let mut fingerprint = [0u8; 16];
     fingerprint.copy_from_slice(&digest[..16]);
-    FinalParticipationEvidence::with_runtime_filter(
+    FinalNodeExecutionEvidence::with_runtime_filter(
         FrozenCodecContent::new(
             FINAL_RUNTIME_FILTER_EVIDENCE_DOMAIN_TAG,
             ContentFingerprint::from_bytes(fingerprint),
@@ -90,7 +90,7 @@ pub fn sealed_runtime_filter_evidence(
 }
 
 pub fn final_runtime_filter_telemetry(
-    evidence: &FinalParticipationEvidence,
+    evidence: &FinalNodeExecutionEvidence,
 ) -> Result<Option<QueryTerminalProfileContributionTelemetry>, HostRejection> {
     evidence
         .runtime_filter()
@@ -177,7 +177,7 @@ mod tests {
     use novarocks_rpc_codec::FieldPath;
     use novarocks_rpc_codec::domain::{WireContent, WireCredential};
     use novarocks_worker::{
-        FinalParticipationEvidence, FrozenCodecContent, RuntimeFilterSealObservation,
+        FinalNodeExecutionEvidence, FrozenCodecContent, RuntimeFilterSealObservation,
     };
     use prost::Message;
     use std::sync::Arc;
@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn foreign_release_evidence_is_refused_rather_than_encoded_as_absent() {
         let foreign = WireContent::new(b"catalog", catalog::CatalogSet::default());
-        let evidence = FinalParticipationEvidence::with_runtime_filter(
+        let evidence = FinalNodeExecutionEvidence::with_runtime_filter(
             FrozenCodecContent::new(
                 b"catalog",
                 foreign.fingerprint(),
@@ -241,7 +241,7 @@ mod tests {
         );
         assert_eq!(evidence.runtime_filter().unwrap().domain_tag(), b"catalog");
         let rejection = final_runtime_filter_telemetry(&evidence)
-            .expect_err("only terminal telemetry may be encoded on a final participation read");
+            .expect_err("only terminal telemetry may be encoded on a final node execution read");
         assert_eq!(
             rejection.category(),
             novarocks_execution_types::task_execution::status::TaskFailureCategory::Internal

@@ -18,13 +18,13 @@
 use crate::authorization::part3_support::*;
 use crate::support::*;
 use novarocks_coordination_types::logical_port::{AbortIssueSettlement, AbortWorkerClosure};
-use novarocks_execution_types::{AbortParticipation, OperationKind, OperationOutcome};
+use novarocks_execution_types::{AbortNodeExecution, OperationKind, OperationOutcome};
 use novarocks_logical_execution::facts::{
-    AbortParticipationIssueState, CleanupPath, ParticipationClosureState,
+    AbortNodeExecutionIssueState, CleanupPath, NodeExecutionClosureState,
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-fn aborts(f: &mut Fixture) -> Vec<(AttemptActionId, AbortParticipation)> {
+fn aborts(f: &mut Fixture) -> Vec<(AttemptActionId, AbortNodeExecution)> {
     let mut result = Vec::new();
     while let Some(index)=f.effects.iter().position(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(m)if matches!(m.body,LogicalToAttemptBody::Abort{..}))) {
         let effect=f.effects.remove(index);let LogicalEffectBody::AttemptPort(message)=effect.body else{unreachable!()};
@@ -36,17 +36,17 @@ fn aborts(f: &mut Fixture) -> Vec<(AttemptActionId, AbortParticipation)> {
 fn abort_result(
     f: &mut Fixture,
     action: AttemptActionId,
-    request: AbortParticipation,
+    request: AbortNodeExecution,
     settlement: AbortIssueSettlement,
 ) {
     f.port(AttemptToLogicalBody::AbortSettlement {
         abort_action: action,
-        participation: request.participation(),
+        node_execution: request.node_execution(),
         operation_id: request.envelope().operation_id(),
         settlement,
     });
 }
-fn contacted_two() -> (Fixture, Vec<novarocks_execution_types::ParticipationRef>) {
+fn contacted_two() -> (Fixture, Vec<novarocks_execution_types::NodeExecutionRef>) {
     let (mut f, participants) = with_roster(2);
     for (i, p) in participants.iter().copied().enumerate() {
         header(
@@ -73,13 +73,13 @@ fn g9b3_1076_terminal_cleanup_keeps_abort_issuance_and_exact_bounded_replay() {
     assert_eq!(original.len(), participants.len());
     let mut expected_ids = OperationIds::new(IdSeed::new(7, 100));
     let expected = [expected_ids.issue(), expected_ids.issue()];
-    let mut by_participation = BTreeMap::new();
+    let mut by_node_execution = BTreeMap::new();
     for (action, request) in original {
-        assert_eq!(request.envelope().kind(), OperationKind::AbortParticipation);
+        assert_eq!(request.envelope().kind(), OperationKind::AbortNodeExecution);
         assert!(expected.contains(&request.envelope().operation_id()));
         assert!(
-            by_participation
-                .insert(request.participation(), (action, request))
+            by_node_execution
+                .insert(request.node_execution(), (action, request))
                 .is_none()
         );
         abort_result(
@@ -89,9 +89,9 @@ fn g9b3_1076_terminal_cleanup_keeps_abort_issuance_and_exact_bounded_replay() {
             AbortIssueSettlement::TransportUnknown,
         );
     }
-    assert_eq!(by_participation.len(), 2);
+    assert_eq!(by_node_execution.len(), 2);
     f.now = MonotonicInstant::from_origin(Duration::from_millis(20));
-    let (action, request) = *by_participation.values().next().unwrap();
+    let (action, request) = *by_node_execution.values().next().unwrap();
     abort_result(
         &mut f,
         action,
@@ -107,7 +107,7 @@ fn g9b3_1076_terminal_cleanup_keeps_abort_issuance_and_exact_bounded_replay() {
     let replay = aborts(&mut f);
     assert_eq!(replay.len(), 2);
     for (action, request) in replay {
-        let (old, original) = by_participation[&request.participation()];
+        let (old, original) = by_node_execution[&request.node_execution()];
         assert_ne!(action, old);
         assert_eq!(
             request.envelope().operation_id(),
@@ -129,7 +129,7 @@ fn g9b3_1076_terminal_cleanup_keeps_abort_issuance_and_exact_bounded_replay() {
 }
 
 #[test]
-fn g9b3_1089_bad_abort_settlement_does_not_hide_independent_later_participation() {
+fn g9b3_1089_bad_abort_settlement_does_not_hide_independent_later_node_execution() {
     let (mut f, _) = contacted_two();
     f.send(LogicalInput::Cancelled(
         novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
@@ -139,17 +139,17 @@ fn g9b3_1089_bad_abort_settlement_does_not_hide_independent_later_participation(
     let (first, request) = held[0];
     f.port(AttemptToLogicalBody::AbortSettlement {
         abort_action: first,
-        participation: request.participation(),
+        node_execution: request.node_execution(),
         operation_id: operation(999),
         settlement: AbortIssueSettlement::FailedClosed,
     });
     assert_eq!(
         f.core
             .facts()
-            .participation(activation(1), request.participation())
+            .node_execution(activation(1), request.node_execution())
             .unwrap()
             .abort_issue_state,
-        Some(AbortParticipationIssueState::AwaitingSettlement)
+        Some(AbortNodeExecutionIssueState::AwaitingSettlement)
     );
     let (second, request2) = held[1];
     abort_result(
@@ -164,10 +164,10 @@ fn g9b3_1089_bad_abort_settlement_does_not_hide_independent_later_participation(
     assert_eq!(
         f.core
             .facts()
-            .participation(activation(1), request2.participation())
+            .node_execution(activation(1), request2.node_execution())
             .unwrap()
             .abort_issue_state,
-        Some(AbortParticipationIssueState::WorkerSettled)
+        Some(AbortNodeExecutionIssueState::WorkerSettled)
     );
     abort_result(
         &mut f,
@@ -183,12 +183,12 @@ fn g9b3_1089_bad_abort_settlement_does_not_hide_independent_later_participation(
         Some(LogicalConclusion::Cancelled)
     );
     assert!(f.core.facts().supervision_failure().is_none());
-    assert!(f.core.facts().attempt().all_participations_closed);
+    assert!(f.core.facts().attempt().all_node_executions_closed);
     for (_, request) in held {
-        f.send(LogicalInput::RegistryParticipation {
+        f.send(LogicalInput::RegistryNodeExecution {
             activation: activation(1),
-            participation: request.participation(),
-            convergence: RegistryParticipationConvergence::ClosureAcknowledged,
+            node_execution: request.node_execution(),
+            convergence: RegistryNodeExecutionConvergence::ClosureAcknowledged,
         });
     }
     assert!(f.effects.iter().any(|e| matches!(
@@ -201,7 +201,7 @@ fn g9b3_1089_bad_abort_settlement_does_not_hide_independent_later_participation(
 fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
     let participants = roster(3);
     let mut initial = start(LogicalOutputMode::CompletionOnly);
-    initial.first_attempt.participations = participants.clone().into_boxed_slice();
+    initial.first_attempt.node_executions = participants.clone().into_boxed_slice();
     let mut f = Fixture::with_start(initial);
     // Hold the original activation result across cancellation.
     f.send(LogicalInput::Started);
@@ -221,15 +221,15 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
         }),
     );
     assert!(!f.core.facts().attempt().activated);
-    assert!(f.core.facts().attempt().all_participations_closed);
+    assert!(f.core.facts().attempt().all_node_executions_closed);
     for p in participants {
         assert_eq!(
             f.core
                 .facts()
-                .participation(activation(1), p)
+                .node_execution(activation(1), p)
                 .unwrap()
                 .closure,
-            ParticipationClosureState::NoRemoteResponsibility
+            NodeExecutionClosureState::NoRemoteResponsibility
         );
     }
     assert!(!f.effects.iter().any(|e| matches!(
@@ -299,7 +299,7 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
             novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
         ));
         for (action, request) in aborts(&mut f) {
-            if request.participation() != participants[0] {
+            if request.node_execution() != participants[0] {
                 continue;
             }
             abort_result(
@@ -312,17 +312,17 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
                 },
             );
         }
-        f.send(LogicalInput::RegistryParticipation {
+        f.send(LogicalInput::RegistryNodeExecution {
             activation: activation(1),
-            participation: participants[0],
-            convergence: RegistryParticipationConvergence::ClosureAcknowledged,
+            node_execution: participants[0],
+            convergence: RegistryNodeExecutionConvergence::ClosureAcknowledged,
         });
         no_finish(&f);
         f.now = MonotonicInstant::from_origin(Duration::from_millis(100));
         f.send(LogicalInput::Timer);
         let attempt = f.core.facts().attempt();
         assert!(attempt.remote_tracking_ended);
-        assert!(!attempt.all_participations_closed);
+        assert!(!attempt.all_node_executions_closed);
         assert!(!attempt.cleanup_complete);
         assert_eq!(
             attempt.cleanup_path,
@@ -358,12 +358,12 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         });
         // Positive evidence arriving later refines the physical fact, but it
         // cannot replay or rewrite the already selected original cleanup path.
-        f.send(LogicalInput::RegistryParticipation {
+        f.send(LogicalInput::RegistryNodeExecution {
             activation: activation(1),
-            participation: participants[1],
-            convergence: RegistryParticipationConvergence::WorkerProcessReplaced,
+            node_execution: participants[1],
+            convergence: RegistryNodeExecutionConvergence::WorkerProcessReplaced,
         });
-        assert!(f.core.facts().attempt().all_participations_closed);
+        assert!(f.core.facts().attempt().all_node_executions_closed);
         assert_eq!(
             f.core.facts().attempt().cleanup_path,
             Some(CleanupPath::EndTrackingThenAbandon)
@@ -399,7 +399,7 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
 }
 
 #[test]
-fn original_activation_is_checked_before_unknown_registry_participation_without_mutation() {
+fn original_activation_is_checked_before_unknown_registry_node_execution_without_mutation() {
     let (mut f, participants) = contacted_two();
     f.send(LogicalInput::Cancelled(
         novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
@@ -407,7 +407,7 @@ fn original_activation_is_checked_before_unknown_registry_participation_without_
     let original = f
         .core
         .facts()
-        .participation(activation(1), participants[0])
+        .node_execution(activation(1), participants[0])
         .unwrap();
     let unknown = roster(3)[2];
     let wrong_actor = AttemptActivationIdentity::from_parts(
@@ -435,10 +435,10 @@ fn original_activation_is_checked_before_unknown_registry_participation_without_
         assert_eq!(
             f.core.handle(
                 f.now,
-                LogicalInput::RegistryParticipation {
+                LogicalInput::RegistryNodeExecution {
                     activation,
-                    participation: unknown,
-                    convergence: RegistryParticipationConvergence::WorkerProcessReplaced
+                    node_execution: unknown,
+                    convergence: RegistryNodeExecutionConvergence::WorkerProcessReplaced
                 },
                 &mut sink
             ),
@@ -448,7 +448,7 @@ fn original_activation_is_checked_before_unknown_registry_participation_without_
         assert_eq!(
             f.core
                 .facts()
-                .participation(crate::support::activation(1), participants[0]),
+                .node_execution(crate::support::activation(1), participants[0]),
             Some(original)
         );
     }
@@ -456,7 +456,7 @@ fn original_activation_is_checked_before_unknown_registry_participation_without_
 
 #[test]
 fn nonempty_convergence_closure_rejects_missing_duplicate_and_foreign_members() {
-    use novarocks_coordination_types::AttemptParticipationConvergence as C;
+    use novarocks_coordination_types::AttemptNodeExecutionConvergence as C;
     let participants = roster(2);
     let foreign = roster(3)[2];
     for members in [

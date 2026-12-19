@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::query_execution::connector_domain::TaskUpdateRequest;
+use crate::query_execution::connector_domain::TaskSplitAssignments;
 use crate::query_execution::split_assignment::{
     TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransportError,
 };
@@ -30,8 +30,8 @@ use novarocks_attempt::{
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorReadSplitSource,
-    ConnectorSplitBatch,
+    ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorSplitBatch,
+    ConnectorSplitSource,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_control_runtime::{
@@ -76,7 +76,7 @@ impl TaskUpdateTransport for NeverSend {
         &self,
         _: QueryExecutionId,
         _: &AssignmentTarget,
-        _: &TaskUpdateRequest,
+        _: &TaskSplitAssignments,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
         unreachable!("the original enumeration fails before transport delivery")
     }
@@ -136,7 +136,7 @@ struct FailingEnumeration {
     drops: Arc<AtomicUsize>,
     release: mpsc::Receiver<()>,
 }
-impl ConnectorReadSplitSource for FailingEnumeration {
+impl ConnectorSplitSource for FailingEnumeration {
     fn next_batch(
         &mut self,
         _: usize,
@@ -218,7 +218,7 @@ impl Actor for Recorder {
         unreachable!()
     }
 }
-fn project(error: &SplitAssignmentDriverError) -> AttemptFailure {
+fn project(error: &SplitAssignmentSchedulerError) -> AttemptFailure {
     let fact = TaskExecutionError::SplitAssignment(error.clone()).preparation_input();
     AttemptFailure::Protocol(ProtocolFailure {
         fact: fact.fact(),
@@ -232,7 +232,7 @@ struct PaidPublisher {
     failure: Mutex<CausalInputObligation<Recorder>>,
     profile: Mutex<CausalInputObligation<Recorder>>,
     finished: Mutex<CausalInputObligation<Recorder>>,
-    cause: Mutex<Option<SplitAssignmentDriverError>>,
+    cause: Mutex<Option<SplitAssignmentSchedulerError>>,
     result: Mutex<Option<TaskExecutionError>>,
     filled: Mutex<Vec<InputId>>,
     failure_calls: AtomicUsize,
@@ -277,7 +277,7 @@ impl PaidPublisher {
 impl OriginalSplitPublisher for PaidPublisher {
     fn publish_original_failure(
         &self,
-        failure: SplitAssignmentDriverError,
+        failure: SplitAssignmentSchedulerError,
     ) -> Result<(), TaskExecutionError> {
         assert_eq!(
             self.failure_calls.fetch_add(1, Ordering::SeqCst),
@@ -361,7 +361,7 @@ async fn run_case(refuse_failure: bool, check_idle_timer: bool) {
         BTreeMap::from([(
             scan,
             vec![AssignmentTarget {
-                backend_idx: 0,
+                worker_index: 0,
                 task_key: UniqueId::new(1, 1),
             }],
         )]),
@@ -512,7 +512,7 @@ async fn run_case(refuse_failure: bool, check_idle_timer: bool) {
     assert_eq!(*publisher.cause.lock().unwrap(), Some(original.clone()));
     assert!(matches!(
         original,
-        SplitAssignmentDriverError::SourceEnumeration { .. }
+        SplitAssignmentSchedulerError::SourceEnumeration { .. }
     ));
     assert!(executor.outcome.lock().unwrap().is_none());
     runtime.poll_one(Tick(1)).unwrap();
@@ -627,7 +627,7 @@ struct HeldBatch {
     closes: Arc<AtomicUsize>,
     close_entry: Option<mpsc::SyncSender<()>>,
 }
-impl ConnectorReadSplitSource for HeldBatch {
+impl ConnectorSplitSource for HeldBatch {
     fn next_batch(
         &mut self,
         _: usize,
@@ -668,7 +668,7 @@ impl ConnectorReadSplitSource for HeldBatch {
 }
 
 struct ReadyBatch(Arc<AtomicUsize>);
-impl ConnectorReadSplitSource for ReadyBatch {
+impl ConnectorSplitSource for ReadyBatch {
     fn next_batch(
         &mut self,
         _: usize,

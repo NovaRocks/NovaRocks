@@ -235,6 +235,12 @@ fn run_positive(
     let result = (|| -> Result<String> {
         let (root_index, local_sender_index) = loop {
             read_creates(context, &listener, &selected.token, &mut held)?;
+            // A single node batch can admit the root before its local sender.
+            // Let the receiver through, keeping every sender held until the
+            // exact local gather selector is installed.
+            for root in held.iter_mut().filter(|create| create.outbound_edges == 0) {
+                root.release()?;
+            }
             if let Some(root) = held.iter().position(|create| create.outbound_edges == 0)
                 && let Some(local_sender) = held.iter().position(|create| {
                     create.outbound_edges == 1
@@ -592,7 +598,7 @@ fn run_positive(
         ensure!(
             terminal.execution_id.as_deref() == Some(execution.as_str())
                 && terminal.failure_fact.is_none()
-                && terminal.worker_participations_converged,
+                && terminal.worker_node_executions_converged,
             "wrong physical attempt or incomplete cleanup: {terminal:?}"
         );
         Ok(())

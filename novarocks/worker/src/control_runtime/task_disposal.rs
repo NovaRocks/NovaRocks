@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One preadmitted Participation-child Cleanup role covers the original Task's
+//! One preadmitted NodeExecution-child Cleanup role covers the original Task's
 //! physical payload destruction and observer invocation. It is a sibling of
 //! TaskLifetime, so its unstarted body never obstructs the Task's read seal.
 
@@ -42,7 +42,7 @@ use novarocks_execution_types::{
     TaskFailurePhase, TaskIdentity, TaskState,
     failure::{FailureClass, FailureFact},
 };
-use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
+use novarocks_worker_decisions::{creation::PayloadId, node_execution::NodeExecutionEffect};
 use std::sync::{Arc, Mutex};
 
 pub(crate) const TASK_DISPOSAL_STORAGE: StorageNeed = StorageNeed {
@@ -249,7 +249,7 @@ impl TaskDisposalCustody {
     ) -> Result<TaskDisposalAuthorization, TaskDisposalError> {
         self.0.runtime.validate_effect_ticket(ticket)?;
         let origin = match &ticket.effect {
-            WorkerAction::Participation(ParticipationEffect::RetireTask {
+            WorkerAction::NodeExecution(NodeExecutionEffect::RetireTask {
                 task,
                 state,
                 payload,

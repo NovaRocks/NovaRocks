@@ -227,13 +227,13 @@ fn never_established_initial_cancellation_cannot_mint_remote_abort() {
         OperationIds::new(IdSeed::new(1100, 100)).issue().to_bytes(),
     )
     .unwrap();
-    let participation = novarocks_execution_types::ParticipationRef::new(
+    let node_execution = novarocks_execution_types::NodeExecutionRef::new(
         activation(1).execution(),
         coordinator,
         root(1).worker_process_id(),
     );
     let mut s = start(LogicalOutputMode::CompletionOnly);
-    s.first_attempt.participations = vec![participation].into_boxed_slice();
+    s.first_attempt.node_executions = vec![node_execution].into_boxed_slice();
     let mut f = Fixture::with_start(s);
     f.send(LogicalInput::Cancelled(
         LogicalCancellationReason::DeadlineExceeded,
@@ -243,16 +243,16 @@ fn never_established_initial_cancellation_cannot_mint_remote_abort() {
     let attempt = f.core.facts().attempt();
     assert!(!attempt.activated);
     assert!(!attempt.authority_open);
-    assert!(attempt.all_participations_closed);
+    assert!(attempt.all_node_executions_closed);
     assert!(!attempt.cleanup_complete);
     assert!(!f.core.facts().protocol_join_ready());
     assert_eq!(
         f.core
             .facts()
-            .participation(activation(1), participation)
+            .node_execution(activation(1), node_execution)
             .unwrap()
             .closure,
-        novarocks_logical_execution::facts::ParticipationClosureState::NoRemoteResponsibility,
+        novarocks_logical_execution::facts::NodeExecutionClosureState::NoRemoteResponsibility,
     );
     assert!(!f.effects.iter().any(|e| {
         matches!(

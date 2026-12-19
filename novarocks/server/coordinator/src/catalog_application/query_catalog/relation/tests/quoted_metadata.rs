@@ -16,7 +16,7 @@
 // under the License.
 
 //! Exercise FE qualification, lease custody and metadata materialization with
-//! installed catalog application and control owners. Only Provider I/O is doubled.
+//! installed catalog application and control owners. Only Connector I/O is doubled.
 
 use super::*;
 use crate::catalog_application::{
@@ -30,14 +30,14 @@ use novarocks_catalog::{
     CatalogLogicalConfig, CatalogSourceEntryIdentity, ConnectorControlHost,
 };
 use novarocks_connector_api::connector::{
-    CatalogScopeIdentity, ConnectorControlRoleBinding, ConnectorControlRoleBindingFactory,
-    ConnectorExecutionDistribution, ConnectorMaterializationError,
-    ConnectorMaterializationErrorClass, ConnectorMaterializationRetryDisposition,
-    MaterializationContext, NormalizedCatalogProperties, ProviderCatalogControlFactory,
+    CatalogScopeIdentity, ConnectorCatalogControlFactory, ConnectorControlRoleBinding,
+    ConnectorControlRoleBindingFactory, ConnectorExecutionDistribution,
+    ConnectorMaterializationError, ConnectorMaterializationErrorClass,
+    ConnectorMaterializationRetryDisposition, MaterializationContext, NormalizedCatalogProperties,
 };
 use novarocks_connector_types::{
-    CatalogProperties, ConnectorControlRuntimeId, ConnectorProviderBinding,
-    ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch,
+    CatalogProperties, ConnectorControlRuntimeId, ConnectorName, LocalConnectorBinding,
+    LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 use novarocks_sql::{
     compiler::{
@@ -51,8 +51,8 @@ use novarocks_sql::{
 struct ObservedIcebergCatalog(Arc<Counts>);
 
 impl ConnectorControlRoleBindingFactory for ObservedIcebergCatalog {
-    fn provider_id(&self) -> ConnectorProviderId {
-        ConnectorProviderId::parse("iceberg").unwrap()
+    fn connector_name(&self) -> ConnectorName {
+        ConnectorName::parse("iceberg").unwrap()
     }
 
     fn normalize_and_validate(
@@ -71,14 +71,14 @@ impl ConnectorControlRoleBindingFactory for ObservedIcebergCatalog {
     fn open_catalog(
         &self,
         identity: CatalogScopeIdentity,
-    ) -> Arc<dyn ProviderCatalogControlFactory> {
-        assert_eq!(identity.instance_id().as_str(), "ice");
-        assert_eq!(identity.provider_id(), &self.provider_id());
+    ) -> Arc<dyn ConnectorCatalogControlFactory> {
+        assert_eq!(identity.catalog_name().as_str(), "ice");
+        assert_eq!(identity.connector_name(), &self.connector_name());
         Arc::new(self.clone())
     }
 }
 
-impl ProviderCatalogControlFactory for ObservedIcebergCatalog {
+impl ConnectorCatalogControlFactory for ObservedIcebergCatalog {
     fn materialize(
         &self,
         properties: NormalizedCatalogProperties,
@@ -99,19 +99,19 @@ impl ProviderCatalogControlFactory for ObservedIcebergCatalog {
 }
 
 struct ObservedIcebergDistribution {
-    instance: ConnectorInstanceId,
-    epoch: ProviderBindingEpoch,
+    selected_catalog_name: CatalogName,
+    epoch: LocalConnectorBindingEpoch,
 }
 
 impl ConnectorExecutionDistribution for ObservedIcebergDistribution {
     fn declaration(
         &self,
         _: &ConnectorRequestContext,
-    ) -> Result<ConnectorProviderBinding, ConnectorError> {
-        ConnectorProviderBinding::try_new(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("valid static provider identity"),
-            self.instance.as_str(),
+    ) -> Result<LocalConnectorBinding, ConnectorError> {
+        LocalConnectorBinding::try_new(
+            novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("valid static connector identity"),
+            self.selected_catalog_name.as_str(),
             self.epoch.to_bytes(),
             "fixture",
         )
@@ -119,17 +119,17 @@ impl ConnectorExecutionDistribution for ObservedIcebergDistribution {
 }
 
 fn binding_at_epoch(epoch: u8, counts: Arc<Counts>) -> ConnectorControlBinding {
-    let base = crate::connector::scan_model::planned_files_fixture_binding_for_provider(
-        ConnectorProviderId::parse("iceberg").unwrap(),
+    let base = crate::connector::scan_model::planned_files_fixture_binding_for_connector(
+        ConnectorName::parse("iceberg").unwrap(),
         "ice",
         HashMap::new(),
         None,
     );
-    let epoch = ProviderBindingEpoch::from_bytes([epoch; 16]);
-    let instance = base.descriptor().instance_id.clone();
+    let epoch = LocalConnectorBindingEpoch::from_bytes([epoch; 16]);
+    let selected_catalog_name = base.descriptor().catalog_name.clone();
     let metadata = Arc::new(ObservedMetadata {
-        owner: instance.clone(),
-        provider: base.descriptor().provider_id.clone(),
+        owner: selected_catalog_name.clone(),
+        connector: base.descriptor().connector_name.clone(),
         epoch,
         error: None,
         counts,
@@ -140,7 +140,10 @@ fn binding_at_epoch(epoch: u8, counts: Arc<Counts>) -> ConnectorControlBinding {
         novarocks_connector_types::testkit::connector_control_runtime_id(),
         metadata,
         base.planning().clone(),
-        Arc::new(ObservedIcebergDistribution { instance, epoch }),
+        Arc::new(ObservedIcebergDistribution {
+            selected_catalog_name,
+            epoch,
+        }),
         None,
     )
     .unwrap()
@@ -166,7 +169,7 @@ impl InstalledIcebergCatalog {
             CatalogSourceEntryIdentity::new(uuid::Uuid::now_v7()),
             CatalogLogicalConfig::try_new(
                 ice(),
-                ConnectorProviderId::parse("iceberg").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
                 "ice",
                 vec![("type".into(), "iceberg".into())],
                 vec![],
@@ -250,8 +253,8 @@ impl InstalledIcebergCatalog {
     }
 }
 
-fn ice() -> ConnectorInstanceId {
-    ConnectorInstanceId::try_from_canonical("ice").unwrap()
+fn ice() -> CatalogName {
+    CatalogName::try_from_canonical("ice").unwrap()
 }
 
 struct CountedInstalledControls<'a> {
@@ -271,24 +274,25 @@ impl<'a> CountedInstalledControls<'a> {
 impl ConnectorControlResolver for CountedInstalledControls<'_> {
     fn observe_current_binding(
         &self,
-        instance: &ConnectorInstanceId,
-    ) -> Result<ConnectorProviderBindingKey, ConnectorError> {
-        self.host.observe_current_binding(instance)
+        selected_catalog_name: &CatalogName,
+    ) -> Result<LocalConnectorBindingKey, ConnectorError> {
+        self.host.observe_current_binding(selected_catalog_name)
     }
 
     fn observe_current_control_runtime(
         &self,
-        instance: &ConnectorInstanceId,
+        selected_catalog_name: &CatalogName,
     ) -> Result<ConnectorControlRuntimeId, ConnectorError> {
-        self.host.observe_current_control_runtime(instance)
+        self.host
+            .observe_current_control_runtime(selected_catalog_name)
     }
 
     fn acquire_current(
         &self,
-        instance: &ConnectorInstanceId,
+        selected_catalog_name: &CatalogName,
     ) -> Result<ConnectorControlPlanningPin, ConnectorError> {
-        assert_eq!(instance, &ice());
-        let pin = self.host.acquire_current(instance)?;
+        assert_eq!(selected_catalog_name, &ice());
+        let pin = self.host.acquire_current(selected_catalog_name)?;
         self.acquired.lock().unwrap().push(pin.control_runtime_id());
         Ok(pin)
     }
@@ -311,7 +315,7 @@ async fn drive_metadata_read(
     assert_eq!(lookup.physical_table, "orders$FILES");
     assert_eq!(
         lookup.resolution,
-        ConnectorTableResolution::ProviderReadAlias
+        ConnectorTableResolution::ConnectorReadAlias
     );
     let pin = lookup.planning_pin.binding().clone();
     let observed = drive(
@@ -351,7 +355,7 @@ async fn installed_quoted_metadata_uses_one_exact_pin_and_a_separate_statement_m
             let (fact, pin) =
                 drive_metadata_read(gate, context, &materializer, &controls, quoted_need).await;
             let CatalogRelationOutcome::Resolved(table) = fact.outcome() else {
-                panic!("the provider alias returned a typed SQL table");
+                panic!("the connector alias returned a typed SQL table");
             };
             assert_eq!(&catalog_table(table).identity, quoted_need.relation());
             assert_eq!(catalog_table(table).columns[0].name, "x");
@@ -424,10 +428,10 @@ async fn installed_quoted_metadata_uses_one_exact_pin_and_a_separate_statement_m
             assert_eq!(installed.counts.reference.load(Ordering::Relaxed), 0);
             assert_eq!(
                 *installed.counts.resolutions.lock().unwrap(),
-                [ConnectorTableResolution::ProviderReadAlias; 2],
+                [ConnectorTableResolution::ConnectorReadAlias; 2],
             );
             let alias = ConnectorTableIdentity {
-                instance_id: ice(),
+                catalog_name: ice(),
                 namespace: "db".into(),
                 table: "orders$FILES".into(),
             };
@@ -463,7 +467,7 @@ async fn original_mv_metadata_alias_preserves_resource_failure_and_can_retry() {
     assert_eq!(lookup.physical_table, "orders$FILES");
     assert_eq!(
         lookup.resolution,
-        ConnectorTableResolution::ProviderReadAlias
+        ConnectorTableResolution::ConnectorReadAlias
     );
     let exact_runtime = lookup.planning_pin.control_runtime_id();
     let original = ConnectorError::from_domain(
@@ -518,7 +522,7 @@ fn assert_catalog_refusal(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn quoted_metadata_fences_displaced_catalog_and_wrong_planning_pin_before_provider_read() {
+async fn quoted_metadata_fences_displaced_catalog_and_wrong_planning_pin_before_connector_read() {
     let installed = InstalledIcebergCatalog::new().await;
     let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
     let quoted = installed.quoted_preparation(&bindings);

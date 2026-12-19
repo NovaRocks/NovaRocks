@@ -22,9 +22,8 @@ use std::time::Instant;
 
 use crate::app_config::NovaRocksConfig;
 use crate::{
-    composition, launch, logging, memory_limit, memory_observation,
-    provider_manifest::ServerProviderManifest, scan_io::ScanIoRuntime,
-    static_plan::ServerStaticPlan,
+    composition, connector_manifest::ConnectorManifest, launch, logging, memory_limit,
+    memory_observation, scan_io::ScanIoRuntime, static_plan::ServerStaticPlan,
 };
 use novarocks_cluster_types::NodeVersion;
 use novarocks_memory::LocalMemoryManager;
@@ -146,7 +145,7 @@ async fn run_coordinator(
     node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
-    provider_manifest: Arc<ServerProviderManifest>,
+    connector_manifest: Arc<ConnectorManifest>,
     runtime: &tokio::runtime::Handle,
     shutdown: RoleStop,
 ) -> anyhow::Result<()> {
@@ -161,7 +160,7 @@ async fn run_coordinator(
         node_version,
         static_plan,
         function_catalog,
-        provider_manifest,
+        connector_manifest,
         runtime.clone(),
         filesystem,
         #[cfg(novarocks_dev_controls)]
@@ -183,7 +182,7 @@ async fn run_backend(
     function_set: std::sync::Arc<
         novarocks_execution::runtime::function_set::SealedExecutionFunctionSet,
     >,
-    provider_manifest: Arc<ServerProviderManifest>,
+    connector_manifest: Arc<ConnectorManifest>,
     runtime: &tokio::runtime::Handle,
     shutdown: RoleStop,
 ) -> anyhow::Result<()> {
@@ -207,7 +206,7 @@ async fn run_backend(
         node_version,
         static_plan,
         function_set,
-        provider_manifest,
+        connector_manifest,
         worker,
         runtime.clone(),
         &scan_io.services(),
@@ -266,7 +265,7 @@ async fn run_all_in_one(
     function_set: std::sync::Arc<
         novarocks_execution::runtime::function_set::SealedExecutionFunctionSet,
     >,
-    provider_manifest: Arc<ServerProviderManifest>,
+    connector_manifest: Arc<ConnectorManifest>,
     runtime: tokio::runtime::Handle,
     termination: &crate::supervisor::ProcessTermination,
     events: crate::supervisor::RoleEvents,
@@ -288,7 +287,7 @@ async fn run_all_in_one(
         node_version.clone(),
         static_plan,
         std::sync::Arc::clone(function_set.catalog()),
-        Arc::clone(&provider_manifest),
+        Arc::clone(&connector_manifest),
         runtime.clone(),
         fe_filesystem,
         #[cfg(novarocks_dev_controls)]
@@ -308,7 +307,7 @@ async fn run_all_in_one(
         node_version,
         static_plan,
         function_set,
-        provider_manifest,
+        connector_manifest,
         worker,
         runtime.clone(),
         &scan_io.services(),
@@ -388,8 +387,8 @@ fn run(
         }
         launch::ResolvedServerLaunch::AllInOne { fe, be } => (fe, Some(be)),
     };
-    let provider_manifest = ServerProviderManifest::seal()?;
-    let provider_manifest = Arc::new(provider_manifest);
+    let connector_manifest = ConnectorManifest::seal()?;
+    let connector_manifest = Arc::new(connector_manifest);
     let runtime = init_process(process_role)?;
     let declarations = crate::deployment_config::DeclarationRegistry::trino_484()?;
     for role in std::iter::once(process_role).chain(other_role) {
@@ -397,7 +396,7 @@ fn run(
     }
     let function_set = composition::compose_process_function_set()?;
     let functions = std::sync::Arc::clone(function_set.catalog());
-    let static_plan = ServerStaticPlan::compose(&function_set, &provider_manifest)?;
+    let static_plan = ServerStaticPlan::compose(&function_set, &connector_manifest)?;
     tracing::info!(
         node_version = node_version.as_str(),
         build_identity = build.build_identity,
@@ -420,7 +419,7 @@ fn run(
                     node_version,
                     &static_plan,
                     functions,
-                    provider_manifest,
+                    connector_manifest,
                     &handle,
                     termination.stop(),
                 )
@@ -433,7 +432,7 @@ fn run(
                     node_version,
                     &static_plan,
                     function_set,
-                    provider_manifest,
+                    connector_manifest,
                     &handle,
                     termination.stop(),
                 )
@@ -447,7 +446,7 @@ fn run(
                     node_version,
                     &static_plan,
                     function_set,
-                    provider_manifest,
+                    connector_manifest,
                     handle.clone(),
                     &termination,
                     events,
@@ -465,7 +464,7 @@ fn run(
 }
 
 /// Reports the same complete-definition pure seal used by production composition.
-/// No configuration, listener, provider I/O or runtime resource is opened.
+/// No configuration, listener, connector I/O or runtime resource is opened.
 fn build_information_value(
     build: &crate::build_information::BuildInformation,
 ) -> anyhow::Result<serde_json::Value> {
@@ -662,7 +661,7 @@ mod tests {
         );
         assert_eq!(
             worker.effective_query_limit(None),
-            Some(layout.node_query_limit_bytes().get())
+            Some(layout.query_memory_limit_per_node_bytes().get())
         );
         assert_eq!(pool.accounted_bytes, 0);
     }
@@ -726,7 +725,7 @@ mod tests {
             novarocks_iceberg_functions::ICEBERG_THETA_STATE_FORMAT_IDENTITY
         );
         let seal = crate::compiled_composition::seal_pure_catalog(catalog)
-            .expect("production seal includes actual provider installations");
+            .expect("production seal includes actual connector installations");
         for overload in declaration.overloads() {
             let installed = seal
                 .catalog

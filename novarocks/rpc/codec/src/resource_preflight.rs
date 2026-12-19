@@ -27,7 +27,7 @@ use std::fmt;
 mod paid_reply;
 pub use paid_reply::OperationReplyDecodePlan;
 mod operation_reply;
-pub use operation_reply::{check_final_participation_reply, check_operation_reply};
+pub use operation_reply::{check_final_node_execution_reply, check_operation_reply};
 
 use novarocks_execution_types::{
     CatalogHandle, result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
@@ -35,7 +35,7 @@ use novarocks_execution_types::{
 
 use crate::domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES};
 
-// One ParticipationRef with full-width query IDs, an attempt and two process
+// One NodeExecutionRef with full-width query IDs, an attempt and two process
 // UUIDs, followed by two full-width uint64 fields.
 const MAX_STATUS_SUBSCRIPTION_BYTES: usize = 128;
 
@@ -560,7 +560,7 @@ fn scan_operation(raw: &[u8], catalogs: &mut usize) -> ScanResult {
     for_fields(raw, |field, value| {
         match (field, value) {
             (3, Value::Bytes(update)) => scan_update_task(update, &mut update_domains)?,
-            (4, Value::Bytes(update)) => scan_update_participation(update, catalogs)?,
+            (4, Value::Bytes(update)) => scan_update_node_execution(update, catalogs)?,
             _ => {}
         }
         Ok(())
@@ -598,7 +598,7 @@ fn scan_task_domain(raw: &[u8]) -> ScanResult {
     })
 }
 
-fn scan_update_participation(raw: &[u8], catalogs: &mut usize) -> ScanResult {
+fn scan_update_node_execution(raw: &[u8], catalogs: &mut usize) -> ScanResult {
     for_fields(raw, |field, value| {
         if let (2, Value::Bytes(advance)) = (field, value) {
             let mut descriptors = 0;

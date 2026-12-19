@@ -46,15 +46,15 @@ fn one_original_source_loan_excludes_disposal_and_restores_on_return_or_unwind()
             .clone();
         let loan = owner.take_materialization().unwrap();
         let gate = Gate::new();
-        let same_participation = Arc::new(AtomicBool::new(false));
-        let participation = f.participation;
+        let same_node_execution = Arc::new(AtomicBool::new(false));
+        let node_execution = f.node_execution;
         let worker = {
             let gate = gate.clone();
-            let same_participation = same_participation.clone();
+            let same_node_execution = same_node_execution.clone();
             thread::spawn(move || {
                 catch_unwind(AssertUnwindSafe(move || {
-                    same_participation.store(
-                        loan.shared_facts().participation() == participation,
+                    same_node_execution.store(
+                        loan.shared_facts().node_execution() == node_execution,
                         Ordering::SeqCst,
                     );
                     gate.entered.wait();
@@ -94,7 +94,7 @@ fn one_original_source_loan_excludes_disposal_and_restores_on_return_or_unwind()
         f.finish();
 
         assert!(projected);
-        assert!(same_participation.load(Ordering::SeqCst));
+        assert!(same_node_execution.load(Ordering::SeqCst));
         assert!(direct_excluded);
         assert!(withdrawal_excluded);
         assert_eq!(retired_during_loan, 0);
@@ -156,7 +156,7 @@ fn an_unsubmitted_request_rejects_a_real_non_materialize_ticket_without_losing_i
         Err(ControlRequestError::WrongEffect)
     );
     let loan = owner.take_materialization().unwrap();
-    let source_unchanged = loan.shared_facts().participation() == f.participation;
+    let source_unchanged = loan.shared_facts().node_execution() == f.node_execution;
     drop(loan);
     let reply = body;
     f.root.publish_request_reply(reply).unwrap();

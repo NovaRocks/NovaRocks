@@ -125,7 +125,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn system_analyze_refuses_before_capacity_provider_io_and_capture() {
+    async fn system_analyze_refuses_before_capacity_connector_io_and_capture() {
         let unused = Arc::new(UnusedPorts::default());
         let runtime = tokio::runtime::Handle::current();
         let read = StatisticsReadService::new(

@@ -36,7 +36,7 @@ use std::{
 };
 use tokio::sync::{Notify, watch};
 
-pub(crate) struct Page {
+pub(crate) struct QueryResultsResponse {
     pub(crate) chunks: Vec<Bytes>,
     pub(crate) headers: HeaderMap,
     pub(crate) status: StatusCode,
@@ -102,18 +102,23 @@ pub(crate) enum Phase {
     },
     Settled {
         token: u64,
-        page: Arc<Page>,
+        page: Arc<QueryResultsResponse>,
         abandoned: bool,
     },
 }
 pub(crate) struct EntryState {
     pub(crate) phase: Phase,
     pub(crate) next_token: u64,
-    pub(crate) retained: Option<(u64, Arc<Page>)>,
+    pub(crate) retained: Option<(u64, Arc<QueryResultsResponse>)>,
 }
 impl EntryState {
     /// Publish under the request lock before testing the production frontier.
-    pub(crate) fn publish_page(&mut self, production: &mut Production, next: u64, page: Arc<Page>) {
+    pub(crate) fn publish_page(
+        &mut self,
+        production: &mut Production,
+        next: u64,
+        page: Arc<QueryResultsResponse>,
+    ) {
         production.retained = true;
         self.retained = Some((self.next_token, page));
         self.next_token = next;

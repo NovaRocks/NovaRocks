@@ -19,8 +19,8 @@ PLAN FRAGMENT 1
 1:PROJECT [k, v] stats={rows=990}
   2:SCAN ${case_db}.cost_model_explain_t stats={rows=990}
        TABLE: ${case_db}.cost_model_explain_t
-       provider-filter scan=pr0 disposition=pruning-only
-         provider-constraint occurrence=0 column=v ordinal=1 values=(10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-filter scan=cr0 disposition=pruning-only
+         connector-constraint occurrence=0 column=v ordinal=1 values=(10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
        columns: k, v
        predicates: 10 < v
 
@@ -46,8 +46,8 @@ PLAN FRAGMENT 1
   2:HASH JOIN (BROADCAST, INNER, eq: [CAST(k AS Int64) = generate_series]) bcast_verdict=feasible bcast[verdict=feasible, forced=false, build_bytes=800, hash_table_bytes=2666.666666666667, backends=3, fanout_bytes=2400, per_node_budget_bytes=1073741824, risk_multiplier=1] stats={rows=100}
     3:SCAN ${case_db}.cost_model_explain_t stats={rows=900}
          TABLE: ${case_db}.cost_model_explain_t
-         provider-filter scan=pr0 disposition=pruning-only
-           provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+         connector-filter scan=cr0 disposition=pruning-only
+           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: k, v
          predicates: k IS NOT NULL
     4:BROADCAST EXCHANGE stats={rows=100}
@@ -84,5 +84,5 @@ PLAN FRAGMENT 1
   3:PROJECT [k, v] stats={rows=1000}
     4:SCAN ${case_db}.cost_model_explain_t stats={rows=1000}
          TABLE: ${case_db}.cost_model_explain_t
-         provider-filter scan=pr0 disposition=not-offered
+         connector-filter scan=cr0 disposition=not-offered
          columns: k, v

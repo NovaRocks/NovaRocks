@@ -17,7 +17,7 @@
 
 //! The Trino-aligned connector write stack.
 //!
-//! This module owns the transport-neutral vocabulary every provider write uses:
+//! This module owns the transport-neutral vocabulary every connector write uses:
 //! a coordinator-only commit session, immutable logical writer recipes, per-driver
 //! writer execution, independent commit fragments, and coordinator receiving
 //! before publication.
@@ -35,14 +35,14 @@
 //! ```
 //!
 //! The RPC codec validates public write envelopes at the FE/BE boundary.
-//! The selected provider's codec interprets the private payload.
+//! The selected connector's codec interprets the private payload.
 //!
 //! Three identity layers exist and are never fused into one universal writer
 //! id:
 //!
 //! | layer | value | lifetime |
 //! |---|---|---|
-//! | exact provider generation | [`ConnectorWriteBinding`](novarocks_connector_types::ConnectorWriteBinding) | query / commit session |
+//! | exact connector generation | [`ConnectorWriteBinding`](novarocks_connector_types::ConnectorWriteBinding) | query / commit session |
 //! | logical target association | [`WriteTargetOrdinal`](novarocks_connector_types::WriteTargetOrdinal) | one sealed query plan |
 //! | physical execution context | [`ConnectorWriterPhysicalContext`] | one execution attempt |
 // Design: ADR-0133 (docs/adr/ADR-0133-dataflow-connector-writer-and-frontend-commit.md)
@@ -58,7 +58,7 @@ pub mod session;
 pub mod target;
 pub mod writer;
 
-pub use adapter::{ProviderWriteRuntime, WriteRuntimeAdapter};
+pub use adapter::{TypedConnectorWriteRuntime, WriteRuntimeAdapter};
 pub use budget::{UniqueWriterHandleLedger, validate_writer_handle_bytes};
 pub use limits::MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES;
 pub use prepared::{

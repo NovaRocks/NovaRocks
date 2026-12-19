@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{
-    compiler::{ProviderReadRelationNeed, ProviderReadVersionNeed},
+    compiler::{ConnectorReadRelationNeed, ConnectorReadVersionNeed},
     planner::physical::PhysicalPlanKind,
     planning::dml::{DmlStatisticsEvidence, DmlStatisticsSnapshot},
 };
@@ -132,7 +132,7 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
                 .map(|binding| DmlStatisticsEvidence::Missing {
                     binding,
                     label: "ice.db.fact".into(),
-                    reason: "fixture has no provider statistics".into(),
+                    reason: "fixture has no connector statistics".into(),
                 }),
         );
         let optimized = SqlCompiler::optimize(SqlOptimizeRequest::new(
@@ -151,13 +151,13 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
             control: &control,
         };
         let (physical, needs) =
-            crate::compiler::collect_provider_needs(physical, 0, optional_filters, None, &effects)
+            crate::compiler::collect_connector_needs(physical, 0, optional_filters, None, &effects)
                 .unwrap();
         let verified = scope.validate(&physical, &control).unwrap();
         let [to] = needs
             .iter()
             .filter(|need| matches!(need.relation(),
-                ProviderReadRelationNeed::FrozenInputSet { relation, version: ProviderReadVersionNeed::Snapshot(43) }
+                ConnectorReadRelationNeed::FrozenInputSet { relation, version: ConnectorReadVersionNeed::Snapshot(43) }
                     if relation == &table))
             .collect::<Vec<_>>()[..]
         else {
@@ -179,7 +179,7 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
         let [delta] = needs
             .iter()
             .filter(|need| matches!(need.relation(),
-                ProviderReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
+                ConnectorReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
                     if relation == &table))
             .collect::<Vec<_>>()[..]
         else {
@@ -288,7 +288,7 @@ fn private_distinct_join_repair_replays_two_independent_aliased_to_reads() {
             control: &control,
         };
         let (physical, needs) =
-            crate::compiler::collect_provider_needs(physical, 0, false, None, &effects).unwrap();
+            crate::compiler::collect_connector_needs(physical, 0, false, None, &effects).unwrap();
         let verified = scope.validate(&physical, &control).unwrap();
         assert_eq!(verified.scans.len(), 2);
         assert_ne!(
@@ -300,14 +300,14 @@ fn private_distinct_join_repair_replays_two_independent_aliased_to_reads() {
             .filter(|need| {
                 matches!(
                     need.relation(),
-                    ProviderReadRelationNeed::FrozenInputSet {
-                        relation, version: ProviderReadVersionNeed::Snapshot(43)
+                    ConnectorReadRelationNeed::FrozenInputSet {
+                        relation, version: ConnectorReadVersionNeed::Snapshot(43)
                     } if relation == &table
                 )
             })
             .count();
         // One signed branch also needs a To context from the same table and
-        // snapshot. It must have a different provider read occurrence.
+        // snapshot. It must have a different connector read occurrence.
         assert_eq!(to_needs, 3);
         let mut transposed = scope.clone();
         transposed.probe_reads.swap(0, 1);

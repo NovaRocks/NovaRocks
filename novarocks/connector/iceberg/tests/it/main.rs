@@ -22,10 +22,7 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorReadMetadata, ConnectorReadSchemaCreation, ConnectorSession, SchemaTableName,
 };
 use novarocks_connector_types::TupleDomain;
-use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderId,
-};
+use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
 use novarocks_fs::{
     FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner, TokioRefreshExecutor,
 };
@@ -71,14 +68,13 @@ fn fixed_and_uuid_keep_distinct_public_read_types_and_source_identity() {
         IcebergMetadataResources::new(binding, io),
     )
     .unwrap();
-    let instance_id = ConnectorInstanceId::parse("ice").unwrap();
+    let catalog_name = CatalogName::parse("ice").unwrap();
     let adapter = Arc::new(IcebergTypedBoundary::new(
-        ConnectorInstanceDescriptor {
-            instance_id: instance_id.clone(),
-            provider_id: ConnectorProviderId::parse(novarocks_iceberg::PROVIDER_ID).unwrap(),
-        },
-        novarocks_connector_types::testkit::provider_binding_epoch(),
-        CatalogHandle::new(instance_id, CatalogVersion::from_bytes([1; 32])),
+        novarocks_connector_types::ConnectorReadBinding::new(
+            CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([1; 32])),
+            ConnectorName::parse(novarocks_iceberg::CONNECTOR_NAME).unwrap(),
+        ),
+        novarocks_connector_types::testkit::local_connector_binding_epoch(),
         HiveTransactionHandle::new(true, [2; 16]),
         Arc::new(context),
     ))

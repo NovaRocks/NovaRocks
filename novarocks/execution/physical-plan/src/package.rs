@@ -16,7 +16,7 @@
 // under the License.
 
 //! One carrier-neutral fragment input. Its constructor proves local structure;
-//! exact installed function and provider capabilities are checked separately.
+//! exact installed function and connector capabilities are checked separately.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -31,9 +31,10 @@ use novarocks_scalar_types::{
 };
 
 use crate::{
-    AnnotationSubject, Fragment, FragmentCuts, FragmentId, FrozenCallError, FrozenFragmentCalls,
-    FrozenFragmentPruning, FrozenPruningError, NodeId, PhysicalPlan, PlanAnnotation, PlanVersionId,
-    ProviderReadOccurrenceId, ResultPort, ValidationErrors, derive_fragment_cuts,
+    AnnotationSubject, ConnectorReadOccurrenceId, Fragment, FragmentCuts, FragmentId,
+    FrozenCallError, FrozenFragmentCalls, FrozenFragmentPruning, FrozenPruningError, NodeId,
+    PhysicalPlan, PlanAnnotation, PlanVersionId, ResultPort, ValidationErrors,
+    derive_fragment_cuts,
 };
 
 /// An owned input for the same checked constructor on FE and BE. It contains
@@ -50,7 +51,7 @@ pub struct FragmentPackageInput {
     pub cuts: FragmentCuts,
     pub result: Option<ResultPort>,
     pub parameters: SemanticParameters,
-    /// Additional provider public facts paired with exact physical scan nodes.
+    /// Additional connector public facts paired with exact physical scan nodes.
     /// The recipe is a structurally checked draft, not a capability proof.
     pub scans: BTreeMap<NodeId, FrozenConnectorRead>,
     pub writes: BTreeMap<NodeId, ConnectorWriteRecipeDraft>,
@@ -861,7 +862,7 @@ fn pruning_error(error: FrozenPruningError) -> FragmentPackageError {
 /// is indexed once for all fragments; each output uses the BE constructor.
 pub fn extract_fragment_packages(
     plan: &PhysicalPlan,
-    scans: &BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead>,
+    scans: &BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
     pruning: &BTreeMap<FragmentId, FrozenFragmentPruning>,
     admissions: &BTreeMap<FragmentId, FragmentPackageAdmission>,
@@ -910,7 +911,7 @@ pub fn extract_fragment_packages(
 /// source stays with its author. Freezing owns the subsequent requests.
 pub fn extract_fragment_packages_input_derived(
     plan: &PhysicalPlan,
-    scans: &BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead>,
+    scans: &BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
     pruning: &BTreeMap<FragmentId, FrozenFragmentPruning>,
     limits: crate::PlanLimits,
@@ -925,7 +926,7 @@ pub fn extract_fragment_packages_input_derived(
 
 fn extract_fragment_packages_observed(
     plan: &PhysicalPlan,
-    scans: &BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead>,
+    scans: &BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
     pruning: &BTreeMap<FragmentId, FrozenFragmentPruning>,
     mut validation: impl FnMut(FragmentId) -> Option<PackageValidationProfile>,
@@ -1092,7 +1093,7 @@ fn extract_fragment_packages_observed(
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FragmentPackageExtractionError {
     BoundaryDerivation,
-    MissingScan(ProviderReadOccurrenceId),
+    MissingScan(ConnectorReadOccurrenceId),
     UnusedScan,
     MissingWrite(WriteTargetOrdinal),
     UnusedWrite,

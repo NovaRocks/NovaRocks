@@ -689,7 +689,7 @@ impl Client {
                 assert_healthy_terminal(&terminal)?;
             }
             ensure!(
-                terminal.attempt_id == 1 && terminal.worker_participations_converged,
+                terminal.attempt_id == 1 && terminal.worker_node_executions_converged,
                 "unfinished original attempt"
             );
             for node in 0..if query.pause { BACKENDS } else { 1 } {

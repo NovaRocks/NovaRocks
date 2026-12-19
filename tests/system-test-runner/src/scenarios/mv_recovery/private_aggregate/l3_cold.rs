@@ -48,7 +48,7 @@ impl Scenario for AggregateResetColdRecovery {
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
-            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
                 "Authorize the aggregate reset and cold continuation phases",
             ))

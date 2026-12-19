@@ -27,7 +27,7 @@ use crate::api::{
 };
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-use novarocks_execution_types::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -71,7 +71,7 @@ enum ReturnState {
 }
 struct ActiveSlot {
     original_exit: Weak<super::original_exit::OriginalLogicalExit>,
-    participations: BTreeSet<ParticipationRef>,
+    node_executions: BTreeSet<NodeExecutionRef>,
     state: Mutex<ReturnState>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -127,12 +127,12 @@ impl BackendActiveCustodyRegistry {
     pub(super) fn reserve_with_original_exit(
         &self,
         key: BackendActiveCustodyKey,
-        participations: &[ParticipationRef],
+        node_executions: &[NodeExecutionRef],
         original_exit: Weak<super::original_exit::OriginalLogicalExit>,
     ) -> Option<BackendActivationReservationObligation> {
-        let exact = participations.iter().copied().collect::<BTreeSet<_>>();
+        let exact = node_executions.iter().copied().collect::<BTreeSet<_>>();
         if exact.is_empty()
-            || exact.len() != participations.len()
+            || exact.len() != node_executions.len()
             || exact
                 .iter()
                 .any(|p| p.query_execution_id() != key.execution)
@@ -145,7 +145,7 @@ impl BackendActiveCustodyRegistry {
         }
         let slot = Arc::new(ActiveSlot {
             original_exit,
-            participations: exact,
+            node_executions: exact,
             state: Mutex::new(ReturnState::Reserved),
         });
         slots.insert(key, slot.clone());
@@ -469,7 +469,7 @@ impl BackendActivationReservationObligation {
         }
         if let Some(rows) = original.rows()
             && (rows.binding.frontier.root() != expected_root
-                || !custody.slot.participations.iter().any(|p| {
+                || !custody.slot.node_executions.iter().any(|p| {
                     p.worker_process_id() == rows.binding.frontier.root().worker_process_id()
                 }))
         {
@@ -684,7 +684,7 @@ mod tests {
         BackendActiveCustodyRegistry,
         Arc<super::super::original_exit::OriginalLogicalExit>,
         BackendActiveCustodyKey,
-        ParticipationRef,
+        NodeExecutionRef,
         AttemptActivationIdentity,
         TaskIdentity,
     ) {
@@ -694,7 +694,7 @@ mod tests {
             generation: 7,
             execution: initial,
         };
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             initial,
             novarocks_cluster_types::testkit::coordinator_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -704,14 +704,14 @@ mod tests {
             initial,
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            participation.worker_process_id(),
+            node_execution.worker_process_id(),
         );
         let table = BackendActiveCustodyRegistry::new(Arc::default(), Arc::new(Notify::new()));
         (
             table,
             super::super::original_exit::OriginalLogicalExit::new(),
             key,
-            participation,
+            node_execution,
             activation,
             root,
         )
@@ -719,9 +719,9 @@ mod tests {
 
     #[test]
     fn received_completion_with_wrong_full_activation_never_becomes_an_unused_reservation() {
-        let (table, source, key, participation, expected, root) = fixture();
+        let (table, source, key, node_execution, expected, root) = fixture();
         let reservation = table
-            .reserve_with_original_exit(key, &[participation], Arc::downgrade(&source))
+            .reserve_with_original_exit(key, &[node_execution], Arc::downgrade(&source))
             .unwrap();
         let returned =
             AttemptActivationIdentity::from_parts(expected.actor().get(), expected.execution(), 24);
@@ -751,9 +751,9 @@ mod tests {
 
     #[test]
     fn staged_completion_adopts_same_slot_and_keeps_unproven_return_without_positive_exit() {
-        let (table, source, key, participation, activation, root) = fixture();
+        let (table, source, key, node_execution, activation, root) = fixture();
         let reservation = table
-            .reserve_with_original_exit(key, &[participation], Arc::downgrade(&source))
+            .reserve_with_original_exit(key, &[node_execution], Arc::downgrade(&source))
             .unwrap();
         let mut pending = None;
         reservation.receive_activated_in(&mut pending, ActivatedAttempt::completion(activation));
@@ -816,7 +816,7 @@ mod tests {
 
     #[test]
     fn health_search_stays_in_exact_prefix_and_keeps_first_held_source_order() {
-        let (registry, _, _, original_participation, _, _) = fixture();
+        let (registry, _, _, original_node_execution, _, _) = fixture();
         let original_execution = |attempt| {
             QueryExecutionId::new(QueryId::new(91, 71), AttemptId::new(attempt).unwrap()).unwrap()
         };
@@ -841,14 +841,14 @@ mod tests {
             (later_held, Some("later exact prefix health")),
             (after, Some("foreign later prefix health")),
         ] {
-            let participation = ParticipationRef::new(
+            let node_execution = NodeExecutionRef::new(
                 key.execution,
-                original_participation.coordinator_process_id(),
-                original_participation.worker_process_id(),
+                original_node_execution.coordinator_process_id(),
+                original_node_execution.worker_process_id(),
             );
             reservations.push(
                 registry
-                    .reserve_with_original_exit(key, &[participation], Weak::new())
+                    .reserve_with_original_exit(key, &[node_execution], Weak::new())
                     .unwrap(),
             );
             if let Some(detail) = detail {
@@ -928,7 +928,7 @@ mod tests {
             QueryId::new(i64::MAX, i64::MAX),
         ] {
             let exact = execution(query);
-            let participation = ParticipationRef::new(
+            let node_execution = NodeExecutionRef::new(
                 exact,
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 novarocks_cluster_types::testkit::worker_process_id(),
@@ -940,7 +940,7 @@ mod tests {
                             execution: exact,
                             ..key
                         },
-                        &[participation],
+                        &[node_execution],
                         Weak::new(),
                     )
                     .unwrap(),

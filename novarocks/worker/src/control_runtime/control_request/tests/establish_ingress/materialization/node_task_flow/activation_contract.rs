@@ -69,7 +69,7 @@ impl InstalledBeforeBody {
     pub(super) fn before_adoption(
         &self,
         scene: &Scenario<TaskResources>,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         task: TaskIdentity,
         resources: &TaskResources,
         bundle: &BundleFixture,
@@ -81,7 +81,7 @@ impl InstalledBeforeBody {
                 ));
             }
             // Roles are already consumed and the host has finished all fixture
-            // inventory calls. Holding this actual Participation mutex now delays
+            // inventory calls. Holding this actual NodeExecution mutex now delays
             // projection only; the original physical preparation can return.
             let child = self
                 .children
@@ -92,7 +92,7 @@ impl InstalledBeforeBody {
                 .upgrade()
                 .unwrap();
             let observed = scene.node.with_original_task_projection_locked_for_test(
-                participation,
+                node_execution,
                 task,
                 |installed| {
                     assert!(
@@ -152,7 +152,7 @@ impl InstalledBeforeBody {
         }
         self.body.release();
         if !wait_until(|| {
-            // The Node inventory locks the actual Participation owner, so this
+            // The Node inventory locks the actual NodeExecution owner, so this
             // observes a completed progress turn, not a mid-turn counter.
             let current = bundle.inventory(task);
             current.body_exited
@@ -182,7 +182,7 @@ impl InstalledBeforeBody {
             self.rescued.store(true, Ordering::Release);
             let node = scene.node.clone();
             *self.rescue.lock().unwrap() = Some(std::thread::spawn(move || {
-                node.resume_original_uninvoked_activation_for_test(participation, task)
+                node.resume_original_uninvoked_activation_for_test(node_execution, task)
             }));
         }
         Ok(())
@@ -252,7 +252,7 @@ fn real_node_installed_before_body_exit_preserves_original_activation() {
 }
 
 // The opposite arrival order uses the same Node/kernel/Root and paid ledger.
-// Only the original Participation mutex delays Installed projection; no event or
+// Only the original NodeExecution mutex delays Installed projection; no event or
 // return fact is manufactured and no activation rescue is allowed.
 #[test]
 fn real_node_body_exit_before_installed_preserves_original_activation() {

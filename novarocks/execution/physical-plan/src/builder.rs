@@ -118,7 +118,7 @@ impl FragmentBuilder {
     }
 
     /// Exact input declarations, in the node's input order. A Scan sees only
-    /// its provider outputs.
+    /// its connector outputs.
     pub fn node_ports(&self, node: NodeId) -> Result<Vec<ExprPort>, BuildError> {
         let definition = self
             .nodes
@@ -126,8 +126,8 @@ impl FragmentBuilder {
             .ok_or(BuildError::UnitState(node, "node is not defined"))?;
         let columns: Vec<Vec<ValueId>> = match &definition.kind {
             NodeKind::Scan {
-                provider_outputs, ..
-            } => vec![provider_outputs.iter().map(|(_, v)| *v).collect()],
+                connector_outputs, ..
+            } => vec![connector_outputs.iter().map(|(_, v)| *v).collect()],
             _ => definition
                 .inputs
                 .iter()
@@ -767,9 +767,9 @@ impl FragmentBuilder {
         })
     }
 
-    /// Adds a provider scan.
+    /// Adds a connector scan.
     ///
-    /// A scan's properties are the relation's own: the provider stated what its
+    /// A scan's properties are the relation's own: the connector stated what its
     /// read delivers, so restating it on the node is only a chance to disagree
     /// with it.
     pub fn add_scan(

@@ -95,7 +95,7 @@ impl BridgeCtx<'_> {
     }
 
     /// The private IMV algebra uses Int8. When that internal action is
-    /// declared, materialize the provider's exact Int32 schema and restore
+    /// declared, materialize the connector's exact Int32 schema and restore
     /// the original internal identity with a real cast. Ordinary Delta TVF
     /// projections do not declare this optimizer-private column.
     fn materialize_change_window_sign(
@@ -143,7 +143,7 @@ impl BridgeCtx<'_> {
             }
         }
         // A predicate on the internal sign belongs after its cast. Other scan
-        // predicates retain their original provider pushdown opportunity.
+        // predicates retain their original connector pushdown opportunity.
         let Operator::PhysicalScan(scan_op) = &original.op else {
             unreachable!()
         };
@@ -1387,7 +1387,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_change_window_without_private_action_keeps_exact_provider_projection() {
+    fn ordinary_change_window_without_private_action_keeps_exact_connector_projection() {
         use arrow::datatypes::DataType;
         let mut source = delta_sign_scan(novarocks_scalar_types::FunctionValueType::new(
             DataType::Int8,
@@ -1459,7 +1459,7 @@ mod tests {
             panic!("expected physical sign cast")
         };
         let PhysicalPlanKind::Scan(scan) = &plan.children[0].kind else {
-            panic!("expected raw provider scan")
+            panic!("expected raw connector scan")
         };
         assert_eq!(scan.columns[1].column_id, ColumnId::new_for_test(12));
         assert_eq!(scan.columns[1].value_type.data_type(), &DataType::Int32);
@@ -1529,7 +1529,7 @@ mod tests {
         let cast = &filter.children[0];
         assert!(matches!(cast.kind, PhysicalPlanKind::Project(_)));
         let PhysicalPlanKind::Scan(scan) = &cast.children[0].kind else {
-            panic!("expected provider scan")
+            panic!("expected connector scan")
         };
         assert!(scan.predicates.is_empty());
         assert_eq!(scan.required_columns, Some(vec![ColumnId(1), ColumnId(12)]));
@@ -1570,7 +1570,7 @@ mod tests {
     }
 
     #[test]
-    fn physical_scan_materialized_outputs_keep_extended_provider_columns() {
+    fn physical_scan_materialized_outputs_keep_extended_connector_columns() {
         let payload = output_column(1, "payload");
         let extended = OutputColumn {
             column_id: ColumnId::new_for_test(102),

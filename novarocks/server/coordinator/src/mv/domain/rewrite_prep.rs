@@ -31,7 +31,7 @@ use crate::catalog_application::query_catalog::CatalogResolutionError;
 use crate::mv::domain::refresh::definition::read_stored_mv_query;
 use crate::query_execution::completion_facts::CoordinatorCatalogFacts;
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_connector_types::{ConnectorControlRuntimeId, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogName, ConnectorControlRuntimeId};
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_mv::persistence::{
     documents::MvDocumentError, exact_revision::restore_exact_query_revision,
@@ -48,7 +48,7 @@ use novarocks_sql::compiler::{
 
 pub(crate) fn admitted_runtime(
     application: Option<&dyn novarocks_catalog::CatalogApplicationPort>,
-    catalog: &ConnectorInstanceId,
+    catalog: &CatalogName,
 ) -> Option<ConnectorControlRuntimeId> {
     match application?.admit_catalog_configuration(catalog) {
         novarocks_catalog::CatalogConfigurationAdmission::Ready(facts) => {
@@ -64,17 +64,17 @@ const MAX_REWRITE_NAMES: usize = 16;
 
 fn visible_names(
     hits: Vec<RewriteHit>,
-    mut admit: impl FnMut(&ConnectorInstanceId) -> Option<ConnectorControlRuntimeId>,
+    mut admit: impl FnMut(&CatalogName) -> Option<ConnectorControlRuntimeId>,
 ) -> Vec<RewriteHit> {
     let mut current = std::collections::HashMap::new();
     for hit in &hits {
-        let catalog = &hit.candidate.public_name.instance_id;
+        let catalog = &hit.candidate.public_name.catalog_name;
         current
             .entry(catalog.clone())
             .or_insert_with(|| admit(catalog));
     }
     hits.into_iter()
-        .filter(|hit| hit.is_visible(current[&hit.candidate.public_name.instance_id]))
+        .filter(|hit| hit.is_visible(current[&hit.candidate.public_name.catalog_name]))
         .take(MAX_REWRITE_NAMES)
         .collect()
 }
@@ -128,7 +128,7 @@ pub(crate) async fn freeze_materialized_view_fact_with_ports_async(
             if let Some(Some(read)) = observed.get(relation) {
                 let physical = &read.current.view.table;
                 requested_physical.insert(TableIdentity::new(
-                    physical.instance_id.as_str(),
+                    physical.catalog_name.as_str(),
                     &physical.namespace,
                     &physical.table,
                 ));
@@ -374,7 +374,7 @@ async fn freeze_mv_rewrite_definition_async(
         return Err("MV definition sources do not belong to the original catalog needs".into());
     }
     let identity = TableIdentity::new(
-        public.identity.instance_id.as_str(),
+        public.identity.catalog_name.as_str(),
         &public.identity.namespace,
         &public.identity.view,
     );
@@ -397,11 +397,11 @@ async fn freeze_mv_rewrite_definition_async(
         )?,
         read.revision
             .object_identity()
-            .provider()
+            .connector()
             .as_str()
             .to_string(),
         Some(TableIdentity::new(
-            target.instance_id.as_str(),
+            target.catalog_name.as_str(),
             &target.namespace,
             &target.table,
         )),
@@ -431,23 +431,23 @@ pub(crate) fn bind_publication_snapshot(
     use crate::catalog_application::query_catalog::connector_table_materialization_from_metadata;
     use crate::catalog_application::query_materializer::connector_query_binding_from_materialization;
     use crate::connector::schema_creation;
-    use crate::mv::domain::view_read::provider_error;
+    use crate::mv::domain::view_read::connector_error;
     use novarocks_connector_types::ConnectorReadSelector;
 
-    let provider = planning.binding().metadata();
+    let connector = planning.binding().metadata();
     let projected = schema_creation::with_schema_creation(context, |creation| {
-        provider.create_observed_snapshot(original, snapshot, context, creation)
+        connector.create_observed_snapshot(original, snapshot, context, creation)
     })
-    .map_err(|error| provider_error(schema_creation::connector_schema_error(error)))?;
-    let selector = provider
+    .map_err(|error| connector_error(schema_creation::connector_schema_error(error)))?;
+    let selector = connector
         .read_selector_from_exact_revision(&projected.table, revision)
-        .map_err(provider_error)?;
+        .map_err(connector_error)?;
     if projected.identity != original.identity
         || projected.source_read_facts().is_none()
         || selector != ConnectorReadSelector::SnapshotId(snapshot)
-        || &provider
+        || &connector
             .exact_semantic_revision(&original.table, ConnectorReadSelector::SnapshotId(snapshot))
-            .map_err(provider_error)?
+            .map_err(connector_error)?
             != revision
         || projected.version != original.version
     {
@@ -463,7 +463,7 @@ pub(crate) fn bind_publication_snapshot(
         snapshot,
         view.metadata_version.digest(),
     );
-    let catalog = table.instance_id.clone();
+    let catalog = table.catalog_name.clone();
     let namespace = table.namespace.clone();
     let name = table.table.clone();
     let mut materialization =
@@ -557,7 +557,7 @@ fn freeze_mv_rewrite_selection(
         SqlMvRewritePublicationRelation::new(
             format!(
                 "{}.{}.{}",
-                target.instance_id.as_str(),
+                target.catalog_name.as_str(),
                 target.namespace,
                 target.table
             ),
@@ -654,8 +654,8 @@ mod tests {
         use super::freeze_mv_rewrite_selection;
         use crate::mv::domain::persistence::source_bindings::view_binding_dependency;
         use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorExactSemanticRevision, ConnectorInstanceId,
-            ConnectorProviderId,
+            CatalogHandle, CatalogName, CatalogVersion, ConnectorExactSemanticRevision,
+            ConnectorName,
         };
         use novarocks_mv::freshness::mv_read_binding_matches;
         use novarocks_mv::persistence::codec::{SourceEndpointVisibility, ViewBindingFacts};
@@ -668,7 +668,7 @@ mod tests {
             KeyedProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11));
         let projection = fixture.build().unwrap();
         let catalog = CatalogHandle::new(
-            ConnectorInstanceId::parse("ice").unwrap(),
+            CatalogName::parse("ice").unwrap(),
             CatalogVersion::from_bytes([1; 32]),
         );
         let frozen = observed_current_keyed(&projection, catalog);
@@ -688,7 +688,7 @@ mod tests {
         }
         assert!(mv_read_binding_matches(&published, &published));
         let output = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             &frozen.view.object_id,
             frozen.publication_snapshot,
         )
@@ -770,8 +770,7 @@ mod tests {
     fn a_single_name_limit_applies_after_runtime_admission_and_before_verification() {
         use novarocks_catalog_types::naming::TableIdentity;
         use novarocks_connector_types::{
-            ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorTableObjectId,
-            ConnectorViewIdentity,
+            CatalogName, ConnectorControlRuntimeId, ConnectorTableObjectId, ConnectorViewIdentity,
         };
         use novarocks_mv::persistence::identity::ObjectIdentity;
         use novarocks_mv::rewrite_index::{Candidate, RewriteIndex, SourceRef};
@@ -781,7 +780,7 @@ mod tests {
         for catalog in ["reporting", "mart", "cold", "absent"] {
             for ordinal in (0..10).rev() {
                 let public_name = ConnectorViewIdentity {
-                    instance_id: ConnectorInstanceId::parse(catalog).unwrap(),
+                    catalog_name: CatalogName::parse(catalog).unwrap(),
                     namespace: "db".into(),
                     view: format!("v{ordinal}").into(),
                 };
@@ -841,10 +840,10 @@ mod tests {
 
     #[test]
     fn only_delivered_definitions_reserve_identity_and_answer_space() {
-        use novarocks_connector_types::ConnectorInstanceId;
+        use novarocks_connector_types::CatalogName;
         use novarocks_sql::compiler::{MvIdentity, SqlCompileError};
         let identity =
-            |catalog: &str| MvIdentity::new(ConnectorInstanceId::parse(catalog).unwrap(), [7; 16]);
+            |catalog: &str| MvIdentity::new(CatalogName::parse(catalog).unwrap(), [7; 16]);
         let mut space = super::AnswerSpace {
             remaining: 9,
             delivered: HashSet::new(),

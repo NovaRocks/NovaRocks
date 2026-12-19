@@ -92,7 +92,7 @@ pub(crate) enum RuntimeFilterGate {
 
 /// Evaluates the key of each binding of one consumer set over the chunk the
 /// set filters. The consumer state decides which bindings apply, in which
-/// order and over which rows; a provider only supplies what a binding's key
+/// order and over which rows; a connector only supplies what a binding's key
 /// is, independently of compiled key evaluation.
 pub(crate) trait RuntimeFilterKeyProvider {
     /// The chunk every key is evaluated over and every mask selects from,
@@ -233,7 +233,7 @@ impl ConsumerPredicate {
 impl RuntimeFilterConsumerState {
     /// Validates every binding in order: its activation and membership
     /// contract, then `validate_key`, which checks the key coordinate the
-    /// caller's provider evaluates for the binding at that position.
+    /// caller's connector evaluates for the binding at that position.
     pub(crate) fn from_contracts(
         owner: &'static str,
         contracts: Vec<execution::RuntimeFilterConsumerContract>,
@@ -764,11 +764,11 @@ fn validate_membership_consumer_contracts(
     Ok(())
 }
 
-struct RuntimeFilterProcessorConsumers {
+struct RuntimeFilterOperatorConsumers {
     state: RuntimeFilterConsumerState,
     keys: CompiledRuntimeFilterKeys,
 }
-impl RuntimeFilterProcessorConsumers {
+impl RuntimeFilterOperatorConsumers {
     fn state(&self) -> &RuntimeFilterConsumerState {
         &self.state
     }
@@ -786,12 +786,12 @@ impl RuntimeFilterProcessorConsumers {
     }
 }
 
-pub(crate) struct WorkerRuntimeFilterProcessorFactory {
+pub(crate) struct WorkerRuntimeFilterOperatorFactory {
     name: String,
     consumers: Arc<CompiledRuntimeFilterConsumers>,
 }
 
-impl WorkerRuntimeFilterProcessorFactory {
+impl WorkerRuntimeFilterOperatorFactory {
     pub(crate) fn new_compiled(
         owner_node_id: i32,
         consumers: Arc<CompiledRuntimeFilterConsumers>,
@@ -803,16 +803,16 @@ impl WorkerRuntimeFilterProcessorFactory {
     }
 }
 
-impl OperatorFactory for WorkerRuntimeFilterProcessorFactory {
+impl OperatorFactory for WorkerRuntimeFilterOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
         Box::new(crate::exec::pipeline::shape::Transform::hydrating(
-            WorkerRuntimeFilterProcessor {
+            WorkerRuntimeFilterOperator {
                 name: self.name.clone(),
-                consumers: RuntimeFilterProcessorConsumers {
+                consumers: RuntimeFilterOperatorConsumers {
                     state: self.consumers.state().clone(),
                     keys: self.consumers.driver_keys(),
                 },
@@ -823,14 +823,14 @@ impl OperatorFactory for WorkerRuntimeFilterProcessorFactory {
     }
 }
 
-struct WorkerRuntimeFilterProcessor {
+struct WorkerRuntimeFilterOperator {
     name: String,
-    consumers: RuntimeFilterProcessorConsumers,
+    consumers: RuntimeFilterOperatorConsumers,
     event_sink: Arc<dyn TaskEventSink>,
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
 }
 
-impl OperatorLifecycle for WorkerRuntimeFilterProcessor {
+impl OperatorLifecycle for WorkerRuntimeFilterOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -861,8 +861,8 @@ impl OperatorLifecycle for WorkerRuntimeFilterProcessor {
         self.consumers.state().bind(state)
     }
 }
-impl crate::exec::pipeline::operator::InputEncodingPolicy for WorkerRuntimeFilterProcessor {}
-impl crate::exec::pipeline::shape::TransformKernel for WorkerRuntimeFilterProcessor {
+impl crate::exec::pipeline::operator::InputEncodingPolicy for WorkerRuntimeFilterOperator {}
+impl crate::exec::pipeline::shape::TransformKernel for WorkerRuntimeFilterOperator {
     fn admission(
         &self,
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
@@ -948,7 +948,7 @@ mod tests {
     }
 
     /// LocalCompiler authors the typed Values and identity Project. The RF
-    /// processor fixture adds its own unit over that exact Project output and
+    /// operator fixture adds its own unit over that exact Project output and
     /// publishes the resulting graph through the checked LocalProgram owner.
     fn compiled_consumers(
         error: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
@@ -1435,9 +1435,9 @@ mod tests {
     }
 
     #[test]
-    fn processor_defers_subscription_until_activation() {
+    fn operator_defers_subscription_until_activation() {
         let error = RuntimeState::default().error_state();
-        let factory = WorkerRuntimeFilterProcessorFactory::new_compiled(
+        let factory = WorkerRuntimeFilterOperatorFactory::new_compiled(
             7,
             compiled_consumers(error).consumers,
         );
@@ -1449,16 +1449,14 @@ mod tests {
             calls: Arc::clone(&calls),
         });
         let state = RuntimeState::default().with_runtime_filter_session(Some(session));
-        let mut processor = factory.create(1, 0);
-        processor.set_construction_factory(actual_evaluation_factory(&state));
+        let mut operator = factory.create(1, 0);
+        operator.set_construction_factory(actual_evaluation_factory(&state));
 
-        processor.prepare().expect("prepare processor");
-        processor
-            .bind_runtime_state(&state)
-            .expect("bind processor");
+        operator.prepare().expect("prepare operator");
+        operator.bind_runtime_state(&state).expect("bind operator");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-        processor.activate(&state).expect("activate processor");
+        operator.activate(&state).expect("activate operator");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
@@ -1917,7 +1915,7 @@ mod tests {
     }
 
     struct GatedPipeline {
-        driver: crate::exec::pipeline::driver::PipelineDriver,
+        driver: crate::exec::pipeline::driver::Driver,
         chunks: Arc<Mutex<std::collections::VecDeque<Chunk>>>,
         finished: Arc<std::sync::atomic::AtomicBool>,
         source: Arc<Observable>,
@@ -1948,17 +1946,15 @@ mod tests {
             .with_runtime_filter_session(session),
         );
         let fixture = compiled_consumers(state.error_state());
-        let factory = WorkerRuntimeFilterProcessorFactory::new_compiled(5, fixture.consumers);
-        let mut processor = factory.create(1, 0);
-        processor.set_construction_factory(actual_evaluation_factory(&state));
-        processor
-            .bind_runtime_state(&state)
-            .expect("bind processor");
+        let factory = WorkerRuntimeFilterOperatorFactory::new_compiled(5, fixture.consumers);
+        let mut operator = factory.create(1, 0);
+        operator.set_construction_factory(actual_evaluation_factory(&state));
+        operator.bind_runtime_state(&state).expect("bind operator");
         let chunks = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let source = Arc::new(Observable::new());
         let values = Arc::new(Mutex::new(Vec::new()));
-        let driver = crate::exec::pipeline::driver::PipelineDriver::new(
+        let driver = crate::exec::pipeline::driver::Driver::new(
             1,
             vec![
                 Box::new(crate::exec::pipeline::shape::Source::new(QueueSource {
@@ -1966,7 +1962,7 @@ mod tests {
                     finished: Arc::clone(&finished),
                     observable: Arc::clone(&source),
                 })),
-                processor,
+                operator,
                 Box::new(crate::exec::pipeline::shape::Transform::hydrating(
                     CollectSink {
                         values: Arc::clone(&values),
@@ -1990,7 +1986,7 @@ mod tests {
     }
 
     #[test]
-    fn a_processor_gate_holds_the_first_chunk_on_its_edge_until_it_opens() {
+    fn an_operator_gate_holds_the_first_chunk_on_its_edge_until_it_opens() {
         use crate::exec::pipeline::driver::DriverState;
         use crate::exec::pipeline::operator::BlockedReason;
 

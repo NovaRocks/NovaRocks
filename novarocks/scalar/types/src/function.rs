@@ -992,7 +992,7 @@ mod tests {
                 "unknown".to_owned(),
             )]));
         assert!(FunctionValueType::try_from_field(&unknown).is_err());
-        let item = Field::new("provider_item", DataType::LargeBinary, false).with_metadata(
+        let item = Field::new("connector_item", DataType::LargeBinary, false).with_metadata(
             std::collections::HashMap::<String, String>::from([
                 (NR_LOGICAL_TYPE_KEY.to_owned(), "json".to_owned()),
                 ("provider.field_id".to_owned(), "91".to_owned()),

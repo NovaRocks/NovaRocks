@@ -21,7 +21,7 @@
 //! - Used as terminal sink when no materialized output is required.
 //!
 //! Key exported interfaces:
-//! - Types: `NoopSinkFactory`.
+//! - Types: `NoopSinkOperatorFactory`.
 //!
 //! Current limitations:
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
@@ -40,11 +40,11 @@ use crate::exec::pipeline::{
 };
 
 /// Factory for terminal sinks that consume input without producing downstream output.
-pub struct NoopSinkFactory {
+pub struct NoopSinkOperatorFactory {
     name: String,
 }
 
-impl NoopSinkFactory {
+impl NoopSinkOperatorFactory {
     pub fn new() -> Self {
         Self {
             name: "NOOP_SINK".to_string(),
@@ -52,13 +52,13 @@ impl NoopSinkFactory {
     }
 }
 
-impl Default for NoopSinkFactory {
+impl Default for NoopSinkOperatorFactory {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl OperatorFactory for NoopSinkFactory {
+impl OperatorFactory for NoopSinkOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }

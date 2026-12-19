@@ -24,8 +24,8 @@ use crate::planner::physical::{PhysicalPlanKind, PhysicalPlanNode};
 use crate::planner::physical::{PhysicalPlanStats, PlannerConfidence};
 use arrow::datatypes::DataType;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName,
 };
 use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
 use std::collections::HashMap;
@@ -83,12 +83,12 @@ pub(super) fn values(columns: Vec<OutputColumn>, rows: Vec<Vec<TypedExpr>>) -> P
 }
 
 pub(super) fn write_handle() -> ConnectorEncodedPayload {
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
-    let instance = ConnectorInstanceId::parse("warehouse").unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    let selected_catalog_name = CatalogName::parse("warehouse").unwrap();
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            provider,
-            CatalogHandle::new(instance, CatalogVersion::from_bytes([9; 32])),
+            connector,
+            CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([9; 32])),
             ConnectorCodecCategory::WriteHandle,
         ),
         vec![7].into(),

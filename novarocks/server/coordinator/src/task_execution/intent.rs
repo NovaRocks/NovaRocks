@@ -33,22 +33,22 @@ use novarocks_cluster_types::WorkerProcessId;
 #[cfg(test)]
 use novarocks_execution::task_execution::FetchTaskDynamicFilters;
 use novarocks_execution_types::{
-    AbortParticipation, AdvanceParticipationDomain, CancelTask, OperationKind, OperationOutcome,
-    ParticipationCreationHeader, ReleaseParticipation, SafeDetail, TaskDomainUpdate,
+    AbortNodeExecution, AdvanceNodeExecutionDomain, CancelTask, NodeExecutionCreationHeader,
+    OperationKind, OperationOutcome, ReleaseNodeExecution, SafeDetail, TaskDomainUpdate,
     TaskOperationId, UpdateTask,
 };
 /// One immutable request an owner has decided to make.
 #[derive(Clone, Debug)]
 pub enum OperationIntent {
-    CreationHeader(Arc<ParticipationCreationHeader>),
+    CreationHeader(Arc<NodeExecutionCreationHeader>),
     /// One task's create, holding its frozen parts. Every send of the create
     /// holds the same parts.
     CreateTask(super::creation::CreateTaskIntent),
     UpdateTask(Arc<UpdateTask>),
-    AdvanceParticipationDomain(Arc<AdvanceParticipationDomain>),
+    AdvanceNodeExecutionDomain(Arc<AdvanceNodeExecutionDomain>),
     CancelTask(CancelTask),
-    AbortParticipation(AbortParticipation),
-    ReleaseParticipation(ReleaseParticipation),
+    AbortNodeExecution(AbortNodeExecution),
+    ReleaseNodeExecution(ReleaseNodeExecution),
     #[cfg(test)]
     FetchTaskDynamicFilters(FetchTaskDynamicFilters),
 }
@@ -71,7 +71,7 @@ impl OperationIntent {
                     *request = Arc::new(request.as_ref().clone().with_max_wait(remaining))
                 }
             }
-            Self::AdvanceParticipationDomain(request) => {
+            Self::AdvanceNodeExecutionDomain(request) => {
                 if remaining < request.envelope().max_wait() {
                     *request = Arc::new(request.as_ref().clone().with_max_wait(remaining))
                 }
@@ -79,10 +79,10 @@ impl OperationIntent {
             Self::CancelTask(request) => {
                 *request = request.with_max_wait(request.envelope().max_wait().min(remaining))
             }
-            Self::AbortParticipation(request) => {
+            Self::AbortNodeExecution(request) => {
                 *request = request.with_max_wait(request.envelope().max_wait().min(remaining))
             }
-            Self::ReleaseParticipation(request) => {
+            Self::ReleaseNodeExecution(request) => {
                 *request = request.with_max_wait(request.envelope().max_wait().min(remaining))
             }
             #[cfg(test)]
@@ -94,10 +94,10 @@ impl OperationIntent {
             Self::CreationHeader(request) => request.envelope().kind(),
             Self::CreateTask(request) => request.envelope().kind(),
             Self::UpdateTask(request) => request.envelope().kind(),
-            Self::AdvanceParticipationDomain(request) => request.envelope().kind(),
+            Self::AdvanceNodeExecutionDomain(request) => request.envelope().kind(),
             Self::CancelTask(request) => request.envelope().kind(),
-            Self::AbortParticipation(request) => request.envelope().kind(),
-            Self::ReleaseParticipation(request) => request.envelope().kind(),
+            Self::AbortNodeExecution(request) => request.envelope().kind(),
+            Self::ReleaseNodeExecution(request) => request.envelope().kind(),
             #[cfg(test)]
             Self::FetchTaskDynamicFilters(request) => request.envelope().kind(),
         }
@@ -108,10 +108,10 @@ impl OperationIntent {
             Self::CreationHeader(request) => request.envelope().operation_id(),
             Self::CreateTask(request) => request.envelope().operation_id(),
             Self::UpdateTask(request) => request.envelope().operation_id(),
-            Self::AdvanceParticipationDomain(request) => request.envelope().operation_id(),
+            Self::AdvanceNodeExecutionDomain(request) => request.envelope().operation_id(),
             Self::CancelTask(request) => request.envelope().operation_id(),
-            Self::AbortParticipation(request) => request.envelope().operation_id(),
-            Self::ReleaseParticipation(request) => request.envelope().operation_id(),
+            Self::AbortNodeExecution(request) => request.envelope().operation_id(),
+            Self::ReleaseNodeExecution(request) => request.envelope().operation_id(),
             #[cfg(test)]
             Self::FetchTaskDynamicFilters(request) => request.envelope().operation_id(),
         }
@@ -135,15 +135,15 @@ impl OperationIntent {
     /// The backend process this request is addressed to.
     pub fn worker_process_id(&self) -> WorkerProcessId {
         match self {
-            Self::CreationHeader(request) => request.participation().worker_process_id(),
+            Self::CreationHeader(request) => request.node_execution().worker_process_id(),
             Self::CreateTask(request) => request.identity().worker_process_id(),
             Self::UpdateTask(request) => request.identity().worker_process_id(),
-            Self::AdvanceParticipationDomain(request) => {
-                request.participation().worker_process_id()
+            Self::AdvanceNodeExecutionDomain(request) => {
+                request.node_execution().worker_process_id()
             }
             Self::CancelTask(request) => request.identity().worker_process_id(),
-            Self::AbortParticipation(request) => request.participation().worker_process_id(),
-            Self::ReleaseParticipation(request) => request.participation().worker_process_id(),
+            Self::AbortNodeExecution(request) => request.node_execution().worker_process_id(),
+            Self::ReleaseNodeExecution(request) => request.node_execution().worker_process_id(),
             #[cfg(test)]
             Self::FetchTaskDynamicFilters(request) => request.identity().worker_process_id(),
         }

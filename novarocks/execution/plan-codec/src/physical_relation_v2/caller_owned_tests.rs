@@ -94,7 +94,7 @@ fn relation_caller_owned_hand_wire_layout_and_original_namespace_loans() {
             expected_bytes
         );
         work.finish()?;
-        let bindings = decode_provider_bindings(
+        let bindings = decode_connector_bindings(
             reads.bindings().as_wire(),
             PRIOR,
             binding_limits(),
@@ -108,7 +108,7 @@ fn relation_caller_owned_hand_wire_layout_and_original_namespace_loans() {
             &control,
         )
         .unwrap();
-        let receiving_reads = decode_provider_reads(
+        let receiving_reads = decode_connector_reads(
             reads.as_wire(),
             &bindings,
             &payloads,
@@ -177,7 +177,7 @@ fn run_in(
 ) -> Result<(), Error> {
     with_sources(control, |sources, reads, types| {
         if decode {
-            let bindings = decode_provider_bindings(
+            let bindings = decode_connector_bindings(
                 reads.bindings().as_wire(),
                 PRIOR,
                 binding_limits(),
@@ -191,7 +191,7 @@ fn run_in(
                 control,
             )
             .unwrap();
-            let reads = decode_provider_reads(
+            let reads = decode_connector_reads(
                 reads.as_wire(),
                 &bindings,
                 &payloads,
@@ -310,7 +310,7 @@ fn relation_caller_owned_all_nine_axes_exact_and_one_under_original_source() {
                 Err(Error::Control(CompileControlError::ResourceExhausted))
             ));
         }
-        let bindings = decode_provider_bindings(
+        let bindings = decode_connector_bindings(
             reads.bindings().as_wire(),
             PRIOR,
             binding_limits(),
@@ -324,7 +324,7 @@ fn relation_caller_owned_all_nine_axes_exact_and_one_under_original_source() {
             &control,
         )
         .unwrap();
-        let reads = decode_provider_reads(
+        let reads = decode_connector_reads(
             reads.as_wire(),
             &bindings,
             &payloads,
@@ -451,12 +451,12 @@ fn run_selected(
 ) -> Result<(), Error> {
     with_sources(control, |sources, reads, types| {
         let bindings =
-            decode_provider_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), control)
+            decode_connector_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), control)
                 .unwrap();
         let payloads =
             decode_connector_payloads(reads.payloads().as_wire(), PRIOR, payload_limits(), control)
                 .unwrap();
-        let reads = decode_provider_reads(
+        let reads = decode_connector_reads(
             reads.as_wire(),
             &bindings,
             &payloads,
@@ -587,7 +587,7 @@ fn relation_caller_owned_actual_wide_guarantees_keep_order_and_sample_real_quant
             }
         }
         control.arm(None);
-        let bindings = decode_provider_bindings(
+        let bindings = decode_connector_bindings(
             reads.bindings().as_wire(),
             PRIOR,
             binding_limits(),
@@ -601,7 +601,7 @@ fn relation_caller_owned_actual_wide_guarantees_keep_order_and_sample_real_quant
             &control,
         )
         .unwrap();
-        let reads = decode_provider_reads(
+        let reads = decode_connector_reads(
             reads.as_wire(),
             &bindings,
             &payloads,
@@ -666,7 +666,7 @@ fn relation_caller_owned_actual_wide_guarantees_keep_order_and_sample_real_quant
 fn relation_receiver_actual_ordering_request_beats_late_control() {
     let control = Control::default();
     with_sources(&control, |_, reads, types| {
-        let bindings = decode_provider_bindings(
+        let bindings = decode_connector_bindings(
             reads.bindings().as_wire(),
             PRIOR,
             binding_limits(),
@@ -680,7 +680,7 @@ fn relation_receiver_actual_ordering_request_beats_late_control() {
             &control,
         )
         .unwrap();
-        let reads = decode_provider_reads(
+        let reads = decode_connector_reads(
             reads.as_wire(),
             &bindings,
             &payloads,

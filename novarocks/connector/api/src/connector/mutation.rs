@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! FE-only provider-neutral catalog mutation contract.
+//! FE-only connector-neutral catalog mutation contract.
 // Design: ADR-0017 (docs/adr/ADR-0017-connector-catalog-mutation-outcomes.md)
 
 use novarocks_connector_types::ConnectorMutationOperationId;
@@ -33,10 +33,11 @@ use bytes::Bytes;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ConnectorCommittedPartitioning, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorNamespaceIdentity,
-    ConnectorObjectKind, ConnectorProcessLocalPayload, ConnectorProviderBindingKey,
-    ConnectorRequestContext, ConnectorTableIdentity, ConnectorTableObjectId, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorCommittedPartitioning,
+    ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorNamespaceIdentity,
+    ConnectorObjectKind, ConnectorProcessLocalPayload, ConnectorRequestContext,
+    ConnectorTableIdentity, ConnectorTableObjectId, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -410,11 +411,11 @@ pub enum ConnectorCatalogMutationOperation {
         /// is to bypass the SPI entirely (SPI-5I F6).
         authority: ConnectorPropertyAuthority,
         /// Optional exact committed default partitioning that must still be
-        /// current when the provider applies the property changes.
+        /// current when the connector applies the property changes.
         ///
         /// This closes the gap between an atomic managed publication and its
         /// later engine-owned descriptor projection without exposing a
-        /// provider-specific partition spec. Ordinary property mutations do
+        /// connector-specific partition spec. Ordinary property mutations do
         /// not require this precondition and pass `None`.
         expected_committed_partitioning: Option<ConnectorCommittedPartitioning>,
     },
@@ -433,7 +434,7 @@ pub struct ConnectorManagedDropFence {
 impl ConnectorManagedDropFence {
     pub fn validate_for(
         &self,
-        owner: &ConnectorProviderBindingKey,
+        owner: &LocalConnectorBindingKey,
         operation: ConnectorMutationOperationId,
         target: &ConnectorTableIdentity,
     ) -> Result<(), ConnectorError> {
@@ -486,7 +487,7 @@ impl ConnectorCatalogMutationOperation {
 
     fn validate_for(
         &self,
-        owner: &ConnectorProviderBindingKey,
+        owner: &LocalConnectorBindingKey,
         operation_id: ConnectorMutationOperationId,
     ) -> Result<(), ConnectorError> {
         self.validate()?;
@@ -500,18 +501,18 @@ impl ConnectorCatalogMutationOperation {
 #[derive(Clone)]
 pub struct ConnectorCatalogMutationRequest {
     pub operation_id: ConnectorMutationOperationId,
-    pub target: ConnectorProviderBindingKey,
+    pub target: LocalConnectorBindingKey,
     pub operation: ConnectorCatalogMutationOperation,
     pub context: ConnectorRequestContext,
 }
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct ConnectorCatalogMutationReceipt {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     operation_id: ConnectorMutationOperationId,
     operation_kind: Arc<str>,
-    provider_version: Option<Bytes>,
+    connector_version: Option<Bytes>,
     committed_version: Option<ConnectorCommittedVersion>,
     resulting_row_count: Option<u64>,
     committed_view: Option<Box<Result<super::ConnectorCurrentView, ConnectorError>>>,
@@ -520,13 +521,13 @@ pub struct ConnectorCatalogMutationReceipt {
 
 impl ConnectorCatalogMutationReceipt {
     pub fn try_new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         operation_id: ConnectorMutationOperationId,
         operation_kind: impl Into<Arc<str>>,
-        provider_version: Option<Bytes>,
+        connector_version: Option<Bytes>,
     ) -> Result<Self, ConnectorError> {
-        if provider_version
+        if connector_version
             .as_ref()
             .is_some_and(|value| value.len() > MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES)
         {
@@ -540,7 +541,7 @@ impl ConnectorCatalogMutationReceipt {
             incarnation,
             operation_id,
             operation_kind: operation_kind.into(),
-            provider_version,
+            connector_version,
             committed_version: None,
             resulting_row_count: None,
             committed_view: None,
@@ -549,11 +550,11 @@ impl ConnectorCatalogMutationReceipt {
     }
 
     pub fn try_new_with_committed_version(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         operation_id: ConnectorMutationOperationId,
         operation_kind: impl Into<Arc<str>>,
-        provider_version: Option<Bytes>,
+        connector_version: Option<Bytes>,
         committed_version: Option<ConnectorCommittedVersion>,
     ) -> Result<Self, ConnectorError> {
         let mut receipt = Self::try_new(
@@ -561,7 +562,7 @@ impl ConnectorCatalogMutationReceipt {
             incarnation,
             operation_id,
             operation_kind,
-            provider_version,
+            connector_version,
         )?;
         if let Some(version) = &committed_version {
             version.validate()?;
@@ -571,11 +572,11 @@ impl ConnectorCatalogMutationReceipt {
     }
 
     pub fn try_new_with_committed_facts(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         operation_id: ConnectorMutationOperationId,
         operation_kind: impl Into<Arc<str>>,
-        provider_version: Option<Bytes>,
+        connector_version: Option<Bytes>,
         committed_version: ConnectorCommittedVersion,
         resulting_row_count: u64,
     ) -> Result<Self, ConnectorError> {
@@ -584,17 +585,17 @@ impl ConnectorCatalogMutationReceipt {
             incarnation,
             operation_id,
             operation_kind,
-            provider_version,
+            connector_version,
             Some(committed_version),
         )?;
         receipt.resulting_row_count = Some(resulting_row_count);
         Ok(receipt)
     }
 
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    pub const fn incarnation(&self) -> ProviderBindingEpoch {
+    pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
     pub const fn operation_id(&self) -> ConnectorMutationOperationId {
@@ -603,8 +604,8 @@ impl ConnectorCatalogMutationReceipt {
     pub fn operation_kind(&self) -> &str {
         &self.operation_kind
     }
-    pub fn provider_version(&self) -> Option<&Bytes> {
-        self.provider_version.as_ref()
+    pub fn connector_version(&self) -> Option<&Bytes> {
+        self.connector_version.as_ref()
     }
 
     pub fn committed_version(&self) -> Option<&ConnectorCommittedVersion> {
@@ -651,8 +652,8 @@ impl fmt::Debug for ConnectorCatalogMutationReceipt {
             .field("operation_id", &self.operation_id)
             .field("operation_kind", &self.operation_kind)
             .field(
-                "provider_version_len",
-                &self.provider_version.as_ref().map(Bytes::len),
+                "connector_version_len",
+                &self.connector_version.as_ref().map(Bytes::len),
             )
             .field("committed_version", &self.committed_version)
             .field("resulting_row_count", &self.resulting_row_count)
@@ -663,11 +664,11 @@ impl fmt::Debug for ConnectorCatalogMutationReceipt {
 #[derive(Clone)]
 pub struct ExternalMutationEvidence {
     schema_version: u16,
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     operation_id: ConnectorMutationOperationId,
     operation_kind: Arc<str>,
-    provider_payload: Bytes,
+    connector_payload: Bytes,
     // An in-process owner is neither a wire fact nor an evidence identity.
     process_local_payload: Option<ConnectorProcessLocalPayload>,
 }
@@ -679,7 +680,7 @@ impl PartialEq for ExternalMutationEvidence {
             && self.incarnation == other.incarnation
             && self.operation_id == other.operation_id
             && self.operation_kind == other.operation_kind
-            && self.provider_payload == other.provider_payload
+            && self.connector_payload == other.connector_payload
     }
 }
 impl Eq for ExternalMutationEvidence {}
@@ -687,13 +688,13 @@ impl Eq for ExternalMutationEvidence {}
 impl ExternalMutationEvidence {
     pub fn try_new(
         schema_version: u16,
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         operation_id: ConnectorMutationOperationId,
         operation_kind: impl Into<Arc<str>>,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
     ) -> Result<Self, ConnectorError> {
-        if provider_payload.len() > MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES {
+        if connector_payload.len() > MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::ResourceExhausted,
                 "external mutation evidence exceeds 64 KiB",
@@ -705,19 +706,19 @@ impl ExternalMutationEvidence {
             incarnation,
             operation_id,
             operation_kind: operation_kind.into(),
-            provider_payload,
+            connector_payload,
             process_local_payload: None,
         })
     }
 
-    /// Retain a provider-owned in-process observation owner. Attachment must
+    /// Retain a connector-owned in-process observation owner. Attachment must
     /// match the complete generation; it never changes serializable evidence.
     pub fn with_process_local_payload(
         mut self,
         payload: ConnectorProcessLocalPayload,
     ) -> Result<Self, ConnectorError> {
-        payload.validate_owner(&ConnectorProviderBindingKey {
-            instance_id: self.descriptor.instance_id.clone(),
+        payload.validate_owner(&LocalConnectorBindingKey {
+            catalog_name: self.descriptor.catalog_name.clone(),
             incarnation: self.incarnation,
         })?;
         if self.process_local_payload.is_some() {
@@ -745,10 +746,10 @@ impl ExternalMutationEvidence {
     pub const fn schema_version(&self) -> u16 {
         self.schema_version
     }
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    pub const fn incarnation(&self) -> ProviderBindingEpoch {
+    pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
     pub const fn operation_id(&self) -> ConnectorMutationOperationId {
@@ -757,22 +758,22 @@ impl ExternalMutationEvidence {
     pub fn operation_kind(&self) -> &str {
         &self.operation_kind
     }
-    pub fn provider_payload(&self) -> &Bytes {
-        &self.provider_payload
+    pub fn connector_payload(&self) -> &Bytes {
+        &self.connector_payload
     }
 
     pub fn digest(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
         hasher.update(self.schema_version.to_be_bytes());
-        hasher.update(self.descriptor.provider_id.as_str().as_bytes());
+        hasher.update(self.descriptor.connector_name.as_str().as_bytes());
         hasher.update([0]);
-        hasher.update(self.descriptor.instance_id.as_str().as_bytes());
+        hasher.update(self.descriptor.catalog_name.as_str().as_bytes());
         hasher.update([0]);
         hasher.update(self.incarnation.to_bytes());
         hasher.update(self.operation_id.to_bytes());
         hasher.update(self.operation_kind.as_bytes());
         hasher.update([0]);
-        hasher.update(self.provider_payload.as_ref());
+        hasher.update(self.connector_payload.as_ref());
         hasher.finalize().into()
     }
 
@@ -781,10 +782,10 @@ impl ExternalMutationEvidence {
     /// reimplements connector identity parsing.
     pub fn try_to_wire_v1(&self) -> Result<Bytes, ConnectorError> {
         const MAGIC: &[u8; 4] = b"EME1";
-        let provider_id = self.descriptor.provider_id.as_str().as_bytes();
-        let instance_id = self.descriptor.instance_id.as_str().as_bytes();
+        let connector_name = self.descriptor.connector_name.as_str().as_bytes();
+        let catalog_name = self.descriptor.catalog_name.as_str().as_bytes();
         let operation_kind = self.operation_kind.as_bytes();
-        let payload = self.provider_payload.as_ref();
+        let payload = self.connector_payload.as_ref();
         let bounded_u16 = |value: &[u8], field: &str| {
             u16::try_from(value.len()).map_err(|_| {
                 ConnectorError::new(
@@ -793,8 +794,8 @@ impl ExternalMutationEvidence {
                 )
             })
         };
-        let provider_id_len = bounded_u16(provider_id, "provider ID")?;
-        let instance_id_len = bounded_u16(instance_id, "instance ID")?;
+        let connector_name_len = bounded_u16(connector_name, "connector name")?;
+        let catalog_name_len = bounded_u16(catalog_name, "catalog name")?;
         let operation_kind_len = bounded_u16(operation_kind, "operation kind")?;
         let payload_len = u32::try_from(payload.len()).map_err(|_| {
             ConnectorError::new(
@@ -806,9 +807,9 @@ impl ExternalMutationEvidence {
             MAGIC.len()
                 + 2
                 + 2
-                + provider_id.len()
+                + connector_name.len()
                 + 2
-                + instance_id.len()
+                + catalog_name.len()
                 + 16
                 + 16
                 + 2
@@ -818,10 +819,10 @@ impl ExternalMutationEvidence {
         );
         encoded.extend_from_slice(MAGIC);
         encoded.extend_from_slice(&self.schema_version.to_be_bytes());
-        encoded.extend_from_slice(&provider_id_len.to_be_bytes());
-        encoded.extend_from_slice(provider_id);
-        encoded.extend_from_slice(&instance_id_len.to_be_bytes());
-        encoded.extend_from_slice(instance_id);
+        encoded.extend_from_slice(&connector_name_len.to_be_bytes());
+        encoded.extend_from_slice(connector_name);
+        encoded.extend_from_slice(&catalog_name_len.to_be_bytes());
+        encoded.extend_from_slice(catalog_name);
         encoded.extend_from_slice(&self.incarnation.to_bytes());
         encoded.extend_from_slice(&self.operation_id.to_bytes());
         encoded.extend_from_slice(&operation_kind_len.to_be_bytes());
@@ -861,20 +862,20 @@ impl ExternalMutationEvidence {
             Ok(u16::from_be_bytes([raw[0], raw[1]]))
         };
         let schema_version = read_u16(&mut offset)?;
-        let provider_id_len = read_u16(&mut offset)? as usize;
-        let provider_id =
-            std::str::from_utf8(read(&mut offset, provider_id_len)?).map_err(|_| {
+        let connector_name_len = read_u16(&mut offset)? as usize;
+        let connector_name =
+            std::str::from_utf8(read(&mut offset, connector_name_len)?).map_err(|_| {
                 ConnectorError::new(
                     ConnectorErrorKind::CorruptData,
-                    "external mutation evidence provider ID is not UTF-8",
+                    "external mutation evidence connector name is not UTF-8",
                 )
             })?;
-        let instance_id_len = read_u16(&mut offset)? as usize;
-        let instance_id =
-            std::str::from_utf8(read(&mut offset, instance_id_len)?).map_err(|_| {
+        let catalog_name_len = read_u16(&mut offset)? as usize;
+        let catalog_name =
+            std::str::from_utf8(read(&mut offset, catalog_name_len)?).map_err(|_| {
                 ConnectorError::new(
                     ConnectorErrorKind::CorruptData,
-                    "external mutation evidence instance ID is not UTF-8",
+                    "external mutation evidence catalog name is not UTF-8",
                 )
             })?;
         let incarnation: [u8; 16] = read(&mut offset, 16)?
@@ -906,11 +907,11 @@ impl ExternalMutationEvidence {
         }
         Self::try_new(
             schema_version,
-            ConnectorInstanceDescriptor {
-                provider_id: super::ConnectorProviderId::parse(provider_id)?,
-                instance_id: ConnectorInstanceId::parse(instance_id)?,
+            CatalogConnectorBinding {
+                connector_name: super::ConnectorName::parse(connector_name)?,
+                catalog_name: CatalogName::parse(catalog_name)?,
             },
-            ProviderBindingEpoch::from_bytes(incarnation),
+            LocalConnectorBindingEpoch::from_bytes(incarnation),
             ConnectorMutationOperationId::from_bytes(operation_id),
             operation_kind,
             Bytes::copy_from_slice(payload),
@@ -927,7 +928,7 @@ impl fmt::Debug for ExternalMutationEvidence {
             .field("incarnation", &self.incarnation)
             .field("operation_id", &self.operation_id)
             .field("operation_kind", &self.operation_kind)
-            .field("provider_payload_len", &self.provider_payload.len())
+            .field("connector_payload_len", &self.connector_payload.len())
             .field("digest", &self.digest())
             .finish()
     }
@@ -942,8 +943,8 @@ pub struct ConnectorCatalogMutationReconcileRequest {
 /// FE-only external catalog mutation capability. It is never installed in a
 /// BE execution binding.
 pub trait ConnectorCatalogMutation: Send + Sync {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     /// Pure initial route facts from this original mutation generation.
     /// They grant no I/O, credentials, concurrency, or publication authority.
     fn initial_dependencies(
@@ -984,7 +985,7 @@ pub trait ConnectorCatalogMutation: Send + Sync {
         ))
     }
 
-    /// Check one scope-canonical name at its original input position. A provider
+    /// Check one scope-canonical name at its original input position. A connector
     /// may reject a recognized unsupported name. Unknown names must remain Ok
     /// so the declaration lookup owner preserves its ordinary unknown error.
     /// This method performs no external I/O and grants no mutation authority.
@@ -1021,7 +1022,7 @@ pub trait ConnectorCatalogMutation: Send + Sync {
         &self,
         request: ConnectorCatalogMutationRequest,
     ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError>;
-    /// Execute through the original asynchronous Provider boundary. An absent
+    /// Execute through the original asynchronous Connector boundary. An absent
     /// implementation is a missing capability, never a synchronous fallback.
     fn execute_async<'a>(
         &'a self,
@@ -1045,7 +1046,7 @@ pub trait ConnectorCatalogMutation: Send + Sync {
             ))
         })
     }
-    /// Reconcile through the original asynchronous Provider boundary.
+    /// Reconcile through the original asynchronous Connector boundary.
     /// Missing capability is explicit; this never falls back to sync or execute.
     fn reconcile_async<'a>(
         &'a self,
@@ -1080,7 +1081,7 @@ pub trait ConnectorCatalogMutation: Send + Sync {
 pub trait ConnectorCatalogMutationResolver: Send + Sync {
     fn acquire_current_mutation(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorCatalogMutationSession, ConnectorError>;
 
     fn acquire_exact_mutation(
@@ -1091,9 +1092,9 @@ pub trait ConnectorCatalogMutationResolver: Send + Sync {
 
 #[derive(Clone)]
 pub struct ConnectorCatalogMutationSession {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     control_runtime_id: ConnectorControlRuntimeId,
-    provider_incarnation: ProviderBindingEpoch,
+    connector_incarnation: LocalConnectorBindingEpoch,
     mutation: Arc<dyn ConnectorCatalogMutation>,
     _release: Arc<MutationReleaseGuard>,
 }
@@ -1104,13 +1105,13 @@ struct MutationReleaseGuard {
 
 impl ConnectorCatalogMutationSession {
     pub fn new(
-        descriptor: ConnectorInstanceDescriptor,
+        descriptor: CatalogConnectorBinding,
         control_runtime_id: ConnectorControlRuntimeId,
-        provider_incarnation: ProviderBindingEpoch,
+        connector_incarnation: LocalConnectorBindingEpoch,
         mutation: Arc<dyn ConnectorCatalogMutation>,
         release: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Self, ConnectorError> {
-        if mutation.descriptor() != &descriptor || mutation.incarnation() != provider_incarnation {
+        if mutation.descriptor() != &descriptor || mutation.incarnation() != connector_incarnation {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "connector mutation capability does not match its lease generation",
@@ -1119,7 +1120,7 @@ impl ConnectorCatalogMutationSession {
         Ok(Self {
             descriptor,
             control_runtime_id,
-            provider_incarnation,
+            connector_incarnation,
             mutation,
             _release: Arc::new(MutationReleaseGuard {
                 release: Mutex::new(Some(Box::new(release))),
@@ -1127,7 +1128,7 @@ impl ConnectorCatalogMutationSession {
         })
     }
 
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
     pub const fn control_runtime_id(&self) -> ConnectorControlRuntimeId {
@@ -1160,13 +1161,13 @@ impl ConnectorCatalogMutationSession {
         self.mutation.branch_property_declarations()
     }
 
-    /// Apply the original provider's per-name policy without another lookup.
+    /// Apply the original connector's per-name policy without another lookup.
     pub fn check_table_property_name(&self, canonical_name: &str) -> Result<(), ConnectorError> {
         self.mutation.check_table_property_name(canonical_name)
     }
 
-    /// Builds a provider request behind an FE-owned control-runtime lease.
-    /// Provider incarnation remains internal to retain legacy external
+    /// Builds a connector request behind an FE-owned control-runtime lease.
+    /// Connector incarnation remains internal to retain legacy external
     /// evidence validation without exposing it to FE application callers.
     pub fn operation_request(
         &self,
@@ -1176,9 +1177,9 @@ impl ConnectorCatalogMutationSession {
     ) -> ConnectorCatalogMutationRequest {
         ConnectorCatalogMutationRequest {
             operation_id,
-            target: ConnectorProviderBindingKey {
-                instance_id: self.descriptor.instance_id.clone(),
-                incarnation: self.provider_incarnation,
+            target: LocalConnectorBindingKey {
+                catalog_name: self.descriptor.catalog_name.clone(),
+                incarnation: self.connector_incarnation,
             },
             operation,
             context,
@@ -1221,7 +1222,7 @@ impl ConnectorCatalogMutationSession {
         Ok(outcome)
     }
 
-    /// Call the Provider once while the caller retains the original receiving Source.
+    /// Call the Connector once while the caller retains the original receiving Source.
     pub async fn execute_operation_async_in(
         &self,
         operation_id: ConnectorMutationOperationId,
@@ -1236,7 +1237,7 @@ impl ConnectorCatalogMutationSession {
         .await
     }
 
-    /// Preserve the raw Provider verdict and its validation before foreign Drop.
+    /// Preserve the raw Connector verdict and its validation before foreign Drop.
     /// Cancellation of a borrowed observer must leave this SAME future owned
     /// by the caller; this method neither reconciles nor replays a mutation.
     pub async fn execute_async_in(
@@ -1279,8 +1280,8 @@ impl ConnectorCatalogMutationSession {
         &self,
         request: &ConnectorCatalogMutationRequest,
     ) -> Result<(), ConnectorError> {
-        if request.target.instance_id != self.descriptor.instance_id
-            || request.target.incarnation != self.provider_incarnation
+        if request.target.catalog_name != self.descriptor.catalog_name
+            || request.target.incarnation != self.connector_incarnation
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -1298,7 +1299,7 @@ impl ConnectorCatalogMutationSession {
 
     fn validate_evidence(&self, evidence: &ExternalMutationEvidence) -> Result<(), ConnectorError> {
         if evidence.descriptor() != &self.descriptor
-            || evidence.incarnation() != self.provider_incarnation
+            || evidence.incarnation() != self.connector_incarnation
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -1318,7 +1319,7 @@ impl ConnectorCatalogMutationSession {
             ExternalMutationOutcome::KnownCommitted { receipt, .. } => {
                 validate_catalog_mutation_receipt(
                     &self.descriptor,
-                    self.provider_incarnation,
+                    self.connector_incarnation,
                     operation_id,
                     operation_kind,
                     receipt,
@@ -1342,8 +1343,8 @@ impl ConnectorCatalogMutationSession {
 }
 
 fn validate_catalog_mutation_receipt(
-    descriptor: &ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: &CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     operation_id: ConnectorMutationOperationId,
     operation_kind: &str,
     receipt: &ConnectorCatalogMutationReceipt,
@@ -1362,16 +1363,16 @@ fn validate_catalog_mutation_receipt(
 }
 
 struct CatalogMutationIdentity {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     control_runtime_id: ConnectorControlRuntimeId,
-    target: ConnectorProviderBindingKey,
+    target: LocalConnectorBindingKey,
     operation_id: ConnectorMutationOperationId,
     operation_kind: &'static str,
     drop_namespace: Option<Arc<str>>,
 }
 
-/// The Provider's necessary committed business frontier. Cleanup is not part
-/// of this fact and may still be running in the SAME original Provider future.
+/// The Connector's necessary committed business frontier. Cleanup is not part
+/// of this fact and may still be running in the SAME original Connector future.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorCatalogMutationNeededCommitted {
     effect: ExternalMutationEffect,
@@ -1400,8 +1401,8 @@ struct CatalogMutationReceivingState {
     needed_validation: Option<Result<(), ConnectorError>>,
     original_owner: Option<ConnectorProcessLocalPayload>,
     finalization_context: Option<Result<ConnectorRequestContext, ConnectorError>>,
-    provider_call_started: bool,
-    provider_exited: bool,
+    connector_call_started: bool,
+    connector_call_exited: bool,
 }
 
 /// The original catalog operation's fixed receiving point. It grants no
@@ -1417,7 +1418,7 @@ pub struct ConnectorCatalogMutationObservation<'a> {
     state: std::sync::MutexGuard<'a, CatalogMutationReceivingState>,
 }
 impl ConnectorCatalogMutationObservation<'_> {
-    pub fn descriptor(&self) -> Option<&ConnectorInstanceDescriptor> {
+    pub fn descriptor(&self) -> Option<&CatalogConnectorBinding> {
         self.state
             .request
             .as_ref()
@@ -1429,7 +1430,7 @@ impl ConnectorCatalogMutationObservation<'_> {
             .as_ref()
             .map(|request| request.control_runtime_id)
     }
-    pub fn target(&self) -> Option<&ConnectorProviderBindingKey> {
+    pub fn target(&self) -> Option<&LocalConnectorBindingKey> {
         self.state.request.as_ref().map(|request| &request.target)
     }
     pub fn operation_id(&self) -> Option<ConnectorMutationOperationId> {
@@ -1467,7 +1468,7 @@ impl ConnectorCatalogMutationObservation<'_> {
     pub fn needed_validation(&self) -> Option<&Result<(), ConnectorError>> {
         self.state.needed_validation.as_ref()
     }
-    /// Provider operation/journal custody remains after the child F exits.
+    /// Connector operation/journal custody remains after the child F exits.
     pub fn original_owner(&self) -> Option<&ConnectorProcessLocalPayload> {
         self.state.original_owner.as_ref()
     }
@@ -1476,13 +1477,13 @@ impl ConnectorCatalogMutationObservation<'_> {
     pub fn finalization_context(&self) -> Option<&Result<ConnectorRequestContext, ConnectorError>> {
         self.state.finalization_context.as_ref()
     }
-    pub fn provider_call_started(&self) -> bool {
-        self.state.provider_call_started
+    pub fn connector_call_started(&self) -> bool {
+        self.state.connector_call_started
     }
-    pub fn provider_exited(&self) -> bool {
-        self.state.provider_exited
+    pub fn connector_call_exited(&self) -> bool {
+        self.state.connector_call_exited
     }
-    /// A validated outcome is a fact, not proof of normal Provider child Drop.
+    /// A validated outcome is a fact, not proof of normal Connector child Drop.
     pub fn validated_outcome(
         &self,
     ) -> Option<Result<&ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, &ConnectorError>>
@@ -1555,7 +1556,7 @@ impl ConnectorCatalogMutationReceiving {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .provider_call_started = true;
+            .connector_call_started = true;
         self.in_foreign.store(true, Ordering::Release);
     }
     fn enter_poll(&self) -> bool {
@@ -1649,7 +1650,7 @@ impl ConnectorCatalogMutationReceiving {
         );
         state.validation = Some(result);
     }
-    /// Only the actual Provider's Applied journal branch may call this before
+    /// Only the actual Connector's Applied journal branch may call this before
     /// necessary finalization. It neither completes the operation nor authorizes exit.
     pub fn record_applied_receipt(
         &self,
@@ -1672,10 +1673,10 @@ impl ConnectorCatalogMutationReceiving {
             request.operation_kind,
             receipt,
         )?;
-        if !state.provider_call_started {
+        if !state.connector_call_started {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "catalog mutation Applied receipt precedes Provider invocation",
+                "catalog mutation Applied receipt precedes Connector invocation",
             ));
         }
         if let Some(original) = &state.applied_receipt {
@@ -1716,10 +1717,10 @@ impl ConnectorCatalogMutationReceiving {
             receipt,
         )
         .and_then(|()| {
-            if !state.provider_call_started {
+            if !state.connector_call_started {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
-                    "catalog mutation necessary committed fact precedes Provider invocation",
+                    "catalog mutation necessary committed fact precedes Connector invocation",
                 ));
             }
             if state.applied_receipt.is_some() && effect != ExternalMutationEffect::Applied {
@@ -1784,10 +1785,10 @@ impl ConnectorCatalogMutationReceiving {
             request.operation_kind,
             receipt,
         )?;
-        if !state.provider_call_started || state.original_owner.is_none() {
+        if !state.connector_call_started || state.original_owner.is_none() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "catalog mutation finalization context requires its original Provider owner",
+                "catalog mutation finalization context requires its original Connector owner",
             ));
         }
         if state.applied_receipt.as_ref() != Some(receipt) {
@@ -1805,7 +1806,7 @@ impl ConnectorCatalogMutationReceiving {
         state.finalization_context = Some(context);
         Ok(())
     }
-    /// Retain this original operation's Provider owner before its actual work.
+    /// Retain this original operation's Connector owner before its actual work.
     /// The outer Source keeps this slot through cleanup/Unknown disposition;
     /// neither recording it nor observing it grants execution or capacity.
     pub fn retain_original_owner(
@@ -1822,30 +1823,30 @@ impl ConnectorCatalogMutationReceiving {
                 "catalog mutation original request is not installed",
             )
         })?;
-        payload.validate_owner(&ConnectorProviderBindingKey {
-            instance_id: request.descriptor.instance_id.clone(),
+        payload.validate_owner(&LocalConnectorBindingKey {
+            catalog_name: request.descriptor.catalog_name.clone(),
             incarnation: request.target.incarnation,
         })?;
-        if !state.provider_call_started {
+        if !state.connector_call_started {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "catalog mutation original owner precedes Provider invocation",
+                "catalog mutation original owner precedes Connector invocation",
             ));
         }
         if state.original_owner.is_some() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "catalog mutation original Provider owner is already installed",
+                "catalog mutation original Connector owner is already installed",
             ));
         }
         state.original_owner = Some(payload);
         Ok(())
     }
-    fn finish_provider_drop(&self, unwinding: bool) {
+    fn finish_connector_drop(&self, unwinding: bool) {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .provider_exited = true;
+            .connector_call_exited = true;
         if !unwinding {
             self.in_foreign.store(false, Ordering::Release);
         }
@@ -1855,10 +1856,10 @@ impl ConnectorCatalogMutationReceiving {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if !state.provider_exited || self.foreign_exit_unproven() {
+        if !state.connector_call_exited || self.foreign_exit_unproven() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "catalog mutation original Provider exit is unproven",
+                "catalog mutation original Connector exit is unproven",
             ));
         }
         state
@@ -1913,7 +1914,7 @@ impl Drop for CatalogMutationChild<'_> {
             let unwinding = std::thread::panicking();
             self.receiving.in_foreign.store(true, Ordering::Release);
             drop(future);
-            self.receiving.finish_provider_drop(unwinding);
+            self.receiving.finish_connector_drop(unwinding);
         }
     }
 }
@@ -1939,31 +1940,31 @@ mod tests {
         ConnectorCatalogMutationOperation, ConnectorPropertyAuthority, ExternalMutationEvidence,
     };
     use crate::connector::{
-        ConnectorCommittedPartitionField, ConnectorCommittedPartitioning, ConnectorErrorKind,
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorManagedPartitionTransform,
-        ConnectorProcessLocalPayload, ConnectorProviderBindingKey, ConnectorProviderId,
-        ConnectorTableIdentity, ProviderBindingEpoch,
+        CatalogConnectorBinding, CatalogName, ConnectorCommittedPartitionField,
+        ConnectorCommittedPartitioning, ConnectorErrorKind, ConnectorManagedPartitionTransform,
+        ConnectorName, ConnectorProcessLocalPayload, ConnectorTableIdentity,
+        LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
 
     #[test]
-    fn catalog_mutation_preflight_defaults_to_unsupported_without_provider_call() {
+    fn catalog_mutation_preflight_defaults_to_unsupported_without_connector_call() {
         use super::*;
         struct Capability {
-            descriptor: ConnectorInstanceDescriptor,
+            descriptor: CatalogConnectorBinding,
         }
         impl ConnectorCatalogMutation for Capability {
-            fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+            fn descriptor(&self) -> &CatalogConnectorBinding {
                 &self.descriptor
             }
-            fn incarnation(&self) -> ProviderBindingEpoch {
-                ProviderBindingEpoch::from_bytes([1; 16])
+            fn incarnation(&self) -> LocalConnectorBindingEpoch {
+                LocalConnectorBindingEpoch::from_bytes([1; 16])
             }
             fn execute(
                 &self,
                 _: ConnectorCatalogMutationRequest,
             ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError>
             {
-                panic!("preflight must not call the mutation provider")
+                panic!("preflight must not call the mutation connector")
             }
             fn reconcile(
                 &self,
@@ -1973,14 +1974,14 @@ mod tests {
                 panic!("preflight must not reconcile a mutation")
             }
         }
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("analytics").unwrap(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("analytics").unwrap(),
         };
         let lease = ConnectorCatalogMutationSession::new(
             descriptor.clone(),
             novarocks_connector_types::testkit::connector_control_runtime_id(),
-            ProviderBindingEpoch::from_bytes([1; 16]),
+            LocalConnectorBindingEpoch::from_bytes([1; 16]),
             Arc::new(Capability {
                 descriptor: descriptor.clone(),
             }),
@@ -2015,7 +2016,7 @@ mod tests {
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ConnectorCatalogMutationOperation::DropNamespace {
                     namespace: ConnectorNamespaceIdentity {
-                        instance_id: descriptor.instance_id,
+                        catalog_name: descriptor.catalog_name,
                         namespace: "db".into(),
                     },
                     policy: DropPolicy::FailIfMissing,
@@ -2031,14 +2032,14 @@ mod tests {
         use super::*;
         use std::sync::atomic::{AtomicBool, Ordering};
         struct PropertyCapability {
-            descriptor: ConnectorInstanceDescriptor,
-            epoch: ProviderBindingEpoch,
+            descriptor: CatalogConnectorBinding,
+            epoch: LocalConnectorBindingEpoch,
         }
         impl ConnectorCatalogMutation for PropertyCapability {
-            fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+            fn descriptor(&self) -> &CatalogConnectorBinding {
                 &self.descriptor
             }
-            fn incarnation(&self) -> ProviderBindingEpoch {
+            fn incarnation(&self) -> LocalConnectorBindingEpoch {
                 self.epoch
             }
             fn initial_dependencies(
@@ -2063,7 +2064,7 @@ mod tests {
                 if name == "known_unsupported" {
                     return Err(ConnectorError::new(
                         ConnectorErrorKind::Unsupported,
-                        "original provider name refusal",
+                        "original connector name refusal",
                     ));
                 }
                 Ok(())
@@ -2083,11 +2084,11 @@ mod tests {
                 panic!("property lookup must not reconcile a mutation")
             }
         }
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("analytics").unwrap(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("analytics").unwrap(),
         };
-        let epoch = ProviderBindingEpoch::from_bytes([9; 16]);
+        let epoch = LocalConnectorBindingEpoch::from_bytes([9; 16]);
         let runtime = novarocks_connector_types::testkit::connector_control_runtime_id();
         let released = Arc::new(AtomicBool::new(false));
         let release = released.clone();
@@ -2129,7 +2130,7 @@ mod tests {
             .check_table_property_name("known_unsupported")
             .unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-        assert_eq!(error.message(), "original provider name refusal");
+        assert_eq!(error.message(), "original connector name refusal");
         assert!(!released.load(Ordering::SeqCst));
         drop(lease);
         assert!(!released.load(Ordering::SeqCst));
@@ -2144,7 +2145,7 @@ mod tests {
 
     fn table() -> ConnectorTableIdentity {
         ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse("analytics").expect("instance ID"),
+            catalog_name: CatalogName::parse("analytics").expect("catalog name"),
             namespace: Arc::from("db"),
             table: Arc::from("mv_target"),
         }
@@ -2218,11 +2219,11 @@ mod tests {
     fn evidence() -> ExternalMutationEvidence {
         ExternalMutationEvidence::try_new(
             1,
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").expect("provider ID"),
-                instance_id: ConnectorInstanceId::parse("analytics").expect("instance ID"),
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").expect("connector name"),
+                catalog_name: CatalogName::parse("analytics").expect("catalog name"),
             },
-            novarocks_connector_types::testkit::provider_binding_epoch(),
+            novarocks_connector_types::testkit::local_connector_binding_epoch(),
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "statistics-publish",
             Bytes::from_static(b"operation-specific-evidence"),
@@ -2243,8 +2244,8 @@ mod tests {
     fn external_mutation_evidence_local_owner_preserves_wire_identity_and_exact_lifetime() {
         let bare = evidence();
         let wire = bare.try_to_wire_v1().unwrap();
-        let owner = ConnectorProviderBindingKey {
-            instance_id: bare.descriptor().instance_id.clone(),
+        let owner = LocalConnectorBindingKey {
+            catalog_name: bare.descriptor().catalog_name.clone(),
             incarnation: bare.incarnation(),
         };
         let content = Arc::new(String::from("provider-private-owner"));
@@ -2282,17 +2283,17 @@ mod tests {
     #[test]
     fn external_mutation_evidence_rejects_foreign_or_replaced_local_owner() {
         let evidence = evidence();
-        let exact = ConnectorProviderBindingKey {
-            instance_id: evidence.descriptor().instance_id.clone(),
+        let exact = LocalConnectorBindingKey {
+            catalog_name: evidence.descriptor().catalog_name.clone(),
             incarnation: evidence.incarnation(),
         };
         for owner in [
-            ConnectorProviderBindingKey {
-                incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+            LocalConnectorBindingKey {
+                incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
                 ..exact.clone()
             },
-            ConnectorProviderBindingKey {
-                instance_id: ConnectorInstanceId::parse("other").unwrap(),
+            LocalConnectorBindingKey {
+                catalog_name: CatalogName::parse("other").unwrap(),
                 ..exact.clone()
             },
         ] {
@@ -2398,8 +2399,8 @@ mod tests {
         }
     }
     struct AsyncCatalogCapability {
-        descriptor: ConnectorInstanceDescriptor,
-        epoch: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        epoch: LocalConnectorBindingEpoch,
         gate: Arc<AsyncGate>,
         calls: std::sync::atomic::AtomicUsize,
         drops: std::sync::atomic::AtomicUsize,
@@ -2416,10 +2417,10 @@ mod tests {
         cleanup_failed: bool,
     }
     impl super::ConnectorCatalogMutation for AsyncCatalogCapability {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.epoch
         }
         fn execute(
@@ -2614,11 +2615,11 @@ mod tests {
     }
     fn async_capability() -> AsyncCatalogCapability {
         AsyncCatalogCapability {
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("analytics").unwrap(),
+            descriptor: CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("analytics").unwrap(),
             },
-            epoch: ProviderBindingEpoch::from_bytes([3; 16]),
+            epoch: LocalConnectorBindingEpoch::from_bytes([3; 16]),
             gate: Arc::new(AsyncGate::default()),
             calls: std::sync::atomic::AtomicUsize::new(0),
             drops: std::sync::atomic::AtomicUsize::new(0),
@@ -2652,13 +2653,13 @@ mod tests {
     ) -> super::ConnectorCatalogMutationRequest {
         super::ConnectorCatalogMutationRequest {
             operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            target: ConnectorProviderBindingKey {
-                instance_id: lease.descriptor.instance_id.clone(),
-                incarnation: lease.provider_incarnation,
+            target: LocalConnectorBindingKey {
+                catalog_name: lease.descriptor.catalog_name.clone(),
+                incarnation: lease.connector_incarnation,
             },
             operation: ConnectorCatalogMutationOperation::DropNamespace {
                 namespace: crate::connector::ConnectorNamespaceIdentity {
-                    instance_id: lease.descriptor.instance_id.clone(),
+                    catalog_name: lease.descriptor.catalog_name.clone(),
                     namespace: "db".into(),
                 },
                 policy: super::DropPolicy::FailIfMissing,
@@ -2724,13 +2725,13 @@ mod tests {
             assert_eq!(observed.target(), Some(&same.target));
             assert_eq!(observed.operation_id(), Some(same.operation_id));
             assert_eq!(observed.operation_kind(), Some(same.operation.kind()));
-            assert!(observed.provider_call_started());
-            assert!(!observed.provider_exited());
+            assert!(observed.connector_call_started());
+            assert!(!observed.connector_call_exited());
             assert!(observed.raw_outcome().is_none());
         }
         let foreign_receipt = ConnectorCatalogMutationReceipt::try_new(
             lease.descriptor().clone(),
-            lease.provider_incarnation,
+            lease.connector_incarnation,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             same.operation.kind(),
             None,
@@ -2759,7 +2760,7 @@ mod tests {
             assert!(Arc::ptr_eq(&marker, &actual_marker));
         }
         let observed = receiving.observation();
-        assert!(observed.provider_exited());
+        assert!(observed.connector_call_exited());
         assert!(matches!(
             observed.validated_outcome(),
             Some(Ok(ExternalMutationOutcome::KnownCommitted {
@@ -2783,13 +2784,13 @@ mod tests {
     #[test]
     fn async_catalog_default_is_unsupported_without_sync_fallback() {
         use super::*;
-        struct SyncOnly(ConnectorInstanceDescriptor);
+        struct SyncOnly(CatalogConnectorBinding);
         impl ConnectorCatalogMutation for SyncOnly {
-            fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+            fn descriptor(&self) -> &CatalogConnectorBinding {
                 &self.0
             }
-            fn incarnation(&self) -> ProviderBindingEpoch {
-                ProviderBindingEpoch::from_bytes([1; 16])
+            fn incarnation(&self) -> LocalConnectorBindingEpoch {
+                LocalConnectorBindingEpoch::from_bytes([1; 16])
             }
             fn execute(
                 &self,
@@ -2828,7 +2829,7 @@ mod tests {
         };
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
         let observed = receiving.observation();
-        assert!(observed.provider_exited());
+        assert!(observed.connector_call_exited());
         assert!(
             matches!(observed.raw_outcome(), Some(Err(error)) if error.kind() == ConnectorErrorKind::Unsupported)
         );
@@ -2863,7 +2864,7 @@ mod tests {
         ));
         assert!(matches!(observed.validation(), Some(Ok(()))));
         assert!(observed.applied_receipt().is_some());
-        assert!(!observed.provider_exited());
+        assert!(!observed.connector_call_exited());
         assert!(receiving.foreign_exit_unproven());
         assert_eq!(
             capability.drops.load(std::sync::atomic::Ordering::SeqCst),
@@ -2882,7 +2883,7 @@ mod tests {
         let lease = async_lease(&capability);
         let receiving = ConnectorCatalogMutationReceiving::new();
         let mut request = async_request(&lease);
-        request.target.incarnation = ProviderBindingEpoch::from_bytes([8; 16]);
+        request.target.incarnation = LocalConnectorBindingEpoch::from_bytes([8; 16]);
         let same_id = request.operation_id;
         let mut original = Box::pin(lease.execute_async_in(request, &receiving));
         assert!(
@@ -2890,8 +2891,8 @@ mod tests {
         );
         let observed = receiving.observation();
         assert_eq!(observed.operation_id(), Some(same_id));
-        assert!(!observed.provider_call_started());
-        assert!(!observed.provider_exited());
+        assert!(!observed.connector_call_started());
+        assert!(!observed.connector_call_exited());
         assert!(observed.raw_outcome().is_none());
         assert_eq!(
             capability.calls.load(std::sync::atomic::Ordering::SeqCst),
@@ -2915,12 +2916,12 @@ mod tests {
             matches!(observed.raw_outcome(), Some(Ok(ExternalMutationOutcome::KnownCommitted { receipt, .. })) if receipt.operation_id() != same_id)
         );
         assert!(matches!(observed.validated_outcome(), Some(Err(_))));
-        assert!(observed.provider_exited());
+        assert!(observed.connector_call_exited());
         assert!(!receiving.foreign_exit_unproven());
     }
 
     #[test]
-    fn async_catalog_early_applied_fact_survives_panic_before_provider_ready() {
+    fn async_catalog_early_applied_fact_survives_panic_before_connector_ready() {
         use super::*;
         let mut capability = async_capability();
         capability.early_applied = true;
@@ -2974,11 +2975,11 @@ mod tests {
                 observed
                     .applied_receipt()
                     .unwrap()
-                    .provider_version()
+                    .connector_version()
                     .is_none()
             );
             assert!(
-                matches!(observed.validated_outcome(), Some(Ok(ExternalMutationOutcome::KnownCommitted { receipt, .. })) if receipt.provider_version().is_some())
+                matches!(observed.validated_outcome(), Some(Ok(ExternalMutationOutcome::KnownCommitted { receipt, .. })) if receipt.connector_version().is_some())
             );
         }
         for unknown in [false, true] {
@@ -2998,7 +2999,7 @@ mod tests {
             assert!(observed.applied_receipt().is_some());
             assert!(observed.raw_outcome().is_some());
             assert!(matches!(observed.validation(), Some(Err(_))));
-            assert!(observed.provider_exited());
+            assert!(observed.connector_call_exited());
         }
         let mut capability = async_capability();
         capability.final_noop = true;
@@ -3061,7 +3062,7 @@ mod tests {
                 &ExternalMutationFinalization::Complete
             );
             assert!(observed.raw_outcome().is_none());
-            assert!(!observed.provider_exited());
+            assert!(!observed.connector_call_exited());
             assert!(matches!(observed.needed_validation(), Some(Ok(()))));
             needed.receipt().clone()
         };
@@ -3086,7 +3087,7 @@ mod tests {
             cleanup: ExternalMutationFinalization::Failed(failure), ..
         })) if failure.message() == "original pure cleanup failure")
         );
-        assert!(observed.provider_exited());
+        assert!(observed.connector_call_exited());
         assert_eq!(
             capability.calls.load(std::sync::atomic::Ordering::SeqCst),
             1
@@ -3137,7 +3138,7 @@ mod tests {
             .retain_original_owner(ConnectorProcessLocalPayload::new(key.clone(), owner))
             .unwrap();
         let mut wrong = key.clone();
-        wrong.incarnation = ProviderBindingEpoch::from_bytes([9; 16]);
+        wrong.incarnation = LocalConnectorBindingEpoch::from_bytes([9; 16]);
         assert!(
             receiving
                 .retain_original_owner(ConnectorProcessLocalPayload::new(wrong, make_owner()))
@@ -3156,7 +3157,7 @@ mod tests {
             let stored = observed
                 .original_owner()
                 .unwrap()
-                .value::<OwnerProbe>(key.instance_id())
+                .value::<OwnerProbe>(key.catalog_name())
                 .unwrap();
             assert!(std::ptr::eq(Arc::as_ptr(stored), weak.as_ptr()));
         }
@@ -3165,7 +3166,7 @@ mod tests {
             poll_async(original.as_mut()),
             std::task::Poll::Ready(Ok(()))
         ));
-        assert!(receiving.observation().provider_exited());
+        assert!(receiving.observation().connector_call_exited());
         assert!(weak.upgrade().is_some());
         assert_eq!(drops.load(Ordering::SeqCst), 2);
         drop(original);
@@ -3202,7 +3203,7 @@ mod tests {
                 .unwrap();
             let foreign = ConnectorCatalogMutationReceipt::try_new(
                 lease.descriptor().clone(),
-                lease.provider_incarnation,
+                lease.connector_incarnation,
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 receipt.operation_kind(),
                 None,
@@ -3240,7 +3241,7 @@ mod tests {
             );
             {
                 let observed = receiving.observation();
-                assert!(!observed.provider_exited());
+                assert!(!observed.connector_call_exited());
                 assert!(
                     observed.applied_receipt() == Some(&receipt),
                     "the original Applied fact precedes its continuation context"
@@ -3266,7 +3267,7 @@ mod tests {
                 poll_async(original.as_mut()),
                 std::task::Poll::Ready(Ok(()))
             ));
-            assert!(receiving.observation().provider_exited());
+            assert!(receiving.observation().connector_call_exited());
         }
     }
     struct AsyncReconcileCapability {
@@ -3274,10 +3275,10 @@ mod tests {
         calls: std::sync::atomic::AtomicUsize,
     }
     impl super::ConnectorCatalogMutation for AsyncReconcileCapability {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.original.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.original.epoch
         }
         fn execute(
@@ -3356,9 +3357,9 @@ mod tests {
         super::ConnectorCatalogMutationReconcileRequest {
             evidence: super::ExternalMutationEvidence::try_new(
                 1,
-                ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                    instance_id: original.target.instance_id.clone(),
+                CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("iceberg").unwrap(),
+                    catalog_name: original.target.catalog_name.clone(),
                 },
                 original.target.incarnation,
                 original.operation_id,
@@ -3370,7 +3371,7 @@ mod tests {
         }
     }
     #[test]
-    fn async_reconciliation_rejects_foreign_operation_before_calling_the_provider() {
+    fn async_reconciliation_rejects_foreign_operation_before_calling_the_connector() {
         use super::*;
         let (original, capability, lease, request) =
             async_reconciliation_fixture(async_capability());
@@ -3398,8 +3399,8 @@ mod tests {
             );
             let observed = receiving.observation();
             assert_eq!(observed.operation_id(), Some(request.operation_id));
-            assert!(!observed.provider_call_started());
-            assert!(!observed.provider_exited());
+            assert!(!observed.connector_call_started());
+            assert!(!observed.connector_call_exited());
             assert!(observed.raw_outcome().is_none());
         }
         assert_eq!(
@@ -3408,7 +3409,7 @@ mod tests {
         );
         assert_eq!(original.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         let mut foreign = request.clone();
-        foreign.target.incarnation = ProviderBindingEpoch::from_bytes([8; 16]);
+        foreign.target.incarnation = LocalConnectorBindingEpoch::from_bytes([8; 16]);
         let receiving = ConnectorCatalogMutationReceiving::new();
         let mut future = Box::pin(lease.reconcile_async_in(
             &foreign,
@@ -3418,12 +3419,12 @@ mod tests {
         assert!(
             matches!(poll_async(future.as_mut()), std::task::Poll::Ready(Err(e)) if e.kind() == ConnectorErrorKind::InvalidRequest)
         );
-        assert!(!receiving.observation().provider_call_started());
+        assert!(!receiving.observation().connector_call_started());
         assert_eq!(
             capability.calls.load(std::sync::atomic::Ordering::SeqCst),
             0
         );
-        // A provider implementing only the old synchronous surface retains
+        // A connector implementing only the old synchronous surface retains
         // the original explicit asynchronous-capability refusal.
         let sync_only = async_lease(&original);
         let same = async_request(&sync_only);
@@ -3437,7 +3438,7 @@ mod tests {
             matches!(poll_async(future.as_mut()),std::task::Poll::Ready(Err(e)) if e.kind()==ConnectorErrorKind::Unsupported)
         );
         let observed = receiving.observation();
-        assert!(observed.provider_exited());
+        assert!(observed.connector_call_exited());
         assert!(
             matches!(observed.raw_outcome(),Some(Err(e)) if e.kind()==ConnectorErrorKind::Unsupported)
         );
@@ -3459,7 +3460,7 @@ mod tests {
             assert!(poll_async(borrowed.as_mut()).is_pending());
         }
         assert!(receiving.observation().raw_outcome().is_none());
-        assert!(!receiving.observation().provider_exited());
+        assert!(!receiving.observation().connector_call_exited());
         assert_eq!(original.drops.load(std::sync::atomic::Ordering::SeqCst), 0);
         original.gate.open();
         assert!(matches!(
@@ -3467,7 +3468,7 @@ mod tests {
             std::task::Poll::Ready(Ok(()))
         ));
         let observed = receiving.observation();
-        assert!(observed.provider_exited());
+        assert!(observed.connector_call_exited());
         assert!(!receiving.foreign_exit_unproven());
         let Some(Ok(ExternalMutationOutcome::KnownCommitted { receipt, .. })) =
             observed.validated_outcome()
@@ -3514,14 +3515,14 @@ mod tests {
                     Some(&"original catalog child Drop panic")
                 );
                 assert_eq!(observed.validation(), Some(&Ok(())));
-                assert!(!observed.provider_exited());
+                assert!(!observed.connector_call_exited());
                 assert!(receiving.foreign_exit_unproven());
             } else {
                 assert!(
                     matches!(result.unwrap(),std::task::Poll::Ready(Err(e)) if e.kind()==ConnectorErrorKind::InvalidRequest)
                 );
                 assert!(matches!(observed.validation(), Some(Err(_))));
-                assert!(observed.provider_exited());
+                assert!(observed.connector_call_exited());
             }
             assert_eq!(
                 capability.calls.load(std::sync::atomic::Ordering::SeqCst),

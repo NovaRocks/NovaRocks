@@ -47,8 +47,8 @@ use crate::connector::{
     ConnectorWriteInputShape, ConnectorWriteIntent, ConnectorWriteReceipt, ConnectorWriteTargetRef,
 };
 use crate::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard,
-    ConnectorProviderBindingKey, ConnectorRequestContext,
+    ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
+    LocalConnectorBindingKey,
 };
 use crate::connector::{ConnectorMutationRouteInput, ConnectorWriteFieldToken};
 use crate::connector::{
@@ -67,7 +67,7 @@ pub struct ConnectorWriteNeededReady {
     keyed_observation: Option<Arc<crate::connector::KeyedWriteObservation>>,
 }
 impl ConnectorWriteNeededReady {
-    /// Seal the actual provider verdict after its necessary finalization.
+    /// Seal the actual connector verdict after its necessary finalization.
     pub fn new(
         effect: crate::connector::ExternalMutationEffect,
         receipt: ConnectorWriteReceipt,
@@ -267,7 +267,7 @@ impl ConnectorWriteNeededReadyReceiving {
             .cleanup_permitted
     }
     /// Install the original typed fact before silently allowing the SAME
-    /// Provider Future to enter cleanup. Notify only outside every owner lock.
+    /// Connector Future to enter cleanup. Notify only outside every owner lock.
     pub fn handoff_in(
         &self,
         target: &mut Option<Arc<ConnectorWriteNeededReady>>,
@@ -426,7 +426,7 @@ impl WriteStatisticsArtifact {
 /// The frozen intent a coordinator hands to `begin_write`.
 ///
 /// Every fact here is decided before any external write side effect. The
-/// provider completes all local and metadata admission inside `begin_write`,
+/// connector completes all local and metadata admission inside `begin_write`,
 /// so a sealed plan can never discover mid-execution that its write was never
 /// admissible.
 #[derive(Clone)]
@@ -454,12 +454,12 @@ impl ConnectorWriteBeginRequest {
     }
 }
 
-/// Process-local, provider-owned observation sealed by row-mutation preparation.
+/// Process-local, connector-owned observation sealed by row-mutation preparation.
 pub type ConnectorRowMutationAdmission = crate::connector::ConnectorProcessLocalPayload;
 
 /// The write flavors a session admits.
 ///
-/// This selects how the provider plans its logical branches. It is deliberately
+/// This selects how the connector plans its logical branches. It is deliberately
 /// not a writer identity and carries no operation, cohort, attempt, or
 /// placement: two writes of the same flavor against the same table are the same
 /// kind of write, and what distinguishes them belongs to whoever owns their
@@ -468,13 +468,13 @@ pub type ConnectorRowMutationAdmission = crate::connector::ConnectorProcessLocal
 pub enum ConnectorWriteSessionFlavor {
     /// One logical target writing data.
     Ordinary,
-    /// A write into a target the provider has staged but has not registered.
+    /// A write into a target the connector has staged but has not registered.
     ///
-    /// Every other flavor names its target and lets the provider look it up.
+    /// Every other flavor names its target and lets the connector look it up.
     /// A staged target has no catalog entry to look up -- that is what makes it
-    /// staged -- so the caller hands the session the provider-frozen target
+    /// staged -- so the caller hands the session the connector-frozen target
     /// facts a catalog load would otherwise have returned. They stay opaque:
-    /// this is the same provider-owned table value the staged-create capability
+    /// this is the same connector-owned table value the staged-create capability
     /// vends, and it names no publication, operation, or attempt.
     StagedCreate(ConnectorTableHandle),
     /// A publication whose application-owned durable facts are attached by
@@ -486,12 +486,12 @@ pub enum ConnectorWriteSessionFlavor {
         declaration: Box<ConnectorDocumentPublicationDeclaration>,
         shape: ConnectorManagedPublicationShape,
     },
-    /// A merge-on-read row mutation. The provider decides how many branches
+    /// A merge-on-read row mutation. The connector decides how many branches
     /// the mutation needs and what each accepts; SQL routes rows to them.
     RowMutation {
         admission: ConnectorRowMutationAdmission,
     },
-    /// A rewrite whose reads, writers and replacement set consume one provider-owned frozen plan.
+    /// A rewrite whose reads, writers and replacement set consume one connector-owned frozen plan.
     DistributedRewrite {
         shape: ConnectorDistributedRewriteShape,
         frozen: crate::connector::ConnectorProcessLocalPayload,
@@ -525,7 +525,7 @@ pub enum ConnectorManagedPublicationShape {
     /// the router rejects the batch with a contract error.
     InsertOnlyChangeStream,
     /// The publication applies a change stream that supersedes rows; SQL routes
-    /// change events to the branches the provider seals, and the session freezes
+    /// change events to the branches the connector seals, and the session freezes
     /// the old delete artifacts those branches supersede.
     RowMutation,
 }
@@ -895,7 +895,7 @@ impl ConnectorWriteTargetPlan {
         self.rewrite_group_digest
     }
 
-    /// Change-event routing and provider-authored layout facts for this target.
+    /// Change-event routing and connector-authored layout facts for this target.
     pub const fn route(&self) -> Option<&ConnectorWriteRouteFacts> {
         self.route.as_ref()
     }
@@ -927,7 +927,7 @@ pub struct ConnectorWriteSessionPlan {
 
 impl ConnectorWriteSessionPlan {
     /// Targets must be dense from zero and must all belong to the same exact
-    /// provider generation as the commit session. A disagreement here means the
+    /// connector generation as the commit session. A disagreement here means the
     /// session and the plan could name different runtimes, so it fails before
     /// any fragment is encoded.
     pub fn try_new(
@@ -1083,7 +1083,7 @@ pub struct ConnectorWriteFinishRequest<'a> {
 }
 
 /// Borrowed view of the original stable finish packet. Polling or dropping a
-/// Provider future cannot destroy the caller's admitted input or authority.
+/// Connector future cannot destroy the caller's admitted input or authority.
 pub struct ConnectorWriteFinishRequestRef<'a> {
     pub commit: &'a ConnectorWriteCommitSession,
     pub row_count: u64,
@@ -1110,13 +1110,13 @@ pub enum ConnectorWriteFinishPublication {
 pub enum ConnectorWriteAbortProduction {
     NotStarted,
     /// The original Session accepted every exact End on its own production
-    /// origin. Cleanup also requires the provider's exact receiving state
+    /// origin. Cleanup also requires the connector's exact receiving state
     /// and a known-uncommitted decision.
     CompleteReceived,
     Unproven,
 }
 
-/// Abort using the provider's original receiving state and production evidence.
+/// Abort using the connector's original receiving state and production evidence.
 pub struct ConnectorWriteSessionAbortRequest<'a> {
     pub commit: &'a ConnectorWriteCommitSession,
     pub context: ConnectorRequestContext,
@@ -1130,10 +1130,10 @@ pub struct ConnectorWriteSessionReconcileRequest<'a> {
     pub context: ConnectorRequestContext,
 }
 
-/// The coordinator-only external write authority of one exact provider
+/// The coordinator-only external write authority of one exact connector
 /// generation.
 ///
-/// Admission and received-result projection read exact provider facts; terminal
+/// Admission and received-result projection read exact connector facts; terminal
 /// methods own external catalog effects. None is reachable from a backend role
 /// binding.
 pub trait ConnectorWriteControl: Send + Sync {
@@ -1152,10 +1152,7 @@ pub trait ConnectorWriteControl: Send + Sync {
     /// This observation grants neither CPU nor I/O or payload capacity.
     fn rewrite_begin_cpu_author(
         &self,
-    ) -> Option<(
-        crate::connector::ConnectorProviderBindingKey,
-        std::any::TypeId,
-    )> {
+    ) -> Option<(crate::connector::LocalConnectorBindingKey, std::any::TypeId)> {
         None
     }
 
@@ -1277,7 +1274,7 @@ pub trait ConnectorWriteControl: Send + Sync {
                 + 'a,
         >,
     >;
-    fn binding_key(&self) -> &ConnectorProviderBindingKey;
+    fn binding_key(&self) -> &LocalConnectorBindingKey;
 
     /// Complete all admission and freeze the write recipe. On return either a
     /// session exists and no external effect has happened yet, or an error was
@@ -1289,7 +1286,7 @@ pub trait ConnectorWriteControl: Send + Sync {
 
     /// Register the frozen targets and optional writer cohort proof before
     /// the query produces any commit fragments. An ordinary row mutation also
-    /// supplies the provider's fact from its final rewritten-target scan.
+    /// supplies the connector's fact from its final rewritten-target scan.
     fn begin_write_query(
         &self,
         commit: &ConnectorWriteCommitSession,
@@ -1303,7 +1300,7 @@ pub trait ConnectorWriteControl: Send + Sync {
 
     /// Admit one complete root record on the caller's bounded CPU owner.
     ///
-    /// On success the provider owns the entire record's decoded fragments.
+    /// On success the connector owns the entire record's decoded fragments.
     /// This call performs no I/O. Any additional retention uses the same
     /// author that paid for decoding.
     fn arrive_write_fragments(
@@ -1330,7 +1327,7 @@ pub trait ConnectorWriteControl: Send + Sync {
 
     /// Project the received write's exact visible-row change against
     /// this session's admitted version, without committing or reading data.
-    /// None means the provider cannot establish that logical fact; physical
+    /// None means the connector cannot establish that logical fact; physical
     /// file record totals and writer input counts are not substitutes.
     fn received_logical_row_change(
         &self,
@@ -1418,42 +1415,36 @@ mod tests {
     }
 
     use super::*;
-    use crate::connector::write_stack::adapter::{ProviderWriteRuntime, WriteRuntimeAdapter};
+    use crate::connector::write_stack::adapter::{TypedConnectorWriteRuntime, WriteRuntimeAdapter};
     use crate::connector::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorName, ConnectorWriteFieldBinding,
+        ConnectorWriteFieldToken,
     };
 
     #[derive(Clone, Debug)]
     struct Value;
 
-    struct FakeProvider {
-        descriptor: ConnectorInstanceDescriptor,
-        catalog_handle: CatalogHandle,
+    struct FakeConnector {
+        binding: novarocks_connector_types::ConnectorWriteBinding,
     }
 
-    impl ProviderWriteRuntime for FakeProvider {
+    impl TypedConnectorWriteRuntime for FakeConnector {
         type CommitSession = Value;
         type WriterHandle = Value;
         type CommitFragment = Value;
 
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-            &self.descriptor
-        }
-
-        fn catalog_handle(&self) -> &CatalogHandle {
-            &self.catalog_handle
+        fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+            &self.binding
         }
     }
 
-    fn adapter() -> WriteRuntimeAdapter<FakeProvider> {
-        let instance_id = ConnectorInstanceId::parse("session_unit").expect("instance id");
-        WriteRuntimeAdapter::new(std::sync::Arc::new(FakeProvider {
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("fake").expect("provider id"),
-                instance_id: instance_id.clone(),
-            },
-            catalog_handle: CatalogHandle::new(instance_id, CatalogVersion::from_bytes([2; 32])),
+    fn adapter() -> WriteRuntimeAdapter<FakeConnector> {
+        let catalog_name = CatalogName::parse("session_unit").expect("catalog name");
+        WriteRuntimeAdapter::new(std::sync::Arc::new(FakeConnector {
+            binding: novarocks_connector_types::ConnectorWriteBinding::new(
+                CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([2; 32])),
+                ConnectorName::parse("fake").expect("connector name"),
+            ),
         }))
     }
 
@@ -1490,7 +1481,7 @@ mod tests {
     }
 
     fn target(
-        adapter: &WriteRuntimeAdapter<FakeProvider>,
+        adapter: &WriteRuntimeAdapter<FakeConnector>,
         ordinal: u32,
     ) -> ConnectorWriteTargetPlan {
         ConnectorWriteTargetPlan::new(

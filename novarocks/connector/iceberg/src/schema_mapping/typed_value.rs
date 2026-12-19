@@ -22,13 +22,13 @@ use crate::iceberg::spec::{PrimitiveType, Type};
 use crate::typed_read::runtime::IcebergReadProjection;
 use arrow::datatypes::{DataType, Field, TimeUnit};
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, PureProviderCompileError};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, PureConnectorCompileError};
 use novarocks_scalar_types::{
     FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
 };
 use std::sync::Arc;
 
-pub(crate) type Failure = PureProviderCompileError<ConnectorError>;
+pub(crate) type Failure = PureConnectorCompileError<ConnectorError>;
 #[derive(Clone, Copy)]
 pub(crate) enum StoragePurpose {
     Catalog,

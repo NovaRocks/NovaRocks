@@ -95,12 +95,12 @@ impl<'a> PairPage<'a> {
     }
 }
 
-pub(crate) struct CompiledJoinProbeProcessorFactory {
+pub(crate) struct JoinProbeOperatorFactory {
     declaration: Arc<CompiledJoinFrame>,
     error: Arc<RuntimeErrorState>,
     name: String,
 }
-impl CompiledJoinProbeProcessorFactory {
+impl JoinProbeOperatorFactory {
     pub(crate) fn new(declaration: Arc<CompiledJoinFrame>, error: Arc<RuntimeErrorState>) -> Self {
         Self {
             name: format!("COMPILED_JOIN_PROBE (node={})", declaration.node().index()),
@@ -109,7 +109,7 @@ impl CompiledJoinProbeProcessorFactory {
         }
     }
 }
-impl OperatorFactory for CompiledJoinProbeProcessorFactory {
+impl OperatorFactory for JoinProbeOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -129,7 +129,7 @@ impl OperatorFactory for CompiledJoinProbeProcessorFactory {
             slot.is_none()
                 .then(|| build_contract("join probe has no installed Q slot"))
         });
-        Box::new(Transform::hydrating(JoinProbe {
+        Box::new(Transform::hydrating(JoinProbeOperator {
             name: self.name.clone(),
             declaration: self.declaration.clone(),
             error: self.error.clone(),
@@ -328,7 +328,7 @@ struct ProbeCursor {
     matched: Vec<ProbeMatch>,
     _storage: ValueTypeStorageLifetime,
 }
-struct JoinProbe {
+struct JoinProbeOperator {
     name: String,
     declaration: Arc<CompiledJoinFrame>,
     error: Arc<RuntimeErrorState>,
@@ -348,7 +348,7 @@ struct JoinProbe {
     b0_ready: bool,
     awaiting_build_at_eos: bool,
 }
-impl JoinProbe {
+impl JoinProbeOperator {
     fn frame(&self) -> ExecutionResult<&Arc<JoinBuildFrame>> {
         if let Some(first) = &self.prepare_failure {
             return Err(first.clone());
@@ -464,7 +464,7 @@ impl JoinProbe {
         })
     }
 }
-impl OperatorLifecycle for JoinProbe {
+impl OperatorLifecycle for JoinProbeOperator {
     fn name(&self) -> &str {
         &self.name
     }
@@ -573,8 +573,8 @@ impl OperatorLifecycle for JoinProbe {
         self.cancel();
     }
 }
-impl InputEncodingPolicy for JoinProbe {}
-impl TransformKernel for JoinProbe {
+impl InputEncodingPolicy for JoinProbeOperator {}
+impl TransformKernel for JoinProbeOperator {
     #[cfg(novarocks_dev_controls)]
     fn is_mark_join_probe(&self) -> bool {
         matches!(

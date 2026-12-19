@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral inputs and failure contracts for role materialization.
+//! Connector-neutral inputs and failure contracts for role materialization.
 
 mod materialization;
 mod properties;

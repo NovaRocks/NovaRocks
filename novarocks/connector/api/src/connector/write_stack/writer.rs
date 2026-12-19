@@ -17,7 +17,7 @@
 
 //! Backend-local writer execution contract.
 //!
-//! One pipeline driver's asynchronous owner task exclusively owns exactly one
+//! One driver's asynchronous owner task exclusively owns exactly one
 //! [`ConnectorBatchWriter`] for its whole lifetime: it opens it, appends to it,
 //! and either finishes or aborts it. No writer is shared between drivers, so
 //! the append path holds no cross-driver lock and there is no "last driver
@@ -38,7 +38,7 @@ use novarocks_connector_types::WriteTargetOrdinal;
 
 /// Where, in this exact execution attempt, a writer is running.
 ///
-/// A provider may use these facts for attempt-local output naming, logging,
+/// A connector may use these facts for attempt-local output naming, logging,
 /// metrics, and failure localization. They are never an external commit
 /// authority, never part of a commit fragment's identity, and never a recovery
 /// token: losing or replaying them cannot change what was or was not committed.
@@ -149,7 +149,7 @@ pub trait ConnectorPreparedWriterFinish: Send {
 /// A driver-local asynchronous writer.
 ///
 /// Every lifecycle future is polled by the writer's single-owner I/O task, never
-/// by the pipeline driver. `finish` returns zero or more independent commit fragments — one per written
+/// by the driver. `finish` returns zero or more independent commit fragments — one per written
 /// artifact — instead of a single opaque report document. A writer that fails
 /// any step must leave no committed external effect; the coordinator is the only
 /// owner of external commit.

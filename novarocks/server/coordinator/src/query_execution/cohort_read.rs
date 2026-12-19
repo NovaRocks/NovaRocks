@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-frozen cohort inputs retained by one rewrite statement.
+//! Connector-frozen cohort inputs retained by one rewrite statement.
 
 use novarocks_connector_api::connector::ConnectorControlPlanningPin;
 use novarocks_connector_types::ConnectorPinnedFileSet;

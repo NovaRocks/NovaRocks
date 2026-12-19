@@ -25,7 +25,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogName, CatalogVersion};
 
 use super::*;
 
@@ -118,7 +118,7 @@ fn runtime() -> tokio::runtime::Runtime {
 
 fn catalog(name: &str) -> CatalogHandle {
     CatalogHandle::new(
-        ConnectorInstanceId::parse(name).expect("instance id"),
+        CatalogName::parse(name).expect("instance id"),
         CatalogVersion::from_bytes([7; 32]),
     )
 }
@@ -273,7 +273,7 @@ fn a_coordinator_and_an_execution_node_never_share_one_authority() {
     // an execution node authenticates an announced path as itself. If those
     // keyed the same, one role's material would sign the other's requests.
     let owner = CatalogHandle::new(
-        ConnectorInstanceId::parse("lake").unwrap(),
+        CatalogName::parse("lake").unwrap(),
         CatalogVersion::from_bytes([0x11; 32]),
     );
     let scope =
@@ -890,7 +890,7 @@ fn the_catalog_generation_dimension_lives_in_the_identity() {
     let capability = endpoint_capability("https://catalog/credentials");
     let first = StorageAuthorityId::new(
         CatalogHandle::new(
-            ConnectorInstanceId::parse("lake").expect("instance id"),
+            CatalogName::parse("lake").expect("instance id"),
             CatalogVersion::from_bytes([1; 32]),
         ),
         scope.clone(),
@@ -898,7 +898,7 @@ fn the_catalog_generation_dimension_lives_in_the_identity() {
     );
     let second = StorageAuthorityId::new(
         CatalogHandle::new(
-            ConnectorInstanceId::parse("lake").expect("instance id"),
+            CatalogName::parse("lake").expect("instance id"),
             CatalogVersion::from_bytes([2; 32]),
         ),
         scope,
@@ -1701,7 +1701,7 @@ fn authority_target_intent_pins_full_generation_before_any_action_claim() {
     let first = fixture_with(identity("https://catalog/credentials"), vec![], policy());
     let replacement_id = StorageAuthorityId::new(
         CatalogHandle::new(
-            ConnectorInstanceId::parse("lake").unwrap(),
+            CatalogName::parse("lake").unwrap(),
             CatalogVersion::from_bytes([8; 32]),
         ),
         prefix("s3://warehouse/sales/orders/"),

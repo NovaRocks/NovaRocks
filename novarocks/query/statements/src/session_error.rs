@@ -290,7 +290,7 @@ impl QueryServiceError {
 
     /// Keep the selected input and descriptor unchanged while exposing an
     /// independent publication verdict. Only Unknown and KnownCommitted forbid
-    /// retry; KnownUncommitted is not, by itself, permission to retry. Provider
+    /// retry; KnownUncommitted is not, by itself, permission to retry. Connector
     /// and target diagnostics remain in the terminal sidecar.
     pub fn attach_publication_terminal(mut self, terminal: LakePublicationTerminal) -> Self {
         self.diagnostic_facts_mut().publication_terminal = Some(terminal);
@@ -461,7 +461,7 @@ impl QueryServiceError {
         .with_compile_control(Some(error))
     }
     /// A historical fact carries its real compiler provenance without keeping
-    /// the original Provider tree alive or manufacturing a rich Source error.
+    /// the original Connector tree alive or manufacturing a rich Source error.
     pub fn with_compile_control_provenance(
         mut self,
         provenance: Option<novarocks_scalar_types::CompileControlProvenance>,
@@ -855,7 +855,7 @@ mod publication_message_tests {
     fn selected_input() -> ExecutionFailureInput {
         let source = ConnectorError::new(
             ConnectorErrorKind::Internal,
-            "private provider diagnostic must not enter SQL",
+            "private connector diagnostic must not enter SQL",
         );
         ExecutionFailureInput::new(
             source.failure_fact(),
@@ -895,7 +895,7 @@ mod publication_message_tests {
         let source = SharedFailureCause::from_static_detail(
             ConnectorError::new(
                 ConnectorErrorKind::Unavailable,
-                "private provider diagnostic",
+                "private connector diagnostic",
             ),
             "selected source failed",
         );
@@ -938,7 +938,7 @@ mod publication_message_tests {
         assert!(updated.message().contains(
             "external effect disposition=KnownCommitted do_not_retry=true; do not retry statement)"
         ));
-        assert!(!updated.message().contains("private provider diagnostic"));
+        assert!(!updated.message().contains("private connector diagnostic"));
 
         assert_eq!(original.publication_terminal(), Some(&terminal));
         assert_eq!(
@@ -1008,7 +1008,7 @@ mod publication_message_tests {
             ConnectorMutationFailureKind::PermissionDenied,
         ] {
             let original = SharedFailureCause::from_static_detail(
-                ConnectorMutationFailure::new(kind, "private provider diagnostic"),
+                ConnectorMutationFailure::new(kind, "private connector diagnostic"),
                 "stage request failed",
             );
             let terminal = LakePublicationTerminal::new(
@@ -1068,7 +1068,7 @@ mod publication_message_tests {
             assert!(!service.message().contains("do_not_retry"));
             assert!(!service.message().contains("do not retry statement"));
             for private in [
-                "private provider diagnostic",
+                "private connector diagnostic",
                 "private-catalog",
                 "private-namespace",
                 "private-table",
@@ -1113,7 +1113,7 @@ mod publication_message_tests {
             );
             assert_eq!(input.detail().as_str(), "writer execution failed");
             for private in [
-                "private provider diagnostic",
+                "private connector diagnostic",
                 "private-catalog",
                 "private-namespace",
                 "private-table",
@@ -1136,7 +1136,7 @@ mod publication_message_tests {
         let source = SharedFailureCause::from_static_detail(
             ConnectorError::new(
                 ConnectorErrorKind::Unavailable,
-                "private provider diagnostic",
+                "private connector diagnostic",
             ),
             "selected source failed",
         );
@@ -1217,7 +1217,7 @@ mod publication_message_tests {
                         usize::from(effect.do_not_retry()) + usize::from(knowledge.do_not_retry())
                     );
                     for private in [
-                        "private provider diagnostic",
+                        "private connector diagnostic",
                         "private-catalog",
                         "private-namespace",
                         "private-table",
@@ -1435,7 +1435,7 @@ mod publication_message_tests {
         let originating = QueryServiceError::from_compile_control(CompileControlError::Source(
             novarocks_failure_types::SharedFailureCause::new(ConnectorError::new(
                 ConnectorErrorKind::CorruptData,
-                "original provider failure",
+                "original connector failure",
             )),
         ));
         for original in [

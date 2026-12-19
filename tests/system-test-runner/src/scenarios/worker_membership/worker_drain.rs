@@ -15,7 +15,7 @@ use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use crate::scenarios::role_startup::RoleRendezvous;
 use crate::scenarios::rpc::{
     HEARTBEAT_PATH, authorization_header, heartbeat_catalog_mode, only_header_receipt,
-    raw_apply_until, raw_creation_header, raw_participation, raw_unary,
+    raw_apply_until, raw_creation_header, raw_node_execution, raw_unary,
 };
 use crate::scenarios::sql_execution_controls::SqlIntentOwner;
 use crate::scenarios::static_catalog_placement::StaticRestCatalogs;
@@ -205,7 +205,7 @@ impl Scenario for WorkerDrainShutdown {
             "target node version differs between its exact heartbeat and FE"
         );
         retain_heartbeat(context, "before", &initial_heartbeat)?;
-        let probe = raw_participation(backend);
+        let probe = raw_node_execution(backend);
         let initial_header = raw_creation_header(probe.clone(), catalog_mode);
         let initial_receipt = only_header_receipt(
             raw_apply_until(
@@ -227,8 +227,8 @@ impl Scenario for WorkerDrainShutdown {
                     .and_then(|e| e.operation_id.clone())
                 && initial_verdict.outcome == proto::TaskOperationOutcome::Accepted as i32
                 && matches!(&initial_verdict.ack,
-Some(proto::task_operation_verdict::Ack::Participation(ack)) if ack.participation.as_ref()==Some(&probe) && ack.state==proto::ParticipationState::Active as i32),
-            "initial header did not install an active Participation"
+Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) if ack.node_execution.as_ref()==Some(&probe) && ack.state==proto::NodeExecutionState::Active as i32),
+            "initial header did not install an active NodeExecution"
         );
         let closed: proto::ApplyTaskOperationsResponse = raw_unary(
             control_connector.clone(),
@@ -239,9 +239,9 @@ Some(proto::task_operation_verdict::Ack::Participation(ack)) if ack.participatio
                 operations: vec![proto::TaskControlOperation {
                     envelope: Some(crate::scenarios::rpc::raw_operation_envelope(1_000)),
                     control: Some(
-                        proto::task_control_operation::Control::ReleaseParticipation(
-                            proto::ReleaseParticipationRequest {
-                                participation: Some(probe.clone()),
+                        proto::task_control_operation::Control::ReleaseNodeExecution(
+                            proto::ReleaseNodeExecutionRequest {
+                                node_execution: Some(probe.clone()),
                             },
                         ),
                     ),
@@ -251,7 +251,7 @@ Some(proto::task_operation_verdict::Ack::Participation(ack)) if ack.participatio
         )?;
         ensure!(
             closed.receipts.len() == 1
-                && matches!(&receipt_verdict(&closed.receipts[0])?.ack,Some(proto::task_operation_verdict::Ack::ReleaseParticipation(ack)) if ack.participation.as_ref()==Some(&probe) && ack.outcome==proto::ReleaseParticipationOutcome::Released as i32),
+                && matches!(&receipt_verdict(&closed.receipts[0])?.ack,Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack)) if ack.node_execution.as_ref()==Some(&probe) && ack.outcome==proto::ReleaseNodeExecutionOutcome::Released as i32),
             "initial header cleanup failed"
         );
         fs::write(
@@ -338,14 +338,14 @@ Some(proto::task_operation_verdict::Ack::Participation(ack)) if ack.participatio
                 "catalog mode changed during drain"
             );
 
-            let mut fresh_participation = probe;
-            fresh_participation
+            let mut fresh_node_execution = probe;
+            fresh_node_execution
                 .query_execution_id
                 .as_mut()
                 .and_then(|execution| execution.query_id.as_mut())
                 .context("original raw probe omitted query identity")?
                 .lo += 1;
-            let fresh_header = raw_creation_header(fresh_participation, catalog_mode);
+            let fresh_header = raw_creation_header(fresh_node_execution, catalog_mode);
             let fresh_id = fresh_header
                 .envelope
                 .as_ref()

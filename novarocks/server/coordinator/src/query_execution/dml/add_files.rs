@@ -20,7 +20,7 @@
 //! The opaque prepared handle owns the one exact-generation
 //! [`DataMutationSession`]. In particular, it keeps the original connector
 //! request context and lease alive for one same-statement, read-only
-//! adjudication. This module intentionally exposes only provider-neutral
+//! adjudication. This module intentionally exposes only connector-neutral
 //! stack facts, never a catalog client, table handle, or private manifest.
 
 use std::any::Any;
@@ -62,7 +62,7 @@ pub struct AddFilesCommand {
 }
 
 pub(crate) struct ResolvedAddFiles {
-    pub(crate) target: crate::catalog_application::resolver::TargetBackend,
+    pub(crate) target: crate::catalog_application::resolver::ResolvedTableTarget,
     pub(crate) planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     pub(crate) arguments: AddFilesArguments,
 }
@@ -70,7 +70,7 @@ pub(crate) struct ResolvedAddFiles {
 pub struct PlanAddFilesRequest {
     pub command: AddFilesCommand,
     pub(crate) retained: Option<(
-        crate::catalog_application::resolver::TargetBackend,
+        crate::catalog_application::resolver::ResolvedTableTarget,
         novarocks_connector_api::connector::ConnectorControlPlanningPin,
     )>,
     pub mutation_operation_id: [u8; 16],
@@ -109,7 +109,7 @@ impl AddFilesFailure {
 
 fn authored_procedure_detail(error: &ConnectorError) -> Option<&str> {
     use connector_reason::*;
-    // These reasons carry provider-authored procedure diagnostics. For other
+    // These reasons carry connector-authored procedure diagnostics. For other
     // connector errors require the producer's explicit public projection.
     match error.failure_fact().reason() {
         ADD_FILES_DISABLED
@@ -150,16 +150,16 @@ pub struct AddFilesPlanSummary {
     pub total_bytes: u64,
 }
 
-/// Provider-neutral facts retained only by this statement. `public_plan_wire`
-/// is the canonical SPI wire, whose provider payload remains opaque to the
+/// Connector-neutral facts retained only by this statement. `public_plan_wire`
+/// is the canonical SPI wire, whose connector payload remains opaque to the
 /// coordinator.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AddFilesPlanFacts {
     pub catalog: String,
     pub namespace: String,
     pub table: String,
-    pub provider_id: String,
-    pub instance_id: String,
+    pub connector_name: String,
+    pub catalog_name: String,
     pub incarnation: [u8; 16],
     pub mutation_operation_id: [u8; 16],
     pub request_digest: [u8; 32],
@@ -186,8 +186,8 @@ pub enum AddFilesEffect {
 /// The canonical SPI receipt wire stays on the statement stack.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AddFilesReceipt {
-    pub provider_id: String,
-    pub instance_id: String,
+    pub connector_name: String,
+    pub catalog_name: String,
     pub incarnation: [u8; 16],
     pub mutation_operation_id: [u8; 16],
     pub operation_kind: String,
@@ -275,15 +275,15 @@ impl AddFilesEngine for DmlExecutionKernel {
                 "ADD FILES has no retained table procedure binding",
             ))
         })?;
-        if target.provider_id.as_str() != "iceberg" {
+        if target.connector_name.as_str() != "iceberg" {
             return Err(plan_string_failure(format!(
                 "ADD FILES only supports iceberg tables: {}.{}",
                 target.namespace, target.table
             )));
         }
         let descriptor = planning.binding().descriptor();
-        if descriptor.instance_id.as_str() != target.catalog
-            || descriptor.provider_id != target.provider_id
+        if descriptor.catalog_name.as_str() != target.catalog
+            || descriptor.connector_name != target.connector_name
         {
             return Err(plan_connector_failure(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -304,9 +304,9 @@ impl AddFilesEngine for DmlExecutionKernel {
             connector_context.clone(),
         )
         .map_err(plan_string_failure)?;
-        let instance_id = descriptor.instance_id.clone();
+        let catalog_name = descriptor.catalog_name.clone();
         let table = novarocks_connector_types::ConnectorTableIdentity {
-            instance_id: instance_id.clone(),
+            catalog_name: catalog_name.clone(),
             namespace: target.namespace.clone().into(),
             table: target.table.clone().into(),
         };
@@ -341,8 +341,8 @@ impl AddFilesEngine for DmlExecutionKernel {
             catalog: target.catalog,
             namespace: target.namespace,
             table: target.table,
-            provider_id: descriptor.provider_id.as_str().to_string(),
-            instance_id: descriptor.instance_id.as_str().to_string(),
+            connector_name: descriptor.connector_name.as_str().to_string(),
+            catalog_name: descriptor.catalog_name.as_str().to_string(),
             incarnation: plan.owner().incarnation.to_bytes(),
             mutation_operation_id: plan.operation_id().to_bytes(),
             request_digest: plan.request_digest(),
@@ -502,16 +502,16 @@ fn project_committed(completed: CompletedDataMutation) -> AddFilesOutcome {
     let summary = completed.receipt.summary();
     let receipt = match completed.receipt.try_to_wire_v1() {
         Ok(wire) => AddFilesReceipt {
-            provider_id: completed
+            connector_name: completed
                 .receipt
                 .descriptor()
-                .provider_id
+                .connector_name
                 .as_str()
                 .to_string(),
-            instance_id: completed
+            catalog_name: completed
                 .receipt
                 .descriptor()
-                .instance_id
+                .catalog_name
                 .as_str()
                 .to_string(),
             incarnation: completed.receipt.incarnation().to_bytes(),
@@ -553,7 +553,7 @@ fn project_uncommitted(
     }
     match failure {
         KnownUncommittedDataMutation::Planning(error) => AddFilesFailure::from_connector(error),
-        KnownUncommittedDataMutation::Provider(failure) => project_mutation_failure(failure),
+        KnownUncommittedDataMutation::Connector(failure) => project_mutation_failure(failure),
     }
 }
 
@@ -603,10 +603,10 @@ fn contract_outcome(
 mod tests {
     use bytes::Bytes;
     use novarocks_connector_types::{
-        ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt,
+        CatalogConnectorBinding, CatalogName, ConnectorName, LocalConnectorBindingEpoch,
     };
     use novarocks_connector_types::{
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch,
+        ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt,
     };
 
     use super::*;
@@ -638,11 +638,11 @@ mod tests {
     #[test]
     fn finalization_failure_preserves_known_committed_external_truth() {
         let receipt = ConnectorDataMutationReceipt::try_new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-                instance_id: ConnectorInstanceId::parse("catalog").expect("instance"),
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").expect("connector"),
+                catalog_name: CatalogName::parse("catalog").expect("instance"),
             },
-            ProviderBindingEpoch::from_bytes([1; 16]),
+            LocalConnectorBindingEpoch::from_bytes([1; 16]),
             ConnectorMutationOperationId::from_bytes([2; 16]),
             novarocks_connector_types::REGISTER_EXISTING_FILES_KIND,
             [3; 32],

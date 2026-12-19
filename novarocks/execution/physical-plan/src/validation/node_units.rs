@@ -72,7 +72,7 @@ pub(super) fn validate_node_unit_in(
         }
         Ok(())
     })?;
-    // A provider guarantee is a metadata reference, not an additional runtime
+    // A connector guarantee is a metadata reference, not an additional runtime
     // field occurrence. Exact guarantees need not be residuals; a guarantee
     // may also name the same root an existing residual evaluates. Cover and
     // check that root without manufacturing another evaluation obligation.
@@ -90,7 +90,7 @@ pub(super) fn validate_node_unit_in(
             }) {
                 errors.push(ValidationError::new(
                     &path,
-                    "scan guarantee requires a TruthOnly root over the provider port",
+                    "scan guarantee requires a TruthOnly root over the connector port",
                 ));
             }
         }
@@ -143,9 +143,9 @@ pub(super) fn validate_node_unit_in(
         };
         match &node.kind {
             NodeKind::Scan {
-                provider_outputs, ..
+                connector_outputs, ..
             } => {
-                for (_, id) in provider_outputs {
+                for (_, id) in connector_outputs {
                     check(*id)?;
                 }
             }

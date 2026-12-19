@@ -79,7 +79,7 @@ fn pruning_borrowed_original_witness_failures_keep_categories_and_all_control_pr
                 PruningStructureError::InvalidScan
             }
             1 => {
-                bad.target.occurrence = ProviderReadOccurrenceId::new(18);
+                bad.target.occurrence = ConnectorReadOccurrenceId::new(18);
                 PruningStructureError::InvalidOccurrence
             }
             2 => {

@@ -42,8 +42,8 @@ PLAN FRAGMENT 2
     PARTITION: HASH_PARTITIONED (p.k)
 7:SCAN ${case_db}.probe_1m_exact (alias=p) stats={rows=900000}
      TABLE: ${case_db}.probe_1m_exact
-     provider-filter scan=pr0 disposition=pruning-only
-       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     connector-filter scan=cr0 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k
      min-max stats
      predicates: p.k IS NOT NULL
@@ -57,8 +57,8 @@ PLAN FRAGMENT 3
     PARTITION: HASH_PARTITIONED (b.k)
 8:SCAN ${case_db}.build_wide_unanalyzed (alias=b) stats={rows=180000}
      TABLE: ${case_db}.build_wide_unanalyzed
-     provider-filter scan=pr1 disposition=pruning-only
-       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     connector-filter scan=cr1 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k
      min-max stats
      predicates: b.k IS NOT NULL

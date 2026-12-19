@@ -32,9 +32,9 @@ use std::task::{Context, Poll};
 
 use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
 use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorMvPartitionRemoval, ConnectorOriginalResultScope,
-    ConnectorRequestContext, ConnectorTableMetadata, ConnectorTablePreparation,
-    ConnectorTableRequest, ConnectorTableResolution, ProviderMetadataCpuPort,
+    ConnectorControlPlanningPin, ConnectorMetadataCpuPort, ConnectorMvPartitionRemoval,
+    ConnectorOriginalResultScope, ConnectorRequestContext, ConnectorTableMetadata,
+    ConnectorTablePreparation, ConnectorTableRequest, ConnectorTableResolution,
     StatisticsReadRequest,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorTableIdentity};
@@ -201,9 +201,9 @@ pub(crate) struct MvRefreshPreparationServices {
 struct SourceReceiving {
     result: Option<Result<ConnectorPreparedSourceRead, ConnectorError>>,
     owner: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
-    cpu: Arc<dyn ProviderMetadataCpuPort>,
+    cpu: Arc<dyn ConnectorMetadataCpuPort>,
 }
-// The actual Provider future only borrows the opaque-owner slot. Unwind
+// The actual Connector future only borrows the opaque-owner slot. Unwind
 // restores that same owner before the original driver may retire its future.
 struct SourceOwnerLoan {
     gate: std::sync::Weak<MvRefreshPreparationIo>,
@@ -228,7 +228,7 @@ impl Drop for SourceOwnerLoan {
 }
 struct Retained {
     _owner: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
-    cpu: Arc<dyn ProviderMetadataCpuPort>,
+    cpu: Arc<dyn ConnectorMetadataCpuPort>,
 }
 /// Select the stable business result and transfer its original custody only
 /// after the caller has observed the real CPU close. Failed close keeps both slots intact.
@@ -246,7 +246,7 @@ fn receive_prepared_source_result(
             .as_ref()
             .and_then(|value| value.result.as_ref())
             .and_then(|result| result.as_ref().err());
-        return Err(provider_error(original.cloned().unwrap_or(close_error)));
+        return Err(connector_error(original.cloned().unwrap_or(close_error)));
     }
     let mut received = receiving
         .lock()
@@ -266,7 +266,7 @@ fn receive_prepared_source_result(
             _owner: received.owner,
             cpu: received.cpu,
         });
-    result.map_err(provider_error)
+    result.map_err(connector_error)
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -425,7 +425,7 @@ impl MvRefreshPreparationIo {
     ) -> Result<super::super::create_publication::CreatedAggregateState, MvApplicationError> {
         let origin =
             novarocks_connector_types::LakePublicationId::try_from_bytes(operation.to_bytes())
-                .map_err(provider_error)?;
+                .map_err(connector_error)?;
         let Response::CreateResetState(result) = self
             .exchange(Request::CreateResetState {
                 source: source.clone(),
@@ -639,10 +639,10 @@ impl MvRefreshPreparationIo {
                         let result = async {
                             let staged = planning
                                 .derive_staged_create_lease()
-                                .map_err(provider_error)?;
+                                .map_err(connector_error)?;
                             let documents = planning
                                 .derive_document_storage_lease()
-                                .map_err(provider_error)?;
+                                .map_err(connector_error)?;
                             let mut slot = original.lock().await;
                             if slot.is_some() {
                                 return Err(contract_error(
@@ -657,7 +657,7 @@ impl MvRefreshPreparationIo {
                                         activity: activity.as_ref().ok_or_else(|| {
                                             contract_error("MV reset has no registered activity")
                                         })?,
-                                        host: source.typed_connector_control(),
+                                        host: source.connector_control_host(),
                                         planning: &planning,
                                         origin,
                                         context: &context,
@@ -814,7 +814,7 @@ impl MvRefreshPreparationIo {
                             *receiver = Some(result);
                         }
                         // The unique result is in the original gate before the
-                        // Provider future is allowed to run its destructor.
+                        // Connector future is allowed to run its destructor.
                         drop(child);
                         Response::MetadataReady
                     }
@@ -827,7 +827,7 @@ impl MvRefreshPreparationIo {
                         #[cfg(novarocks_dev_controls)]
                         if let Some(control) = &source_window_control {
                             // The original driver is servicing its named SourceRead
-                            // after the reader worker joined, before Provider prepare.
+                            // after the reader worker joined, before Connector prepare.
                             if let Err(error) = control
                                 .controls
                                 .recovery_async(
@@ -882,8 +882,8 @@ impl MvRefreshPreparationIo {
                             owner: None,
                         };
                         let control = match source
-                            .typed_connector_control()
-                            .typed_read_for_planning_pin(&planning_pin)
+                            .connector_control_host()
+                            .read_for_planning_pin(&planning_pin)
                         {
                             Ok(control) => control,
                             Err(error) => return Response::SourceRead(Err(error)),
@@ -907,10 +907,16 @@ impl MvRefreshPreparationIo {
                             Err(error) => return Response::SourceRead(Err(error)),
                         };
                         let metadata = read.metadata();
-                        let session = match crate::query_execution::compiler::typed_connector_session(planning.request()) {
+                        let session = match crate::query_execution::compiler::connector_session(
+                            planning.request(),
+                        ) {
                             Ok(session) => session,
-                            Err(error) => return Response::SourceRead(Err(ConnectorError::new(
-                                novarocks_connector_types::ConnectorErrorKind::InvalidRequest, error))),
+                            Err(error) => {
+                                return Response::SourceRead(Err(ConnectorError::new(
+                                    novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+                                    error,
+                                )));
+                            }
                         };
                         let mut child = metadata.prepare_source_read(
                             &session,
@@ -1064,7 +1070,7 @@ impl MvRefreshPreparationIo {
         )
     }
 
-    /// The metadata future only prepares Provider facts. Schema creation and
+    /// The metadata future only prepares Connector facts. Schema creation and
     /// all application projection below execute in the original CPU turn.
     pub(crate) async fn metadata(
         &self,
@@ -1078,7 +1084,7 @@ impl MvRefreshPreparationIo {
         context.original_operation_control().check_active()?;
         let request = ConnectorTableRequest {
             table: ConnectorTableIdentity {
-                instance_id: planning_pin.binding().descriptor().instance_id.clone(),
+                catalog_name: planning_pin.binding().descriptor().catalog_name.clone(),
                 namespace: Arc::from(namespace),
                 table: Arc::from(table),
             },
@@ -1120,7 +1126,7 @@ impl MvRefreshPreparationIo {
         let Some(data_version) = metadata.statistics_data_version.clone() else {
             return Ok(None);
         };
-        if planning_pin.binding().descriptor().instance_id != *metadata.table.owner() {
+        if planning_pin.binding().descriptor().catalog_name != *metadata.table.owner() {
             return Err(ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::CorruptData,
                 "MV content statistics metadata belongs to another connector",
@@ -1290,7 +1296,7 @@ impl MvRefreshPreparationIo {
                 planning_pin: planning_pin.clone(),
                 request: novarocks_connector_api::connector::ConnectorViewRequest {
                     view: novarocks_connector_types::ConnectorViewIdentity {
-                        instance_id: identity.instance_id,
+                        catalog_name: identity.catalog_name,
                         namespace: identity.namespace,
                         view: identity.table,
                     },
@@ -1325,7 +1331,7 @@ impl MvRefreshPreparationIo {
         context: ConnectorRequestContext,
     ) -> Result<ConnectorPreparedSourceRead, MvApplicationError> {
         let context = crate::connector::context_for_planning_pin_typed(planning_pin, context)
-            .map_err(provider_error)?;
+            .map_err(connector_error)?;
         let Response::SourceRead(closed) = self
             .exchange(Request::SourceRead {
                 source: source.clone(),
@@ -1351,7 +1357,7 @@ impl MvRefreshPreparationIo {
         context.original_operation_control().check_active()?;
         let request = ConnectorTableRequest {
             table: ConnectorTableIdentity {
-                instance_id: planning_pin.binding().descriptor().instance_id.clone(),
+                catalog_name: planning_pin.binding().descriptor().catalog_name.clone(),
                 namespace: Arc::from(namespace),
                 table: Arc::from(table),
             },
@@ -1383,15 +1389,15 @@ impl MvRefreshPreparationIo {
     }
 }
 
-pub(crate) fn provider_error_kind(error: &ConnectorError) -> MvApplicationErrorKind {
+pub(crate) fn connector_error_kind(error: &ConnectorError) -> MvApplicationErrorKind {
     if error.kind() == novarocks_connector_types::ConnectorErrorKind::Unavailable {
         MvApplicationErrorKind::Unavailable
     } else {
         MvApplicationErrorKind::Engine
     }
 }
-pub(crate) fn provider_error(error: ConnectorError) -> MvApplicationError {
-    MvApplicationError::from_connector(provider_error_kind(&error), error)
+pub(crate) fn connector_error(error: ConnectorError) -> MvApplicationError {
+    MvApplicationError::from_connector(connector_error_kind(&error), error)
 }
 pub(crate) fn contract_error(message: impl Into<String>) -> MvApplicationError {
     MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, message)
@@ -1511,7 +1517,7 @@ impl MvRefreshPreparationIo {
         )
     }
     /// Original Action calls this after its reader CPU job actually joined.
-    /// A dropped borrower does not drop a running Provider operation or owner.
+    /// A dropped borrower does not drop a running Connector operation or owner.
     pub(crate) fn poll_closed(
         self: &Arc<Self>,
         cx: &mut Context<'_>,
@@ -1614,19 +1620,19 @@ impl MvRefreshPreparationIo {
 #[cfg(test)]
 mod source_receiving_transition_tests {
     use super::*;
-    use novarocks_connector_api::connector::ProviderMetadataCpuInput;
+    use novarocks_connector_api::connector::ConnectorMetadataCpuInput;
     use novarocks_connector_types::{
-        ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey, ProviderBindingEpoch,
+        CatalogName, ConnectorErrorKind, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
     use novarocks_failure_types::FailureProjection;
 
     // This test begins after the real CPU response. It proves the receiving
     // transition, not worker execution or close; no method may invent that proof.
     struct NeverCpu;
-    impl ProviderMetadataCpuPort for NeverCpu {
+    impl ConnectorMetadataCpuPort for NeverCpu {
         fn submit_metadata_in(
             &self,
-            _: &mut Option<ProviderMetadataCpuInput>,
+            _: &mut Option<ConnectorMetadataCpuInput>,
         ) -> Result<(), ConnectorError> {
             panic!("receiving must not submit CPU work")
         }
@@ -1650,9 +1656,9 @@ mod source_receiving_transition_tests {
         let held = Arc::new(());
         let weak = Arc::downgrade(&held);
         let owner = novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
-            ConnectorProviderBindingKey {
-                instance_id: ConnectorInstanceId::parse("ice").unwrap(),
-                incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+            LocalConnectorBindingKey {
+                catalog_name: CatalogName::parse("ice").unwrap(),
+                incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
             },
             held,
         );

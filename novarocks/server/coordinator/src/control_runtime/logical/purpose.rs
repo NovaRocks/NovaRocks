@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Fixed purpose routing; no participation count contributes source positions.
+//! Fixed purpose routing; no node execution count contributes source positions.
 use super::{
     adapter::LogicalHostEffect,
     geometry::{ATTEMPT_PURPOSES, EXECUTION_PURPOSES},

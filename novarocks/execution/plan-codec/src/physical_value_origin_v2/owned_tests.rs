@@ -34,7 +34,7 @@ fn monotone(before: &ValueOriginProjectionFacts, after: &ValueOriginProjectionFa
 fn origin_admitted_sole_grammar_preserves_all_variants_and_monotone_actual_clone_facts() {
     for bytes in [&[][..], &[0, 255, 1][..]] {
         let control = Control::default();
-        let origin = provider(ConnectorCodecCategory::ReadColumn, bytes);
+        let origin = connector(ConnectorCodecCategory::ReadColumn, bytes);
         let inputs = [(u32::MAX, original(&origin))];
         let encoded =
             encode_connector_payloads(&inputs, NAMESPACE_SOURCE, ns_limits(), &control).unwrap();
@@ -44,7 +44,7 @@ fn origin_admitted_sole_grammar_preserves_all_variants_and_monotone_actual_clone
         let decoded =
             decode_connector_payloads(encoded.as_wire(), NAMESPACE_SOURCE, ns_limits(), &control)
                 .unwrap();
-        let cases = nonprovider_cases();
+        let cases = nonconnector_cases();
         for (origin, expected) in cases
             .iter()
             .map(|(origin, wire)| (origin, *wire))
@@ -129,7 +129,7 @@ fn origin_admitted_sole_grammar_preserves_all_variants_and_monotone_actual_clone
 #[test]
 fn origin_admitted_all_four_axes_and_parent_refusal_precede_actual_payload_promotion() {
     let control = Control::default();
-    let origin = provider(ConnectorCodecCategory::ReadColumn, &[1, 2, 3]);
+    let origin = connector(ConnectorCodecCategory::ReadColumn, &[1, 2, 3]);
     let inputs = [(0, original(&origin))];
     let encoded =
         encode_connector_payloads(&inputs, NAMESPACE_SOURCE, ns_limits(), &control).unwrap();
@@ -208,7 +208,7 @@ fn origin_admitted_known_work_and_parent_gate_win_before_pending_255_callback() 
     let control = ArmedControl::default();
     let encoded = encode_connector_payloads(&[], 0, ns_limits(), &control).unwrap();
     let decoded = decode_connector_payloads(&[], 0, ns_limits(), &control).unwrap();
-    let (origin, raw) = nonprovider_cases().remove(0);
+    let (origin, raw) = nonconnector_cases().remove(0);
     for cause in CAUSES {
         for receiving in [false, true] {
             for parent_refusal in [false, true] {
@@ -250,7 +250,7 @@ fn origin_admitted_known_work_and_parent_gate_win_before_pending_255_callback() 
 
 #[test]
 fn origin_admitted_actual_success_and_ordinary_failure_keep_every_caller_control_prefix() {
-    let origin = provider(ConnectorCodecCategory::ReadColumn, &[0, 255]);
+    let origin = connector(ConnectorCodecCategory::ReadColumn, &[0, 255]);
     let inputs = [(u32::MAX, original(&origin))];
     let baseline = Control::default();
     let encoded =
@@ -325,7 +325,7 @@ fn origin_admitted_actual_success_and_ordinary_failure_keep_every_caller_control
 
 #[test]
 fn origin_admitted_original_320_source_walk_uses_caller_quantum_and_sparse_max_id() {
-    let origin = provider(ConnectorCodecCategory::ReadColumn, &[9]);
+    let origin = connector(ConnectorCodecCategory::ReadColumn, &[9]);
     let others: Vec<_> = (0..320)
         .map(|_| payload(ConnectorCodecCategory::ReadColumn, &[9]))
         .collect();
@@ -351,8 +351,8 @@ fn origin_admitted_original_320_source_walk_uses_caller_quantum_and_sparse_max_i
     .unwrap();
     assert_eq!(
         actual,
-        wrap(wire::value_origin::Kind::ProviderField(
-            wire::ProviderFieldOrigin {
+        wrap(wire::value_origin::Kind::ConnectorField(
+            wire::ConnectorFieldOrigin {
                 scan_node_id: Some(0),
                 column_payload_id: Some(u32::MAX),
             }
@@ -400,7 +400,7 @@ fn origin_admitted_original_namespace_header_overflow_precedes_pending_255_contr
         max_coexisting_source_and_request_bytes: usize::MAX,
         max_work: usize::MAX,
     };
-    let (origin, raw) = nonprovider_cases().remove(0);
+    let (origin, raw) = nonconnector_cases().remove(0);
     for receiving in [false, true] {
         for cause in CAUSES {
             *control.armed.lock().unwrap() = None;

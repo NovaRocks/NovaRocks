@@ -18,7 +18,7 @@
 //! StarRocks' complete FE and BE role-binding factories.
 //!
 //! Server startup constructs role-local metadata sources and projects them
-//! into [`StarRocksRoleBindingResources`]. This provider-owned factory then
+//! into [`StarRocksRoleBindingResources`]. This connector-owned factory then
 //! resolves an exact durable `local_binding` reference without exposing those
 //! resources to catalog state or RPC wire payloads.
 
@@ -33,16 +33,16 @@ use novarocks_connector_api::connector::{
     ConnectorMaterializationErrorClass, ConnectorMaterializationRetryDisposition,
     MaterializationContext, NormalizedCatalogProperties,
 };
-use novarocks_connector_types::{CatalogProperties, ConnectorProviderId};
+use novarocks_connector_types::{CatalogProperties, ConnectorName};
 
 use crate::{
-    STARROCKS_PROVIDER_ID, StarRocksConnectorConfig, StarRocksControlGeneration,
+    STARROCKS_CONNECTOR_NAME, StarRocksConnectorConfig, StarRocksControlGeneration,
     StarRocksLocalBindingRef, StarRocksMetadataSource,
 };
 
 /// Immutable FE-local resources indexed by the exact local-binding identity.
 ///
-/// The resource object intentionally contains only provider-defined metadata
+/// The resource object intentionally contains only connector-defined metadata
 /// sources. Server configuration, endpoints, and credentials are consumed
 /// before this object is constructed and cannot cross this API boundary.
 #[derive(Clone)]
@@ -117,8 +117,8 @@ impl StarRocksControlRoleBindingFactory {
 }
 
 impl ConnectorControlRoleBindingFactory for StarRocksControlRoleBindingFactory {
-    fn provider_id(&self) -> ConnectorProviderId {
-        ConnectorProviderId::parse("starrocks").expect("static provider ID")
+    fn connector_name(&self) -> ConnectorName {
+        ConnectorName::parse("starrocks").expect("static connector name")
     }
 
     fn normalize_and_validate(
@@ -133,12 +133,12 @@ impl ConnectorControlRoleBindingFactory for StarRocksControlRoleBindingFactory {
     fn open_catalog(
         &self,
         _identity: novarocks_connector_api::connector::CatalogScopeIdentity,
-    ) -> Arc<dyn novarocks_connector_api::connector::ProviderCatalogControlFactory> {
+    ) -> Arc<dyn novarocks_connector_api::connector::ConnectorCatalogControlFactory> {
         Arc::new(self.clone())
     }
 }
 
-impl novarocks_connector_api::connector::ProviderCatalogControlFactory
+impl novarocks_connector_api::connector::ConnectorCatalogControlFactory
     for StarRocksControlRoleBindingFactory
 {
     fn materialize(
@@ -188,8 +188,8 @@ impl StarRocksExecutionRoleBindingFactory {
 }
 
 impl ConnectorExecutionRoleBindingFactory for StarRocksExecutionRoleBindingFactory {
-    fn provider_id(&self) -> ConnectorProviderId {
-        ConnectorProviderId::parse("starrocks").expect("static provider ID")
+    fn connector_name(&self) -> ConnectorName {
+        ConnectorName::parse("starrocks").expect("static connector name")
     }
 
     fn bind(
@@ -203,13 +203,13 @@ impl ConnectorExecutionRoleBindingFactory for StarRocksExecutionRoleBindingFacto
 }
 
 fn ensure_starrocks(properties: &CatalogProperties) -> Result<(), ConnectorMaterializationError> {
-    if properties.provider_id().as_str() == "starrocks" {
+    if properties.connector_name().as_str() == "starrocks" {
         return Ok(());
     }
     Err(ConnectorMaterializationError::new(
         ConnectorMaterializationErrorClass::InvalidDefinition,
         ConnectorMaterializationRetryDisposition::UntilDefinitionChanges,
-        format!("{STARROCKS_PROVIDER_ID} role binding factory received another provider kind"),
+        format!("{STARROCKS_CONNECTOR_NAME} role binding factory received another connector kind"),
     ))
 }
 
@@ -254,7 +254,7 @@ mod tests {
     use super::*;
     use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogProperty, CatalogVersion, ConnectorError, ConnectorInstanceId,
+        CatalogHandle, CatalogName, CatalogProperty, CatalogVersion, ConnectorError,
     };
 
     struct MetadataMustNotRun;
@@ -307,21 +307,21 @@ mod tests {
     }
 
     fn properties(
-        instance_id: &str,
-        kind: ConnectorProviderId,
+        catalog_name: &str,
+        kind: ConnectorName,
         local_binding: Option<&str>,
     ) -> CatalogProperties {
-        properties_with_local_bindings(instance_id, kind, local_binding.into_iter().collect())
+        properties_with_local_bindings(catalog_name, kind, local_binding.into_iter().collect())
     }
 
     fn properties_with_local_bindings(
-        instance_id: &str,
-        kind: ConnectorProviderId,
+        catalog_name: &str,
+        kind: ConnectorName,
         local_bindings: Vec<&str>,
     ) -> CatalogProperties {
         CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse(instance_id).expect("catalog"),
+                CatalogName::parse(catalog_name).expect("catalog"),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             kind,
@@ -354,7 +354,7 @@ mod tests {
         let normalized = factory
             .normalize_and_validate(properties(
                 "catalog.starrocks",
-                ConnectorProviderId::parse("starrocks").expect("static provider ID"),
+                ConnectorName::parse("starrocks").expect("static connector name"),
                 Some("metadata-blue"),
             ))
             .expect("normalize StarRocks properties");
@@ -362,8 +362,8 @@ mod tests {
             factory
                 .open_catalog(
                     novarocks_connector_api::connector::CatalogScopeIdentity::new(
-                        ConnectorProviderId::parse("starrocks").expect("provider"),
-                        ConnectorInstanceId::parse("fixture").expect("instance"),
+                        ConnectorName::parse("starrocks").expect("connector"),
+                        CatalogName::parse("fixture").expect("instance"),
                         Default::default(),
                     ),
                 )
@@ -389,14 +389,14 @@ mod tests {
         let blue = factory
             .normalize_and_validate(properties(
                 "catalog.starrocks-blue",
-                ConnectorProviderId::parse("starrocks").expect("static provider ID"),
+                ConnectorName::parse("starrocks").expect("static connector name"),
                 Some("metadata-blue"),
             ))
             .expect("normalize blue catalog");
         let green = factory
             .normalize_and_validate(properties(
                 "catalog.starrocks-green",
-                ConnectorProviderId::parse("starrocks").expect("static provider ID"),
+                ConnectorName::parse("starrocks").expect("static connector name"),
                 Some("metadata-green"),
             ))
             .expect("normalize green catalog");
@@ -405,8 +405,8 @@ mod tests {
             factory
                 .open_catalog(
                     novarocks_connector_api::connector::CatalogScopeIdentity::new(
-                        ConnectorProviderId::parse("starrocks").expect("provider"),
-                        ConnectorInstanceId::parse("fixture").expect("instance"),
+                        ConnectorName::parse("starrocks").expect("connector"),
+                        CatalogName::parse("fixture").expect("instance"),
                         Default::default(),
                     ),
                 )
@@ -420,8 +420,8 @@ mod tests {
             factory
                 .open_catalog(
                     novarocks_connector_api::connector::CatalogScopeIdentity::new(
-                        ConnectorProviderId::parse("starrocks").expect("provider"),
-                        ConnectorInstanceId::parse("fixture").expect("instance"),
+                        ConnectorName::parse("starrocks").expect("connector"),
+                        CatalogName::parse("fixture").expect("instance"),
                         Default::default(),
                     ),
                 )
@@ -457,7 +457,7 @@ mod tests {
         let missing = factory
             .normalize_and_validate(properties(
                 "catalog.starrocks",
-                ConnectorProviderId::parse("starrocks").expect("static provider ID"),
+                ConnectorName::parse("starrocks").expect("static connector name"),
                 None,
             ))
             .expect_err("local binding is required");
@@ -469,7 +469,7 @@ mod tests {
         let unknown = factory
             .normalize_and_validate(properties(
                 "catalog.starrocks",
-                ConnectorProviderId::parse("starrocks").expect("static provider ID"),
+                ConnectorName::parse("starrocks").expect("static connector name"),
                 Some("missing"),
             ))
             .expect("the definition is structurally valid");
@@ -477,8 +477,8 @@ mod tests {
             factory
                 .open_catalog(
                     novarocks_connector_api::connector::CatalogScopeIdentity::new(
-                        ConnectorProviderId::parse("starrocks").expect("provider"),
-                        ConnectorInstanceId::parse("fixture").expect("instance"),
+                        ConnectorName::parse("starrocks").expect("connector"),
+                        CatalogName::parse("fixture").expect("instance"),
                         Default::default(),
                     ),
                 )
@@ -508,7 +508,7 @@ mod tests {
         let invalid = factory
             .normalize_and_validate(properties_with_local_bindings(
                 "catalog.starrocks",
-                ConnectorProviderId::parse("starrocks").expect("static provider ID"),
+                ConnectorName::parse("starrocks").expect("static connector name"),
                 vec!["not-ascii-\u{4e2d}"],
             ))
             .expect_err("invalid local binding definition must fail closed");
@@ -519,10 +519,10 @@ mod tests {
 
         let duplicate = CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse("catalog.starrocks").expect("catalog"),
+                CatalogName::parse("catalog.starrocks").expect("catalog"),
                 CatalogVersion::from_bytes([7; 32]),
             ),
-            ConnectorProviderId::parse("starrocks").expect("static provider ID"),
+            ConnectorName::parse("starrocks").expect("static connector name"),
             1,
             vec![
                 CatalogProperty::new("local_binding", "metadata-blue").expect("property"),
@@ -542,7 +542,7 @@ mod tests {
     fn execution_factory_publishes_no_starrocks_capability_until_its_typed_contract_exists() {
         let normalized = NormalizedCatalogProperties::try_new(properties(
             "catalog.starrocks",
-            ConnectorProviderId::parse("starrocks").expect("static provider ID"),
+            ConnectorName::parse("starrocks").expect("static connector name"),
             None,
         ))
         .expect("normalized StarRocks properties");

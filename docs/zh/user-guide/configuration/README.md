@@ -62,4 +62,4 @@ RESET SESSION enable_dynamic_filtering;
 
 ## 更新参考
 
-贡献者在仓库根运行 `tools/ci/docs-reference.sh write` 重建，运行 `tools/ci/docs-reference.sh check` 复查。部署矩阵仍来自 `novarocks --config-support`。Session 页使用[服务端注册表](../../../../novarocks-server/library/src/provider_manifest.rs)及[公开声明](../../../../novarocks/query/statements/src/sql/session/registry.rs)，生成时无需启动集群。
+贡献者在仓库根运行 `tools/ci/docs-reference.sh write` 重建，运行 `tools/ci/docs-reference.sh check` 复查。部署矩阵仍来自 `novarocks --config-support`。Session 页使用[服务端注册表](../../../../novarocks-server/library/src/connector_manifest.rs)及[公开声明](../../../../novarocks/query/statements/src/sql/session/registry.rs)，生成时无需启动集群。

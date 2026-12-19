@@ -16,10 +16,10 @@
 // under the License.
 
 //! Composition of actual process quotas and per-object storage profiles.
-//! Participation, ticket and retained metadata follow their original objects; they
+//! NodeExecution, ticket and retained metadata follow their original objects; they
 //! do not contribute a process count threshold or prepaid storage dimension.
 
-use super::participation_host::PARTICIPATION_BOOTSTRAP_STORAGE;
+use super::node_execution_host::NODE_EXECUTION_BOOTSTRAP_STORAGE;
 use crate::{
     control_admission::AdmissionStorage,
     control_runtime_policy::{ControlRuntimePolicy, PolicyError},
@@ -88,7 +88,7 @@ impl NodeGeometry {
         let admission = AdmissionStorage {
             loading: policy.loading.resources()?,
             accepted: policy.accepted.resources()?,
-            participation: PARTICIPATION_BOOTSTRAP_STORAGE.resources()?,
+            node_execution: NODE_EXECUTION_BOOTSTRAP_STORAGE.resources()?,
         };
         Ok(Self {
             limits,

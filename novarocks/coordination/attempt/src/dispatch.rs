@@ -218,7 +218,7 @@ impl Dispatch {
                 items.iter().any(|id| {
                     !matches!(
                         self.active[id].operation.kind(),
-                        OperationKind::ReleaseParticipation | OperationKind::AbortParticipation
+                        OperationKind::ReleaseNodeExecution | OperationKind::AbortNodeExecution
                     )
                 })
             })
@@ -285,7 +285,7 @@ impl Dispatch {
             .filter_map(|(&id, p)| {
                 (!matches!(
                     p.kind,
-                    OperationKind::AbortParticipation | OperationKind::ReleaseParticipation
+                    OperationKind::AbortNodeExecution | OperationKind::ReleaseNodeExecution
                 ))
                 .then_some(id)
             })

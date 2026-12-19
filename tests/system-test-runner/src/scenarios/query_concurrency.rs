@@ -47,13 +47,13 @@ use std::time::{Duration, Instant};
 mod concurrency_controls;
 #[path = "query_concurrency_trino.rs"]
 mod concurrency_trino;
-mod participation;
+mod node_execution;
 pub(super) mod statement_work;
 mod subscription_liveness;
 mod success_before_release;
 use concurrency_controls::{JoinedThread, created_for};
 use concurrency_trino::TierClient;
-use participation::{Stream, spec};
+use node_execution::{Stream, spec};
 use tokio::runtime::{Builder as TokioRuntimeBuilder, Runtime as TokioRuntime};
 use tokio::sync::Barrier;
 use tokio::task::JoinHandle;
@@ -87,7 +87,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(GroupAdmission::Many),
         Box::new(TerminalReleasesSlot::default()),
         Box::new(RemoteCleanupRetires::default()),
-        Box::new(LateParticipationAbandonment::default()),
+        Box::new(LateNodeExecutionAbandonment::default()),
         Box::new(subscription_liveness::SubscriptionLiveness::default()),
         Box::new(success_before_release::SuccessBeforeReleaseAck::default()),
     ]
@@ -165,7 +165,7 @@ impl Scenario for TerminalReleasesSlot {
                 "Observe the sole permit, terminal replay, successor rows and original FE work exit",
             ));
         statement_work::declare(&mut declaration);
-        participation::declare(declaration)
+        node_execution::declare(declaration)
     }
 
     fn name(&self) -> &'static str {
@@ -373,7 +373,7 @@ impl Scenario for RemoteCleanupRetires {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        participation::declare(ScenarioDeclaration::container(file!()))
+        node_execution::declare(ScenarioDeclaration::container(file!()))
             .with_workers(REQUIRED_BACKENDS)
             .with_observation(ScenarioObservation::Prelaunch(
                 "original SQL and remote cleanup fault for the retiring permit",
@@ -460,25 +460,25 @@ impl Scenario for RemoteCleanupRetires {
 /// Worker must retire orphaned work after its last valid access, even when
 /// the original FE cannot deliver the terminal Abort.
 #[derive(Default)]
-struct LateParticipationAbandonment {
+struct LateNodeExecutionAbandonment {
     intent: SqlIntentOwner,
 }
 
-impl Scenario for LateParticipationAbandonment {
+impl Scenario for LateNodeExecutionAbandonment {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("task.lifecycle")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        participation::declare(ScenarioDeclaration::container(file!()))
+        node_execution::declare(ScenarioDeclaration::container(file!()))
             .with_workers(REQUIRED_BACKENDS)
             .with_observation(ScenarioObservation::Prelaunch(
-                "original SQL and abandonment observation for the held participation",
+                "original SQL and abandonment observation for the held node execution",
             ))
     }
 
     fn name(&self) -> &'static str {
-        "query-concurrency/late-participation-abandonment"
+        "query-concurrency/late-node-execution-abandonment"
     }
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
@@ -540,7 +540,7 @@ impl Scenario for LateParticipationAbandonment {
             "BE[{target}] exited or was replaced instead of ending orphaned work by local abandonment"
         );
         context.action(
-            "observed BE resource convergence while its FE RPC endpoint remained paused, after the original BE abandoned the participation",
+            "observed BE resource convergence while its FE RPC endpoint remained paused, after the original BE abandoned the node execution",
         );
 
         resume(&proxy);
@@ -1241,7 +1241,7 @@ fn await_partition_point(
             started.elapsed() < Duration::from_secs(TERMINAL_TIMEOUT_SECONDS),
             "no exchange opening receipt before the original SQL deadline: {stream:?}"
         );
-        participation::wait(context, "observe original exchange opening reply")?;
+        node_execution::wait(context, "observe original exchange opening reply")?;
     }
 }
 

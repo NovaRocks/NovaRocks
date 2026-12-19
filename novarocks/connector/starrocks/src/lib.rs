@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-private StarRocks external-connector contracts.
+//! Connector-private StarRocks external-connector contracts.
 //!
 //! This crate owns StarRocks metadata resolution and the control/execution
 //! binding implementations.  It deliberately does not depend on a NovaRocks
@@ -45,7 +45,7 @@
 //!   location resolution, the StarOS V1 shard/file-store client, the frozen
 //!   direct split codec, and the segment/page/wire storage kernel that decoded
 //!   StarRocks rowsets into Arrow.
-//! - The provider-private StarOS, tablet-storage and remote-scan protobuf IDL
+//! - The connector-private StarOS, tablet-storage and remote-scan protobuf IDL
 //!   those readers spoke, and the build script that compiled it.
 
 mod domain;
@@ -70,7 +70,7 @@ pub use role_binding::{
     StarRocksControlRoleBindingFactory, StarRocksExecutionRoleBindingFactory,
     StarRocksRoleBindingResourceLookupError, StarRocksRoleBindingResources,
 };
-pub const STARROCKS_PROVIDER_ID: &str = "starrocks";
+pub const STARROCKS_CONNECTOR_NAME: &str = "starrocks";
 pub const STARROCKS_CONTRACT_VERSION: u16 = 1;
 
 /// The stable refusal returned by every StarRocks read entry point.

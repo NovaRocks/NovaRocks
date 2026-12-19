@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider partition shapes used by MV schema validation and rewriting.
+//! Connector partition shapes used by MV schema validation and rewriting.
 
 use serde::{Deserialize, Serialize};
 

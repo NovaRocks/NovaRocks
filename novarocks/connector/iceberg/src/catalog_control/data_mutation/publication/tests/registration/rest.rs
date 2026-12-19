@@ -25,7 +25,7 @@ use crate::iceberg::{TableRequirement, TableUpdate};
 use crate::resources::IcebergMetadataResources;
 use crate::rest_protocol::test_server::{RecordedRequest, Reply, Script, TestServer};
 
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch};
+use novarocks_connector_types::{CatalogName, ConnectorName, LocalConnectorBindingEpoch};
 use serde_json::json;
 use std::sync::mpsc;
 
@@ -89,7 +89,7 @@ impl CatalogState {
 }
 
 pub(super) struct RestTarget {
-    pub(super) provider: Arc<IcebergMetadata>,
+    pub(super) connector: Arc<IcebergMetadata>,
     server: TestServer,
     state: Arc<Mutex<CatalogState>>,
     runtime: tokio::runtime::Runtime,
@@ -200,16 +200,16 @@ impl RestTarget {
             )
             .unwrap(),
         );
-        let provider = Arc::new(IcebergMetadata::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+        let connector = Arc::new(IcebergMetadata::new(
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("ice").unwrap(),
             },
-            ProviderBindingEpoch::from_bytes([8; 16]),
+            LocalConnectorBindingEpoch::from_bytes([8; 16]),
             context,
         ));
         Self {
-            provider,
+            connector,
             server,
             state,
             runtime,
@@ -282,10 +282,10 @@ fn rest_concurrent_registration_rechecks_paths_and_reuses_added_manifests() {
         let a_location = format!("file://{}", a.display());
         let b_location = format!("file://{}", b.display());
         let budget = Budget::new(8 * 1024 * 1024);
-        let first = IcebergDataMutationAdapter::try_new(Arc::clone(&target.provider)).unwrap();
+        let first = IcebergDataMutationAdapter::try_new(Arc::clone(&target.connector)).unwrap();
         let first_request = request(
             &first,
-            &target.provider,
+            &target.connector,
             a_location.clone(),
             context(&ConnectorStopOwner::new()),
             &budget,
@@ -297,7 +297,7 @@ fn rest_concurrent_registration_rechecks_paths_and_reuses_added_manifests() {
             let a_manifest = manifest_list(&frozen).entries()[0].manifest_path.clone();
             assert_existing_empty_main(&frozen, target.state.lock().unwrap().metadata.uuid());
             let winner = if same_path { &a_location } else { &b_location };
-            let won = execute(&target.provider, winner.as_str(), &budget);
+            let won = execute(&target.connector, winner.as_str(), &budget);
             release.send(()).unwrap();
             assert_committed(
                 won,
@@ -309,7 +309,7 @@ fn rest_concurrent_registration_rechecks_paths_and_reuses_added_manifests() {
             );
             (in_flight.join().unwrap(), a_manifest)
         });
-        let table = read_table(&target.provider);
+        let table = read_table(&target.connector);
         let files = live_files(&target.runtime, &table);
         let state = target.state.lock().unwrap();
         assert_eq!(state.requests.len(), if same_path { 2 } else { 3 });
@@ -348,7 +348,7 @@ fn rest_rejects_missing_ids_without_send_and_publishes_empty_append() {
     let path = external_file(&dir.path().join("legacy"), vec![Some(5)], None, None);
     let budget = Budget::new(8 * 1024 * 1024);
     let refused = execute(
-        &target.provider,
+        &target.connector,
         format!("file://{}", path.display()),
         &budget,
     );
@@ -364,7 +364,7 @@ fn rest_rejects_missing_ids_without_send_and_publishes_empty_append() {
     let empty = tempfile::tempdir().unwrap();
     assert_committed(
         execute(
-            &target.provider,
+            &target.connector,
             format!("file://{}", empty.path().display()),
             &budget,
         ),
@@ -399,10 +399,10 @@ fn rest_lost_registration_response_retains_exact_evidence_until_reconciliation()
     );
     let original = std::fs::read(&path).unwrap();
     let budget = Budget::new(8 * 1024 * 1024);
-    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&target.provider)).unwrap();
+    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&target.connector)).unwrap();
     let execution = request(
         &adapter,
-        &target.provider,
+        &target.connector,
         format!("file://{}", path.display()),
         context(&ConnectorStopOwner::new()),
         &budget,
@@ -419,7 +419,7 @@ fn rest_lost_registration_response_retains_exact_evidence_until_reconciliation()
     );
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
     assert_eq!(evidence.schema_version(), 4);
-    let json: serde_json::Value = serde_json::from_slice(evidence.provider_payload()).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(evidence.connector_payload()).unwrap();
     assert_eq!(json["version"], 4);
     assert_eq!(json["publication"]["phase"], "with_facts");
     let facts = &json["publication"]["facts"];
@@ -436,7 +436,7 @@ fn rest_lost_registration_response_retains_exact_evidence_until_reconciliation()
     ] {
         assert!(facts.get(key).is_some(), "missing frozen fact {key}");
     }
-    let legacy = std::str::from_utf8(evidence.provider_payload())
+    let legacy = std::str::from_utf8(evidence.connector_payload())
         .unwrap()
         .replacen(r#""version":4"#, r#""version":3"#, 1)
         .replace(r#""with_facts""#, r#""dispatched""#);
@@ -457,7 +457,8 @@ fn rest_lost_registration_response_retains_exact_evidence_until_reconciliation()
         ConnectorErrorKind::InvalidRequest
     );
     let logical: IcebergDataMutationEvidenceV4 =
-        decode_canonical_json(evidence.provider_payload(), "actual registration evidence").unwrap();
+        decode_canonical_json(evidence.connector_payload(), "actual registration evidence")
+            .unwrap();
     assert_eq!(logical.file_count, 1);
     assert_eq!(logical.row_count, 1);
     assert_eq!(logical.total_bytes, original.len() as u64);
@@ -492,7 +493,7 @@ fn rest_lost_registration_response_retains_exact_evidence_until_reconciliation()
     assert_committed(reconciled, 1, 1, original.len() as u64);
     assert_eq!(target.server.requests_to("POST", TABLE_ROUTE).len(), 1);
     assert_eq!(std::fs::read(path).unwrap(), original);
-    let files = live_files(&target.runtime, &read_table(&target.provider));
+    let files = live_files(&target.runtime, &read_table(&target.connector));
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].lower_bounds()[&1], Datum::long(5));
 }

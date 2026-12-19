@@ -18,7 +18,7 @@
 //! Owned driver for the final physical-plan completion protocol.
 //!
 //! Every pending state in this module contains SQL values only. Catalog and
-//! provider capabilities remain with the application that answers a typed
+//! connector capabilities remain with the application that answers a typed
 //! need batch. The optimizer is run only after the corresponding immutable
 //! catalog, MV and statistics facts have been installed.
 
@@ -29,17 +29,17 @@ use std::sync::Arc;
 
 use arrow::datatypes::DataType;
 use novarocks_connector_types::StatisticsMetric;
-use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId, ProviderReadOccurrenceId};
+use novarocks_physical_plan::{ConnectorReadOccurrenceId, PipelineDopDomain, PlanVersionId};
 
 use super::completion::{
     CatalogRelationFact, CatalogRelationNeed, CompileNeedId, CompilerContinuation, CompilerStep,
-    CompletionLimits, MaterializedViewFact, MaterializedViewNeed, MaterializedViewOutcome,
-    ProviderReadColumnNeed, ProviderReadFact, ProviderReadNeed, ProviderReadStaticContract,
-    SqlCompileRequest, SqlDisplayIntent, SqlNeedBatch, StatisticsFact, StatisticsNeed,
-    provider_relation_need_from_sql_scan,
+    CompletionLimits, ConnectorReadColumnNeed, ConnectorReadFact, ConnectorReadNeed,
+    ConnectorReadStaticContract, MaterializedViewFact, MaterializedViewNeed,
+    MaterializedViewOutcome, SqlCompileRequest, SqlDisplayIntent, SqlNeedBatch, StatisticsFact,
+    StatisticsNeed, connector_relation_need_from_sql_scan,
 };
 use super::completion_catalog::CatalogCompletionState;
-use super::completion_predicate::{ProviderPredicateColumn, lower_provider_predicates};
+use super::completion_predicate::{ConnectorPredicateColumn, lower_connector_predicates};
 use super::mv_rewrite::{MvRewriteDefinitionIndex, SqlMvRewriteDefinitionFacts};
 use super::table_sequence::{
     TableSequenceArgumentFact, TableSequenceOccurrence, TableSequencePass,
@@ -59,8 +59,8 @@ use crate::planning::dml::DmlStatisticsSnapshot;
 /// Fully owned SQL input for producing one immutable final physical plan.
 ///
 /// The function catalog is snapshotted at construction. The constant evaluator
-/// is the existing pure optimizer port; it cannot resolve catalog or provider
-/// state. Neither a catalog nor a provider callback is accepted here.
+/// is the existing pure optimizer port; it cannot resolve catalog or connector
+/// state. Neither a catalog nor a connector callback is accepted here.
 pub struct SqlFinalPlanCompileRequest {
     version: PlanVersionId,
     statement: SqlStatementInput,
@@ -137,7 +137,7 @@ impl SqlFinalPlanCompileRequest {
 
     pub fn quoted_metadata_catalogs(
         &self,
-    ) -> Result<Vec<novarocks_connector_types::ConnectorInstanceId>, SqlCompileError> {
+    ) -> Result<Vec<novarocks_connector_types::CatalogName>, SqlCompileError> {
         self.statement
             .quoted_metadata_catalogs(&self.session, &self.control)
     }
@@ -330,40 +330,40 @@ pub(crate) struct SqlStatisticsCompletionState {
     next_need_ordinal: u32,
 }
 
-pub(crate) struct SqlProviderReadCompletionState {
+pub(crate) struct SqlConnectorReadCompletionState {
     common: FinalPlanCommon,
     root_semantics: super::root_output::RootOutputSemantics,
     physical: PhysicalPlanNode,
     query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
-    needs: Box<[ProviderReadNeed]>,
+    needs: Box<[ConnectorReadNeed]>,
     system_needs: Box<[super::completion::SystemTableSnapshotNeed]>,
 }
 
-impl SqlProviderReadCompletionState {
+impl SqlConnectorReadCompletionState {
     pub(super) const fn kind(&self) -> super::completion::NeedKind {
         if self.system_needs.is_empty() {
-            super::completion::NeedKind::ProviderRead
+            super::completion::NeedKind::ConnectorRead
         } else {
-            super::completion::NeedKind::ProviderInputs
+            super::completion::NeedKind::ConnectorInputs
         }
     }
 }
 
-/// Exact provider results paired with the scan occurrences that requested
+/// Exact connector results paired with the scan occurrences that requested
 /// them. The lowering visitor consumes every entry once. A binding alone is
 /// insufficient because a self join has two independently negotiated reads.
-pub(crate) struct FinalizedProviderReadSet {
-    entries: BTreeMap<ProviderReadOccurrenceId, FinalizedProviderRead>,
+pub(crate) struct FinalizedConnectorReadSet {
+    entries: BTreeMap<ConnectorReadOccurrenceId, FinalizedConnectorRead>,
 }
 
-pub(crate) struct FinalizedProviderRead {
+pub(crate) struct FinalizedConnectorRead {
     pub(crate) binding: SqlTableBindingId,
-    pub(crate) contract: ProviderReadStaticContract,
+    pub(crate) contract: ConnectorReadStaticContract,
 }
 
-impl FinalizedProviderReadSet {
+impl FinalizedConnectorReadSet {
     pub(crate) fn try_from_facts(
-        facts: impl IntoIterator<Item = ProviderReadFact>,
+        facts: impl IntoIterator<Item = ConnectorReadFact>,
     ) -> Result<Self, SqlCompileError> {
         let mut entries = BTreeMap::new();
         for fact in facts {
@@ -372,7 +372,7 @@ impl FinalizedProviderReadSet {
             if entries
                 .insert(
                     occurrence,
-                    FinalizedProviderRead {
+                    FinalizedConnectorRead {
                         binding,
                         contract: fact.into_contract(),
                     },
@@ -380,7 +380,7 @@ impl FinalizedProviderReadSet {
                 .is_some()
             {
                 return Err(SqlCompileError::Compilation(format!(
-                    "finalized provider reads repeat scan occurrence {}",
+                    "finalized connector reads repeat scan occurrence {}",
                     occurrence.get()
                 )));
             }
@@ -392,16 +392,17 @@ impl FinalizedProviderReadSet {
         self.entries.is_empty()
     }
 
-    pub(crate) fn single_occurrence(&self) -> Result<ProviderReadOccurrenceId, SqlCompileError> {
+    pub(crate) fn single_occurrence(&self) -> Result<ConnectorReadOccurrenceId, SqlCompileError> {
         let mut occurrences = self.entries.keys().copied();
         let occurrence = occurrences.next().ok_or_else(|| {
             SqlCompileError::Compilation(
-                "single-scan final plan requires one finalized provider read".to_string(),
+                "single-scan final plan requires one finalized connector read".to_string(),
             )
         })?;
         if occurrences.next().is_some() {
             return Err(SqlCompileError::Compilation(
-                "single-scan final plan received more than one finalized provider read".to_string(),
+                "single-scan final plan received more than one finalized connector read"
+                    .to_string(),
             ));
         }
         Ok(occurrence)
@@ -410,28 +411,28 @@ impl FinalizedProviderReadSet {
     #[cfg(test)]
     pub(crate) fn single_for_test(
         binding: SqlTableBindingId,
-        occurrence: ProviderReadOccurrenceId,
-        contract: ProviderReadStaticContract,
+        occurrence: ConnectorReadOccurrenceId,
+        contract: ConnectorReadStaticContract,
     ) -> Self {
         Self {
-            entries: BTreeMap::from([(occurrence, FinalizedProviderRead { binding, contract })]),
+            entries: BTreeMap::from([(occurrence, FinalizedConnectorRead { binding, contract })]),
         }
     }
 
     pub(crate) fn take(
         &mut self,
         binding: SqlTableBindingId,
-        occurrence: ProviderReadOccurrenceId,
-    ) -> Result<FinalizedProviderRead, SqlCompileError> {
+        occurrence: ConnectorReadOccurrenceId,
+    ) -> Result<FinalizedConnectorRead, SqlCompileError> {
         let read = self.entries.remove(&occurrence).ok_or_else(|| {
                 SqlCompileError::Compilation(format!(
-                    "physical scan occurrence {} for binding {binding:?} has no finalized provider read",
+                    "physical scan occurrence {} for binding {binding:?} has no finalized connector read",
                     occurrence.get()
                 ))
             })?;
         if read.binding != binding {
             return Err(SqlCompileError::Compilation(format!(
-                "physical scan occurrence {} expects binding {binding:?} but its finalized provider read carries {:?}",
+                "physical scan occurrence {} expects binding {binding:?} but its finalized connector read carries {:?}",
                 occurrence.get(),
                 read.binding
             )));
@@ -444,7 +445,7 @@ impl FinalizedProviderReadSet {
             return Ok(());
         }
         Err(SqlCompileError::Compilation(format!(
-            "{} finalized provider reads were not consumed by physical lowering",
+            "{} finalized connector reads were not consumed by physical lowering",
             self.entries.len()
         )))
     }
@@ -739,7 +740,7 @@ fn statistics_or_optimize_step(
     control.observe_final_plan(super::SqlFinalPlanEvent::PlanningStarted);
     let (needs, next_need_ordinal) = collect_statistics_needs(&analyzed, first_need_ordinal)?;
     if needs.is_empty() {
-        return optimize_and_prepare_provider(
+        return optimize_and_prepare_connector(
             common,
             analyzed,
             DmlStatisticsSnapshot::empty(),
@@ -779,7 +780,7 @@ pub(super) fn resume_statistics(
         }
         evidence.push(fact.into_evidence());
     }
-    optimize_and_prepare_provider(
+    optimize_and_prepare_connector(
         state.common,
         state.analyzed,
         DmlStatisticsSnapshot::from_evidence(evidence),
@@ -901,7 +902,7 @@ fn statistics_scalar_bounds_supported(data_type: &DataType) -> bool {
     ) || novarocks_scalar_types::is_largeint_data_type(data_type)
 }
 
-fn optimize_and_prepare_provider(
+fn optimize_and_prepare_connector(
     common: FinalPlanCommon,
     analyzed: SqlAnalyzedQuery,
     statistics_snapshot: DmlStatisticsSnapshot,
@@ -909,12 +910,12 @@ fn optimize_and_prepare_provider(
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
     let optimized = optimize_to_physical(analyzed, &statistics_snapshot, control)?;
-    provider_or_ready_step(common, optimized, next_need_ordinal, control)
+    connector_or_ready_step(common, optimized, next_need_ordinal, control)
 }
 
 impl SqlCompiler {
     /// Complete an already captured aggregate MV verification query through
-    /// the normal statistics, exact provider, and authored-plan owners.
+    /// the normal statistics, exact connector, and authored-plan owners.
     pub fn prepare_mv_content_verification(
         analyzed: SqlAnalyzedQuery,
         session: SqlSessionContext,
@@ -955,7 +956,7 @@ impl SqlCompiler {
             catalog_qualifications: super::CatalogQualifications::default(),
         };
         control.observe_final_plan(super::SqlFinalPlanEvent::PlanningStarted);
-        let step = optimize_and_prepare_provider(common, analyzed, statistics, 0, control)?;
+        let step = optimize_and_prepare_connector(common, analyzed, statistics, 0, control)?;
         Ok(SqlCompileRequest::pending(
             step,
             super::DEFAULT_COMPLETION_LIMITS,
@@ -964,7 +965,7 @@ impl SqlCompiler {
 }
 
 /// The optimizer result and the immutable base-table facts it consumed travel
-/// together until final-plan completion. Provider negotiation cannot replace them.
+/// together until final-plan completion. Connector negotiation cannot replace them.
 struct OptimizedPhysicalPlan {
     functions: Arc<dyn SqlFunctionCatalog>,
     physical: PhysicalPlanNode,
@@ -1067,7 +1068,7 @@ fn optimize_to_physical(
     })
 }
 
-fn provider_or_ready_step(
+fn connector_or_ready_step(
     mut common: FinalPlanCommon,
     optimized: OptimizedPhysicalPlan,
     next_need_ordinal: u32,
@@ -1095,7 +1096,7 @@ fn provider_or_ready_step(
         .session
         .optimizer_settings
         .connector_static_predicate_pushdown_enabled();
-    let (physical, needs, system_needs) = collect_provider_inputs(
+    let (physical, needs, system_needs) = collect_connector_inputs(
         physical,
         next_need_ordinal,
         offer_predicates,
@@ -1109,14 +1110,14 @@ fn provider_or_ready_step(
     if !needs.is_empty() || !system_needs.is_empty() {
         return Ok(CompilerStep::need(
             if system_needs.is_empty() {
-                SqlNeedBatch::ProviderReads(needs.clone())
+                SqlNeedBatch::ConnectorReads(needs.clone())
             } else {
-                SqlNeedBatch::ProviderInputs {
+                SqlNeedBatch::ConnectorInputs {
                     reads: needs.clone(),
                     system_tables: system_needs.clone(),
                 }
             },
-            CompilerContinuation::provider_read(SqlProviderReadCompletionState {
+            CompilerContinuation::connector_read(SqlConnectorReadCompletionState {
                 common,
                 physical,
                 root_semantics,
@@ -1149,28 +1150,28 @@ fn provider_or_ready_step(
     ))
 }
 
-type CollectedProviderInputs = (
+type CollectedConnectorInputs = (
     PhysicalPlanNode,
-    Box<[ProviderReadNeed]>,
+    Box<[ConnectorReadNeed]>,
     Box<[super::completion::SystemTableSnapshotNeed]>,
 );
 
-/// State every provider read one physical plan performs, and address each of
+/// State every connector read one physical plan performs, and address each of
 /// its scans by the occurrence that read will be accounted for under.
 ///
 /// A statement reaches this through the completion protocol. A write reaches
 /// it directly, because a write is compiled by the owner that sealed its
 /// target rather than driven need-by-need -- but it states the same needs, so
 /// it states them the same way.
-pub(crate) fn collect_provider_inputs(
+pub(crate) fn collect_connector_inputs(
     plan: PhysicalPlanNode,
     next_need_ordinal: u32,
     offer_predicates: bool,
     row_mutation_match: Option<crate::binding::SqlTableBindingId>,
     materialize_system_tables: bool,
     effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
-) -> Result<CollectedProviderInputs, SqlCompileError> {
-    let (physical, reads, mut next_need) = collect_provider_needs_with_next(
+) -> Result<CollectedConnectorInputs, SqlCompileError> {
+    let (physical, reads, mut next_need) = collect_connector_needs_with_next(
         plan,
         next_need_ordinal,
         offer_predicates,
@@ -1186,14 +1187,14 @@ pub(crate) fn collect_provider_inputs(
     Ok((physical, reads, system_tables))
 }
 
-pub(crate) fn collect_provider_needs(
+pub(crate) fn collect_connector_needs(
     plan: PhysicalPlanNode,
     next_need_ordinal: u32,
     offer_predicates: bool,
     row_mutation_match: Option<crate::binding::SqlTableBindingId>,
     effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
-) -> Result<(PhysicalPlanNode, Box<[ProviderReadNeed]>), SqlCompileError> {
-    let (plan, needs, _) = collect_provider_needs_with_next(
+) -> Result<(PhysicalPlanNode, Box<[ConnectorReadNeed]>), SqlCompileError> {
+    let (plan, needs, _) = collect_connector_needs_with_next(
         plan,
         next_need_ordinal,
         offer_predicates,
@@ -1203,21 +1204,21 @@ pub(crate) fn collect_provider_needs(
     Ok((plan, needs))
 }
 
-fn collect_provider_needs_with_next(
+fn collect_connector_needs_with_next(
     plan: PhysicalPlanNode,
     mut next_need_ordinal: u32,
     offer_predicates: bool,
     row_mutation_match: Option<crate::binding::SqlTableBindingId>,
     effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
-) -> Result<(PhysicalPlanNode, Box<[ProviderReadNeed]>, u32), SqlCompileError> {
+) -> Result<(PhysicalPlanNode, Box<[ConnectorReadNeed]>, u32), SqlCompileError> {
     #[derive(Default)]
-    struct ProviderReadOccurrenceAllocator {
+    struct ConnectorReadOccurrenceAllocator {
         next: u32,
     }
 
-    impl ProviderReadOccurrenceAllocator {
-        fn mint(&mut self) -> Result<ProviderReadOccurrenceId, SqlCompileError> {
-            let occurrence = ProviderReadOccurrenceId::new(self.next);
+    impl ConnectorReadOccurrenceAllocator {
+        fn mint(&mut self) -> Result<ConnectorReadOccurrenceId, SqlCompileError> {
+            let occurrence = ConnectorReadOccurrenceId::new(self.next);
             self.next = self.next.checked_add(1).ok_or_else(|| {
                 SqlCompileError::Compilation("physical scan occurrence overflow".to_string())
             })?;
@@ -1228,8 +1229,8 @@ fn collect_provider_needs_with_next(
     fn walk(
         plan: PhysicalPlanNode,
         next_need_ordinal: &mut u32,
-        occurrence_allocator: &mut ProviderReadOccurrenceAllocator,
-        needs: &mut Vec<ProviderReadNeed>,
+        occurrence_allocator: &mut ConnectorReadOccurrenceAllocator,
+        needs: &mut Vec<ConnectorReadNeed>,
         row_mutation_match: Option<crate::binding::SqlTableBindingId>,
         predicate_effects: Option<&crate::analysis::scalar_effects::ScalarEffectQuery<'_>>,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
@@ -1262,11 +1263,11 @@ fn collect_provider_needs_with_next(
                 let id = CompileNeedId::new(*next_need_ordinal);
                 *next_need_ordinal = next_need_ordinal.checked_add(1).ok_or_else(|| {
                     SqlCompileError::Compilation(
-                        "provider completion need identity overflow".to_string(),
+                        "connector completion need identity overflow".to_string(),
                     )
                 })?;
                 let occurrence = occurrence_allocator.mint()?;
-                let relation = provider_relation_need_from_sql_scan(
+                let relation = connector_relation_need_from_sql_scan(
                     id,
                     novarocks_catalog_types::naming::TableIdentity::new(
                         &source.table.catalog,
@@ -1276,13 +1277,13 @@ fn collect_provider_needs_with_next(
                     &source.kind,
                 )
                 .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
-                let (columns, predicate_columns) = provider_columns(&output_columns, &scan, work)?;
+                let (columns, predicate_columns) = connector_columns(&output_columns, &scan, work)?;
                 let predicates = if let Some(effects) = predicate_effects
                     && !matches!(
                         source.kind,
                         crate::planner::table::SqlScanKind::TableChanges { .. }
                     ) {
-                    lower_provider_predicates(
+                    lower_connector_predicates(
                         &scan,
                         &predicate_columns,
                         row_mutation_match == Some(source.binding),
@@ -1292,7 +1293,7 @@ fn collect_provider_needs_with_next(
                 } else {
                     Box::default()
                 };
-                let need = ProviderReadNeed::try_new(
+                let need = ConnectorReadNeed::try_new(
                     id,
                     occurrence,
                     source.binding,
@@ -1304,7 +1305,7 @@ fn collect_provider_needs_with_next(
                 .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
                 needs.push(need);
                 crate::planner::physical::PhysicalPlanKind::Scan(
-                    scan.finalize_provider_read_occurrence(occurrence)
+                    scan.finalize_connector_read_occurrence(occurrence)
                         .map_err(SqlCompileError::Compilation)?,
                 )
             }
@@ -1321,10 +1322,10 @@ fn collect_provider_needs_with_next(
 
     let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         effects.control,
-        novarocks_scalar_types::CompilePhase::ProviderValidation,
+        novarocks_scalar_types::CompilePhase::ConnectorValidation,
     )?;
     let mut needs = Vec::new();
-    let mut occurrence_allocator = ProviderReadOccurrenceAllocator::default();
+    let mut occurrence_allocator = ConnectorReadOccurrenceAllocator::default();
     let plan = walk(
         plan,
         &mut next_need_ordinal,
@@ -1338,21 +1339,21 @@ fn collect_provider_needs_with_next(
     Ok((plan, needs.into_boxed_slice(), next_need_ordinal))
 }
 
-enum ProviderColumnProjectionError {
+enum ConnectorColumnProjectionError {
     Source(crate::column_value_type::ColumnValueTypeError),
     Control(novarocks_scalar_types::CompileControlError),
 }
-impl From<crate::column_value_type::ColumnValueTypeError> for ProviderColumnProjectionError {
+impl From<crate::column_value_type::ColumnValueTypeError> for ConnectorColumnProjectionError {
     fn from(error: crate::column_value_type::ColumnValueTypeError) -> Self {
         Self::Source(error)
     }
 }
-impl From<novarocks_scalar_types::ValueTypeError> for ProviderColumnProjectionError {
+impl From<novarocks_scalar_types::ValueTypeError> for ConnectorColumnProjectionError {
     fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Source(error.into())
     }
 }
-impl ProviderColumnProjectionError {
+impl ConnectorColumnProjectionError {
     fn into_compile_error(self) -> SqlCompileError {
         match self {
             Self::Control(error) => SqlCompileError::from(error),
@@ -1361,12 +1362,12 @@ impl ProviderColumnProjectionError {
     }
 }
 
-pub(super) type ProviderColumnProjection = (
-    Box<[ProviderReadColumnNeed]>,
-    BTreeMap<crate::column_id::ColumnId, ProviderPredicateColumn>,
+pub(super) type ConnectorColumnProjection = (
+    Box<[ConnectorReadColumnNeed]>,
+    BTreeMap<crate::column_id::ColumnId, ConnectorPredicateColumn>,
 );
 
-fn preflight_provider_value_type(
+fn preflight_connector_value_type(
     value_type: &novarocks_scalar_types::FunctionValueType,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), SqlCompileError> {
@@ -1381,11 +1382,11 @@ fn preflight_provider_value_type(
     })
 }
 
-pub(super) fn provider_columns(
+pub(super) fn connector_columns(
     output_columns: &[crate::analysis::OutputColumn],
     scan: &crate::planner::payload::PlanScanNode,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
-) -> Result<ProviderColumnProjection, SqlCompileError> {
+) -> Result<ConnectorColumnProjection, SqlCompileError> {
     let ScanSource::Sql(source) = &scan.table.source;
     let table_changes = matches!(
         source.kind,
@@ -1404,7 +1405,7 @@ pub(super) fn provider_columns(
             .or_default()
             .push((index, column));
     }
-    // A scan names the provider fields it reads, which need not be all of
+    // A scan names the connector fields it reads, which need not be all of
     // them: a statement rewritten onto a materialized view reads the columns
     // that view was matched for. So each one is found by the name it carries
     // rather than by standing at the field's position.
@@ -1417,7 +1418,7 @@ pub(super) fn provider_columns(
                 .is_some()
             {
                 return Err(SqlCompileError::Compilation(format!(
-                    "provider schema repeats the column name '{}'",
+                    "connector schema repeats the column name '{}'",
                     column.name
                 )));
             }
@@ -1447,37 +1448,37 @@ pub(super) fn provider_columns(
         }
         .ok_or_else(|| {
             SqlCompileError::Compilation(format!(
-                "scan source column '{}' is not a field of the provider schema",
+                "scan source column '{}' is not a field of the connector schema",
                 logical.name
             ))
         })?;
         let source_value_type = source
             .declared_value_type_observed(|| {
-                work.step().map_err(ProviderColumnProjectionError::Control)
+                work.step().map_err(ConnectorColumnProjectionError::Control)
             })
-            .map_err(ProviderColumnProjectionError::into_compile_error)?;
+            .map_err(ConnectorColumnProjectionError::into_compile_error)?;
         // Validate the three complete execution types before comparing them.
-        // Independent provider attributes do not establish execution identity.
+        // Independent connector attributes do not establish execution identity.
         for value_type in [&source_value_type, &logical.value_type, &output.value_type] {
-            preflight_provider_value_type(value_type, work)?;
+            preflight_connector_value_type(value_type, work)?;
         }
         if logical.name != source.name
             || !logical
                 .value_type
                 .exactly_equals_observed(&source_value_type, || {
-                    work.step().map_err(ProviderColumnProjectionError::Control)
+                    work.step().map_err(ConnectorColumnProjectionError::Control)
                 })
-                .map_err(ProviderColumnProjectionError::into_compile_error)?
+                .map_err(ConnectorColumnProjectionError::into_compile_error)?
             || output.name != source.name
             || !output
                 .value_type
                 .exactly_equals_observed(&source_value_type, || {
-                    work.step().map_err(ProviderColumnProjectionError::Control)
+                    work.step().map_err(ConnectorColumnProjectionError::Control)
                 })
-                .map_err(ProviderColumnProjectionError::into_compile_error)?
+                .map_err(ConnectorColumnProjectionError::into_compile_error)?
         {
             return Err(SqlCompileError::Compilation(format!(
-                "scan output '{}' differs from its exact provider schema column",
+                "scan output '{}' differs from its exact connector schema column",
                 output.name
             )));
         }
@@ -1485,14 +1486,14 @@ pub(super) fn provider_columns(
             novarocks_connector_types::connector_type_for_value_type(&source_value_type)
                 .ok_or_else(|| {
                     SqlCompileError::Compilation(format!(
-                        "scan output '{}' has no exact provider value type",
+                        "scan output '{}' has no exact connector value type",
                         output.name,
                     ))
                 })?;
         let ordinal = u32::try_from(columns.len()).map_err(|_| {
-            SqlCompileError::Compilation("provider projection exceeds u32".to_string())
+            SqlCompileError::Compilation("connector projection exceeds u32".to_string())
         })?;
-        let mut need = ProviderReadColumnNeed::try_new(
+        let mut need = ConnectorReadColumnNeed::try_new(
             ordinal,
             source.name.clone(),
             source_value_type,
@@ -1509,7 +1510,7 @@ pub(super) fn provider_columns(
         if predicate_columns
             .insert(
                 output.column_id,
-                ProviderPredicateColumn {
+                ConnectorPredicateColumn {
                     ordinal,
                     value_type: connector_type,
                 },
@@ -1517,7 +1518,7 @@ pub(super) fn provider_columns(
             .is_some()
         {
             return Err(SqlCompileError::Compilation(format!(
-                "scan output column id {} is repeated in the provider projection",
+                "scan output column id {} is repeated in the connector projection",
                 output.column_id
             )));
         }
@@ -1525,9 +1526,9 @@ pub(super) fn provider_columns(
     Ok((columns.into_boxed_slice(), predicate_columns))
 }
 
-pub(super) fn resume_provider_inputs(
-    mut state: SqlProviderReadCompletionState,
-    facts: Box<[ProviderReadFact]>,
+pub(super) fn resume_connector_inputs(
+    mut state: SqlConnectorReadCompletionState,
+    facts: Box<[ConnectorReadFact]>,
     system_facts: Box<[super::completion::SystemTableSnapshotFact]>,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
@@ -1537,12 +1538,12 @@ pub(super) fn resume_provider_inputs(
         system_facts,
         control,
     )?;
-    resume_provider_read(state, facts, control)
+    resume_connector_read(state, facts, control)
 }
 
-pub(super) fn resume_provider_read(
-    state: SqlProviderReadCompletionState,
-    facts: Box<[ProviderReadFact]>,
+pub(super) fn resume_connector_read(
+    state: SqlConnectorReadCompletionState,
+    facts: Box<[ConnectorReadFact]>,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
     control.check()?;
@@ -1554,7 +1555,7 @@ pub(super) fn resume_provider_read(
     for fact in &facts {
         if expected.get(&fact.id()).copied() != Some((fact.binding(), fact.occurrence())) {
             return Err(SqlCompileError::Compilation(format!(
-                "provider completion fact {} does not match the requested binding and occurrence",
+                "connector completion fact {} does not match the requested binding and occurrence",
                 fact.id().get()
             )));
         }
@@ -1564,7 +1565,7 @@ pub(super) fn resume_provider_read(
         SqlDisplayIntent::Explain { .. }
     ) && !state.needs.is_empty()
     {
-        vec![super::SqlDisplayAnnotation::for_provider_filters(
+        vec![super::SqlDisplayAnnotation::for_connector_filters(
             state.needs,
             &facts,
             control,
@@ -1572,7 +1573,7 @@ pub(super) fn resume_provider_read(
     } else {
         Vec::new()
     };
-    let reads = FinalizedProviderReadSet::try_from_facts(facts.into_vec())?;
+    let reads = FinalizedConnectorReadSet::try_from_facts(facts.into_vec())?;
     let mut draft =
         crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
             &state.physical,

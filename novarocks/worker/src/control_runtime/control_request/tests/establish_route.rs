@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual paid Root/Participation route custody. The metadata-only Participation bootstrap
+//! Actual paid Root/NodeExecution route custody. The metadata-only NodeExecution bootstrap
 //! never invokes materialization or invents a successful host result.
 mod deferred;
 mod late_return;
@@ -27,8 +27,8 @@ use crate::{
         control_internal::{CONTROL_INTERNAL_STORAGE, InternalAdvance},
         effect_dispatch::EffectRef,
         establish_ingress::{EstablishDisposalJob, EstablishIngressOutcome},
-        participation_host::{
-            PARTICIPATION_BOOTSTRAP_STORAGE, ParticipationHostBinding, ParticipationHostRecord,
+        node_execution_host::{
+            NODE_EXECUTION_BOOTSTRAP_STORAGE, NodeExecutionHostBinding, NodeExecutionHostRecord,
         },
     },
     control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits},
@@ -36,12 +36,12 @@ use crate::{
 use novarocks_control_runtime::{actor_turn::InputPhase, publication::PublishedSnapshot};
 use novarocks_execution_types::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, CredentialUpdate, ParticipationCreationHeader, ParticipationState,
+    CredentialEpoch, CredentialUpdate, NodeExecutionCreationHeader, NodeExecutionState,
 };
 use novarocks_worker_decisions::{
     control::HeaderFacts,
-    participation::{
-        HeaderReplayResult, ParticipationConfig, ParticipationCore, ParticipationEffect,
+    node_execution::{
+        HeaderReplayResult, NodeExecutionConfig, NodeExecutionCore, NodeExecutionEffect,
     },
 };
 use std::{
@@ -78,7 +78,7 @@ fn op(value: u8) -> TaskOperationId {
 fn at(nanos: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_nanos(nanos))
 }
-fn participation_actor() -> ActorId {
+fn node_execution_actor() -> ActorId {
     ActorId::new(4).unwrap()
 }
 fn semantics() -> HeaderFacts {
@@ -140,7 +140,7 @@ impl ConfidentialContent for Credential {
         panic!("no confidential bytes are projected")
     }
     fn matches(&self, _: &dyn ConfidentialContent) -> bool {
-        panic!("a mismatch or an unmaterialized Participation cannot claim a material comparison")
+        panic!("a mismatch or an unmaterialized NodeExecution cannot claim a material comparison")
     }
 }
 impl Drop for Credential {
@@ -150,7 +150,7 @@ impl Drop for Credential {
 }
 
 struct ConflictObservation {
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     caller: thread::ThreadId,
     calls: AtomicUsize,
 }
@@ -163,24 +163,24 @@ impl crate::TaskProtocolObserver for ConflictObservation {
         );
         assert!(
             matches!(event,
-            crate::TaskProtocolEvent::ParticipationEstablishConflict { participation }
-            if participation == self.participation),
-            "the original replay owes exactly its ParticipationConflict event"
+            crate::TaskProtocolEvent::NodeExecutionCreationHeaderConflict { node_execution }
+            if node_execution == self.node_execution),
+            "the original replay owes exactly its NodeExecutionConflict event"
         );
         assert_eq!(self.calls.fetch_add(1, Ordering::SeqCst), 0);
     }
 }
 impl crate::TaskResultLifecycle for ConflictObservation {
     fn discard_task(&self, _: novarocks_execution_types::TaskIdentity) {
-        panic!("this Participation-only replay admitted no Task result");
+        panic!("this NodeExecution-only replay admitted no Task result");
     }
     fn retire_task_result(&self, _: novarocks_execution_types::TaskIdentity) {
-        panic!("this Participation-only replay admitted no Task result");
+        panic!("this NodeExecution-only replay admitted no Task result");
     }
 }
 impl crate::TaskExecutionMetrics for ConflictObservation {
     fn record_task_created(&self) {
-        panic!("this Participation-only replay admitted no Task");
+        panic!("this NodeExecution-only replay admitted no Task");
     }
 }
 
@@ -190,9 +190,9 @@ struct RouteFixture {
     creator: InputId,
     creator_handle: Option<ControlRequestHandle>,
     host_storage: StorageNeed,
-    snapshot: PublishedSnapshot<ParticipationState>,
-    removed: Option<ParticipationHostRecord>,
-    pending_bootstrap: Option<(EffectTicket<WorkerAction>, ParticipationHostBinding)>,
+    snapshot: PublishedSnapshot<NodeExecutionState>,
+    removed: Option<NodeExecutionHostRecord>,
+    pending_bootstrap: Option<(EffectTicket<WorkerAction>, NodeExecutionHostBinding)>,
 }
 struct RouteStarted {
     input: InputId,
@@ -213,14 +213,14 @@ impl RouteFixture {
             root_read_holders: 1,
         })
         .unwrap();
-        let participation_storage = PARTICIPATION_BOOTSTRAP_STORAGE.resources().unwrap();
-        let participation = participation_storage.clone();
+        let node_execution_storage = NODE_EXECUTION_BOOTSTRAP_STORAGE.resources().unwrap();
+        let node_execution = node_execution_storage.clone();
         let storage = AdmissionStorage {
             loading: policy.loading.resources().unwrap(),
             accepted: policy.accepted.resources().unwrap(),
-            // The admission port adds the real Participation unit once;
+            // The admission port adds the real NodeExecution unit once;
             // this field contains only its already funded metadata.
-            participation: participation_storage,
+            node_execution: node_execution_storage,
         };
         let host_storage = StorageNeed {
             inputs: 1,
@@ -229,7 +229,7 @@ impl RouteFixture {
             work: 1,
             ..StorageNeed::default()
         };
-        let mut additional = participation
+        let mut additional = node_execution
             .checked_add(&CONTROL_INTERNAL_STORAGE.resources().unwrap())
             .unwrap()
             .checked_add(&host_storage.resources().unwrap())
@@ -253,7 +253,7 @@ impl RouteFixture {
         assert_eq!(f.root.advance_internal().unwrap(), InternalAdvance::Idle);
         let snapshot = PublishedSnapshot::new(
             &f.root.resources().scope,
-            Arc::new(ParticipationState::Absent),
+            Arc::new(NodeExecutionState::Absent),
         );
         let mut this = Self {
             f,
@@ -278,7 +278,7 @@ impl RouteFixture {
                 creator,
                 ControlInput::CreationHeader {
                     request: op(11),
-                    participation: this.f.participation,
+                    node_execution: this.f.node_execution,
 
                     payload: PayloadId(100),
                     semantics: semantics(),
@@ -308,17 +308,17 @@ impl RouteFixture {
             } => *establishment,
             _ => panic!("the original committed Materialize"),
         };
-        let binding = ParticipationHostBinding {
+        let binding = NodeExecutionHostBinding {
             info_max_age: std::time::Duration::from_secs(60),
-            actor: participation_actor(),
+            actor: node_execution_actor(),
             health: Arc::new(
                 novarocks_execution::runtime::execution_health::ExecutionHealth::new(),
             ),
-            core: ParticipationCore::new(
-                this.f.participation,
+            core: NodeExecutionCore::new(
+                this.f.node_execution,
                 std::num::NonZeroU64::MIN,
                 establishment,
-                ParticipationConfig {
+                NodeExecutionConfig {
                     client_timeout: std::time::Duration::from_secs(30),
                     info_max_age: std::time::Duration::from_secs(60),
                     metric_publish_interval: Duration::from_millis(100),
@@ -330,15 +330,15 @@ impl RouteFixture {
         };
         this.pending_bootstrap = Some((materialize, binding));
         if !deferred {
-            this.adopt_pending_participation();
+            this.adopt_pending_node_execution();
         }
         this
     }
-    fn adopt_pending_participation(&mut self) {
+    fn adopt_pending_node_execution(&mut self) {
         let (materialize, binding) = self.pending_bootstrap.take().unwrap();
         self.f
             .root
-            .adopt_participation(&materialize, binding)
+            .adopt_node_execution(&materialize, binding)
             .unwrap();
         // Actual metadata handoff; no materialization job was invoked.
         self.f.complete_body(materialize);
@@ -386,7 +386,7 @@ impl RouteFixture {
                                 .f
                                 .root
                                 .service()
-                                .participation(self.f.participation)
+                                .node_execution(self.f.node_execution)
                                 .unwrap();
                             let mut owner = address.lock().unwrap();
                             assert_eq!(owner.admission().get(), id.get());
@@ -402,7 +402,7 @@ impl RouteFixture {
                             .f
                             .root
                             .service()
-                            .take_removing_participation(&ticket)
+                            .take_removing_node_execution(&ticket)
                             .unwrap()
                             .unwrap();
                         assert!(self.removed.replace(owner).is_none());
@@ -461,9 +461,9 @@ impl RouteFixture {
                 gate,
             }) as Arc<dyn CodecOwnedContent>
         };
-        let request = ParticipationCreationHeader::new(
+        let request = NodeExecutionCreationHeader::new(
             operation,
-            self.f.participation,
+            self.f.node_execution,
             content(gate),
             content(None),
             content(None),
@@ -490,7 +490,7 @@ impl RouteFixture {
                 input,
                 ControlInput::CreationHeader {
                     request: projection.operation,
-                    participation: projection.participation,
+                    node_execution: projection.node_execution,
 
                     payload: projection.payload,
                     semantics: projection.semantics,
@@ -523,18 +523,18 @@ impl RouteFixture {
             .f
             .root
             .service()
-            .participation(self.f.participation)
+            .node_execution(self.f.node_execution)
             .unwrap();
         let mut host = host_address.lock().unwrap();
         host.dispatch.index_committed(&runtime, 64).unwrap();
         let probe = host.dispatch.take_ready(&runtime, 64).unwrap().unwrap();
         let result = match &probe.effect {
-            WorkerAction::Participation(ParticipationEffect::HeaderProbed {
+            WorkerAction::NodeExecution(NodeExecutionEffect::HeaderProbed {
                 request,
                 result,
                 ..
             }) if request.token.get() == input.get() => result.clone(),
-            _ => panic!("actual Participation owner probe"),
+            _ => panic!("actual NodeExecution owner probe"),
         };
         drop(host);
         self.assert_original_probe_author(&probe, input);
@@ -570,9 +570,9 @@ impl RouteFixture {
             .f
             .runtime
             .input_header_authors(
-                participation_actor(),
+                node_execution_actor(),
                 ticket.input,
-                2 * crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS + 2,
+                2 * crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS + 2,
             )
             .unwrap();
         assert!(
@@ -583,13 +583,13 @@ impl RouteFixture {
             .f
             .root
             .service()
-            .participation(self.f.participation)
+            .node_execution(self.f.node_execution)
             .unwrap();
         let mut host = address.lock().unwrap();
         assert!(route.target_matches(
             &self.f.runtime,
             host.registration(),
-            self.f.participation,
+            self.f.node_execution,
             actor()
         ));
         assert!(Arc::ptr_eq(host.establish_route(input).unwrap(), &route));
@@ -597,7 +597,7 @@ impl RouteFixture {
         assert_ne!(
             ticket.descriptor.work.scope,
             execution_scope.id(),
-            "the hot Participation scope does not fund its original R tail"
+            "the hot NodeExecution scope does not fund its original R tail"
         );
     }
     fn finish_conflict_observation(&mut self, input: InputId) {
@@ -615,7 +615,7 @@ impl RouteFixture {
         assert_eq!(self.f.root.request_ready().registered() as u64, paid);
         assert!(self.f.root.resources().requests.contains_key(&input));
         let observed = Arc::new(ConflictObservation {
-            participation: self.f.participation,
+            node_execution: self.f.node_execution,
             caller: thread::current().id(),
             calls: AtomicUsize::new(0),
         });
@@ -645,7 +645,7 @@ impl RouteFixture {
                 .is_idle()
         );
     }
-    fn dispose_participation_metadata(&mut self) {
+    fn dispose_node_execution_metadata(&mut self) {
         let runtime = self.f.runtime.clone();
         let ledger = self.f.ledger.clone();
         let root_scope = self.f.root.resources().scope.clone();
@@ -653,7 +653,7 @@ impl RouteFixture {
             .f
             .root
             .service()
-            .participation(self.f.participation)
+            .node_execution(self.f.node_execution)
             .unwrap();
         let mut host = host_address.lock().unwrap();
         let resources = host.resources_for_test();
@@ -661,18 +661,18 @@ impl RouteFixture {
         if resources.scope.is_none() {
             return;
         }
-        runtime.close_timer_source(participation_actor()).unwrap();
+        runtime.close_timer_source(node_execution_actor()).unwrap();
         runtime
-            .close_actor_admission(participation_actor())
+            .close_actor_admission(node_execution_actor())
             .unwrap();
         let mut other_claims = Vec::new();
         while let Some(original_host_turn) = runtime.claim_host_actor() {
             let ready = original_host_turn.actor();
-            if ready == participation_actor() {
+            if ready == node_execution_actor() {
                 assert!(runtime.pending_batches(ready, None, 1).unwrap().is_empty());
                 original_host_turn.release(false).unwrap();
             } else {
-                // This Participation's metadata exit does not require another
+                // This NodeExecution's metadata exit does not require another
                 // actor's committed input to retire. Retain each other
                 // scheduling claim once, then restore its actual ready edge.
                 other_claims.push(original_host_turn);
@@ -683,7 +683,7 @@ impl RouteFixture {
         }
         assert!(resources.owner_control.close_for_teardown().unwrap());
         assert!(resources.internal.close_for_teardown().unwrap());
-        runtime.seal_actor(participation_actor()).unwrap();
+        runtime.seal_actor(node_execution_actor()).unwrap();
         let scope = resources.scope.take().unwrap();
         scope.close_external().unwrap();
         for role in resources.metadata_resources.iter_mut().rev() {
@@ -697,7 +697,7 @@ impl RouteFixture {
                 .unwrap();
             role.capacity.finish().unwrap();
         }
-        drop(runtime.remove_actor(participation_actor()).unwrap());
+        drop(runtime.remove_actor(node_execution_actor()).unwrap());
         resources.registered = false;
         assert!(scope.snapshot().unwrap().retirement_ready);
         ledger.remove_scope(scope.id()).unwrap();
@@ -705,12 +705,12 @@ impl RouteFixture {
     }
     fn finish_model_refusal(mut self) {
         assert!(self.f.root.resources().requests.contains_key(&self.creator));
-        self.dispose_participation_metadata();
+        self.dispose_node_execution_metadata();
         let refusal = self.f.host_input(
             ControlInput::HeaderDecided {
-                participation: self.f.participation,
-                decision: novarocks_worker_decisions::participation::HeaderDecision {
-                    state: ParticipationState::Aborting,
+                node_execution: self.f.node_execution,
+                decision: novarocks_worker_decisions::node_execution::HeaderDecision {
+                    state: NodeExecutionState::Aborting,
                     outcome: Ok(OperationOutcome::OwnerFailed),
                     acknowledgement: None,
                     decided_at: MonotonicInstant::from_origin(Duration::from_nanos(100)),
@@ -734,7 +734,7 @@ impl RouteFixture {
         assert_eq!(self.f.root.reap_ready_requests(32).unwrap(), 1);
         let retained = self.f.host_input(
             ControlInput::ExecutionRetired {
-                participation: self.f.participation,
+                node_execution: self.f.node_execution,
                 retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
             self.host_storage,
@@ -743,11 +743,11 @@ impl RouteFixture {
         self.drain_root();
         self.f.finish_host_input(retained);
 
-        // Expiry is reported by the original Participation lifecycle, not a second
+        // Expiry is reported by the original NodeExecution lifecycle, not a second
         // Root retention timer. This model has already removed that child.
         let expired = self.f.host_input(
-            ControlInput::ParticipationExpired {
-                participation: self.f.participation,
+            ControlInput::NodeExecutionExpired {
+                node_execution: self.f.node_execution,
                 retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
             self.host_storage,
@@ -757,7 +757,7 @@ impl RouteFixture {
         self.f.finish_host_input(expired);
         let removed = self.f.host_input(
             ControlInput::HostRemoved {
-                participation: self.f.participation,
+                node_execution: self.f.node_execution,
             },
             self.host_storage,
         );
@@ -824,17 +824,17 @@ impl RouteFixture {
 }
 
 #[test]
-fn the_participation_leg_retires_before_root_consumes_its_original_routed_reply() {
+fn the_node_execution_leg_retires_before_root_consumes_its_original_routed_reply() {
     let mut f = RouteFixture::new();
     let (input, mut handle, getters, drops) = f.begin_route(op(12), 100, None);
     assert!(matches!(
         f.probe(input),
-        HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict
+        HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionConflict
     ));
     assert!(
         f.f.root
             .service()
-            .participation(f.f.participation)
+            .node_execution(f.f.node_execution)
             .unwrap()
             .lock()
             .unwrap()
@@ -846,14 +846,14 @@ fn the_participation_leg_retires_before_root_consumes_its_original_routed_reply(
     assert_eq!(
         returns
             .iter()
-            .filter(|input| input.source == participation_actor()
+            .filter(|input| input.source == node_execution_actor()
                 && input.phase == InputPhase::Filled
                 && input.standing_input_id.is_some())
             .count(),
         1
     );
-    f.dispose_participation_metadata();
-    assert!(f.f.runtime.snapshot(participation_actor()).is_err());
+    f.dispose_node_execution_metadata();
+    assert!(f.f.runtime.snapshot(node_execution_actor()).is_err());
     assert!(f.f.root.resources().requests.contains_key(&input));
     assert_eq!(f.f.root.request_ready().registered() as u64, 2);
     assert!(
@@ -864,7 +864,7 @@ fn the_participation_leg_retires_before_root_consumes_its_original_routed_reply(
     f.f.root.index_control_effects(64).unwrap();
     let reply = f.f.root.take_control_effect(64).unwrap().unwrap();
     assert!(
-        matches!(&reply.effect,WorkerAction::ControlReply(reply) if reply.request.token==input && reply.result==RequestResult::Outcome(OperationOutcome::ParticipationConflict))
+        matches!(&reply.effect,WorkerAction::ControlReply(reply) if reply.request.token==input && reply.result==RequestResult::Outcome(OperationOutcome::NodeExecutionConflict))
     );
     let disposal =
         f.f.root
@@ -887,7 +887,7 @@ fn the_participation_leg_retires_before_root_consumes_its_original_routed_reply(
 }
 
 #[test]
-fn a_root_timeout_cannot_dispose_raw_until_the_real_participation_leg_and_cleanup_job_exit() {
+fn a_root_timeout_cannot_dispose_raw_until_the_real_node_execution_leg_and_cleanup_job_exit() {
     let mut f = RouteFixture::new();
     let gate = DropGate::new();
     let (input, mut handle, getters, drops) = f.begin_route(op(11), 10, Some(gate.clone()));
@@ -916,7 +916,7 @@ fn a_root_timeout_cannot_dispose_raw_until_the_real_participation_leg_and_cleanu
     assert!(
         f.f.root
             .service()
-            .participation(f.f.participation)
+            .node_execution(f.f.node_execution)
             .unwrap()
             .lock()
             .unwrap()
@@ -925,7 +925,7 @@ fn a_root_timeout_cannot_dispose_raw_until_the_real_participation_leg_and_cleanu
     );
     let disposal: EstablishDisposalJob = premature_disposal
         .or_else(|| f.f.root.take_retired_route_disposal(input))
-        .expect("the same original source after actual Participation retirement");
+        .expect("the same original source after actual NodeExecution retirement");
     assert_eq!(f.f.root.reap_ready_requests(32).unwrap(), 0);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     let cleanup = thread::spawn(move || disposal.run());

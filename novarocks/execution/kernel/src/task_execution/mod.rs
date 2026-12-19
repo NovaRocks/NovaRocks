@@ -24,7 +24,7 @@
 //! every one of them.
 //!
 //! It deliberately depends on neither generated protobuf, gRPC, the coordinator,
-//! the backend, nor any connector provider implementation. The wire grammar is
+//! the backend, nor any connector implementation. The wire grammar is
 //! a separate representation of these types, and the coordinator and backend own
 //! their own runtime state machines built on top of them; only immutable
 //! values, this module's pure validation, and the central codec are shared

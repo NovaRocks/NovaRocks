@@ -30,6 +30,6 @@ pub struct WorkerTopologyMetricsSnapshot {
 
 /// Core-local scheduling metric. Topology accounting is performed by the
 /// coordinator-owned port at the composition boundary.
-pub fn record_successful_stage(_backend_idx: usize, fragment_count: usize) {
+pub fn record_successful_stage(_worker_index: usize, fragment_count: usize) {
     crate::metrics::observe_tasks_scheduled(fragment_count);
 }

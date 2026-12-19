@@ -1417,7 +1417,7 @@ fn adapt_representation(
     let Some(fields) = child_fields else {
         // Arrow's default safe cast can replace offset overflow with NULL.
         // Representation changes are lossless or fail with the original
-        // provider CorruptData category; no row may silently disappear.
+        // connector CorruptData category; no row may silently disappear.
         return cast_with_options(
             source.as_ref(),
             target.data_type(),

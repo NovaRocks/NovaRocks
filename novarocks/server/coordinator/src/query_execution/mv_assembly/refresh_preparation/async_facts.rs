@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::io_gate::{MvRefreshPreparationIo, provider_error};
+use super::io_gate::{MvRefreshPreparationIo, connector_error};
 use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::mv::domain::refresh::target::IcebergMvTarget;
@@ -27,7 +27,7 @@ use novarocks_connector_types::{
     ConnectorCanonicalReadPoint, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
 };
 
-/// Pure/domain failures keep their original category. Provider
+/// Pure/domain failures keep their original category. Connector
 /// failures retain the actual typed cause through the same preparation result.
 #[derive(Clone, Debug)]
 pub(crate) struct PreparationError(pub(crate) MvApplicationError);
@@ -78,7 +78,7 @@ impl From<MvApplicationError> for PreparationError {
 }
 impl From<ConnectorError> for PreparationError {
     fn from(e: ConnectorError) -> Self {
-        Self(provider_error(e))
+        Self(connector_error(e))
     }
 }
 impl From<novarocks_sql::compiler::SqlCompileError> for PreparationError {
@@ -179,7 +179,7 @@ impl MvRefreshPreparationIo {
         let planning =
             crate::connector::metadata_binding_typed(source.connector_control(), &target.catalog)?;
         let identity = ConnectorViewIdentity {
-            instance_id: planning.binding().descriptor().instance_id.clone(),
+            catalog_name: planning.binding().descriptor().catalog_name.clone(),
             namespace: target.namespace.as_str().into(),
             view: target.table.as_str().into(),
         };
@@ -371,7 +371,7 @@ impl MvRefreshPreparationIo {
                 .or(binding.source_metadata.as_ref())
                 .ok_or("MV analyzed source has no retained metadata")?;
             let table = TableIdentity {
-                catalog: metadata.identity.instance_id.as_str().to_owned(),
+                catalog: metadata.identity.catalog_name.as_str().to_owned(),
                 namespace: metadata.identity.namespace.to_string(),
                 table: metadata.identity.table.to_string(),
             };
@@ -472,7 +472,7 @@ impl MvRefreshPreparationIo {
                     .ok_or_else(|| {
                         ConnectorError::new(
                             ConnectorErrorKind::InvalidRequest,
-                            "MV initial source observation has no frozen Provider facts",
+                            "MV initial source observation has no frozen Connector facts",
                         )
                     })?;
             let name = SchemaTableName::try_new(

@@ -65,11 +65,11 @@ pub enum QueryLifecycleFaultKind {
     MvContentTargetEnumerationClose,
     /// Drop one positive output row produced by the MV content author.
     MvContentApplyDropInsert,
-    /// Drops the acknowledgement of one `ParticipationCreationHeader` after the
+    /// Drops the acknowledgement of one `NodeExecutionCreationHeader` after the
     /// backend has installed the context. The context exists and the coordinator
     /// does not know it, which is the unknown-outcome case the protocol's
     /// idempotent replay exists to survive.
-    ParticipationCreationHeaderAckDrop,
+    NodeExecutionCreationHeaderAckDrop,
     /// Drops the acknowledgement of one `CreateTask` after the task is
     /// admitted and running. It is the successor of the retired protocol's
     /// separate Stage and Start acknowledgements, because `CreateTask` is the
@@ -82,19 +82,19 @@ pub enum QueryLifecycleFaultKind {
     /// resubscribing rather than by re-running anything.
     TaskStatusSubscriptionDrop,
     /// Hold the original first batch before header transfer.
-    ParticipationHeaderBeforeWorkerHold,
-    /// Delay the reply to the original participation diagnostic read.
-    FinalParticipationReadHold,
+    NodeExecutionHeaderBeforeWorkerHold,
+    /// Delay the reply to the original node execution diagnostic read.
+    FinalNodeExecutionReadHold,
     /// Hold the original RF seal job before it publishes its result.
     RuntimeFilterSealHold,
     /// Hold physical cleanup after publication of final RF evidence.
-    ParticipationCleanupHold,
+    NodeExecutionCleanupHold,
     /// Delay delivery of actual final counters until the action ends.
     TaskFinalCountersHold,
     /// Delay an acknowledged Release until the original action ends.
-    ParticipationReleaseAckHold,
-    /// Drop all replies after Release has closed this participation.
-    ParticipationReleaseAckDrop,
+    NodeExecutionReleaseAckHold,
+    /// Drop all replies after Release has closed this node execution.
+    NodeExecutionReleaseAckDrop,
     /// Fails one task's local execution after the task started.
     ///
     /// It is deliberately not an acknowledgement drop: the subject is a task
@@ -106,7 +106,7 @@ pub enum QueryLifecycleFaultKind {
     /// Fails an admitted Task, then withholds only that exact Task's original
     /// final counters until its finite runner action ends.
     TaskExecutionFailureHoldFinalCounters,
-    /// Holds the exact original typed reader's asynchronous close.
+    /// Holds the exact original connector reader's asynchronous close.
     ConnectorReadReaderCloseHold,
     /// Park the first cleanup phase of the selected original Root.
     RootStagePending,
@@ -116,7 +116,7 @@ pub enum QueryLifecycleFaultKind {
     /// a complete visible client prefix, then fails the original live Task.
     /// Client observation grants no ACK or replacement Task authority.
     TaskExecutionFailureAfterVisiblePrefix,
-    /// Holds one applied `ParticipationCreationHeader` open so the harness can
+    /// Holds one applied `NodeExecutionCreationHeader` open so the harness can
     /// replace that exact backend process.
     ///
     /// The successor of the retired `RestartAfterInitAck`: the creation header is the task
@@ -129,7 +129,7 @@ pub enum QueryLifecycleFaultKind {
     /// wait is shorter than the hold, so it replays the creation header while the
     /// rendezvous is still waiting, and answering that replay would tell the
     /// coordinator this backend is ready moments before the harness replaces it.
-    RestartAfterParticipationCreationHeader,
+    RestartAfterNodeExecutionCreationHeader,
     /// Answers one admitted `CreateTask` with the protocol's first-creation
     /// refusal, `InvalidStateOrRequest`.
     ///
@@ -197,7 +197,7 @@ pub enum QueryLifecycleFaultKind {
     ConnectorWriteFinalFinalizeFailure,
     /// Holds the first append reached by one writer until the owning attempt
     /// is cancelled. This is a debug-only rendezvous used to prove that a
-    /// query deadline aborts an already-open provider writer.
+    /// query deadline aborts an already-open connector writer.
     ConnectorWriteAppendHold,
     /// Holds original Exchange deliveries before an RPC exists.
     ExchangeDeliverBeforeRpcHold,
@@ -219,24 +219,24 @@ impl QueryLifecycleFaultKind {
         Self::SplitConsumptionHold,
         Self::MvContentTargetEnumerationClose,
         Self::MvContentApplyDropInsert,
-        Self::ParticipationCreationHeaderAckDrop,
+        Self::NodeExecutionCreationHeaderAckDrop,
         Self::CreateTaskAckDrop,
         Self::CreateTaskBeforeWorkerHold,
         Self::TaskStatusSubscriptionDrop,
-        Self::ParticipationHeaderBeforeWorkerHold,
-        Self::FinalParticipationReadHold,
+        Self::NodeExecutionHeaderBeforeWorkerHold,
+        Self::FinalNodeExecutionReadHold,
         Self::RuntimeFilterSealHold,
-        Self::ParticipationCleanupHold,
+        Self::NodeExecutionCleanupHold,
         Self::TaskFinalCountersHold,
-        Self::ParticipationReleaseAckHold,
-        Self::ParticipationReleaseAckDrop,
+        Self::NodeExecutionReleaseAckHold,
+        Self::NodeExecutionReleaseAckDrop,
         Self::TaskExecutionFailure,
         Self::TaskExecutionFailureHoldFinalCounters,
         Self::ConnectorReadReaderCloseHold,
         Self::RootStagePending,
         Self::RootTaskExecutionFailureBeforeData,
         Self::TaskExecutionFailureAfterVisiblePrefix,
-        Self::RestartAfterParticipationCreationHeader,
+        Self::RestartAfterNodeExecutionCreationHeader,
         Self::CreateTaskRejectedAfterApply,
         Self::CreateTaskReceiptForeignTask,
         Self::TaskStatusForeignProcess,
@@ -270,16 +270,16 @@ impl QueryLifecycleFaultKind {
             Self::TaskUpdateTerminalAckDrop => "task-update-terminal-ack-drop",
             Self::MvContentTargetEnumerationClose => "mv-content-target-enumeration-close",
             Self::MvContentApplyDropInsert => "mv-content-apply-drop-insert",
-            Self::ParticipationCreationHeaderAckDrop => "participation-creation-header-ack-drop",
+            Self::NodeExecutionCreationHeaderAckDrop => "node-execution-creation-header-ack-drop",
             Self::CreateTaskAckDrop => "create-task-ack-drop",
             Self::CreateTaskBeforeWorkerHold => "create-task-before-worker-hold",
-            Self::ParticipationReleaseAckHold => "participation-release-ack-hold",
-            Self::ParticipationReleaseAckDrop => "participation-release-ack-drop",
+            Self::NodeExecutionReleaseAckHold => "node-execution-release-ack-hold",
+            Self::NodeExecutionReleaseAckDrop => "node-execution-release-ack-drop",
             Self::TaskFinalCountersHold => "task-final-counters-hold",
-            Self::ParticipationCleanupHold => "participation-cleanup-hold",
+            Self::NodeExecutionCleanupHold => "node-execution-cleanup-hold",
             Self::RuntimeFilterSealHold => "runtime-filter-seal-hold",
-            Self::FinalParticipationReadHold => "final-participation-read-hold",
-            Self::ParticipationHeaderBeforeWorkerHold => "participation-header-before-worker-hold",
+            Self::FinalNodeExecutionReadHold => "final-node-execution-read-hold",
+            Self::NodeExecutionHeaderBeforeWorkerHold => "node-execution-header-before-worker-hold",
             Self::TaskStatusSubscriptionDrop => "task-status-subscription-drop",
             Self::TaskExecutionFailure => "task-execution-failure",
             Self::TaskExecutionFailureHoldFinalCounters => {
@@ -291,8 +291,8 @@ impl QueryLifecycleFaultKind {
             Self::TaskExecutionFailureAfterVisiblePrefix => {
                 "task-execution-failure-after-visible-prefix"
             }
-            Self::RestartAfterParticipationCreationHeader => {
-                "restart-after-participation-creation-header"
+            Self::RestartAfterNodeExecutionCreationHeader => {
+                "restart-after-node-execution-creation-header"
             }
             Self::CreateTaskRejectedAfterApply => "create-task-rejected-after-apply",
             Self::CreateTaskReceiptForeignTask => "create-task-receipt-foreign-task",
@@ -344,16 +344,16 @@ pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 39] = [
     QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop,
     QueryLifecycleFaultKind::MvContentApplyDropInsert,
     // Original operation replies and the live observation stream.
-    QueryLifecycleFaultKind::ParticipationCreationHeaderAckDrop,
+    QueryLifecycleFaultKind::NodeExecutionCreationHeaderAckDrop,
     QueryLifecycleFaultKind::CreateTaskAckDrop,
     QueryLifecycleFaultKind::TaskStatusSubscriptionDrop,
-    QueryLifecycleFaultKind::ParticipationHeaderBeforeWorkerHold,
-    QueryLifecycleFaultKind::FinalParticipationReadHold,
+    QueryLifecycleFaultKind::NodeExecutionHeaderBeforeWorkerHold,
+    QueryLifecycleFaultKind::FinalNodeExecutionReadHold,
     QueryLifecycleFaultKind::RuntimeFilterSealHold,
-    QueryLifecycleFaultKind::ParticipationCleanupHold,
+    QueryLifecycleFaultKind::NodeExecutionCleanupHold,
     QueryLifecycleFaultKind::TaskFinalCountersHold,
-    QueryLifecycleFaultKind::ParticipationReleaseAckHold,
-    QueryLifecycleFaultKind::ParticipationReleaseAckDrop,
+    QueryLifecycleFaultKind::NodeExecutionReleaseAckHold,
+    QueryLifecycleFaultKind::NodeExecutionReleaseAckDrop,
     // The task protocol's two non-acknowledgement faults. One fails a task
     // that really started; the other holds an applied creation header open so the
     // harness can replace that exact backend process. Neither can be written
@@ -364,7 +364,7 @@ pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 39] = [
     QueryLifecycleFaultKind::ConnectorReadReaderCloseHold,
     QueryLifecycleFaultKind::RootTaskExecutionFailureBeforeData,
     QueryLifecycleFaultKind::TaskExecutionFailureAfterVisiblePrefix,
-    QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader,
+    QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader,
     // The exact ordinary Create remains outside Worker admission until the
     // runner releases it, proving unknown ownership during root completion.
     QueryLifecycleFaultKind::CreateTaskBeforeWorkerHold,

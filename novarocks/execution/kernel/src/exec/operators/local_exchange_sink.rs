@@ -21,13 +21,13 @@
 //! - Coordinates producer completion and wake-up notifications for source operators.
 //!
 //! Key exported interfaces:
-//! - Types: `LocalExchangeSinkFactory`.
+//! - Types: `LocalExchangeSinkOperatorFactory`.
 //!
 //! Current limitations:
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
-use crate::exec::operators::local_exchanger::LocalExchanger;
+use crate::exec::operators::local_exchange::LocalExchange;
 use crate::exec::pipeline::operator::OperatorLifecycle;
 use crate::exec::pipeline::{
     driver_step::DriverStep,
@@ -43,13 +43,13 @@ use std::sync::Arc;
 use tracing::debug;
 
 /// Factory for local-exchange sink operators that partition and enqueue chunks locally.
-pub struct LocalExchangeSinkFactory {
+pub struct LocalExchangeSinkOperatorFactory {
     name: String,
     owner_node_id: i32,
-    exchanger: Arc<LocalExchanger>,
+    local_exchange: Arc<LocalExchange>,
 }
-impl LocalExchangeSinkFactory {
-    pub(crate) fn new(owner_node_id: i32, exchanger: Arc<LocalExchanger>) -> Self {
+impl LocalExchangeSinkOperatorFactory {
+    pub(crate) fn new(owner_node_id: i32, local_exchange: Arc<LocalExchange>) -> Self {
         let name = if owner_node_id >= 0 {
             format!("LOCAL_EXCHANGE_SINK (id={owner_node_id})")
         } else {
@@ -58,11 +58,11 @@ impl LocalExchangeSinkFactory {
         Self {
             name,
             owner_node_id,
-            exchanger,
+            local_exchange,
         }
     }
 }
-impl OperatorFactory for LocalExchangeSinkFactory {
+impl OperatorFactory for LocalExchangeSinkOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -71,7 +71,7 @@ impl OperatorFactory for LocalExchangeSinkFactory {
             name: self.name.clone(),
             owner_node_id: self.owner_node_id,
             driver_id,
-            exchanger: self.exchanger.clone(),
+            local_exchange: self.local_exchange.clone(),
             producer_finished: false,
             bypass_cursor: 0,
             logged_first_input: false,
@@ -88,7 +88,7 @@ struct LocalExchangeSinkOperator {
     name: String,
     owner_node_id: i32,
     driver_id: i32,
-    exchanger: Arc<LocalExchanger>,
+    local_exchange: Arc<LocalExchange>,
     producer_finished: bool,
     bypass_cursor: usize,
     logged_first_input: bool,
@@ -99,7 +99,7 @@ impl LocalExchangeSinkOperator {
     fn finish_producer(&mut self) {
         if !self.producer_finished {
             self.producer_finished = true;
-            self.exchanger.finish_producer();
+            self.local_exchange.finish_producer();
         }
     }
 }
@@ -134,12 +134,12 @@ impl InputEncodingPolicy for LocalExchangeSinkOperator {
         &self,
         _: crate::exec::pipeline::operator::EncodedValueOccurrence<'_>,
     ) -> bool {
-        self.exchanger.retains_encoded_partition_input()
+        self.local_exchange.retains_encoded_partition_input()
     }
 }
 impl SinkKernel for LocalExchangeSinkOperator {
     fn poll_control(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
-        if self.exchanger.all_consumers_closed() {
+        if self.local_exchange.all_consumers_closed() {
             self.finish_producer();
             Ok(ControlStep::Withdrawn)
         } else {
@@ -147,16 +147,16 @@ impl SinkKernel for LocalExchangeSinkOperator {
         }
     }
     fn control_observable(&self) -> Option<Arc<Observable>> {
-        Some(self.exchanger.closed_observable())
+        Some(self.local_exchange.closed_observable())
     }
     fn admission(
         &self,
         _: &mut DriverStep<'_>,
         _: &RawInput,
     ) -> ExecutionResult<Option<AdmissionNext>> {
-        let observable = self.exchanger.sink_observable();
+        let observable = self.local_exchange.sink_observable();
         let observed_generation = observable.generation();
-        if !self.exchanger.need_input() && !self.exchanger.all_consumers_closed() {
+        if !self.local_exchange.need_input() && !self.local_exchange.all_consumers_closed() {
             Ok(Some(AdmissionNext::Wait(WaitFact {
                 reason: WaitReason::Output,
                 observable,
@@ -173,7 +173,7 @@ impl SinkKernel for LocalExchangeSinkOperator {
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
         let chunk = input.into_uncovered_chunk()?;
-        if self.exchanger.all_consumers_closed() {
+        if self.local_exchange.all_consumers_closed() {
             drop(chunk);
             self.finish_producer();
             return Ok(SinkStep::new(NextStep::Finished, 0));
@@ -183,7 +183,7 @@ impl SinkKernel for LocalExchangeSinkOperator {
             self.logged_first_input = true;
             debug!(
                 "LocalExchangeSink first chunk: exchange_id={} owner_node_id={} driver_id={} rows={}",
-                self.exchanger.exchange_id(),
+                self.local_exchange.exchange_id(),
                 self.owner_node_id,
                 self.driver_id,
                 rows
@@ -194,12 +194,12 @@ impl SinkKernel for LocalExchangeSinkOperator {
             .construction
             .as_deref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-        self.exchanger
+        self.local_exchange
             .accept_created(chunk, factory, ctx, &mut self.bypass_cursor)?;
         Ok(SinkStep::new(NextStep::NeedInput, rows))
     }
     fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
-        if !self.producer_finished && !self.exchanger.all_consumers_closed() {
+        if !self.producer_finished && !self.local_exchange.all_consumers_closed() {
             ctx.check_publication()?;
         }
         self.finish_producer();
@@ -228,14 +228,16 @@ mod tests {
     use arrow::record_batch::RecordBatch;
 
     use crate::exec::chunk::Chunk;
-    use crate::exec::operators::local_exchanger::LocalExchangePartitionSpec;
-    use crate::exec::operators::{LocalExchangeSinkFactory, LocalExchangeSourceFactory};
+    use crate::exec::operators::local_exchange::LocalExchangePartitionSpec;
+    use crate::exec::operators::{
+        LocalExchangeSinkOperatorFactory, LocalExchangeSourceOperatorFactory,
+    };
     use crate::exec::pipeline::operator_factory::OperatorFactory;
     use crate::runtime::runtime_state::RuntimeState;
     use novarocks_failure_types::FailureProjection;
     use novarocks_local_program::SlotId;
 
-    use crate::exec::operators::local_exchanger::LocalExchanger;
+    use crate::exec::operators::local_exchange::LocalExchange;
 
     fn chunk_of(values: &[i32]) -> Chunk {
         let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)]));
@@ -254,9 +256,10 @@ mod tests {
     #[test]
     fn local_exchange_forwards_chunks() {
         let rt = RuntimeState::default();
-        let exchanger = LocalExchanger::new_handoff(1, 1, 2);
-        let sink_factory = LocalExchangeSinkFactory::new(-1, Arc::clone(&exchanger));
-        let source_factory = LocalExchangeSourceFactory::new(-1, 1, Arc::clone(&exchanger));
+        let local_exchange = LocalExchange::new_handoff(1, 1, 2);
+        let sink_factory = LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange));
+        let source_factory =
+            LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange));
 
         let mut sink = sink_factory.create(1, 0);
         install_actual_creator(sink.as_mut(), &rt);
@@ -419,10 +422,12 @@ mod tests {
             step::{AdmissionNext, InputResult, NextStep},
         };
         let rt = RuntimeState::default();
-        let exchanger = LocalExchanger::new_handoff(1, 1, 1);
-        let mut sink = LocalExchangeSinkFactory::new(-1, exchanger.clone()).create(1, 0);
+        let local_exchange = LocalExchange::new_handoff(1, 1, 1);
+        let mut sink =
+            LocalExchangeSinkOperatorFactory::new(-1, local_exchange.clone()).create(1, 0);
         install_actual_creator(sink.as_mut(), &rt);
-        let mut source = LocalExchangeSourceFactory::new(-1, 1, exchanger.clone()).create(1, 0);
+        let mut source =
+            LocalExchangeSourceOperatorFactory::new(-1, 1, local_exchange.clone()).create(1, 0);
         push(&mut sink, &rt, &[7]);
         let tracker = crate::runtime::layout_probe::LayoutProbe::new("deferred raw input");
         let mut chunk = chunk_of(&[8, 9]);
@@ -446,7 +451,10 @@ mod tests {
                         &original,
                         &input.original_for_test().columns()[0]
                     ));
-                    assert!(Arc::ptr_eq(&wait.observable, &exchanger.sink_observable()));
+                    assert!(Arc::ptr_eq(
+                        &wait.observable,
+                        &local_exchange.sink_observable()
+                    ));
                     if let Some(generation) = observed {
                         assert_eq!(wait.observed_generation, generation);
                     }
@@ -486,28 +494,30 @@ mod tests {
     #[test]
     fn handoff_queue_backpressures_at_its_chunk_bound_and_wakes_on_pop() {
         let rt = RuntimeState::default();
-        let exchanger = LocalExchanger::new_handoff(1, 3, 2);
-        let mut sink = LocalExchangeSinkFactory::new(-1, Arc::clone(&exchanger)).create(1, 0);
+        let local_exchange = LocalExchange::new_handoff(1, 3, 2);
+        let mut sink =
+            LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange)).create(1, 0);
         install_actual_creator(sink.as_mut(), &rt);
         let mut source =
-            LocalExchangeSourceFactory::new(-1, 1, Arc::clone(&exchanger)).create(3, 0);
+            LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange))
+                .create(3, 0);
 
-        assert!(exchanger.need_input());
+        assert!(local_exchange.need_input());
         push(&mut sink, &rt, &[1]);
         assert!(
-            exchanger.need_input(),
+            local_exchange.need_input(),
             "one queued chunk is below the bound of two"
         );
         push(&mut sink, &rt, &[2, 3]);
         assert!(
-            !exchanger.need_input(),
+            !local_exchange.need_input(),
             "the whole queue holds at most two chunks"
         );
 
-        let capacity = exchanger.sink_observable();
+        let capacity = local_exchange.sink_observable();
         let before = capacity.generation();
         assert!(pull(&mut source, &rt).is_some());
-        assert!(exchanger.need_input());
+        assert!(local_exchange.need_input());
         assert!(
             capacity.generation() > before,
             "a pop that frees the bound must wake a producer parked on the sink"
@@ -517,9 +527,10 @@ mod tests {
     #[test]
     fn handoff_consumers_share_one_queue_and_take_each_chunk_once() {
         let rt = RuntimeState::default();
-        let exchanger = LocalExchanger::new_handoff(1, 3, 8);
-        let sink_factory = LocalExchangeSinkFactory::new(-1, Arc::clone(&exchanger));
-        let source_factory = LocalExchangeSourceFactory::new(-1, 1, Arc::clone(&exchanger));
+        let local_exchange = LocalExchange::new_handoff(1, 3, 8);
+        let sink_factory = LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange));
+        let source_factory =
+            LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange));
         let mut sink = sink_factory.create(1, 0);
         install_actual_creator(sink.as_mut(), &rt);
         let mut consumers = (0..3)
@@ -553,9 +564,10 @@ mod tests {
     fn racing_handoff_consumers_neither_duplicate_nor_lose_chunks() {
         const CHUNKS: i32 = 2_000;
         let rt = RuntimeState::default();
-        let exchanger = LocalExchanger::new_handoff(1, 3, 2);
-        let sink_factory = LocalExchangeSinkFactory::new(-1, Arc::clone(&exchanger));
-        let source_factory = LocalExchangeSourceFactory::new(-1, 1, Arc::clone(&exchanger));
+        let local_exchange = LocalExchange::new_handoff(1, 3, 2);
+        let sink_factory = LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange));
+        let source_factory =
+            LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange));
         let mut sink = sink_factory.create(1, 0);
         install_actual_creator(sink.as_mut(), &rt);
         let consumers = (0..3)
@@ -584,7 +596,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             for value in 0..CHUNKS {
-                while !exchanger.need_input() {
+                while !local_exchange.need_input() {
                     std::thread::yield_now();
                 }
                 push(&mut sink, rt, &[value]);
@@ -603,17 +615,18 @@ mod tests {
     #[test]
     fn buffered_queue_wakes_on_push_capacity_recovery_and_last_producer_eos() {
         let rt = RuntimeState::default();
-        let exchanger =
-            LocalExchanger::new_with_limits(1, 2, LocalExchangePartitionSpec::Single, 1, -1);
-        let sink_factory = LocalExchangeSinkFactory::new(-1, Arc::clone(&exchanger));
+        let local_exchange =
+            LocalExchange::new_with_limits(1, 2, LocalExchangePartitionSpec::Single, 1, -1);
+        let sink_factory = LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange));
         let mut first = sink_factory.create(2, 0);
         install_actual_creator(first.as_mut(), &rt);
         let mut second = sink_factory.create(2, 1);
         install_actual_creator(second.as_mut(), &rt);
         let mut source =
-            LocalExchangeSourceFactory::new(-1, 1, Arc::clone(&exchanger)).create(1, 0);
-        let readable = exchanger.source_observable();
-        let writable = exchanger.sink_observable();
+            LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange))
+                .create(1, 0);
+        let readable = local_exchange.source_observable();
+        let writable = local_exchange.sink_observable();
         let before_push = readable.generation();
         let idle = source_step(&mut source, &rt);
         assert!(idle.output.is_none());
@@ -623,8 +636,8 @@ mod tests {
         ));
         push(&mut first, &rt, &[7]);
         assert!(readable.generation() > before_push);
-        assert!(!exchanger.need_input());
-        assert!(!exchanger.need_input());
+        assert!(!local_exchange.need_input());
+        assert!(!local_exchange.need_input());
 
         let before_pop = writable.generation();
         assert_eq!(
@@ -632,8 +645,8 @@ mod tests {
             7
         );
         assert!(writable.generation() > before_pop);
-        assert!(exchanger.need_input());
-        assert!(exchanger.need_input());
+        assert!(local_exchange.need_input());
+        assert!(local_exchange.need_input());
         finish_sink(&mut first, &rt);
         let idle = source_step(&mut source, &rt);
         assert!(idle.output.is_none());
@@ -660,15 +673,17 @@ mod tests {
     fn cancelling_the_last_consumer_releases_queue_owners_in_both_capacity_policies() {
         for handoff in [false, true] {
             let rt = RuntimeState::default();
-            let exchanger = if handoff {
-                LocalExchanger::new_handoff(1, 1, 1)
+            let local_exchange = if handoff {
+                LocalExchange::new_handoff(1, 1, 1)
             } else {
-                LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1, -1)
+                LocalExchange::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1, -1)
             };
-            let mut sink = LocalExchangeSinkFactory::new(-1, Arc::clone(&exchanger)).create(1, 0);
+            let mut sink =
+                LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange)).create(1, 0);
             install_actual_creator(sink.as_mut(), &rt);
             let mut source =
-                LocalExchangeSourceFactory::new(-1, 1, Arc::clone(&exchanger)).create(1, 0);
+                LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange))
+                    .create(1, 0);
             let tracker = crate::runtime::layout_probe::LayoutProbe::new("queued test input");
             let mut chunk = chunk_of(&[1, 2]);
             let array = Arc::downgrade(&chunk.columns()[0]);
@@ -678,9 +693,9 @@ mod tests {
             push_chunk(&mut sink, &rt, chunk);
             assert!(array.upgrade().is_some());
             assert_eq!(tracker.current(), input_bytes);
-            assert!(!exchanger.need_input());
-            let writable = exchanger.sink_observable();
-            let closed = exchanger.closed_observable();
+            assert!(!local_exchange.need_input());
+            let writable = local_exchange.sink_observable();
+            let closed = local_exchange.closed_observable();
             let before_writable = writable.generation();
             let before_closed = closed.generation();
             source.cancel();
@@ -710,7 +725,7 @@ mod tests {
             reject_after_withdrawal(&mut sink, &rt, late);
             assert!(late_array.upgrade().is_none());
             assert_eq!(
-                exchanger.partition_buffered_chunks(0).map(|(n, _)| n),
+                local_exchange.partition_buffered_chunks(0).map(|(n, _)| n),
                 Some(0)
             );
         }
@@ -719,9 +734,10 @@ mod tests {
     #[test]
     fn partial_consumer_close_keeps_the_shared_queue_for_the_others() {
         let rt = RuntimeState::default();
-        let exchanger = LocalExchanger::new_handoff(1, 2, 8);
-        let sink_factory = LocalExchangeSinkFactory::new(-1, Arc::clone(&exchanger));
-        let source_factory = LocalExchangeSourceFactory::new(-1, 1, Arc::clone(&exchanger));
+        let local_exchange = LocalExchange::new_handoff(1, 2, 8);
+        let sink_factory = LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange));
+        let source_factory =
+            LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange));
         let mut sink = sink_factory.create(1, 0);
         install_actual_creator(sink.as_mut(), &rt);
         let mut first = source_factory.create(2, 0);
@@ -730,12 +746,12 @@ mod tests {
 
         first.close().expect("close first consumer");
         first.close().expect("a repeated close is a no-op");
-        assert!(!exchanger.all_consumers_closed());
+        assert!(!local_exchange.all_consumers_closed());
         assert!(!matches!(
             source_step(&mut sink, &rt).next,
             crate::exec::pipeline::step::NextStep::Finished
         ));
-        assert!(exchanger.need_input());
+        assert!(local_exchange.need_input());
         let chunk = pull(&mut second, &rt).expect("the remaining consumer still reads");
         assert_eq!(first_value(&chunk), 7);
     }
@@ -743,9 +759,10 @@ mod tests {
     #[test]
     fn last_consumer_close_finishes_producers_and_drops_the_queue() {
         let rt = RuntimeState::default();
-        let exchanger = LocalExchanger::new_handoff(1, 2, 8);
-        let sink_factory = LocalExchangeSinkFactory::new(-1, Arc::clone(&exchanger));
-        let source_factory = LocalExchangeSourceFactory::new(-1, 1, Arc::clone(&exchanger));
+        let local_exchange = LocalExchange::new_handoff(1, 2, 8);
+        let sink_factory = LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange));
+        let source_factory =
+            LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange));
         let mut sink = sink_factory.create(1, 0);
         install_actual_creator(sink.as_mut(), &rt);
         let mut first = source_factory.create(2, 0);
@@ -767,7 +784,7 @@ mod tests {
         second.close().expect("close second consumer");
         poll_control(&mut sink, &rt);
 
-        assert!(exchanger.all_consumers_closed());
+        assert!(local_exchange.all_consumers_closed());
         assert!(
             early_finish.generation() > before,
             "producers must be woken"
@@ -779,9 +796,9 @@ mod tests {
             ),
             "nothing a producer pushes can be read any more"
         );
-        assert!(!exchanger.need_input());
+        assert!(!local_exchange.need_input());
         assert_eq!(
-            exchanger
+            local_exchange
                 .partition_buffered_chunks(0)
                 .map(|(chunks, _)| chunks),
             Some(0)
@@ -789,28 +806,29 @@ mod tests {
         // No new input is accepted after control withdrawal.
         reject_after_withdrawal(&mut sink, &rt, chunk_of(&[3]));
         assert_eq!(
-            exchanger
+            local_exchange
                 .partition_buffered_chunks(0)
                 .map(|(chunks, _)| chunks),
             Some(0)
         );
-        assert_eq!(exchanger.consumer_count(), 2);
+        assert_eq!(local_exchange.consumer_count(), 2);
     }
     #[test]
     fn local_exchange_limit_zero_wakes_source_blocked_remote_driver() {
-        use crate::exec::operators::exchange_source::ExchangeSourceFactory;
-        use crate::exec::operators::limit_processor::LimitProcessorFactory;
+        use crate::exec::operators::exchange_source::ExchangeOperatorFactory;
+        use crate::exec::operators::limit_operator::LimitOperatorFactory;
         use crate::exec::pipeline::binding::ExchangeBinding;
-        use crate::exec::pipeline::driver::{DriverState, PipelineDriver};
+        use crate::exec::pipeline::driver::{Driver, DriverState};
         use crate::exec::pipeline::operator::BlockedReason;
         use crate::runtime::exchange::ExchangeKey;
         use crate::runtime::task::io::exchange::test_support::Fixture;
         use std::time::Duration;
 
         let fixture = Fixture::new();
-        let exchanger = LocalExchanger::new(1, 1, LocalExchangePartitionSpec::Single);
-        let sink = LocalExchangeSinkFactory::new(-1, Arc::clone(&exchanger));
-        let local_source = LocalExchangeSourceFactory::new(-1, 1, Arc::clone(&exchanger));
+        let local_exchange = LocalExchange::new(1, 1, LocalExchangePartitionSpec::Single);
+        let sink = LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange));
+        let local_source =
+            LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange));
         let key = ExchangeKey {
             task_key_hi: 97001,
             task_key_lo: 97002,
@@ -848,7 +866,7 @@ mod tests {
             receiver_key,
             &[novarocks_cluster_types::UniqueId::new(97000, 1)],
         );
-        let remote = ExchangeSourceFactory::new_compiled(
+        let remote = ExchangeOperatorFactory::new_compiled(
             key.node_id,
             ExchangeBinding {
                 key,
@@ -861,7 +879,7 @@ mod tests {
         source
             .bind_runtime_state(&state)
             .expect("bind remote source");
-        let mut producer = PipelineDriver::new(
+        let mut producer = Driver::new(
             0,
             vec![source, sink.create(1, 0)],
             None,
@@ -882,7 +900,7 @@ mod tests {
         let (control_wait, control_generation) =
             producer.blocked_terminal_snapshot().expect("control wait");
         let source_observers = source_observable.num_observers();
-        let sink_observers = exchanger.sink_observable().num_observers();
+        let sink_observers = local_exchange.sink_observable().num_observers();
         producer.set_ready();
         assert_eq!(
             producer.process(Duration::from_secs(1)),
@@ -892,11 +910,14 @@ mod tests {
         assert!(Arc::ptr_eq(&wait, &same_wait));
         assert_eq!(generation, same_generation);
         assert_eq!(source_observers, source_observable.num_observers());
-        assert_eq!(sink_observers, exchanger.sink_observable().num_observers());
+        assert_eq!(
+            sink_observers,
+            local_exchange.sink_observable().num_observers()
+        );
         drop(same_wait);
         let source_generation = source_observable.generation();
-        let limit = LimitProcessorFactory::new(-1, Some(0), 0);
-        let mut consumer = PipelineDriver::new(
+        let limit = LimitOperatorFactory::new(-1, Some(0), 0);
+        let mut consumer = Driver::new(
             1,
             vec![local_source.create(1, 0), limit.create(1, 0)],
             None,
@@ -936,7 +957,7 @@ mod tests {
         let retired_generation = wait.generation();
         source_observable.notify_observers();
         assert_eq!(wait.generation(), retired_generation);
-        assert!(exchanger.all_consumers_closed());
+        assert!(local_exchange.all_consumers_closed());
         let weak_control = Arc::downgrade(&control_wait);
         drop(control_wait);
         drop(wait);
@@ -946,7 +967,7 @@ mod tests {
             "forwarding does not retain the driver control wait"
         );
         assert_eq!(
-            exchanger.closed_observable().num_observers(),
+            local_exchange.closed_observable().num_observers(),
             0,
             "driver exit removes its scoped control subscription"
         );
@@ -955,25 +976,26 @@ mod tests {
     #[test]
     fn local_exchange_closed_partition_does_not_block_necessary_sibling() {
         let state = RuntimeState::default();
-        let exchanger = LocalExchanger::new_with_limits(
+        let local_exchange = LocalExchange::new_with_limits(
             2,
             1,
             LocalExchangePartitionSpec::InputSlotIds(vec![SlotId::new(1)]),
             1024 * 1024,
             1,
         );
-        let sink_factory = LocalExchangeSinkFactory::new(-1, Arc::clone(&exchanger));
-        let source_factory = LocalExchangeSourceFactory::new(-1, 2, Arc::clone(&exchanger));
+        let sink_factory = LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange));
+        let source_factory =
+            LocalExchangeSourceOperatorFactory::new(-1, 2, Arc::clone(&local_exchange));
         let mut sink = sink_factory.create(1, 0);
         install_actual_creator(sink.as_mut(), &state);
         let mut departed = source_factory.create(2, 0);
         let mut sibling = source_factory.create(2, 1);
         push_chunk(&mut sink, &state, chunk_of(&(0..64).collect::<Vec<_>>()));
-        let before = exchanger.stats_snapshot();
+        let before = local_exchange.stats_snapshot();
         assert!(before.partitions[0].buffered_chunks > 0);
         let sibling_rows = before.partitions[1].pushed_rows;
         assert!(sibling_rows > 0);
-        let wake = exchanger.sink_observable();
+        let wake = local_exchange.sink_observable();
         let generation = wake.generation();
         departed.close().unwrap();
         departed.cancel();
@@ -990,23 +1012,26 @@ mod tests {
             generation + 1,
             "close/cancel/exit settle only once"
         );
-        assert_eq!(exchanger.stats_snapshot().partitions[0].buffered_chunks, 0);
+        assert_eq!(
+            local_exchange.stats_snapshot().partitions[0].buffered_chunks,
+            0
+        );
         let mut rows = 0;
         while let Some(chunk) = pull(&mut sibling, &state) {
             rows += chunk.len() as u64;
         }
         assert_eq!(rows, sibling_rows);
         assert!(
-            exchanger.need_input(),
+            local_exchange.need_input(),
             "departed queue releases backpressure"
         );
         push_chunk(&mut sink, &state, chunk_of(&(64..128).collect::<Vec<_>>()));
         assert_eq!(
-            exchanger.stats_snapshot().partitions[0].buffered_chunks,
+            local_exchange.stats_snapshot().partitions[0].buffered_chunks,
             0,
             "late partition output is discarded"
         );
-        let expected = exchanger.stats_snapshot().partitions[1].pushed_rows;
+        let expected = local_exchange.stats_snapshot().partitions[1].pushed_rows;
         finish_sink(&mut sink, &state);
         while let Some(chunk) = pull(&mut sibling, &state) {
             rows += chunk.len() as u64;
@@ -1020,11 +1045,11 @@ mod tests {
             "necessary sibling receives normal EOS"
         );
         sibling.close().unwrap();
-        assert!(exchanger.all_consumers_closed());
+        assert!(local_exchange.all_consumers_closed());
     }
     #[test]
     fn conditional_bypass_cursor_is_per_producer_and_persists_across_batches() {
-        use crate::exec::operators::local_exchanger::LocalExchangePartitionSpec;
+        use crate::exec::operators::local_exchange::LocalExchangePartitionSpec;
         use arrow::array::{ArrayRef, BooleanArray, Int32Array};
         use arrow::datatypes::DataType;
         use novarocks_local_program::SlotId;
@@ -1048,7 +1073,7 @@ mod tests {
             )
         }
         let rt = RuntimeState::default();
-        let exchanger = LocalExchanger::new_with_limits(
+        let local_exchange = LocalExchange::new_with_limits(
             3,
             2,
             LocalExchangePartitionSpec::ConditionalKey {
@@ -1061,7 +1086,7 @@ mod tests {
             1024 * 1024,
             -1,
         );
-        let factory = LocalExchangeSinkFactory::new(-1, exchanger.clone());
+        let factory = LocalExchangeSinkOperatorFactory::new(-1, local_exchange.clone());
         let mut first = factory.create(2, 0);
         let mut second = factory.create(2, 1);
         install_actual_creator(first.as_mut(), &rt);
@@ -1072,7 +1097,7 @@ mod tests {
         push_chunk(&mut second, &rt, bypass(vec![101]));
         finish_sink(&mut first, &rt);
         finish_sink(&mut second, &rt);
-        let source = LocalExchangeSourceFactory::new(-1, 3, exchanger);
+        let source = LocalExchangeSourceOperatorFactory::new(-1, 3, local_exchange);
         let mut found = Vec::new();
         for partition in 0..3 {
             let mut consumer = source.create(3, partition);

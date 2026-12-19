@@ -316,11 +316,11 @@ async fn drive<F: Future>(
             for ordinal in 0..2 {
                 if let Some(row) = probe.row(ordinal) {
                     eprintln!(
-                        "original production Profile installed row: ordinal={ordinal}, activation={:?}, root={:?}, tasks={:?}, participations={:?}, actual_exit={}, original_read_failure={:?}",
+                        "original production Profile installed row: ordinal={ordinal}, activation={:?}, root={:?}, tasks={:?}, node_executions={:?}, actual_exit={}, original_read_failure={:?}",
                         row.activation,
                         row.root,
                         row.tasks,
-                        row.participations,
+                        row.node_executions,
                         row.actual_exit_observed(),
                         row.read_observation.failure(),
                     );
@@ -364,8 +364,8 @@ async fn drive<F: Future>(
             }
             if let Some(candidate) = probe.candidate(0) {
                 eprintln!(
-                    "original production Profile candidate: execution={:?}, root={:?}, tasks={:?}, participations={:?}",
-                    candidate.execution, candidate.root, candidate.tasks, candidate.participations,
+                    "original production Profile candidate: execution={:?}, root={:?}, tasks={:?}, node_executions={:?}",
+                    candidate.execution, candidate.root, candidate.tasks, candidate.node_executions,
                 );
             }
         }
@@ -624,7 +624,7 @@ async fn run_original(scenario: Scenario) {
             .collect::<std::collections::BTreeSet<_>>(),
         first_candidate.tasks.iter().copied().collect()
     );
-    assert_eq!(first.participations, first_candidate.participations);
+    assert_eq!(first.node_executions, first_candidate.node_executions);
     if distributed {
         distributed::complete(original, &probe, &metadata, &first, &descriptors).await;
         finish_original_run(
@@ -646,9 +646,9 @@ async fn run_original(scenario: Scenario) {
     let held_originals = Arc::new(ReadCloseGate::default());
     let _release_on_unwind = held_originals.release_guard();
     if cancel_after_handoff {
-        assert_eq!(first.participations.len(), 1);
+        assert_eq!(first.node_executions.len(), 1);
         first
-            .hold_original_establish(first.participations[0])
+            .hold_original_establish(first.node_executions[0])
             .unwrap();
     } else {
         first.hold_original_disposal(&held_originals);
@@ -789,7 +789,7 @@ async fn run_original(scenario: Scenario) {
             )
             .unwrap();
             match decoded {
-                novarocks_rpc_codec::operation::DecodedOperation::AbortParticipation(abort) => {
+                novarocks_rpc_codec::operation::DecodedOperation::AbortNodeExecution(abort) => {
                     Some(abort)
                 }
                 _ => None,
@@ -798,14 +798,14 @@ async fn run_original(scenario: Scenario) {
     let abort = aborts
         .next()
         .expect("a confirmed original requires an Abort");
-    assert_eq!(&first.participations[..], &[abort.participation()]);
+    assert_eq!(&first.node_executions[..], &[abort.node_execution()]);
     assert_eq!(
         abort.cause(),
         novarocks_execution_types::AbortCause::QueryFailed
     );
     assert!(aborts.all(|repeat| repeat.envelope().operation_id()
         == abort.envelope().operation_id()
-        && repeat.participation() == abort.participation()
+        && repeat.node_execution() == abort.node_execution()
         && repeat.cause() == abort.cause()));
 
     assert!(original.peers[1].applied_requests().is_empty());

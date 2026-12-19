@@ -75,7 +75,10 @@ pub(crate) fn resolve_target(
     current_catalog: Option<&str>,
     current_database: &str,
 ) -> Result<
-    (crate::catalog_application::resolver::TargetBackend, String),
+    (
+        crate::catalog_application::resolver::ResolvedTableTarget,
+        String,
+    ),
     crate::catalog_application::resolver::TargetResolutionError,
 > {
     match statement {

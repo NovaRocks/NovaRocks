@@ -432,7 +432,7 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
     .start();
     writer
         .join()
-        .expect("the real provider writer and statistics outputs complete");
+        .expect("the real connector writer and statistics outputs complete");
     assert!(writer.stopped_fact().is_some());
     assert!(
         data_units.load(Ordering::Relaxed) >= 3,

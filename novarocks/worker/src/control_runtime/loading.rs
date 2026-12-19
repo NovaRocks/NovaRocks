@@ -119,7 +119,7 @@ pub(crate) struct InputDisposalJob {
 pub(crate) enum LoaderOutcome {
     Loaded {
         result: Box<Result<CreationCost, AdmissionRefusal>>,
-        shape: novarocks_worker_decisions::participation::TaskShape,
+        shape: novarocks_worker_decisions::node_execution::TaskShape,
         initial_domains: Vec<novarocks_worker_decisions::domain::TaskDomainInput>,
     },
     Canceled,
@@ -239,8 +239,8 @@ impl LoaderCustody {
     ) -> Result<(), (ActorTurnError, AdoptedCleanupEffect)> {
         if cleanup.is_completed()
             || !self.0.scope.same_scope(&self.0.input_scope)
-            || !matches!(cleanup.effect(), WorkerAction::Participation(
-                novarocks_worker_decisions::participation::ParticipationEffect::DisposeLoadedInput { task, payload }
+            || !matches!(cleanup.effect(), WorkerAction::NodeExecution(
+                novarocks_worker_decisions::node_execution::NodeExecutionEffect::DisposeLoadedInput { task, payload }
             ) if *task == self.0.task && *payload == self.0.payload)
         {
             return Err((ActorTurnError::PublicationTargetMismatch, cleanup));
@@ -452,7 +452,7 @@ impl LoaderJob {
                         // Codec getters never run on a metadata poller.
                         use novarocks_execution_types::TaskDomainUpdate;
                         use novarocks_worker_decisions::{
-                            domain::TaskDomainInput, participation::TaskShape,
+                            domain::TaskDomainInput, node_execution::TaskShape,
                         };
                         let descriptor = sources.request.descriptor();
                         let shape = TaskShape {

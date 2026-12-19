@@ -18,7 +18,7 @@
 //! Validate original aggregate requests and local fragment definitions before connecting stages.
 
 use crate::testkit::aggregate::{
-    BindingDrift, SEQUENCE, add_aggregate, add_aggregate_with_grouping, add_provider_scan,
+    BindingDrift, SEQUENCE, add_aggregate, add_aggregate_with_grouping, add_connector_scan,
     aggregate_binding, properties,
 };
 use crate::testkit::plan::{dop, ty, version};
@@ -164,7 +164,7 @@ fn finish_two_stage_sequence(drift: BindingDrift, final_groups: FinalGroups) -> 
     let singleton = properties(Distribution::Singleton);
 
     let mut source = FragmentBuilder::new(source_id);
-    let (scan, inputs) = add_provider_scan(
+    let (scan, inputs) = add_connector_scan(
         &mut source,
         &[
             ty(DataType::Int64, false),
@@ -279,7 +279,7 @@ fn same_binary_state_type_cannot_hide_aggregate_binding_drift() {
 fn aggregate_sequence_rejects_an_orphan_partial() {
     let singleton = properties(Distribution::Singleton);
     let mut fragment = FragmentBuilder::new(FragmentId::new(10));
-    let (scan, values) = add_provider_scan(
+    let (scan, values) = add_connector_scan(
         &mut fragment,
         &[ty(DataType::Int64, false)],
         singleton.clone(),
@@ -322,7 +322,7 @@ fn aggregate_sequence_rejects_duplicate_finals() {
     let destination_id = FragmentId::new(12);
     let singleton = properties(Distribution::Singleton);
     let mut source = FragmentBuilder::new(source_id);
-    let (scan, inputs) = add_provider_scan(
+    let (scan, inputs) = add_connector_scan(
         &mut source,
         &[ty(DataType::Int64, false)],
         singleton.clone(),
@@ -478,7 +478,7 @@ fn intermediate_state_chain_reaches_its_partial_and_final() {
     let singleton = properties(Distribution::Singleton);
 
     let mut source = FragmentBuilder::new(source_id);
-    let (scan, inputs) = add_provider_scan(
+    let (scan, inputs) = add_connector_scan(
         &mut source,
         &[ty(DataType::Int64, false), ty(DataType::Int64, false)],
         singleton.clone(),
@@ -651,7 +651,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
     } else {
         vec![key_type.clone(), ty(DataType::Int64, false)]
     };
-    let (scan, values) = add_provider_scan(&mut b, &field_types, singleton.clone());
+    let (scan, values) = add_connector_scan(&mut b, &field_types, singleton.clone());
     let grouping_inputs = if matches!(
         fixture,
         GroupedReductionFixture::DroppedGroupingKey
@@ -687,7 +687,7 @@ fn grouped_reduction_plan(fixture: GroupedReductionFixture) -> Result<PhysicalPl
             | GroupedReductionFixture::UnionGroupedStates
     ) {
         let (left, left_values) = (partial, values);
-        let (right_scan, right_input) = add_provider_scan(
+        let (right_scan, right_input) = add_connector_scan(
             &mut b,
             &[key_type.clone(), ty(DataType::Int64, false)],
             singleton.clone(),

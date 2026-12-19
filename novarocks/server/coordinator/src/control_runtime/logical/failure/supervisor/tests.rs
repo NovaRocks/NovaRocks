@@ -116,21 +116,21 @@ fn repeated_or_later_cut_never_renews_the_original_absolute_window() {
 
 #[test]
 fn closure_requires_the_exact_duplicate_free_frozen_roster_for_either_disposition() {
-    use novarocks_coordination_types::AttemptParticipationConvergence as C;
-    use novarocks_execution_types::ParticipationRef;
+    use novarocks_coordination_types::AttemptNodeExecutionConvergence as C;
+    use novarocks_execution_types::NodeExecutionRef;
     let execution = activation(3, 19).execution();
     let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
-    let a = ParticipationRef::new(
+    let a = NodeExecutionRef::new(
         execution,
         coordinator,
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let b = ParticipationRef::new(
+    let b = NodeExecutionRef::new(
         execution,
         coordinator,
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let foreign = ParticipationRef::new(
+    let foreign = NodeExecutionRef::new(
         execution,
         coordinator,
         novarocks_cluster_types::testkit::worker_process_id(),
@@ -157,7 +157,7 @@ fn closure_requires_the_exact_duplicate_free_frozen_roster_for_either_dispositio
             closure_matches_roster(
                 &[a, b],
                 &AttemptConvergenceClosure::RemoteTrackingEnded {
-                    exact_participations: rows.into()
+                    exact_node_executions: rows.into()
                 }
             ),
             expected

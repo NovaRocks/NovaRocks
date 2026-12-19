@@ -254,7 +254,7 @@ async fn actual_pressure(case: Case) {
         }),
         Some(capture.clone()),
     );
-    let participation = f.key.participation;
+    let node_execution = f.key.node_execution;
     let task = f.input.root_binding().root();
     let mut expected = Vec::new();
     let mut wire = Vec::new();
@@ -312,20 +312,20 @@ async fn actual_pressure(case: Case) {
     let window = capacity
         .try_acquire(&parent, ResultWindowClass::Client)
         .unwrap();
-    let source = SubscriptionSource::from_parent(participation, &parent, f.input.clone()).unwrap();
+    let source = SubscriptionSource::from_parent(node_execution, &parent, f.input.clone()).unwrap();
     let data_runtime = CoordinatorDataRuntime::new(Handle::current());
     let client = Client::for_backend_in(
-        Arc::from([peer.descriptor(participation.worker_process_id())]),
+        Arc::from([peer.descriptor(node_execution.worker_process_id())]),
         0,
         data_runtime.clone(),
     );
     let generation = NonZeroU64::new(3).unwrap();
     let request = Arc::new(SubscriptionRequest {
-        participation,
+        node_execution,
         generation,
         resume: 0,
     });
-    let mut policy = CoveredSubscription::new(participation, IdSeed::new(43, 1), 1).unwrap();
+    let mut policy = CoveredSubscription::new(node_execution, IdSeed::new(43, 1), 1).unwrap();
     policy.activate();
     assert_eq!(
         policy
@@ -355,7 +355,7 @@ async fn actual_pressure(case: Case) {
         client.clone(),
     ));
     let stream = StreamKey {
-        participation,
+        node_execution,
         generation,
     };
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -526,7 +526,7 @@ async fn actual_pressure(case: Case) {
     assert!(
         c.observed
             .iter()
-            .all(|row| row.participation == participation && row.generation == generation)
+            .all(|row| row.node_execution == node_execution && row.generation == generation)
     );
     assert!(
         Arc::ptr_eq(

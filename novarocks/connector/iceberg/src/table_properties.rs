@@ -80,7 +80,7 @@ pub const UNSUPPORTED_TABLE_PROPERTY_NAMES: &[&str] = &[
     "object_store_layout_enabled",
 ];
 
-/// Defaults bind this provider's current no-override configuration. In
+/// Defaults bind this connector's current no-override configuration. In
 /// particular max_commit_retry has no catalog-level override; NULL here is
 /// that property default, not the retry reader's separate numeric default.
 /// maintenance/statistics NULL defaults explicitly restore an absent

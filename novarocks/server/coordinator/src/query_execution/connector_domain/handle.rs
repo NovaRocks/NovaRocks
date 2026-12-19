@@ -21,7 +21,7 @@ use novarocks_connector_api::connector::read_stack::ConnectorReadSplit;
 
 /// One split as the coordinator sees it, for placement only.
 ///
-/// It carries no catalog because provider identity belongs to the scan's
+/// It carries no catalog because connector identity belongs to the scan's
 /// frozen facts, not to the assignment that routes this split.
 #[derive(Clone, Debug)]
 pub(crate) struct Split {

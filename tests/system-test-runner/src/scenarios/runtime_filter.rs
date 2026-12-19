@@ -56,8 +56,8 @@ const TASK_UPDATE_TERMINAL_ACK_DROPPED_MARKER: &str =
 const TASK_SPLIT_ASSIGNMENT_DUPLICATE_MARKER: &str =
     novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_DUPLICATE;
 /// Delivery of a client cancellation to a backend.
-const PARTICIPATION_ABORT_APPLIED_MARKER: &str =
-    novarocks_observation_markers::PARTICIPATION_ABORT_APPLIED;
+const NODE_EXECUTION_ABORT_APPLIED_MARKER: &str =
+    novarocks_observation_markers::NODE_EXECUTION_ABORT_APPLIED;
 /// A task was admitted and is running on this backend.
 const TASK_CREATE_APPLIED_MARKER: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
 /// The three dynamic-filter feedback perturbations, each emitted by the task
@@ -72,7 +72,7 @@ const TASK_FEEDBACK_UNAVAILABLE_MARKER: &str =
 const TASK_FEEDBACK_FOREIGN_ATTEMPT_MARKER: &str =
     novarocks_observation_markers::TASK_RUNTIME_FILTER_FEEDBACK_FOREIGN_ATTEMPT;
 
-mod final_participation;
+mod final_node_execution;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -82,7 +82,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(Ncp5FeedbackUnavailable::default()),
         Box::new(Nid2ForeignAttemptRejection::default()),
         Box::new(Ncp5PartitionedFeedbackPruning),
-        Box::new(final_participation::Diagnostics::default()),
+        Box::new(final_node_execution::Diagnostics::default()),
     ]
 }
 
@@ -452,7 +452,7 @@ fn run_accepted_after_ack_drop(
                     candidate.deadline,
                 )?;
             assert_remote_contribution_candidate(&candidate_snapshot)?;
-            final_participation::verify_reads(context, &candidate_snapshot)?;
+            final_node_execution::verify_reads(context, &candidate_snapshot)?;
             context.action(
                 "typed terminal oracle verified a multi-backend Runtime Filter contribution candidate",
             );
@@ -562,17 +562,13 @@ fn run_accepted_after_ack_drop(
 /// facts of this attempt rather than a race against the kill.
 ///
 /// The cancellation half is delivery, not the client's error: a client error is
-/// also what a timeout looks like. `NOVAROCKS_PARTICIPATION_ABORT_APPLIED` is the
+/// also what a timeout looks like. `NOVAROCKS_NODE_EXECUTION_ABORT_APPLIED` is the
 /// only evidence that public cancellation reached the backends.
 ///
-/// What is deliberately not asserted here: the retired protocol's complete
-/// per-participant Runtime Filter terminal rollup. On the task path a backend's
-/// sealed Runtime Filter observation rides `ReleaseParticipationAck`, and release
-/// requires an `Active` context — an aborted one never releases, so the
-/// coordinator refuses the rollup as incomplete rather than summing the backends
-/// that did answer. `runtime-filter/accepted-after-ack-drop` keeps that rollup
-/// assertion, on a query that completes. The BE-to-FE `terminal_fallback_accepted`
-/// counter is likewise retired-protocol-only and is not replaced.
+/// Cancellation can leave the final node execution diagnostics incomplete.
+/// The coordinator only aggregates a complete set of contributions from
+/// GetFinalNodeExecutionInfo. The successful accepted-after-ack-drop case
+/// checks that aggregation separately.
 fn run_cancel_with_terminal_ack_replay(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
@@ -590,7 +586,7 @@ fn run_cancel_with_terminal_ack_replay(
         let ack_dropped_baseline =
             be_marker_counts(context, TASK_UPDATE_TERMINAL_ACK_DROPPED_MARKER)?;
         let duplicate_baseline = be_marker_counts(context, TASK_SPLIT_ASSIGNMENT_DUPLICATE_MARKER)?;
-        let abort_baseline = be_marker_counts(context, PARTICIPATION_ABORT_APPLIED_MARKER)?;
+        let abort_baseline = be_marker_counts(context, NODE_EXECUTION_ABORT_APPLIED_MARKER)?;
 
         let query = runtime_filter_blocking_query(&tables);
         let mut target_connection =
@@ -654,7 +650,7 @@ fn run_cancel_with_terminal_ack_replay(
             // for two would assert a placement the task graph no longer has.
             await_backends_advanced(
                 context,
-                PARTICIPATION_ABORT_APPLIED_MARKER,
+                NODE_EXECUTION_ABORT_APPLIED_MARKER,
                 &abort_baseline,
                 1,
             )?;
@@ -1019,7 +1015,7 @@ fn candidate_spec() -> StatementSpec {
     StatementSpec {
         sql: runtime_filter_count_query(&runtime_filter_tables("retry")),
         faults: vec![],
-        observations: final_participation::observe_tasks(),
+        observations: final_node_execution::observe_tasks(),
     }
 }
 fn retry_spec() -> StatementSpec {

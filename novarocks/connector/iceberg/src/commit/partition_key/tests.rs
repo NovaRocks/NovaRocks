@@ -46,7 +46,7 @@ fn input<A: arrow::array::Array + 'static>(
 }
 
 #[test]
-fn provider_partition_keys_match_the_sdk_data_splitter_across_supported_sources() {
+fn connector_partition_keys_match_the_sdk_data_splitter_across_supported_sources() {
     const IDENTITY: &[Transform] = &[Transform::Identity];
     const BUCKET: &[Transform] = &[Transform::Identity, Transform::Bucket(17)];
     const TRUNCATE: &[Transform] = &[

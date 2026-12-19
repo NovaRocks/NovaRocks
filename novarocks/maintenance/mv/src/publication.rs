@@ -29,7 +29,7 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{ConnectorTableObjectId, LakePublicationId};
 
-/// The application publication technique selected before provider execution.
+/// The application publication technique selected before connector execution.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MvRefreshPublicationTechnique {
     Full,
@@ -96,7 +96,7 @@ impl MvRefreshPublicationBase {
 
 /// Complete immutable intent known before the writer commits. It deliberately
 /// has no row-count or committed-version field: SQL preparation cannot
-/// fabricate those provider facts.
+/// fabricate those connector facts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvRefreshPublicationIntent {
     publication_id: LakePublicationId,
@@ -213,7 +213,7 @@ impl MvRefreshPublicationIntent {
     }
 
     pub fn with_public_target(mut self, public: &MvPublicViewObservation) -> Result<Self, String> {
-        if public.identity.instance_id.as_str() != self.target_catalog {
+        if public.identity.catalog_name.as_str() != self.target_catalog {
             return Err("MV publication storage is outside its public view catalog".into());
         }
         self.public_target = Some(public.clone());
@@ -222,7 +222,7 @@ impl MvRefreshPublicationIntent {
 
     pub fn matches_product_target(&self, target: &crate::product::MvTarget) -> bool {
         if let Some(public) = &self.public_target {
-            return target.catalog() == Some(public.identity.instance_id.as_str())
+            return target.catalog() == Some(public.identity.catalog_name.as_str())
                 && target.namespace() == public.identity.namespace.as_ref()
                 && target.name() == public.identity.view.as_ref();
         }
@@ -285,7 +285,7 @@ impl MvRefreshPublicationIntent {
     }
 }
 
-/// Facts admitted only after the provider has committed the exact write.
+/// Facts admitted only after the connector has committed the exact write.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvRefreshCommittedFacts {
     intent: MvRefreshPublicationIntent,
@@ -302,7 +302,7 @@ impl MvRefreshCommittedFacts {
         let committed_version = receipt
             .committed_version()
             .cloned()
-            .ok_or_else(|| "MV refresh write committed without a provider version".to_string())?;
+            .ok_or_else(|| "MV refresh write committed without a connector version".to_string())?;
         let resulting_row_count =
             i64::try_from(receipt.resulting_row_count().ok_or_else(|| {
                 "MV refresh write committed without resulting row-count fact".to_string()

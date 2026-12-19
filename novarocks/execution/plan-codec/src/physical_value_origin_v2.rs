@@ -16,7 +16,7 @@
 // under the License.
 
 //! Complete ValueOrigin projection through the sealed payload namespace.
-//! References are preserved, not resolved as Fragment semantics. Provider
+//! References are preserved, not resolved as Fragment semantics. Connector
 //! purpose/binding/install checks remain mandatory at that public owner.
 
 use crate::physical_connector_payload_v2::{
@@ -130,7 +130,7 @@ fn work_bound(sources: usize, potential_clone: bool) -> Result<usize, Error> {
     // A retained-floor scan observes O(1) header/capacity/Layout facts per
     // source. Encoding also scans every original pointer to prove UNIQUE
     // association; receiving uses the same index's binary lookup. 128*N
-    // covers both plus fixed conversion/gates and ID inspection. No provider
+    // covers both plus fixed conversion/gates and ID inspection. No connector
     // payload bytes are scanned. The sole Bytes model covers the optional
     // Shared allocation during clone; Arc header clones only change counters.
     add(
@@ -354,7 +354,7 @@ fn phase_refs(phase: physical::AggregatePhase) -> usize {
     }
 }
 
-/// Preserve all nine variants from the actual typed source. ProviderField
+/// Preserve all nine variants from the actual typed source. ConnectorField
 /// requires its exact original payload owner in this sealed namespace. Aliased
 /// owners emitted under multiple IDs are explicitly ambiguous until a future
 /// full-package sealed-reference author binds them; no first lookup is used.
@@ -445,10 +445,10 @@ fn encode_core(
             wire::value_origin::Kind::Summary(crate::physical_summary_v2::encode_field(*field)),
             0,
         ),
-        physical::ValueOrigin::ProviderField { scan_node, field } => {
+        physical::ValueOrigin::ConnectorField { scan_node, field } => {
             let id = payloads.source_id_observed(&field.column_payload, work)?;
             (
-                wire::value_origin::Kind::ProviderField(wire::ProviderFieldOrigin {
+                wire::value_origin::Kind::ConnectorField(wire::ConnectorFieldOrigin {
                     scan_node_id: Some(scan_node.get()),
                     column_payload_id: Some(id),
                 }),
@@ -537,7 +537,7 @@ pub(crate) fn preflight_encode_observed(
 }
 
 /// Validate with the original grammar and growing caller admission, without
-/// creating a control scope or requesting provider backing.
+/// creating a control scope or requesting connector backing.
 pub(crate) fn preflight_encode_admitted(
     source: &physical::ValueOrigin,
     payloads: &EncodedConnectorPayloads<'_, '_>,
@@ -550,7 +550,7 @@ pub(crate) fn preflight_encode_admitted(
 }
 
 /// Materialize the complete typed origin with the original namespace control.
-/// ProviderField clones only the actual neutral payload selected by its ID;
+/// ConnectorField clones only the actual neutral payload selected by its ID;
 /// later Fragment validation still checks purpose, binding and references.
 pub fn decode_value_origin(
     source: &wire::ValueOrigin,
@@ -564,14 +564,14 @@ pub fn decode_value_origin(
 }
 enum DecodedOriginDecision<'a> {
     Inline(physical::ValueOrigin),
-    Provider {
+    Connector {
         scan_node: physical::NodeId,
         payload: &'a novarocks_connector_types::ConnectorEncodedPayload,
     },
 }
 
 // All presence, vocabulary and reference validation lives in this one
-// borrowed decision author. Only its Provider arm requires a later clone.
+// borrowed decision author. Only its Connector arm requires a later clone.
 fn decode_decision<'a>(
     source: &wire::ValueOrigin,
     payloads: &'a DecodedConnectorPayloads<'_, '_>,
@@ -582,8 +582,8 @@ fn decode_decision<'a>(
 ) -> Result<(DecodedOriginDecision<'a>, ValueOriginProjectionFacts), Error> {
     let kind = source.kind.as_ref();
     let early_bound = if admission.parent.is_some() {
-        let provider = matches!(kind, Some(wire::value_origin::Kind::ProviderField(_)));
-        let bound = admission.numeric(work_bound(payloads.source_count(), provider))?;
+        let connector = matches!(kind, Some(wire::value_origin::Kind::ConnectorField(_)));
+        let bound = admission.numeric(work_bound(payloads.source_count(), connector))?;
         admission.gate(0, source_bytes, 0, bound, limits)?;
         let known = payloads.retained_floor_header_admitted()?;
         if source_bytes < known {
@@ -597,10 +597,10 @@ fn decode_decision<'a>(
     };
     work.step()?;
     let kind = kind.ok_or_else(|| invalid("value origin kind is absent"))?;
-    let provider = matches!(kind, wire::value_origin::Kind::ProviderField(_));
+    let connector = matches!(kind, wire::value_origin::Kind::ConnectorField(_));
     let bound = match early_bound {
         Some(bound) => bound,
-        None => work_bound(payloads.source_count(), provider)?,
+        None => work_bound(payloads.source_count(), connector)?,
     };
     if admission.parent.is_none() {
         cap(bound, limits.map(|limits| limits.max_work), work)?;
@@ -612,13 +612,13 @@ fn decode_decision<'a>(
         retained.max(size_of::<wire::ValueOrigin>()),
         work,
     )?;
-    if let wire::value_origin::Kind::ProviderField(field) = kind {
+    if let wire::value_origin::Kind::ConnectorField(field) = kind {
         let scan_node = physical::NodeId::new(required(field.scan_node_id)?);
         let id = required(field.column_payload_id)?;
         work.step()?;
         let payload = payloads.payload_observed(id, work)?;
-        let payload =
-            payload.ok_or_else(|| invalid("value origin provider column payload ID is unknown"))?;
+        let payload = payload
+            .ok_or_else(|| invalid("value origin connector column payload ID is unknown"))?;
         let clone_bytes = if payload.payload().is_empty() {
             0
         } else {
@@ -628,7 +628,7 @@ fn decode_decision<'a>(
         work.step()?;
         let facts = facts(2, source_bytes, clone_bytes, bound, limits, admission, work)?;
         return Ok((
-            DecodedOriginDecision::Provider { scan_node, payload },
+            DecodedOriginDecision::Connector { scan_node, payload },
             facts,
         ));
     }
@@ -639,8 +639,8 @@ fn decode_decision<'a>(
             },
             1,
         ),
-        wire::value_origin::Kind::ProviderField(_) => {
-            return Err(invalid("value origin provider branch is inconsistent"));
+        wire::value_origin::Kind::ConnectorField(_) => {
+            return Err(invalid("value origin connector branch is inconsistent"));
         }
         wire::value_origin::Kind::Expression(value) => (
             physical::ValueOrigin::Expr {
@@ -717,7 +717,7 @@ fn decode_decision<'a>(
     Ok((DecodedOriginDecision::Inline(origin), facts))
 }
 
-/// Validate and price the receiving origin without cloning a provider payload.
+/// Validate and price the receiving origin without cloning a connector payload.
 /// The composing namespace admits all requests before invoking emission.
 pub(crate) fn preflight_decode_observed(
     source: &wire::ValueOrigin,
@@ -807,16 +807,16 @@ fn decode_core(
         decode_decision(source, payloads, source_bytes, limits, admission, work)?;
     let origin = match decision {
         DecodedOriginDecision::Inline(origin) => origin,
-        DecodedOriginDecision::Provider { scan_node, payload } => {
+        DecodedOriginDecision::Connector { scan_node, payload } => {
             // Locked Bytes.clone may allocate one Shared for a promotable
             // buffer. Both this single-origin gate and the namespace's total
             // gate precede it. Header Arc clones only change reference counts.
             work.flush()?;
             let column_payload = payload.clone();
             work.flush()?;
-            physical::ValueOrigin::ProviderField {
+            physical::ValueOrigin::ConnectorField {
                 scan_node,
-                field: physical::ProviderColumnReference { column_payload },
+                field: physical::ConnectorColumnReference { column_payload },
             }
         }
     };

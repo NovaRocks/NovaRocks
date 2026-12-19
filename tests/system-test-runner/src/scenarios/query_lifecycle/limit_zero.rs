@@ -66,14 +66,18 @@ impl Scenario for LimitZeroUnknownSender {
     }
 
     fn launch_config(&self, _: &std::path::Path) -> Result<crate::scenario::ScenarioLaunchConfig> {
-        Ok(crate::scenario::ScenarioLaunchConfig {
+        let mut launch = crate::scenario::ScenarioLaunchConfig {
             fault_proxies: CrossProcessRpcFaultProxyConfig {
                 backend_retained_byte_limits: (0..REQUIRED_BACKENDS)
                     .map(|index| (index, 64 * 1024))
                     .collect(),
             },
             ..crate::scenarios::connector::connector_launch_config()
-        })
+        };
+        // The FE needs the shared header ACK to subscribe and observe Installed.
+        // Losing the Root Create ACK must leave that subscription available while replay is held.
+        crate::scenarios::task_creation::constant_capacity::isolate_creation_header(&mut launch)?;
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -417,7 +421,7 @@ fn run_fixture(
         ensure!(
             terminal.execution_id.as_deref() == Some(execution.as_str())
                 && terminal.attempt_id == 1
-                && terminal.worker_participations_converged,
+                && terminal.worker_node_executions_converged,
             "LIMIT 0 cleanup must belong to the same frozen attempt and converge: {terminal:?}"
         );
         context.action(format!(

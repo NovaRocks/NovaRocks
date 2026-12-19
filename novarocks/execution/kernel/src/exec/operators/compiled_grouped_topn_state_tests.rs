@@ -153,7 +153,7 @@ fn n_results(chunks: &[Chunk]) -> Vec<NOutput> {
     result
 }
 fn populated_n_consumer(f: &Fixture, tracker: Arc<LayoutProbe>) -> GroupedTopNStep {
-    let factory = CompiledGroupedTopNProcessorFactory::try_new(
+    let factory = GroupedTopNOperatorFactory::try_new(
         Arc::clone(&f.program),
         f.grouped,
         Arc::new(RuntimeErrorState::default()),
@@ -165,15 +165,15 @@ fn populated_n_consumer(f: &Fixture, tracker: Arc<LayoutProbe>) -> GroupedTopNSt
             AggregateStateMemoryPolicy::AllocationTracked
         );
     }
-    let mut processor = factory.processor();
-    processor
+    let mut operator = factory.create_operator();
+    operator
         .kernel_for_test_mut()
         .control
         .observe_allocations(tracker.clone());
 
-    prepare_typed_fixture_operator(&mut processor);
+    prepare_typed_fixture_operator(&mut operator);
     let state = RuntimeState::default();
-    let mut calls = TestDriver::new(&mut processor, &state);
+    let mut calls = TestDriver::new(&mut operator, &state);
     let mut saw_heap = false;
     for offset in (0..N_ROWS.len()).step_by(3) {
         for chunk in partial_chunks(f, offset, 3) {
@@ -197,11 +197,11 @@ fn populated_n_consumer(f: &Fixture, tracker: Arc<LayoutProbe>) -> GroupedTopNSt
     }
     assert!(saw_heap, "exercise original populated HostVec state");
     drop(calls);
-    processor
+    operator
 }
-fn drain(processor: &mut GroupedTopNStep) -> Vec<Chunk> {
+fn drain(operator: &mut GroupedTopNStep) -> Vec<Chunk> {
     let state = RuntimeState::default();
-    let mut calls = TestDriver::new(processor, &state);
+    let mut calls = TestDriver::new(operator, &state);
     calls.signal_eos().unwrap();
     calls.collect_until_finished().unwrap()
 }
@@ -211,13 +211,13 @@ fn compiled_grouped_topn_largeint_n_states_evict_and_finalize_all_retained_contr
     for limit in [1, 2, 3] {
         let f = n_fixture(limit);
         let tracker = LayoutProbe::new("grouped-variable-n-state");
-        let mut processor = populated_n_consumer(&f, tracker.clone());
-        let intermediate = drain(&mut processor);
+        let mut operator = populated_n_consumer(&f, tracker.clone());
+        let intermediate = drain(&mut operator);
         let final_tracker = LayoutProbe::new("final-variable-n-state");
         let output = final_chunks_tracked(&f, intermediate, final_tracker.clone());
         assert_eq!(n_results(&output), n_oracle(limit));
         drop(output);
-        drop(processor);
+        drop(operator);
         drop(f);
         assert_eq!(tracker.current(), 0);
         assert_eq!(final_tracker.current(), 0);
@@ -228,8 +228,8 @@ fn compiled_grouped_topn_largeint_n_states_evict_and_finalize_all_retained_contr
 fn compiled_grouped_topn_actual_n_intermediate_buffer_keeps_original_stock_until_last_alias() {
     let f = n_fixture(3);
     let tracker = LayoutProbe::new("grouped-n-intermediate-alias");
-    let mut processor = populated_n_consumer(&f, tracker.clone());
-    let output = drain(&mut processor);
+    let mut operator = populated_n_consumer(&f, tracker.clone());
+    let output = drain(&mut operator);
     let populated = output
         .iter()
         .find(|chunk| !chunk.record_batch().column(0).is_null(0))
@@ -242,7 +242,7 @@ fn compiled_grouped_topn_actual_n_intermediate_buffer_keeps_original_stock_until
         .unwrap();
     let alias = states.to_data().buffers()[1].clone();
     drop(output);
-    drop(processor);
+    drop(operator);
     drop(f);
     assert!(
         tracker.current() > 0,
@@ -256,8 +256,8 @@ fn compiled_grouped_topn_actual_n_intermediate_buffer_keeps_original_stock_until
 fn compiled_grouped_topn_actual_n_final_child_keeps_original_stock_until_last_alias() {
     let f = n_fixture(3);
     let grouped_tracker = LayoutProbe::new("grouped-before-n-final-alias");
-    let mut processor = populated_n_consumer(&f, grouped_tracker.clone());
-    let intermediate = drain(&mut processor);
+    let mut operator = populated_n_consumer(&f, grouped_tracker.clone());
+    let intermediate = drain(&mut operator);
     let final_tracker = LayoutProbe::new("n-final-child-alias");
     let output = final_chunks_tracked(&f, intermediate, final_tracker.clone());
     assert_eq!(n_results(&output), n_oracle(3));
@@ -277,7 +277,7 @@ fn compiled_grouped_topn_actual_n_final_child_keeps_original_stock_until_last_al
     let alias = child.to_data().buffers()[0].clone();
     drop(child);
     drop(output);
-    drop(processor);
+    drop(operator);
     drop(f);
     assert_eq!(grouped_tracker.current(), 0);
     assert!(
@@ -292,9 +292,9 @@ fn compiled_grouped_topn_actual_n_final_child_keeps_original_stock_until_last_al
 fn compiled_grouped_topn_populated_n_state_drop_cancel_and_host_refusal_release_real_owners() {
     let f = n_fixture(3);
     let tracker = LayoutProbe::new("grouped-n-drop");
-    let processor = populated_n_consumer(&f, tracker.clone());
+    let operator = populated_n_consumer(&f, tracker.clone());
     assert!(tracker.current() > 0);
-    drop(processor);
+    drop(operator);
     assert_eq!(
         tracker.current(),
         0,
@@ -302,32 +302,32 @@ fn compiled_grouped_topn_populated_n_state_drop_cancel_and_host_refusal_release_
     );
 
     let tracker = LayoutProbe::new("grouped-n-cancel");
-    let mut processor = populated_n_consumer(&f, tracker.clone());
+    let mut operator = populated_n_consumer(&f, tracker.clone());
     assert!(tracker.current() > 0);
-    processor.cancel();
-    let closed = processor.drive_for_test(&RuntimeState::default()).unwrap();
+    operator.cancel();
+    let closed = operator.drive_for_test(&RuntimeState::default()).unwrap();
     assert!(matches!(closed.next, NextStep::Finished));
     assert!(closed.output.is_none());
     assert_eq!(tracker.current(), 0);
-    processor.close().unwrap();
+    operator.close().unwrap();
     assert!(
-        processor
+        operator
             .drive_for_test(&RuntimeState::default())
             .map(|step| step.output)
             .unwrap()
             .is_none()
     );
     assert!(
-        processor.kernel_for_test().failed.is_none(),
+        operator.kernel_for_test().failed.is_none(),
         "mechanical exit does not invent a Task cancellation cause"
     );
 
     let tracker = LayoutProbe::new("grouped-n-host-refusal");
-    let mut processor = populated_n_consumer(&f, tracker.clone());
+    let mut operator = populated_n_consumer(&f, tracker.clone());
     tracker.reject_above(tracker.current() + 1);
     let next = partial_chunks(&f, 0, 3).remove(0);
     let state = RuntimeState::default();
-    let error = TestDriver::new(&mut processor, &state)
+    let error = TestDriver::new(&mut operator, &state)
         .input_without_output(next)
         .unwrap_err();
     assert_eq!(
@@ -335,15 +335,15 @@ fn compiled_grouped_topn_populated_n_state_drop_cancel_and_host_refusal_release_
         &ExecutionFailureCause::Kernel(KernelFailure::ResourceExhausted)
     );
     assert_eq!(tracker.current(), 0);
-    assert!(processor.drive_for_test(&RuntimeState::default()).is_err());
+    assert!(operator.drive_for_test(&RuntimeState::default()).is_err());
     assert_eq!(
-        processor
+        operator
             .drive_for_test(&RuntimeState::default())
             .map(|step| step.output)
             .unwrap_err(),
         error
     );
-    processor.close().unwrap();
+    operator.close().unwrap();
 }
 
 #[test]

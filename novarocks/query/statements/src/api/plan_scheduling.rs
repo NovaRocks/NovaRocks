@@ -18,7 +18,7 @@
 //! What deciding how many tasks to run, and where, reads about one plan.
 //!
 //! Scheduling reads no semantics. It reads which fragments exist, in what
-//! order, which of them read a provider and how much work that read starts
+//! order, which of them read a connector and how much work that read starts
 //! with, and how rows flow between fragments. Every one of those is a
 //! property both plan representations have, so they are stated here as
 //! values rather than reached for through whichever representation produced
@@ -62,7 +62,7 @@ pub enum PlanSeal {
     Version(PlanVersionId),
 }
 
-/// One provider read of one plan, as scheduling and work accounting name it.
+/// One connector read of one plan, as scheduling and work accounting name it.
 ///
 /// It is a join key, not an address. The only thing done with it is to match
 /// a scan the plan declared against the work that scan was given, and the
@@ -97,7 +97,7 @@ impl PlanScanIdentity {
     }
 }
 
-/// One provider read and the work it starts with.
+/// One connector read and the work it starts with.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScanSchedulingFacts {
     pub scan: PlanScanIdentity,

@@ -26,7 +26,7 @@ use arrow::record_batch::RecordBatch;
 
 use super::*;
 use crate::exec::pipeline::binding::ExchangeBinding;
-use crate::exec::pipeline::driver::PipelineDriver;
+use crate::exec::pipeline::driver::Driver;
 use crate::exec::pipeline::global_driver_executor::{
     DriverGroupCompletion, DriverRunner, GlobalDriverExecutor,
 };
@@ -370,7 +370,7 @@ fn waiting_pipeline(key: exchange::ExchangeKey) -> WaitingPipeline {
         receiver_port: fixture.port.clone(),
     };
     register_int32_receiver(&binding, &fixture, &[UniqueId::new(92_000, 1)]);
-    let factory = ExchangeSourceFactory::new_compiled(key.node_id, binding.clone());
+    let factory = ExchangeOperatorFactory::new_compiled(key.node_id, binding.clone());
     let state = fixture.state(receiver_key(key).task_key);
     let (mut source, observable) = factory.create_source(0);
     source.prepare().expect("prepare exchange source");
@@ -407,7 +407,7 @@ fn submit_waiting_pipeline(
     completion: Arc<DriverGroupCompletion>,
     fragment: Arc<TaskContext>,
 ) -> Arc<crate::exec::pipeline::driver::DriverScheduleState> {
-    let driver = PipelineDriver::new(
+    let driver = Driver::new(
         0,
         vec![
             source,
@@ -573,7 +573,7 @@ fn sibling_chunk_consumption_preserves_every_driver_receiver_wake_without_deadli
     };
     let sources = [UniqueId::new(92_020, 1)];
     register_int32_receiver(&binding, &fixture, &sources);
-    let factory = ExchangeSourceFactory::new_compiled(key.node_id, binding.clone());
+    let factory = ExchangeOperatorFactory::new_compiled(key.node_id, binding.clone());
     let (mut first, first_signal) = factory.create_source(0);
     let (mut second, second_signal) = factory.create_source(1);
     first.prepare().unwrap();
@@ -737,7 +737,7 @@ fn every_parked_driver_observes_the_shared_three_sender_eos() {
         receiver_port: fixture.port.clone(),
     };
     register_int32_receiver(&binding, &fixture, &sources);
-    let factory = ExchangeSourceFactory::new_compiled(key.node_id, binding.clone());
+    let factory = ExchangeOperatorFactory::new_compiled(key.node_id, binding.clone());
     let state = fixture.state(receiver_key(key).task_key);
     let fragment = Arc::new(TaskContext::new(
         None,
@@ -758,7 +758,7 @@ fn every_parked_driver_observes_the_shared_three_sender_eos() {
             .bind_runtime_state(&state)
             .expect("bind exchange source runtime");
         input_wait(&mut source, &state);
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             driver_id,
             vec![
                 source,
@@ -837,7 +837,7 @@ fn compiled_factory_leaves_receiver_registration_to_the_fragment_resource_lease(
         expected_senders: 4,
         receiver_port: fixture.port.clone(),
     };
-    let factory = ExchangeSourceFactory::new_compiled(5, binding);
+    let factory = ExchangeOperatorFactory::new_compiled(5, binding);
     assert!(
         binding_receiver_port(&factory)
             .snapshot(receiver_key(key))
@@ -846,7 +846,7 @@ fn compiled_factory_leaves_receiver_registration_to_the_fragment_resource_lease(
     );
 }
 
-fn binding_receiver_port(factory: &ExchangeSourceFactory) -> &Arc<dyn ExchangeReceiverPort> {
+fn binding_receiver_port(factory: &ExchangeOperatorFactory) -> &Arc<dyn ExchangeReceiverPort> {
     &factory.binding.receiver_port
 }
 
@@ -867,7 +867,7 @@ fn exchange_source_coalesces_ready_units_and_flushes_before_waiting_for_input() 
         };
         let source_task_key = UniqueId::new(92_170, 1);
         register_int32_receiver(&binding, &fixture, &[source_task_key]);
-        let factory = ExchangeSourceFactory::new_compiled(key.node_id, binding.clone());
+        let factory = ExchangeOperatorFactory::new_compiled(key.node_id, binding.clone());
         let (mut source, _) = factory.create_source(0);
         let state = fixture.state(receiver_key(key).task_key);
         source.prepare().unwrap();
@@ -947,7 +947,7 @@ fn exchange_source_keeps_a_partial_prefix_across_one_row_work_pages() {
         &[sender],
         ExchangeInputOrder::OrderedPerStream,
     );
-    let factory = ExchangeSourceFactory::new_compiled(key.node_id, binding.clone());
+    let factory = ExchangeOperatorFactory::new_compiled(key.node_id, binding.clone());
     let (mut source, _) = factory.create_source(0);
     let state = fixture.state(receiver_key(key).task_key);
     source.prepare().unwrap();
@@ -1003,7 +1003,7 @@ fn actual_driver_keeps_partial_exchange_units_across_zero_slice_requeues() {
         operators::family_fixture::delivery::{DeliveryBuffer, RecordingSink},
         pipeline::{
             OperatorInstance,
-            driver::{DriverState, PipelineDriverBindings},
+            driver::{DriverBindings, DriverState},
             driver_step::WorkPages,
         },
     };
@@ -1029,7 +1029,7 @@ fn actual_driver_keeps_partial_exchange_units_across_zero_slice_requeues() {
         &[sender],
         ExchangeInputOrder::OrderedPerStream,
     );
-    let factory = ExchangeSourceFactory::new_compiled(key.node_id, binding.clone())
+    let factory = ExchangeOperatorFactory::new_compiled(key.node_id, binding.clone())
         .with_output_policy(ScanOutputPolicy {
             max_rows: NonZeroU32::new(4).unwrap(),
             ..ENGINE_OUTPUT_POLICY
@@ -1051,9 +1051,8 @@ fn actual_driver_keeps_partial_exchange_units_across_zero_slice_requeues() {
         max_rows: NonZeroU32::MIN,
         ..ENGINE_OUTPUT_POLICY
     });
-    let bindings = PipelineDriverBindings::new(Arc::new(NoopTaskEventSink)).with_work_pages(pages);
-    let mut driver =
-        PipelineDriver::from_prepared(0, operators, None, Vec::new(), state, None, bindings);
+    let bindings = DriverBindings::new(Arc::new(NoopTaskEventSink)).with_work_pages(pages);
+    let mut driver = Driver::from_prepared(0, operators, None, Vec::new(), state, None, bindings);
 
     let mut offset = 0;
     for (sequence, rows) in [(1, vec![10]), (2, vec![20]), (3, vec![])] {
@@ -1154,7 +1153,7 @@ fn ordered_exchange_source_holds_zero_row_successor_until_publication() {
         &sources,
         ExchangeInputOrder::OrderedPerStream,
     );
-    let factory = ExchangeSourceFactory::new_compiled(key.node_id, binding.clone())
+    let factory = ExchangeOperatorFactory::new_compiled(key.node_id, binding.clone())
         .with_output_policy(ScanOutputPolicy {
             max_rows: std::num::NonZeroU32::MIN,
             ..ENGINE_OUTPUT_POLICY
@@ -1269,7 +1268,7 @@ fn unordered_exchange_source_publishes_a_successor_while_earlier_rows_are_held()
     };
     let sender = UniqueId::new(92_184, 1);
     register_int32_receiver(&binding, &fixture, &[sender]);
-    let factory = ExchangeSourceFactory::new_compiled(key.node_id, binding.clone())
+    let factory = ExchangeOperatorFactory::new_compiled(key.node_id, binding.clone())
         .with_output_policy(ScanOutputPolicy {
             max_rows: std::num::NonZeroU32::MIN,
             ..ENGINE_OUTPUT_POLICY

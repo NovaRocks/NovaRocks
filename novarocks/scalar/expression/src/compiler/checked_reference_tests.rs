@@ -296,7 +296,7 @@ fn checked_reference_loops_keep_each_original_control_prefix_and_ordinary_tail()
             .map(|i| {
                 let child = Arc::new(
                     Field::new(format!("child-{i:04}"), DataType::Int64, false).with_metadata(
-                        HashMap::from([(format!("provider.key.{i:04}"), format!("value-{i:04}"))]),
+                        HashMap::from([(format!("connector.key.{i:04}"), format!("value-{i:04}"))]),
                     ),
                 );
                 (

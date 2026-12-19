@@ -108,7 +108,7 @@ fn factory(
     blob: String,
     max_rows: usize,
     mappings: usize,
-) -> ExecutionResult<StatisticsMaterializerFactory> {
+) -> ExecutionResult<StatisticsMaterializerOperatorFactory> {
     fixture_factory(
         vec![(SlotId::new(99), ids, blob); mappings],
         &[SlotId::new(99)],
@@ -120,7 +120,7 @@ fn fixture_factory(
     mappings: Vec<(SlotId, Vec<i32>, String)>,
     input_slots: &[SlotId],
     max_rows: usize,
-) -> ExecutionResult<StatisticsMaterializerFactory> {
+) -> ExecutionResult<StatisticsMaterializerOperatorFactory> {
     use crate::exec::operators::family_fixture::{self, constant_sources};
     use novarocks_expression_types::RootScope;
     use novarocks_physical_plan::{ConstantPools, FragmentId, NodeId, ValueOrigin};
@@ -188,7 +188,7 @@ fn fixture_factory(
             ],
         })
         .collect();
-    StatisticsMaterializerFactory::from_test_facts(
+    StatisticsMaterializerOperatorFactory::from_test_facts(
         program,
         SlotId::new(3),
         vec![SlotId::new(1), SlotId::new(2), SlotId::new(4)],
@@ -200,8 +200,8 @@ fn fixture_factory(
         MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES,
     )
 }
-fn operator(factory: StatisticsMaterializerFactory) -> StatisticsMaterializer {
-    StatisticsMaterializer {
+fn operator(factory: StatisticsMaterializerOperatorFactory) -> StatisticsMaterializerOperator {
+    StatisticsMaterializerOperator {
         receiver: ReceiverSlot::new(StatisticsPreparation::default()),
         next: NextStep::NeedInput,
         failure: None,
@@ -422,12 +422,12 @@ fn compiled_statistics_schema_last_slot_retains_prepare_owner_after_output_exit(
     assert!(operator.creates_typed_storage());
     operator.set_construction_factory(creation.clone());
     operator.prepare().unwrap();
-    let processor = operator.as_mut();
-    push(processor, &state, input).unwrap();
-    finish(processor, &state).unwrap();
+    let materializer = operator.as_mut();
+    push(materializer, &state, input).unwrap();
+    finish(materializer, &state).unwrap();
     let permit = permit();
     let output = loop {
-        match covered(processor, &state, &permit).unwrap() {
+        match covered(materializer, &state, &permit).unwrap() {
             RootStep::Pending(RootPending::Runnable) => {}
             RootStep::Complete(StepResult {
                 output: Some(chunk),
@@ -797,23 +797,23 @@ fn sql_authored_statistics_materializer(
     label: &str,
     artifact_count: i32,
     construction: &dyn InputConstructionFactory,
-) -> (StatisticsMaterializerFactory, Chunk) {
+) -> (StatisticsMaterializerOperatorFactory, Chunk) {
     use novarocks_connector_api::connector::{
         StatisticsArtifactIdentity, StatisticsRequiredAggregation,
     };
     use novarocks_connector_types::ConnectorReadBinding;
     use novarocks_connector_types::StatisticsScanColumn;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorReadRelationPayload,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
+        ConnectorReadRelationPayload,
     };
     use novarocks_functions::{ConstantValidation, EngineFunctionCatalogBuilder};
     use novarocks_local_compiler::compile_fragment;
     use novarocks_local_program::ProgramNodeKind;
     use novarocks_physical_plan::{
-        ExactInputVersion, PipelineDopDomain, PlanVersionId, ProviderColumnReference,
-        ProviderReadReference,
+        ConnectorColumnReference, ConnectorReadReference, ExactInputVersion, PipelineDopDomain,
+        PlanVersionId,
     };
     use novarocks_plan_codec::physical_package_v2::{
         PackageDecodeLimits, decode_fragment_package, encode_fragment_package,
@@ -823,13 +823,13 @@ fn sql_authored_statistics_materializer(
     use novarocks_sql::{
         binding::SqlTableBindingAllocator,
         compiler::{
-            ProviderReadColumnFact, ProviderReadFact, ProviderReadLimitFact,
-            ProviderReadProperties, ProviderReadRequestBinding, ProviderReadStaticContract,
+            ConnectorReadColumnFact, ConnectorReadFact, ConnectorReadLimitFact,
+            ConnectorReadRequestBinding, ConnectorReadStaticContract, ProjectedReadProperties,
             SessionOptimizerSettings, SqlCompileControl,
         },
         planning::dml::{
-            DmlFinalPlanContext, DmlFinalizedProviderReadSet, StatisticsConnectorScan,
-            build_final_statistics_connector_plan, statistics_provider_read_need,
+            DmlFinalPlanContext, DmlFinalizedConnectorReadSet, StatisticsConnectorScan,
+            build_final_statistics_connector_plan, statistics_connector_read_need,
         },
     };
     use novarocks_test_compile_to_execute::compiler_results::{
@@ -877,29 +877,26 @@ fn sql_authored_statistics_materializer(
         version_ordinal: 42,
         columns: vec![column],
     };
-    let need = statistics_provider_read_need(&scan).unwrap();
-    let instance = ConnectorInstanceId::parse("iceberg").unwrap();
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
-    let catalog_handle = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([3; 32]));
+    let need = statistics_connector_read_need(&scan).unwrap();
+    let selected_catalog_name = CatalogName::parse("iceberg").unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    let catalog_handle = CatalogHandle::new(
+        selected_catalog_name.clone(),
+        CatalogVersion::from_bytes([3; 32]),
+    );
     let encoded = |category| {
         ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(provider.clone(), catalog_handle.clone(), category),
+            ConnectorEnvelopeHeader::new(connector.clone(), catalog_handle.clone(), category),
             vec![category as u8 + 1].into(),
         )
     };
-    let provider_read = ProviderReadFact::negotiated(
+    let connector_read = ConnectorReadFact::negotiated(
         &need,
-        ProviderReadStaticContract {
+        ConnectorReadStaticContract {
             sql_binding,
-            request: ProviderReadRequestBinding::from_need(&need),
-            read: ProviderReadReference {
-                binding: ConnectorReadBinding::new(
-                    ConnectorInstanceDescriptor {
-                        provider_id: provider.clone(),
-                        instance_id: instance,
-                    },
-                    catalog_handle.clone(),
-                ),
+            request: ConnectorReadRequestBinding::from_need(&need),
+            read: ConnectorReadReference {
+                binding: ConnectorReadBinding::new(catalog_handle.clone(), connector.clone()),
                 input_version: ExactInputVersion::try_new([9]).unwrap(),
                 relation: ConnectorReadRelationPayload::new(
                     need.relation().relation_kind(),
@@ -909,16 +906,16 @@ fn sql_authored_statistics_materializer(
             },
             metadata_kind: None,
             selection_digest: [8; 32],
-            schema: Box::from([ProviderReadColumnFact::new(
+            schema: Box::from([ConnectorReadColumnFact::new(
                 0,
-                ProviderColumnReference {
+                ConnectorColumnReference {
                     column_payload: encoded(ConnectorCodecCategory::ReadColumn),
                 },
                 need.columns()[0].engine_type().clone(),
             )]),
             predicates: Box::default(),
-            limit: ProviderReadLimitFact::NotRequested,
-            provided_properties: ProviderReadProperties::unconstrained(),
+            limit: ConnectorReadLimitFact::NotRequested,
+            provided_properties: ProjectedReadProperties::unconstrained(),
             coverage_evidence: Box::default(),
         },
     )
@@ -930,7 +927,7 @@ fn sql_authored_statistics_materializer(
             max: 1,
             requires_power_of_two: true,
         },
-        DmlFinalizedProviderReadSet::try_new([provider_read]).unwrap(),
+        DmlFinalizedConnectorReadSet::try_new([connector_read]).unwrap(),
     );
     let source = build_final_statistics_connector_plan(
         scan,
@@ -1031,7 +1028,7 @@ fn sql_authored_statistics_materializer(
         schema,
     )
     .unwrap();
-    let factory = StatisticsMaterializerFactory::try_new_compiled(
+    let factory = StatisticsMaterializerOperatorFactory::try_new_compiled(
         Arc::clone(&local),
         *value_output_slot_id,
         literal_output_slot_ids.clone(),

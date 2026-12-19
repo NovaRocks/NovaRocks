@@ -48,11 +48,11 @@ impl AcceptedReceipts {
     }
     pub(super) fn record_lifecycle_starts(&self, starts: &LifecycleStarts) {
         for item in &self.pending {
-            let participation = match item.sent.address {
-                AckAddress::Participation(participation) => participation,
+            let node_execution = match item.sent.address {
+                AckAddress::NodeExecution(node_execution) => node_execution,
                 AckAddress::Task(_) | AckAddress::None => continue,
             };
-            starts.record(participation);
+            starts.record(node_execution);
         }
     }
 
@@ -60,18 +60,18 @@ impl AcceptedReceipts {
     pub(super) fn record_cleanup_submissions(&self, waits: &[Option<u64>]) {
         use novarocks_execution_types::OperationKind;
         for (item, wait) in self.pending.iter().zip(waits) {
-            let (AckAddress::Participation(p), Some(wait)) = (item.sent.address, wait) else {
+            let (AckAddress::NodeExecution(p), Some(wait)) = (item.sent.address, wait) else {
                 continue;
             };
             let kind = match item.sent.kind {
-                OperationKind::ReleaseParticipation => "Release",
-                OperationKind::AbortParticipation => "Abort",
+                OperationKind::ReleaseNodeExecution => "Release",
+                OperationKind::AbortNodeExecution => "Abort",
                 _ => continue,
             };
             let execution = p.query_execution_id();
             eprintln!(
                 "{} execution_id={}:{}:{} backend={} kind={kind} wait_ms={wait}",
-                novarocks_observation_markers::PARTICIPATION_CLEANUP_SENT,
+                novarocks_observation_markers::NODE_EXECUTION_CLEANUP_SENT,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),

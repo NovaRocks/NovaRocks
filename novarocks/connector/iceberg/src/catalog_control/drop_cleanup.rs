@@ -29,7 +29,7 @@
 //! - **Nothing leaves early, and this module does not decide when.** A request
 //!   carries the dropped table's own lake timestamp as *evidence*. Eligibility
 //!   is decided by the same caller-supplied `older_than_ms` cutoff the rest of
-//!   this provider's collection already obeys, which the coordinator owns through
+//!   this connector's collection already obeys, which the coordinator owns through
 //!   its durable age observation. Defining a second age policy here would be a
 //!   second authority, and two authorities disagree.
 //! - **The queue is an accelerator, not a record.** It is bounded and lives
@@ -251,7 +251,7 @@ mod tests {
         ConnectorMutationFailureKind, ExternalMutationEffect,
     };
 
-    /// A fixed lake timestamp; the provider never reads a local clock here.
+    /// A fixed lake timestamp; the connector never reads a local clock here.
     const DROPPED_AT_MS: i64 = 1_700_000_000_000;
 
     fn receipt() -> CatalogDropTableReceipt {

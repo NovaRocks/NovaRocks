@@ -51,7 +51,7 @@ use novarocks_connector_api::connector::{
     StatisticsArtifactIdentity, StatisticsRequiredAggregation,
 };
 use novarocks_connector_types::StatisticsScanColumn;
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
+use novarocks_connector_types::{CatalogName, ConnectorTableHandle};
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding, api::ExecutionOutputObligation,
     cancellation::QueryCancellationView, coordination::LogicalExecutionSupervisor,
@@ -76,7 +76,7 @@ pub(crate) fn original_program() -> StatisticsCollectionProgram {
     .unwrap();
     let program = StatisticsCollectionProgram::try_new(
         ConnectorTableHandle::try_new(
-            ConnectorInstanceId::parse("statistics_component").unwrap(),
+            CatalogName::parse("statistics_component").unwrap(),
             Bytes::from_static(b"table"),
         )
         .unwrap(),

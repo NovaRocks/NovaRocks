@@ -168,7 +168,7 @@ impl std::fmt::Display for SqlStatisticsFatalError {
 
 /// One immutable SQL-facing statistics observation.  The application has
 /// already validated and projected any connector evidence before constructing
-/// this value; it intentionally contains no provider authority or bytes.
+/// this value; it intentionally contains no connector authority or bytes.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SqlTableStatisticsEvidence {
     pub(crate) label: String,

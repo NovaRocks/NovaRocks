@@ -26,7 +26,7 @@
 //! staged artifact is then interpreted against.
 //!
 //! The prior partition observation is checked against the original table. When
-//! ordinary storage changes accompany the transition, the same provider
+//! ordinary storage changes accompany the transition, the same connector
 //! preparation also freezes the storage projection used by the writers.
 
 use novarocks_connector_api::connector::{
@@ -316,7 +316,7 @@ pub(crate) fn committed_partitioning(
 
 /// Observe a live partition spec as the neutral field vocabulary, so the prior
 /// default can be compared against the replacement's expectation without either
-/// side reading provider metadata.
+/// side reading connector metadata.
 fn managed_partition_fields(
     spec: &crate::iceberg::spec::PartitionSpec,
 ) -> Result<Vec<ConnectorManagedPartitionField>, ConnectorError> {

@@ -18,7 +18,7 @@
 //! Catalog session property declarations owned by MV refresh planning.
 
 use novarocks_connector_api::connector::{ConnectorSessionDefault, ConnectorSessionDefaultValue};
-use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_types::LocalConnectorBindingKey;
 use novarocks_query::sql::session::registry::{
     PropertyDeclaration, SessionPropertyError, SessionPropertyInputs, SessionPropertyType,
     SessionPropertyValue,
@@ -50,8 +50,8 @@ pub fn new_refresh_prefers_full(
     if requested_full {
         return Ok(true);
     }
-    let key = ConnectorProviderBindingKey {
-        instance_id: target.descriptor().instance_id.clone(),
+    let key = LocalConnectorBindingKey {
+        catalog_name: target.descriptor().catalog_name.clone(),
         incarnation: target.incarnation(),
     };
     match inputs.and_then(|inputs| {

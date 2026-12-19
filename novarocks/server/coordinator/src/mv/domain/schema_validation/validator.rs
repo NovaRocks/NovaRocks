@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Canonical D/L schema validation against one exact provider observation.
+//! Canonical D/L schema validation against one exact connector observation.
 //!
-//! Opaque provider identities are compared byte-for-byte by their domain
+//! Opaque connector identities are compared byte-for-byte by their domain
 //! types. This module never decodes them into connector-specific numeric IDs
 //! and never reconstructs the retired `MvSchemaContract`.
 
@@ -149,7 +149,7 @@ mod tests {
         MvSchemaValidationObservation as SpiObservation, MvSourceFormatVersion,
     };
     use novarocks_connector_types::ConnectorCommittedVersion;
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
+    use novarocks_connector_types::{CatalogName, ConnectorTableIdentity};
     use novarocks_mv::persistence::codec::PhysicalFieldLogicalIdentity;
     use novarocks_mv::product::MvTarget;
     use std::collections::BTreeSet;
@@ -214,8 +214,7 @@ mod tests {
         crate::mv::domain::storage_observation::source_schema_from_spi(
             novarocks_connector_api::connector::MvSourceSchemaObservation::try_new(
                 ConnectorTableIdentity {
-                    instance_id: ConnectorInstanceId::parse(&occurrence.catalog_at_binding)
-                        .unwrap(),
+                    catalog_name: CatalogName::parse(&occurrence.catalog_at_binding).unwrap(),
                     namespace: Arc::from(occurrence.namespace_at_binding.as_str()),
                     table: Arc::from(occurrence.relation_at_binding.as_str()),
                 },

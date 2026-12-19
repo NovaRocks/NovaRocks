@@ -1013,7 +1013,7 @@ impl ContractLoweringVisitor<'_> {
             // Independently produced counters have no row-input NULL propagation.
             ValueOrigin::JoinMark { .. }
             | ValueOrigin::Summary { .. }
-            | ValueOrigin::ProviderField { .. } => {}
+            | ValueOrigin::ConnectorField { .. } => {}
             ValueOrigin::Expr { node, root } => {
                 let expr = self.construction_root_definition(fragment, node, root)?;
                 if dirty_expressions.contains(&(fragment, node, expr)) {

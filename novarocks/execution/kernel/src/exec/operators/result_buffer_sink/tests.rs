@@ -27,7 +27,7 @@ use arrow::datatypes::{DataType, Field};
 
 use super::*;
 use crate::exec::chunk::ChunkSchema;
-use crate::exec::pipeline::driver::{DriverState, PipelineDriver};
+use crate::exec::pipeline::driver::{Driver, DriverState};
 use crate::exec::pipeline::operator::BlockedReason;
 
 use crate::runtime::query_options::QueryOptions;
@@ -275,7 +275,7 @@ fn byte_credit_blocks_and_consumer_release_wakes_without_overshoot() {
     second.attach_test_source(&edge);
     let edge_charge = edge.current();
     let session = CreditSession::new(bytes);
-    let factory = ResultBufferSinkFactory::new(session.clone(), None);
+    let factory = ResultBufferSinkOperatorFactory::new(session.clone(), None);
     let mut operator = factory.create(1, 0);
     prepare_test_sink(operator.as_mut());
 
@@ -336,7 +336,7 @@ fn credit_rejection_does_not_block_a_smaller_reservation_without_a_release() {
     let bytes = first.logical_bytes();
     assert_eq!(large.logical_bytes(), 2 * bytes);
     let session = CreditSession::new(2 * bytes);
-    let factory = ResultBufferSinkFactory::new(session.clone(), None);
+    let factory = ResultBufferSinkOperatorFactory::new(session.clone(), None);
     let mut operator = factory.create(1, 0);
     prepare_test_sink(operator.as_mut());
     accepted(push(operator.as_mut(), RawInput::for_test(first)));
@@ -362,7 +362,7 @@ fn accepted_result_input_and_credit_survive_eos_until_ordered_cancel() {
     let backing = Arc::downgrade(&chunk.columns()[0]);
     let bytes = chunk.logical_bytes();
     let session = CreditSession::new(bytes);
-    let factory = ResultBufferSinkFactory::new(session.clone(), None);
+    let factory = ResultBufferSinkOperatorFactory::new(session.clone(), None);
     let mut operator = factory.create(1, 0);
     prepare_test_sink(operator.as_mut());
     let tracker = LayoutProbe::new("result pending input");
@@ -480,11 +480,11 @@ impl TaskResultSession for RacingCreditSession {
     }
 }
 
-fn credit_driver(session: Arc<RacingCreditSession>, chunk: Chunk) -> PipelineDriver {
-    let factory = ResultBufferSinkFactory::new(session, None);
+fn credit_driver(session: Arc<RacingCreditSession>, chunk: Chunk) -> Driver {
+    let factory = ResultBufferSinkOperatorFactory::new(session, None);
     let mut sink = factory.create(1, 0);
     prepare_test_sink(sink.as_mut());
-    PipelineDriver::new(
+    Driver::new(
         0,
         vec![
             Box::new(crate::exec::pipeline::shape::Source::new(OneChunkSource(
@@ -540,7 +540,7 @@ fn driver_parks_unchanged_credit_rejection_without_retry_spin() {
 fn result_sink_missing_creator_refuses_before_credit_or_input_consumption() {
     let input = one_row_chunk();
     let session = CreditSession::new(input.logical_bytes());
-    let factory = ResultBufferSinkFactory::new(session.clone(), None);
+    let factory = ResultBufferSinkOperatorFactory::new(session.clone(), None);
     let mut operator = factory.create(1, 0);
     assert!(operator.creates_typed_storage());
     let error = operator.prepare().unwrap_err();

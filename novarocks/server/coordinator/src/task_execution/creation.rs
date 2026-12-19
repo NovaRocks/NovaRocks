@@ -45,7 +45,7 @@ use novarocks_execution::exec::fragment::sink::DataStreamPartitionType;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::{
     ExchangeDestination, ExchangeEdge, ExchangeEdgeId, ExchangeInbound, ExchangeSource,
-    ExchangeTopology, FrozenBytes, OperationEnvelope, ParticipationRef, PlanNodeId, TaskDescriptor,
+    ExchangeTopology, FrozenBytes, NodeExecutionRef, OperationEnvelope, PlanNodeId, TaskDescriptor,
     TaskIdentity,
 };
 use novarocks_proto::novarocks as proto;
@@ -384,7 +384,7 @@ pub(crate) struct TaskCreationSeed {
     view: TaskTopologyView,
     fragment: Arc<FragmentArtifact>,
     identity: TaskIdentity,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     task_key: UniqueId,
     pipeline_dop: NonZeroUsize,
     split_plan_nodes: Vec<PlanNodeId>,
@@ -409,7 +409,7 @@ impl std::fmt::Debug for TaskCreationSeed {
 /// frozen fragment.
 pub(crate) struct TaskCreationFacts {
     pub(crate) identity: TaskIdentity,
-    pub(crate) participation: ParticipationRef,
+    pub(crate) node_execution: NodeExecutionRef,
     pub(crate) task_key: UniqueId,
     pub(crate) pipeline_dop: NonZeroUsize,
     pub(crate) split_plan_nodes: Vec<PlanNodeId>,
@@ -434,7 +434,7 @@ impl TaskCreationSeed {
             view,
             fragment,
             identity: facts.identity,
-            participation: facts.participation,
+            node_execution: facts.node_execution,
             task_key: facts.task_key,
             pipeline_dop: facts.pipeline_dop,
             split_plan_nodes: facts.split_plan_nodes,
@@ -455,8 +455,8 @@ impl TaskCreationSeed {
     }
 
     #[cfg(test)]
-    pub(crate) const fn participation(&self) -> ParticipationRef {
-        self.participation
+    pub(crate) const fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
 
     #[cfg(test)]
@@ -617,7 +617,7 @@ impl TaskCreationSeed {
             assignment,
             wire_size::packed(3, sink_bytes).map_err(|_| failure())?,
         )?;
-        let metadata = wire_size::metadata(self.participation, descriptor, assignment)
+        let metadata = wire_size::metadata(self.node_execution, descriptor, assignment)
             .map_err(|_| failure())?;
         Ok(CreationSizing {
             lengths: CreationLengths {
@@ -654,7 +654,7 @@ impl TaskCreationSeed {
         );
         let assignment_len = assignment.encoded_len();
         let metadata =
-            encode_creation_metadata(self.participation, &descriptor, assignment, Vec::new())
+            encode_creation_metadata(self.node_execution, &descriptor, assignment, Vec::new())
                 .encode_to_vec();
         if metadata.len() != priced.metadata || assignment_len != priced.assignment {
             return Err(TaskExecutionError::Schedule(format!(

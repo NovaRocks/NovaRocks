@@ -308,20 +308,20 @@ impl CoordinatorLanePolicy {
                     }),
                     EffectBody::OpenSubscription(request) => {
                         Some(CoordinatorLaneKey::Subscription {
-                            participation: request.participation,
+                            node_execution: request.node_execution,
                             generation: request.generation,
                         })
                     }
                     EffectBody::CloseSubscription {
-                        participation,
+                        node_execution,
                         generation,
                     }
                     | EffectBody::ConfirmReadState {
-                        participation,
+                        node_execution,
                         generation,
                         ..
                     } => Some(CoordinatorLaneKey::Subscription {
-                        participation: *participation,
+                        node_execution: *node_execution,
                         generation: *generation,
                     }),
                     EffectBody::StartPump { pump, .. }

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-private physical table state captured by a catalog load.
+//! Connector-private physical table state captured by a catalog load.
 
 use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
@@ -76,7 +76,7 @@ pub(crate) struct IcebergLoadedTable {
 /// Static catalogs already own a fully materialized table.  A REST-vended
 /// response intentionally does not: its companion lease must enter the
 /// query-attempt collector before a request-scoped storage resolver can build
-/// FileIO.  This enum is provider-private and move-only so neither branch can
+/// FileIO.  This enum is connector-private and move-only so neither branch can
 /// leak into a physical-table cache.
 pub(crate) enum IcebergLoadedTableMaterialization {
     Materialized(crate::iceberg::table::Table),
@@ -191,7 +191,7 @@ impl IcebergLoadedTableMaterialization {
     }
 }
 
-/// Provider-private, redacted source for one vended S3 query lease.
+/// Connector-private, redacted source for one vended S3 query lease.
 ///
 /// Secret values can be consumed only by the in-process lifecycle/FS owner.
 /// No raw REST map, `Clone`, `Serialize`, or `Debug` implementation is
@@ -202,7 +202,7 @@ pub(crate) struct IcebergVendedCredentialLeaseSeed {
 }
 
 /// Non-secret, immutable scope that an Iceberg REST refresh must preserve.
-/// It is intentionally private to the provider and contains no credential
+/// It is intentionally private to the connector and contains no credential
 /// material, table metadata, or catalog identity.
 #[derive(Clone)]
 pub(crate) struct IcebergVendedS3RefreshScope {
@@ -229,7 +229,7 @@ pub(crate) enum IcebergVendedS3RenewalCapability {
 }
 
 impl IcebergVendedCredentialLeaseSeed {
-    /// Transfer this response-local seed directly into the provider-neutral
+    /// Transfer this response-local seed directly into the connector-neutral
     /// query-attempt collection contribution. The move prevents its secret
     /// material from reaching table, FileIO, cache, or plan state.
     pub(crate) fn into_vended_s3_credential_lease_contribution(
@@ -261,7 +261,7 @@ impl IcebergVendedCredentialLeaseSeed {
         VendedS3CredentialLeaseContribution::try_new(entries, None)
     }
 
-    /// Preserve exactly the provider-neutral facts against which a later
+    /// Preserve exactly the connector-neutral facts against which a later
     /// credentials response is checked. A refresh cannot add, remove, or
     /// retarget prefix authority within an admitted query attempt.
     pub(crate) fn refresh_scope(&self) -> Option<IcebergVendedS3RefreshScope> {
@@ -396,7 +396,7 @@ impl IcebergVendedS3RefreshScope {
     pub(crate) fn matches_seed(&self, seed: &IcebergVendedCredentialLeaseSeed) -> bool {
         // The credentials endpoint is capability carried by the initial table
         // response.  A standard refresh response need only rotate the
-        // credentials themselves (Trino's provider retains the endpoint from
+        // credentials themselves (Trino's connector retains the endpoint from
         // its original FileIO properties), so an omitted endpoint preserves
         // the already-admitted authority.  An explicitly different endpoint
         // remains a scope change and is rejected.
@@ -605,7 +605,7 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestLoadTableVendedS3L
     }
 }
 
-/// Execute an idempotent provider call under one call-local deadline.
+/// Execute an idempotent connector call under one call-local deadline.
 ///
 /// The timeout owns the actual future, rather than an outer blocking-job
 /// handle. Dropping that future therefore stops waiting for its request and
@@ -633,7 +633,7 @@ where
 fn refresh_deadline_exhausted(operation: &'static str) -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::DeadlineExceeded,
-        format!("{operation} exhausted its provider-call deadline"),
+        format!("{operation} exhausted its connector-call deadline"),
     )
 }
 
@@ -650,7 +650,7 @@ pub(crate) struct IcebergVendedS3Credential {
     not_after_unix_ms: u64,
 }
 
-/// Translate a NovaRocks-decoded delegation into the provider's closed S3
+/// Translate a NovaRocks-decoded delegation into the connector's closed S3
 /// schema. The raw values live only inside this adapter.
 pub(crate) fn parse_rest_delegation(
     delegation: crate::rest_protocol::deferred::RestDelegation,
@@ -889,7 +889,7 @@ pub struct IcebergPhysicalTable {
     attempt_access: Option<IcebergVendedS3RenewalCapability>,
 }
 
-/// Provider-private, resource-free retry recipe. It retains the exact table
+/// Connector-private, resource-free retry recipe. It retains the exact table
 /// identity and metadata selected during preparation, but never that request's
 /// FileIO, cancellation scope, storage resolver, or resource ledger.
 #[derive(Clone)]
@@ -1129,7 +1129,7 @@ impl IcebergPhysicalTable {
     }
 }
 
-/// Per-control-generation cache of provider-private physical table state.
+/// Per-control-generation cache of connector-private physical table state.
 /// SQL table projections deliberately do not enter this cache.
 #[derive(Clone, Default)]
 pub struct IcebergPhysicalTableCache {
@@ -1264,7 +1264,7 @@ where
     let deadline = tokio::time::Instant::now() + policy.remaining();
     let mut attempts = 0_u8;
     loop {
-        if policy.provider_send() == VendedS3CredentialRefreshSend::Fenced {
+        if policy.connector_send() == VendedS3CredentialRefreshSend::Fenced {
             return Err(refresh_send_fenced(operation));
         }
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -1285,7 +1285,7 @@ where
                     return Err(refresh_deadline_exhausted(operation));
                 }
                 tokio::time::sleep(policy.retry_backoff()).await;
-                if policy.provider_send() == VendedS3CredentialRefreshSend::Fenced {
+                if policy.connector_send() == VendedS3CredentialRefreshSend::Fenced {
                     return Err(refresh_send_fenced(operation));
                 }
             }
@@ -1350,7 +1350,7 @@ mod tests {
     struct PermittedSend;
 
     impl VendedS3CredentialRefreshSendGuard for PermittedSend {
-        fn provider_send(&self) -> VendedS3CredentialRefreshSend {
+        fn connector_send(&self) -> VendedS3CredentialRefreshSend {
             VendedS3CredentialRefreshSend::Permitted
         }
     }
@@ -1358,7 +1358,7 @@ mod tests {
     struct ToggleSend(Arc<AtomicBool>);
 
     impl VendedS3CredentialRefreshSendGuard for ToggleSend {
-        fn provider_send(&self) -> VendedS3CredentialRefreshSend {
+        fn connector_send(&self) -> VendedS3CredentialRefreshSend {
             if self.0.load(Ordering::SeqCst) {
                 VendedS3CredentialRefreshSend::Permitted
             } else {
@@ -1627,7 +1627,7 @@ mod tests {
     }
 
     #[test]
-    fn vended_refresh_times_out_the_provider_future_not_its_outer_worker() {
+    fn vended_refresh_times_out_the_connector_future_not_its_outer_worker() {
         let (_owner, runtime) = catalog_runtime();
         let policy = VendedS3CredentialRefreshCallPolicy::try_new(
             Duration::from_millis(10),
@@ -1643,7 +1643,7 @@ mod tests {
             "test refresh",
             || async { std::future::pending::<crate::iceberg::Result<()>>().await },
         )
-        .expect_err("the provider future must obey its own deadline");
+        .expect_err("the connector future must obey its own deadline");
 
         assert_eq!(error.kind(), ConnectorErrorKind::DeadlineExceeded);
     }
@@ -1732,7 +1732,7 @@ mod tests {
     }
 
     #[test]
-    fn vended_refresh_does_not_retry_a_nonretryable_provider_read_failure() {
+    fn vended_refresh_does_not_retry_a_nonretryable_connector_read_failure() {
         let (_owner, runtime) = catalog_runtime();
         let attempts = Arc::new(AtomicU8::new(0));
         let observed = Arc::clone(&attempts);
@@ -1767,7 +1767,7 @@ mod tests {
     }
 
     #[test]
-    fn vended_refresh_fences_retry_after_the_first_provider_request_returns_retryable() {
+    fn vended_refresh_fences_retry_after_the_first_connector_request_returns_retryable() {
         let (_owner, runtime) = catalog_runtime();
         let attempts = Arc::new(AtomicU8::new(0));
         let observed = Arc::clone(&attempts);
@@ -1823,7 +1823,7 @@ mod tests {
         assert_eq!(seed.not_after_unix_ms(), 600);
         assert!(seed.refresh_capable());
         // `IcebergVendedCredentialLeaseSeed` has no `Debug` implementation,
-        // so this provider-private source cannot be formatted into logs.
+        // so this connector-private source cannot be formatted into logs.
     }
 
     #[test]

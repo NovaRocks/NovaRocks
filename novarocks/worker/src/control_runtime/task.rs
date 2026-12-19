@@ -41,7 +41,7 @@ use super::{
     },
     loading_host_job::LoadingHostJob,
     open_summary::TaskOpenSummaryInbox,
-    operator_statistics::{StatisticsBinding, StatisticsError, TaskStatisticsInbox},
+    operator_stats::{StatisticsBinding, StatisticsError, TaskStatisticsInbox},
     preparation::{
         PreparationAdoptionError, PreparationBinding, PreparationCustody, PreparationJob,
         PreparationOutcome, PreparationParent, PreparationStorageSplitError, QueuedPreparation,
@@ -82,9 +82,9 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::ExecutionFailure};
-use novarocks_execution_types::{AdmittedWorkParts, ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{AdmittedWorkParts, NodeExecutionRef, TaskIdentity};
 use novarocks_worker_decisions::proposal_summary::CutId;
-use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
+use novarocks_worker_decisions::{creation::PayloadId, node_execution::NodeExecutionEffect};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -106,8 +106,8 @@ impl TaskRetirementNotice {
     }
 }
 impl TaskPendingNotice for TaskRetirementNotice {
-    fn participation_failed(&self) {
-        self.original.participation_failed();
+    fn node_execution_failed(&self) {
+        self.original.node_execution_failed();
     }
     fn pending(&self) {
         if self
@@ -175,7 +175,7 @@ impl TaskRetirementScan {
 
 pub(crate) struct TaskHostBinding {
     pub registration: ActorRegistration,
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     /// One host-issued source identity shared by this Task's causal authors.
     /// It is neither a WorkId cast nor one independent source per role.
     pub task_source: ActorId,
@@ -537,7 +537,7 @@ pub(crate) struct TaskHostRecord {
     task: TaskIdentity,
     actor: ActorId,
     task_source: ActorId,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     payload: PayloadId,
     loading_origin: (InputId, ActionId, ScopedWorkRef),
     scope: ScopeHandle,
@@ -593,16 +593,16 @@ impl TaskHostRecord {
         self.task_source
     }
     /// The original Core effect elects this Task. Its host obtains only the
-    /// owned storage for the actual loading holders from the Participation.
+    /// owned storage for the actual loading holders from the NodeExecution.
     pub(crate) fn adopt_loading(
         runtime: &ActorRuntime<WorkerActor>,
         ticket: &EffectTicket<WorkerAction>,
         binding: &TaskHostBinding,
-        participation_lifetime: &WorkObligation,
+        node_execution_lifetime: &WorkObligation,
         loading_storage: ReservationResources,
     ) -> Result<Self, TaskAdoptionRefusal> {
         let (task, payload) = match &ticket.effect {
-            WorkerAction::Participation(ParticipationEffect::LoadInput { task, payload }) => {
+            WorkerAction::NodeExecution(NodeExecutionEffect::LoadInput { task, payload }) => {
                 (*task, *payload)
             }
             _ => return Err(TaskHostError::WrongEffect.into()),
@@ -613,14 +613,14 @@ impl TaskHostRecord {
         if binding.registration.actor() != ticket.actor
             || !binding
                 .registration
-                .matches_scope(participation_lifetime.scope())
+                .matches_scope(node_execution_lifetime.scope())
         {
             return Err(TaskHostError::WrongTaskOrPayload.into());
         }
-        task.verify_participation(binding.participation)
+        task.verify_node_execution(binding.node_execution)
             .map_err(|_| TaskHostError::WrongTaskOrPayload)?;
         if !runtime
-            .owns_scope(ticket.actor, participation_lifetime.scope())
+            .owns_scope(ticket.actor, node_execution_lifetime.scope())
             .map_err(TaskHostError::ActorTurn)?
         {
             return Err(TaskHostError::WrongTaskOrPayload.into());
@@ -630,7 +630,7 @@ impl TaskHostRecord {
             original: binding.pending.clone(),
         });
         let pending: Arc<dyn TaskPendingNotice> = retirement_notice.clone();
-        let scope = participation_lifetime.scope().clone();
+        let scope = node_execution_lifetime.scope().clone();
         let unpublished = |error| TaskAdoptionRefusal {
             error,
             unpublished: Some(Box::new(UnpublishedTask::without_storage(
@@ -653,7 +653,7 @@ impl TaskHostRecord {
                 ticket.generation,
                 loading_storage,
                 WorkKind::Business,
-                WorkAdmission::Derived(participation_lifetime.reference().work),
+                WorkAdmission::Derived(node_execution_lifetime.reference().work),
             )
             .map_err(|error| unpublished(TaskHostError::Runtime(error)))?;
         // Once storage is bound, the same Task retains it through actual exit.
@@ -766,12 +766,12 @@ impl TaskHostRecord {
             };
             host_calls.push(call);
         }
-        // Disposal is a sibling of this Task under the true Participation lifetime;
+        // Disposal is a sibling of this Task under the true NodeExecution lifetime;
         // making it a Task child would create the teardown self-dependency.
         let disposal_reported = match reserve_reported_work(
             &scope,
             &mut active,
-            participation_lifetime,
+            node_execution_lifetime,
             super::task_disposal::TASK_DISPOSAL_STORAGE
                 .resources()
                 .expect("fixed disposal storage fits"),
@@ -840,7 +840,7 @@ impl TaskHostRecord {
             task,
             actor: ticket.actor,
             task_source: binding.task_source,
-            participation: binding.participation,
+            node_execution: binding.node_execution,
             payload,
             loading_origin: (ticket.input, ticket.descriptor.id, ticket.descriptor.work),
             scope,
@@ -1024,7 +1024,7 @@ impl TaskHostRecord {
     pub(crate) fn close_request_admission(&mut self) {
         self.request_admission_open = false;
     }
-    /// Bind one original Participation R through this exact Task's inbox and pending
+    /// Bind one original NodeExecution R through this exact Task's inbox and pending
     /// notice. Callers provide the paid originals, never replacement callbacks.
     pub(crate) fn bind_request_author(
         &mut self,
@@ -1057,9 +1057,9 @@ impl TaskHostRecord {
     /// receive new open-summary proposals.
     pub(super) fn process_memory_port(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Option<(PayloadId, std::sync::Weak<TaskRuntimePort>)> {
-        if self.participation != participation
+        if self.node_execution != node_execution
             || !self.request_admission_open()
             || self.resources.open_summary.as_ref()?.is_closed()
         {
@@ -1242,7 +1242,7 @@ impl TaskHostRecord {
     ) -> Result<(AdmittedCompletionTransfer, AdmittedCompletionTransfer), TaskHostError> {
         if payload.id != self.payload
             || payload.request.identity() != self.task
-            || payload.request.participation() != self.participation
+            || payload.request.node_execution() != self.node_execution
         {
             return Err(TaskHostError::WrongTaskOrPayload);
         }
@@ -1528,7 +1528,7 @@ impl TaskHostRecord {
     ) -> Result<super::loading::InputDisposalJob, TaskHostError> {
         if ticket.actor != self.actor
             || !matches!(&ticket.effect,
-                WorkerAction::Participation(ParticipationEffect::DisposeLoadedInput { task, payload })
+                WorkerAction::NodeExecution(NodeExecutionEffect::DisposeLoadedInput { task, payload })
                 if *task == self.task && *payload == self.payload)
             || self.resources.preparation.is_some()
             || self.resources.pending_preparation_adoption.is_some()
@@ -1555,7 +1555,7 @@ impl TaskHostRecord {
         runtime: &ActorRuntime<WorkerActor>,
         ticket: &EffectTicket<WorkerAction>,
     ) -> Result<TaskPreparationJob, TaskHostError> {
-        if !matches!(&ticket.effect, WorkerAction::Participation(ParticipationEffect::EnqueuePreparation { task, payload, .. }) if *task == self.task && *payload == self.payload)
+        if !matches!(&ticket.effect, WorkerAction::NodeExecution(NodeExecutionEffect::EnqueuePreparation { task, payload, .. }) if *task == self.task && *payload == self.payload)
         {
             return Err(TaskHostError::WrongTaskOrPayload);
         }
@@ -1647,7 +1647,7 @@ impl TaskHostRecord {
         if self.scope.gates()?.failed {
             return Err(TaskHostError::OwnerFailed);
         }
-        let kind = TaskLifecycleInputKind::OperatorStatistics;
+        let kind = TaskLifecycleInputKind::OperatorStats;
         if self.resources.preparation.is_none() {
             return Err(TaskHostError::CompletionBeforeAccepted);
         }
@@ -1720,13 +1720,13 @@ impl TaskHostRecord {
         self.issue_lifecycle_author(TaskLifecycleInputKind::TerminalObservation)
             .map(crate::TaskTerminalPermit::from_admitted_author)
     }
-    pub(crate) fn publish_participation_close(
+    pub(crate) fn publish_node_execution_close(
         &mut self,
         generation: Generation,
-        intent: novarocks_worker_decisions::participation::TaskCloseIntent,
-        gate: Arc<super::participation_close::ParticipationCloseGate>,
+        intent: novarocks_worker_decisions::node_execution::TaskCloseIntent,
+        gate: Arc<super::node_execution_close::NodeExecutionCloseGate>,
     ) -> Result<(), TaskHostError> {
-        let kind = TaskLifecycleInputKind::ParticipationClose;
+        let kind = TaskLifecycleInputKind::NodeExecutionClose;
         let author = self.issue_lifecycle_author_bound(kind, Some((generation, intent)))?;
         self.resources
             .causal
@@ -1749,10 +1749,10 @@ impl TaskHostRecord {
         kind: TaskLifecycleInputKind,
         close: Option<(
             Generation,
-            novarocks_worker_decisions::participation::TaskCloseIntent,
+            novarocks_worker_decisions::node_execution::TaskCloseIntent,
         )>,
     ) -> Result<InputAuthor, TaskHostError> {
-        if self.resources.preparation.is_none() && !kind.is_participation_close() {
+        if self.resources.preparation.is_none() && !kind.is_node_execution_close() {
             return Err(TaskHostError::CompletionBeforeAccepted);
         }
         if std::mem::replace(&mut self.lifecycle_issued[kind as usize], true) {
@@ -1764,9 +1764,9 @@ impl TaskHostRecord {
             } else {
                 WorkKind::Cleanup
             },
-            kind.is_participation_close(),
+            kind.is_node_execution_close(),
         )?;
-        let sources = match self.reserve_source_slots::<2>(kind.is_participation_close()) {
+        let sources = match self.reserve_source_slots::<2>(kind.is_node_execution_close()) {
             Ok(sources) => sources,
             Err(error) => {
                 dispose_unused_completion(completion_transfer);
@@ -2003,7 +2003,7 @@ impl TaskHostRecord {
     }
     /// Bind before giving the original job to its actual fair host queue. The
     /// preparation custodian, rather than a detached runtime alias, retains
-    /// provider-child cleanup until real adoption/rollback finishes.
+    /// connector-child cleanup until real adoption/rollback finishes.
     pub(crate) fn bind_host_preparation(
         &self,
         job: &mut TaskPreparationJob,
@@ -2164,7 +2164,7 @@ struct ProductionPreparedState {
     root_ownership_reported: bool,
     root_idle_author: Option<InputAuthor>,
     root: Option<std::sync::Weak<RootRetentionCustody>>,
-    root_handoff: Option<RootParticipationRetention>,
+    root_handoff: Option<RootNodeExecutionRetention>,
     runnable: Option<std::mem::ManuallyDrop<Arc<dyn crate::RunnableTask>>>,
     descriptor: Option<novarocks_execution_types::TaskDescriptor>,
     refusal: Option<HostPreparationRefusal>,
@@ -2274,8 +2274,8 @@ pub(crate) enum ExecutionRetirementOutcome {
 }
 #[derive(Default)]
 pub(crate) struct ProductionPreparation {
-    root_wake: Option<Arc<super::participation_host::task_io::TaskRootWake>>,
-    root_binding: Option<(TaskIdentity, ParticipationRef, ScopeHandle)>,
+    root_wake: Option<Arc<super::node_execution_host::task_io::TaskRootWake>>,
+    root_binding: Option<(TaskIdentity, NodeExecutionRef, ScopeHandle)>,
     health: Option<Arc<ExecutionHealth>>,
     state: std::sync::Mutex<ProductionPreparedState>,
 }
@@ -2345,12 +2345,12 @@ impl TaskHostRecord {
             "Worker original Task inventory at process drain");
         self.resources.causal.trace_drain_inventory(8);
     }
-    /// Retry only this original preparation's provider rollback on a physical
+    /// Retry only this original preparation's connector rollback on a physical
     /// worker. The already admitted preparation row retains its whole liability.
     pub(crate) fn take_preparation_rollback_job(
         &self,
         host: Arc<dyn crate::TaskExecutionHost>,
-    ) -> Option<super::participation_host::task_io::TaskIoHostJob> {
+    ) -> Option<super::node_execution_host::task_io::TaskIoHostJob> {
         let preparation = self.resources.preparation.as_ref()?;
         if !preparation.body_and_captures_exited() {
             return None;
@@ -2367,7 +2367,7 @@ impl TaskHostRecord {
             return None;
         }
         Some(
-            super::participation_host::task_io::TaskIoHostJob::RollbackPreparation {
+            super::node_execution_host::task_io::TaskIoHostJob::RollbackPreparation {
                 preparation: preparation.clone(),
                 owner: owner.clone(),
                 host,
@@ -2403,7 +2403,7 @@ impl ProductionPreparation {
             && let (Some(children), Some(returned)) = (preparation.host_children(), returned)
             && let Some(proof) = children.never_adopted_rollback_exit()
         {
-            // Provider rollback and return of both original callback
+            // Connector rollback and return of both original callback
             // authorities are independent. A later real return wakes
             // this same owner; do not seal it while one is still held.
             finished = false;
@@ -2466,14 +2466,14 @@ impl TaskHostRecord {
     }
     pub(crate) fn bind_production_preparation(
         &mut self,
-        root_wake: Arc<super::participation_host::task_io::TaskRootWake>,
+        root_wake: Arc<super::node_execution_host::task_io::TaskRootWake>,
     ) -> Result<Arc<ProductionPreparation>, TaskHostError> {
         if self.resources.production.is_some() {
             return Err(TaskHostError::DuplicatePreparation);
         }
         let owner = Arc::new(ProductionPreparation {
             root_wake: Some(root_wake),
-            root_binding: Some((self.task, self.participation, self.scope.clone())),
+            root_binding: Some((self.task, self.node_execution, self.scope.clone())),
             health: Some(self.health.clone()),
             ..ProductionPreparation::default()
         });
@@ -2639,13 +2639,13 @@ impl TaskPreparationJob {
                     let mut state = owner.state.lock().expect("original production captures");
                     state.installation_observed = true;
                     if let Some(root) = root.as_ref() {
-                        let (task, participation, scope) = owner
+                        let (task, node_execution, scope) = owner
                             .root_binding
                             .as_ref()
                             .expect("original installed Root binding");
-                        let token = RootParticipationRetention::from_installed(
+                        let token = RootNodeExecutionRetention::from_installed(
                             *task,
-                            *participation,
+                            *node_execution,
                             scope.clone(),
                             owner
                                 .root_wake
@@ -2672,7 +2672,7 @@ impl TaskPreparationJob {
                         std::process::abort();
                     }
                     // The Task temporarily holds only the unique handoff.
-                    // The original Participation metadata turn adopts the unique
+                    // The original NodeExecution metadata turn adopts the unique
                     // token before Installed can activate this producer.
                 }
                 if owner
@@ -2684,10 +2684,10 @@ impl TaskPreparationJob {
                     let sealing = {
                         let state = owner.state.lock().expect("same original Root");
                         state.root_handoff.as_ref().map(|token| {
-                            token.prepare_seal_for_participation(
+                            token.prepare_seal_for_node_execution(
                                 state
                                     .root_close_reason
-                                    .expect("original Participation Root close reason"),
+                                    .expect("original NodeExecution Root close reason"),
                             )
                         })
                     };
@@ -2737,7 +2737,7 @@ impl TaskPreparationJob {
                     .expect("original production captures")
                     .runnable = Some(std::mem::ManuallyDrop::new(runnable));
                 let input =
-                    novarocks_worker_decisions::participation::ParticipationInput::InstalledTask {
+                    novarocks_worker_decisions::node_execution::NodeExecutionInput::InstalledTask {
                         task: request.identity(),
                         initial_queued: queued,
                         split_progress,
@@ -2880,7 +2880,7 @@ impl TaskHostRecord {
     /// original activation capture to the physical executor.
     pub(crate) fn take_production_activation(
         &self,
-    ) -> Option<super::participation_host::task_io::TaskIoHostJob> {
+    ) -> Option<super::node_execution_host::task_io::TaskIoHostJob> {
         #[cfg(test)]
         if let (Some(owner), Some(preparation)) =
             (&self.resources.production, &self.resources.preparation)
@@ -2915,7 +2915,7 @@ impl TaskHostRecord {
         }
         state.activation_queued = true;
         Some(
-            super::participation_host::task_io::TaskIoHostJob::Activate {
+            super::node_execution_host::task_io::TaskIoHostJob::Activate {
                 key: preparation.key(),
                 preparation: preparation.clone(),
                 owner: owner.clone(),
@@ -2959,7 +2959,7 @@ impl TaskHostRecord {
     /// consumers remain independent of those positive physical observations.
     pub(crate) fn advance_production_facts(&mut self) -> Result<bool, TaskHostError> {
         use novarocks_control_runtime_core::{completion::Consumption, identity::ConsumerId};
-        use novarocks_worker_decisions::participation::{ParticipationInput, PhysicalFact};
+        use novarocks_worker_decisions::node_execution::{NodeExecutionInput, PhysicalFact};
         let Some(preparation) = self.resources.preparation.clone() else {
             return Ok(false);
         };
@@ -3029,7 +3029,7 @@ impl TaskHostRecord {
                 if !self.lifecycle_issued[kind as usize] {
                     let author = self.issue_lifecycle_author(kind)?;
                     author
-                        .publish(ParticipationInput::Physical {
+                        .publish(NodeExecutionInput::Physical {
                             task: self.task,
                             fact,
                         })
@@ -3418,7 +3418,7 @@ impl TaskHostRecord {
 
 impl ProductionPreparation {
     fn publish_root_ownership_if_ready(&self) -> Result<bool, TaskHostError> {
-        use novarocks_worker_decisions::participation::{ParticipationInput, PhysicalFact};
+        use novarocks_worker_decisions::node_execution::{NodeExecutionInput, PhysicalFact};
         let (author, fact) = {
             let mut state = self
                 .state
@@ -3435,7 +3435,7 @@ impl ProductionPreparation {
                     if !root.producer_relinquished() {
                         return Ok(false);
                     }
-                    PhysicalFact::RootTransferredToParticipation
+                    PhysicalFact::RootTransferredToNodeExecution
                 }
                 None => PhysicalFact::RootIdle,
             };
@@ -3447,7 +3447,7 @@ impl ProductionPreparation {
         };
         let task = author.task();
         author
-            .publish(ParticipationInput::Physical { task, fact })
+            .publish(NodeExecutionInput::Physical { task, fact })
             .map_err(TaskHostError::CompletionAction)?;
         Ok(true)
     }
@@ -3501,7 +3501,7 @@ impl ProductionPreparation {
     }
 }
 impl TaskHostRecord {
-    /// Only the private Participation R issuer calls this after original funding.
+    /// Only the private NodeExecution R issuer calls this after original funding.
     /// An admitted read pins the actual channel; a numeric TaskId grants no
     /// Root, input, capacity or foreign execution capability by itself.
     pub(crate) fn begin_original_root_read(
@@ -3522,7 +3522,7 @@ impl TaskHostRecord {
 /// The original installation's exclusive Root handoff, not another Root owner.
 pub(crate) enum RootHandoffCensus {
     NoRoot,
-    ParticipationOwned,
+    NodeExecutionOwned,
     Pending(crate::root_result_channel::RootOwnershipSnapshot),
 }
 impl TaskHostRecord {
@@ -3538,7 +3538,7 @@ impl TaskHostRecord {
                 .map(RootHandoffCensus::Pending);
         }
         if state.root.is_some() {
-            return Some(RootHandoffCensus::ParticipationOwned);
+            return Some(RootHandoffCensus::NodeExecutionOwned);
         }
         if state.host_install_attempted && !state.installation_observed {
             return None;
@@ -3546,9 +3546,9 @@ impl TaskHostRecord {
         Some(RootHandoffCensus::NoRoot)
     }
     /// Move only the installed Root token; executable Task ownership remains here.
-    pub(crate) fn take_root_participation_retention(
+    pub(crate) fn take_root_node_execution_retention(
         &mut self,
-    ) -> Result<Option<RootParticipationRetention>, TaskHostError> {
+    ) -> Result<Option<RootNodeExecutionRetention>, TaskHostError> {
         Ok(self.resources.production.as_ref().and_then(|owner| {
             owner
                 .state
@@ -3584,8 +3584,8 @@ impl TaskHostRecord {
                             .ok()
                             .flatten()
                             .map(|effect| match effect {
-                                WorkerAction::Participation(effect) => {
-                                    format!("Participation {:?}", std::mem::discriminant(&effect))
+                                WorkerAction::NodeExecution(effect) => {
+                                    format!("NodeExecution {:?}", std::mem::discriminant(&effect))
                                 }
                                 WorkerAction::Reply(_) => "Reply".to_owned(),
                                 _ => "Other".to_owned(),
@@ -3622,12 +3622,12 @@ impl TaskHostRecord {
 }
 
 impl TaskHostRecord {
-    pub(crate) fn restore_root_participation_retention(
+    pub(crate) fn restore_root_node_execution_retention(
         &mut self,
-        root: RootParticipationRetention,
-    ) -> Result<(), RootParticipationRetention> {
+        root: RootNodeExecutionRetention,
+    ) -> Result<(), RootNodeExecutionRetention> {
         if root.identity() != self.task
-            || root.participation() != self.participation
+            || root.node_execution() != self.node_execution
             || !root.matches_scope(&self.scope)
         {
             return Err(root);
@@ -3649,7 +3649,7 @@ pub(crate) use retirement::TaskDisposal;
 mod root_retention;
 pub(crate) use root_retention::{
     RetainedRootSeal, RetainedRootSealError, RetainedRootSealPreparation,
-    RootParticipationRetention, RootRetentionCustody,
+    RootNodeExecutionRetention, RootRetentionCustody,
 };
 
 impl TaskHostRecord {

@@ -15,15 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Relation recipe drafts for provider validation.
+//! Relation recipe drafts for connector validation.
 //!
-//! The neutral carrier never interprets private bytes. An exact provider codec
+//! The neutral carrier never interprets private bytes. An exact connector codec
 //! decodes every field of a draft, checks its private facts, and re-encodes a
 //! canonical draft before sealing it as a program recipe. A recipe holds no
 //! reader, catalog client, credential, task, or runtime adapter.
 
 use crate::owned_copy::{ObservedCopy, OwnedCopy};
-use crate::{ConnectorError, PureProviderCompileError, WriterOwnedResourceFacts};
+use crate::{ConnectorError, PureConnectorCompileError, WriterOwnedResourceFacts};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::{error::Error, fmt, sync::Arc};
 
@@ -111,38 +111,23 @@ impl ConnectorReadRelationRecipeDraft {
         source_retained_bytes: usize,
         admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Self, PureProviderCompileError<ReadRecipeOwnedError>> {
+    ) -> Result<Self, PureConnectorCompileError<ReadRecipeOwnedError>> {
         let mut observer =
             ObservedCopy::new(source_retained_bytes, admit, work).map_err(lift_read_owned_error)?;
         let identity = preflight_read_recipe_header(binding, &columns, &mut observer)
             .map_err(lift_read_owned_error)?;
         observer.flush().map_err(lift_read_owned_error)?;
-        let header = validate_read_recipe_header(binding, &mut || {
-            observer.step()?;
-            observer.flush()
-        });
-        match header {
-            Ok(()) => {}
-            Err(ReadRecipeValidationError::Contract(error)) => {
-                return Err(PureProviderCompileError::Provider(
-                    ReadRecipeOwnedError::Contract(error),
-                ));
-            }
-            Err(ReadRecipeValidationError::Observer(error)) => {
-                return Err(lift_read_owned_error(error));
-            }
-        }
         preflight_read_recipe_payloads(&relation, &columns, identity, &mut observer)
             .map_err(lift_read_owned_error)?;
         observer.flush().map_err(lift_read_owned_error)?;
-        let result = validate_read_recipe_payloads(binding, &relation, &columns, &mut || {
+        let result = validate_read_recipe(binding, &relation, &columns, &mut || {
             observer.step()?;
             observer.flush()
         });
         let (payload_bytes, charged_bytes) = match result {
             Ok(facts) => facts,
             Err(ReadRecipeValidationError::Contract(error)) => {
-                return Err(PureProviderCompileError::Provider(
+                return Err(PureConnectorCompileError::Connector(
                     ReadRecipeOwnedError::Contract(error),
                 ));
             }
@@ -199,7 +184,7 @@ impl ConnectorReadRelationRecipeDraft {
 }
 
 /// The original recipe contract and the original owned-resource rejection stay
-/// distinct. Neither branch certifies provider-private payload semantics.
+/// distinct. Neither branch certifies connector-private payload semantics.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ReadRecipeOwnedError {
     Contract(ConnectorReadRelationRecipeError),
@@ -222,12 +207,12 @@ impl Error for ReadRecipeOwnedError {
     }
 }
 fn lift_read_owned_error(
-    error: PureProviderCompileError<ConnectorError>,
-) -> PureProviderCompileError<ReadRecipeOwnedError> {
+    error: PureConnectorCompileError<ConnectorError>,
+) -> PureConnectorCompileError<ReadRecipeOwnedError> {
     match error {
-        PureProviderCompileError::Control(cause) => PureProviderCompileError::Control(cause),
-        PureProviderCompileError::Provider(error) => {
-            PureProviderCompileError::Provider(ReadRecipeOwnedError::Resources(error))
+        PureConnectorCompileError::Control(cause) => PureConnectorCompileError::Control(cause),
+        PureConnectorCompileError::Connector(error) => {
+            PureConnectorCompileError::Connector(ReadRecipeOwnedError::Resources(error))
         }
     }
 }
@@ -236,29 +221,6 @@ enum ReadRecipeValidationError<E> {
     Observer(E),
 }
 fn validate_read_recipe<E>(
-    binding: &ConnectorReadBinding,
-    relation: &ConnectorReadRelationPayload,
-    columns: &[ConnectorEncodedPayload],
-    observe: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(usize, usize), ReadRecipeValidationError<E>> {
-    validate_read_recipe_header(binding, observe)?;
-    validate_read_recipe_payloads(binding, relation, columns, observe)
-}
-fn validate_read_recipe_header<E>(
-    binding: &ConnectorReadBinding,
-    observe: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(), ReadRecipeValidationError<E>> {
-    let same_instance =
-        binding.descriptor().instance_id == *binding.catalog_handle().catalog_name();
-    observe().map_err(ReadRecipeValidationError::Observer)?;
-    if !same_instance {
-        return Err(ReadRecipeValidationError::Contract(
-            ConnectorReadRelationRecipeError::BindingMismatch,
-        ));
-    }
-    Ok(())
-}
-fn validate_read_recipe_payloads<E>(
     binding: &ConnectorReadBinding,
     relation: &ConnectorReadRelationPayload,
     columns: &[ConnectorEncodedPayload],
@@ -296,7 +258,7 @@ fn validate_read_recipe_payloads<E>(
         let header = payload
             .header()
             .validate_expected::<ConnectorCodecContractError>(
-                &binding.descriptor().provider_id,
+                binding.connector_name(),
                 binding.catalog_handle(),
                 category,
             )
@@ -309,7 +271,9 @@ fn validate_read_recipe_payloads<E>(
                 .ok_or(ConnectorReadRelationRecipeError::RetainedSizeOverflow)?;
             let next_charged_bytes = charged_bytes
                 .checked_add(payload.payload().len())
-                .and_then(|bytes| bytes.checked_add(payload.header().provider_id().as_str().len()))
+                .and_then(|bytes| {
+                    bytes.checked_add(payload.header().connector_name().as_str().len())
+                })
                 .and_then(|bytes| {
                     bytes.checked_add(payload.header().catalog().catalog_name().as_str().len())
                 })
@@ -342,11 +306,8 @@ fn preflight_read_recipe_header<O: OwnedCopy>(
         256,
     )?)?;
     let identity = observer.add(
-        binding.descriptor().provider_id.as_str().len(),
-        observer.add(
-            binding.descriptor().instance_id.as_str().len(),
-            binding.catalog_handle().catalog_name().as_str().len(),
-        )?,
+        binding.connector_name().as_str().len(),
+        binding.catalog_handle().catalog_name().as_str().len(),
     )?;
     observer.work(observer.add(observer.mul(identity, 8)?, 128)?)?;
     Ok(identity)
@@ -374,7 +335,7 @@ fn preflight_read_recipe_payloads<O: OwnedCopy>(
             observer.array::<u8>(shared, 1)?;
         }
         let text = observer.add(
-            payload.header().provider_id().as_str().len(),
+            payload.header().connector_name().as_str().len(),
             payload.header().catalog().catalog_name().as_str().len(),
         )?;
         observer.source_floor(text)?;
@@ -481,18 +442,15 @@ mod owned_tests;
 mod tests {
     use super::*;
     use crate::{
-        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-        ConnectorInstanceId, ConnectorProviderId, ConnectorReadRelationKind,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader, ConnectorName,
+        ConnectorReadRelationKind,
     };
     use bytes::Bytes;
     pub(super) fn binding(version: u8) -> ConnectorReadBinding {
-        let instance_id = ConnectorInstanceId::try_from_canonical("lake").unwrap();
+        let catalog_name = CatalogName::try_from_canonical("lake").unwrap();
         ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: instance_id.clone(),
-            },
-            CatalogHandle::new(instance_id, CatalogVersion::from_bytes([version; 32])),
+            CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([version; 32])),
+            ConnectorName::parse("iceberg").unwrap(),
         )
     }
 
@@ -503,7 +461,7 @@ mod tests {
     ) -> ConnectorEncodedPayload {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),

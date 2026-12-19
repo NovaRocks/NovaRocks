@@ -39,9 +39,9 @@ fn projected(
         .clone()
 }
 
-fn participation() -> ParticipationRef {
+fn node_execution() -> NodeExecutionRef {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-    ParticipationRef::new(
+    NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(51, 52), AttemptId::new(1).unwrap()).unwrap(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
@@ -50,7 +50,7 @@ fn participation() -> ParticipationRef {
 
 #[test]
 fn split_source_failures_preserve_the_original_neutral_input_including_resource_facts() {
-    use crate::query_execution::split_assignment::{ScanNodeKey, SplitAssignmentDriverError};
+    use crate::query_execution::split_assignment::{ScanNodeKey, SplitAssignmentSchedulerError};
     use novarocks_query::api::AttemptPreparationFailure;
     use novarocks_query::execution_error::ExecutionFailureInput;
 
@@ -72,12 +72,12 @@ fn split_source_failures_preserve_the_original_neutral_input_including_resource_
     let original =
         ExecutionFailureInput::new(fact, detail.clone(), ExecutionFailureSite::Coordinator);
     for split_error in [
-        SplitAssignmentDriverError::SourceClose {
+        SplitAssignmentSchedulerError::SourceClose {
             scan: ScanNodeKey::new(1, 7),
             fact,
             detail: detail.clone(),
         },
-        SplitAssignmentDriverError::SourceEnumeration {
+        SplitAssignmentSchedulerError::SourceEnumeration {
             scan: ScanNodeKey::new(1, 7),
             fact,
             detail: detail.clone(),
@@ -103,33 +103,33 @@ fn split_source_failures_preserve_the_original_neutral_input_including_resource_
 fn plain_split_failures_are_distinct_nonrecoverable_facts_with_fixed_safe_detail() {
     use crate::query_execution::connector_domain::SplitAssignmentError;
     use crate::query_execution::split_assignment::{
-        AssignmentTarget, ScanNodeKey, SplitAssignmentDriverError,
+        AssignmentTarget, ScanNodeKey, SplitAssignmentSchedulerError,
     };
     use novarocks_query::api::AttemptPreparationFailure;
 
     let scan = ScanNodeKey::new(1, 7);
     let target = AssignmentTarget {
-        backend_idx: 0,
+        worker_index: 0,
         task_key: novarocks_cluster_types::UniqueId::new(11, 12),
     };
-    let raw = "BackendLost: private provider token must never be a recovery signal";
+    let raw = "BackendLost: private connector token must never be a recovery signal";
     for error in [
-        SplitAssignmentDriverError::Closed,
-        SplitAssignmentDriverError::DeliveryInProgress,
-        SplitAssignmentDriverError::NoAdmittedTask { scan },
-        SplitAssignmentDriverError::Assignment(SplitAssignmentError::AlreadyTerminal {
+        SplitAssignmentSchedulerError::Closed,
+        SplitAssignmentSchedulerError::DeliveryInProgress,
+        SplitAssignmentSchedulerError::NoAdmittedTask { scan },
+        SplitAssignmentSchedulerError::Assignment(SplitAssignmentError::AlreadyTerminal {
             plan_node_id: 7,
         }),
-        SplitAssignmentDriverError::Transport {
+        SplitAssignmentSchedulerError::Transport {
             target: target.clone(),
             detail: raw.to_owned(),
         },
-        SplitAssignmentDriverError::Rejected {
+        SplitAssignmentSchedulerError::Rejected {
             target,
             reason: raw.to_owned(),
             detail: raw.to_owned(),
         },
-        SplitAssignmentDriverError::SplitSource {
+        SplitAssignmentSchedulerError::SplitSource {
             scan: Some(scan),
             detail: raw.to_owned(),
         },
@@ -161,7 +161,7 @@ fn plain_split_failures_are_distinct_nonrecoverable_facts_with_fixed_safe_detail
 
 #[test]
 fn domain_operation_keeps_original_fact_detail_and_exact_operation_identity() {
-    let participation = participation();
+    let node_execution = node_execution();
     let operation_id = novarocks_execution_types::testkit::task_operation_id();
     let fact = FailureFact::new(
         FailureClass::Resource,
@@ -181,7 +181,7 @@ fn domain_operation_keeps_original_fact_detail_and_exact_operation_identity() {
     let input = projected(ProtocolError::OperationFailed {
         task: None,
         create_rejected_without_custody: false,
-        participation,
+        node_execution,
         operation_id,
         kind: OperationKind::CreateTask,
         rejection: OperationResult::DomainFailure {
@@ -194,19 +194,19 @@ fn domain_operation_keeps_original_fact_detail_and_exact_operation_identity() {
     assert_eq!(
         input.site(),
         ExecutionFailureSite::Operation {
-            participation,
+            node_execution,
             operation_id,
             kind: OperationKind::CreateTask
         }
     );
 }
 #[test]
-fn header_rejection_keeps_request_participation_and_operation_without_fake_task_phase() {
-    let participation = participation();
+fn header_rejection_keeps_request_node_execution_and_operation_without_fake_task_phase() {
+    let node_execution = node_execution();
     let operation_id = novarocks_execution_types::testkit::task_operation_id();
     let input = projected(ProtocolError::PreReadyHeaderRejected {
         prior_unknown: false,
-        participation,
+        node_execution,
         operation_id,
         rejection: OperationResult::Verdict {
             outcome: OperationOutcome::IdentityMismatch,
@@ -217,7 +217,7 @@ fn header_rejection_keeps_request_participation_and_operation_without_fake_task_
     assert_eq!(
         input.site(),
         ExecutionFailureSite::Operation {
-            participation,
+            node_execution,
             operation_id,
             kind: OperationKind::CreationHeader
         }
@@ -230,9 +230,9 @@ fn owner_failure_is_an_invariant_with_no_process_recovery_qualification() {
     let input = projected(ProtocolError::OperationFailed {
         task: None,
         create_rejected_without_custody: false,
-        participation: participation(),
+        node_execution: node_execution(),
         operation_id: novarocks_execution_types::testkit::task_operation_id(),
-        kind: OperationKind::ReleaseParticipation,
+        kind: OperationKind::ReleaseNodeExecution,
         rejection: OperationResult::Verdict {
             outcome: OperationOutcome::OwnerFailed,
             detail: None,
@@ -252,7 +252,7 @@ fn ordinary_resource_verdict_is_a_protocol_fact_without_fabricated_resource_meas
     let input = projected(ProtocolError::OperationFailed {
         task: None,
         create_rejected_without_custody: false,
-        participation: participation(),
+        node_execution: node_execution(),
         operation_id: novarocks_execution_types::testkit::task_operation_id(),
         kind: OperationKind::CreateTask,
         rejection: OperationResult::Verdict {
@@ -271,7 +271,7 @@ fn wait_verdict_in_a_terminal_error_branch_is_an_invariant_not_a_resource_failur
     let input = projected(ProtocolError::OperationFailed {
         task: None,
         create_rejected_without_custody: false,
-        participation: participation(),
+        node_execution: node_execution(),
         operation_id: novarocks_execution_types::testkit::task_operation_id(),
         kind: OperationKind::CreateTask,
         rejection: OperationResult::Verdict {
@@ -288,9 +288,9 @@ fn wait_verdict_in_a_terminal_error_branch_is_an_invariant_not_a_resource_failur
 fn only_original_covered_connection_loss_reports_exact_backend_loss() {
     use novarocks_coordination_types::AttemptFailureClass;
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let actual = TaskExecutionError::ParticipantUnobservable {
+    let actual = TaskExecutionError::NodeExecutionUnobservable {
         backend,
-        state: ParticipantObservationFailure::ConnectionLost,
+        state: NodeExecutionObservationFailure::ConnectionLost,
     }
     .preparation_input();
     assert_eq!(
@@ -306,9 +306,9 @@ fn only_original_covered_connection_loss_reports_exact_backend_loss() {
         AttemptFailureClass::ExecutionFailure
     );
     for state in ["budget_exhausted", "rejected", "connection_lost"] {
-        let unknown = TaskExecutionError::ParticipantUnobservable {
+        let unknown = TaskExecutionError::NodeExecutionUnobservable {
             backend,
-            state: ParticipantObservationFailure::Transport(state),
+            state: NodeExecutionObservationFailure::Transport(state),
         }
         .preparation_input();
         assert_eq!(

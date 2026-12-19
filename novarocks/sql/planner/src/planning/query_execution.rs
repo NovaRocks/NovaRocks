@@ -17,7 +17,7 @@
 
 //! SQL-owned construction for application-admitted frozen connector reads.
 //!
-//! Applications retain the provider lease, binding store, and execution
+//! Applications retain the connector lease, binding store, and execution
 //! resolver.  This module owns the only synthetic SQL scan used to carry that
 //! admitted read through SQL planning.  In particular, it does not expose the
 //! physical planner tree to Core: callers retain only an opaque scan program
@@ -50,7 +50,7 @@ fn column_defs(input_schema: &SchemaRef) -> Vec<novarocks_catalog_types::schema:
 }
 
 /// Immutable SQL identity for a synthetic, application-admitted connector
-/// scan.  It carries no catalog handle or provider capability.
+/// scan.  It carries no catalog handle or connector capability.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FrozenConnectorScanIdentity {
     catalog: String,
@@ -128,7 +128,7 @@ impl FrozenConnectorScanPlan {
     /// Attach SQL predicates before the opaque scan program is sealed into a
     /// distributed plan.  This is used for an already admitted frozen source:
     /// Core later retains these as execution residuals rather than negotiating
-    /// them against a newer provider generation.
+    /// them against a newer connector generation.
     pub fn with_predicates(mut self, predicates: Vec<crate::analysis::TypedExpr>) -> Self {
         let crate::planner::physical::PhysicalPlanKind::Scan(scan) = &mut self.0.kind else {
             unreachable!("frozen connector scan plan is constructed as one scan")
@@ -139,22 +139,22 @@ impl FrozenConnectorScanPlan {
 
     /// Address this scan by the occurrence its frozen read was accounted for
     /// under, and hand back the physical tree.
-    pub(crate) fn finalize_provider_read_occurrence(
+    pub(crate) fn finalize_connector_read_occurrence(
         mut self,
-        occurrence: novarocks_physical_plan::ProviderReadOccurrenceId,
+        occurrence: novarocks_physical_plan::ConnectorReadOccurrenceId,
     ) -> Result<crate::planner::physical::PhysicalPlanNode, String> {
         let crate::planner::physical::PhysicalPlanKind::Scan(scan) = self.0.kind else {
             unreachable!("frozen connector scan plan is constructed as one scan")
         };
         self.0.kind = crate::planner::physical::PhysicalPlanKind::Scan(
-            scan.finalize_provider_read_occurrence(occurrence)?,
+            scan.finalize_connector_read_occurrence(occurrence)?,
         );
         Ok(self.0)
     }
 }
 
 /// Build the query-local analyzer table for an admitted frozen connector
-/// source.  The caller still owns the binding-store lifetime and all provider
+/// source.  The caller still owns the binding-store lifetime and all connector
 /// authority; SQL receives only a token, static identity, and Arrow schema.
 pub fn frozen_connector_resolved_analyzer_table(
     identity: &FrozenConnectorScanIdentity,
@@ -193,7 +193,7 @@ pub fn pinned_version_resolved_analyzer_table(
     )
 }
 
-/// Build the query-local analyzer table for a provider-frozen cohort read of a
+/// Build the query-local analyzer table for a connector-frozen cohort read of a
 /// pinned file set.  SQL receives the same token, static identity, and Arrow
 /// schema as any synthetic source; the file set itself never enters SQL.
 pub fn pinned_file_set_resolved_analyzer_table(
@@ -241,7 +241,7 @@ fn synthetic_resolved_analyzer_table_from_columns(
 }
 
 /// Build the SQL-owned analyzer materialization for an admitted terminal write
-/// target.  The application retains the provider preparation and exact lease;
+/// target.  The application retains the connector preparation and exact lease;
 /// SQL receives only copied identity, Arrow schema, and a request-scoped
 /// binding token.  This is deliberately distinct from a read materialization
 /// so a write target cannot be reinterpreted as a connector scan.
@@ -287,7 +287,7 @@ pub fn build_frozen_connector_scan_plan(
     )
 }
 
-/// Construct the synthetic scan carrier for one provider-frozen cohort read of
+/// Construct the synthetic scan carrier for one connector-frozen cohort read of
 /// a pinned file set.  The physical tree stays opaque outside SQL.
 pub fn build_pinned_file_set_scan_plan(
     identity: &FrozenConnectorScanIdentity,

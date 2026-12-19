@@ -107,7 +107,7 @@ fn run_nested_runner(program: &Path) -> io::Result<()> {
 
 ## 适用范围与验证
 
-已有受管消费者包括 cluster-harness 的 FE/BE、Server smoke、SQL 的有原期限 shell，以及 System/Provider 已有受管调用。这次共享能力不接管所有 raw spawn：
+已有受管消费者包括 cluster-harness 的 FE/BE、Server smoke、SQL 的有原期限 shell，以及 System/Connector 已有受管调用。这次共享能力不接管所有 raw spawn：
 
 - Server 的低 FD/rlimit 拒绝测试保留原 owner 的 raw `pre_exec`，避免限制唯一 monitor。
 - FDB/MySQL stdin 协议 helper 保留原 owner 的真实 Child 与 wait。

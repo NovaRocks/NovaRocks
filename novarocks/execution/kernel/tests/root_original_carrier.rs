@@ -25,8 +25,8 @@ use arrow::array::{
 use arrow::datatypes::{DataType, Field, Fields, Int32Type};
 use arrow::record_batch::RecordBatch;
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
-use novarocks_execution::exec::operators::RootResultSinkFactory;
-use novarocks_execution::exec::pipeline::driver::{DriverState, PipelineDriver};
+use novarocks_execution::exec::operators::RootResultSinkOperatorFactory;
+use novarocks_execution::exec::pipeline::driver::{Driver, DriverState};
 use novarocks_execution::exec::pipeline::driver_step::DriverStep;
 use novarocks_execution::exec::pipeline::input::PreparedInput;
 use novarocks_execution::exec::pipeline::operator::{
@@ -201,7 +201,7 @@ impl RootResultSession for OriginalSession {
     }
     fn producer_state(&self) -> RootProducerState {
         if self.finished.load(Ordering::Acquire) {
-            RootProducerState::ParticipationHeld
+            RootProducerState::NodeExecutionHeld
         } else {
             RootProducerState::Accepting
         }
@@ -328,7 +328,7 @@ fn run_driver(
     let runtime = Arc::new(RuntimeState::for_local_execution(
         None, None, None, None, None, None,
     ));
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         0,
         vec![
             Box::new(Source::new(OneChunkSource {
@@ -390,7 +390,7 @@ fn original_receiver_preserves_carrier_schema_and_accounting_with_profiler() {
         arrays,
         schema: Arc::clone(&schema),
     });
-    let factory = RootResultSinkFactory::try_new(session, 1).unwrap();
+    let factory = RootResultSinkOperatorFactory::try_new(session, 1).unwrap();
     factory.bind_pipeline_dop(1).unwrap();
     let profiles = run_driver(chunk, factory.create(1, 0), Some(authority));
     let chunk = received.lock().unwrap().take().unwrap();

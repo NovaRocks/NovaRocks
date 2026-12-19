@@ -39,7 +39,7 @@ fn role(worker: Option<usize>) -> String {
 impl Sample {
     fn parse(pid: u32, start: String, worker: bool, body: &str) -> Result<Self> {
         let kinds: &[&str] = if worker {
-            &["task", "participation", "root_producer"]
+            &["task", "node_execution", "root_producer"]
         } else {
             &[
                 "statement",
@@ -281,7 +281,7 @@ mod tests {
     #[test]
     fn scrape_checks_all_reasons_and_detects_a_retired_item() {
         let mut text = String::new();
-        for kind in ["task", "participation", "root_producer"] {
+        for kind in ["task", "node_execution", "root_producer"] {
             text.push_str(&format!(
                 "novarocks_detached_work_current{{kind=\"{kind}\"}} 0\n"
             ));

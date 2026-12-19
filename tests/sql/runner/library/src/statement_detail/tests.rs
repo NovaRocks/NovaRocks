@@ -32,7 +32,7 @@ fn settled() -> Value {
 
 fn task(id: u64, backend: &str, operators: Value, observation: Value) -> Value {
     json!({"nova":{
-        "taskId":id, "backendProcessId":backend, "acceptance":"accepted",
+        "taskId":id, "workerProcessId":backend, "acceptance":"accepted",
         "operatorSummaries":operators, "observation":observation
     }})
 }
@@ -173,6 +173,29 @@ fn query_detail_selects_output_analyzed_and_all_using_entire_attempt_identity() 
         "scope=output,node=scan,relation=ice.db.data,metric=readerOpens,sum=1",
         &qualified,
         "cannot verify the qualified scan relation",
+    );
+}
+
+#[test]
+fn distinct_workers_follow_the_process_identity_even_when_tasks_are_distinct() {
+    let mut body = detail(
+        scan_graph(
+            "q.1",
+            json!([
+                task(1, "worker-a", json!([scan_summary(1, Some(1))]), settled()),
+                task(2, "worker-a", json!([scan_summary(1, Some(1))]), settled()),
+            ]),
+        ),
+        settled(),
+    );
+    assert_pass(&format!("{OUTPUT},distinctBe=1"), &body, 1);
+    body["stages"]["stages"][0]["tasks"][1]["nova"]["workerProcessId"] = json!("worker-b");
+    assert_pass(&format!("{OUTPUT},distinctBe=2"), &body, 2);
+    body["stages"]["stages"][0]["tasks"][1]["nova"]["workerProcessId"] = Value::Null;
+    assert_fail(
+        &format!("{OUTPUT},distinctBe=2"),
+        &body,
+        "process identity is missing",
     );
 }
 

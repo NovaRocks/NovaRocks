@@ -51,7 +51,7 @@ use std::task::{Context, Poll};
 struct OriginalInput {
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
     statement: OwnedMutationStatement,
-    target: crate::catalog_application::resolver::TargetBackend,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
     reference: String,
     planning_pin: ConnectorControlPlanningPin,
     operation: ConnectorWriteOperationId,
@@ -107,7 +107,7 @@ async fn prepare_phase(
             .map(PhaseValue::Assembly),
     }
 }
-async fn close_provider(
+async fn close_connector(
     custody: Arc<CoordinatorCompletionCustody>,
 ) -> Result<(), StatementBackendHealthFailure> {
     custody.close().await
@@ -151,7 +151,7 @@ type Computation = StatementComputation<PreparedDmlWriteAssembly>;
 enum Phase {
     Admit,
     Preparing,
-    CloseProvider,
+    CloseConnector,
     CloseIo,
     Compute,
     LocalExit,
@@ -214,7 +214,7 @@ struct MutationAction {
     mor: Option<Arc<PreparedMorMutationWrite>>,
     preparation: PhasePreparation,
     assembly: Option<Box<PreparedDmlWriteAssembly>>,
-    provider: Option<Arc<CoordinatorCompletionCustody>>,
+    connector: Option<Arc<CoordinatorCompletionCustody>>,
     close: Option<CloseFuture>,
     close_result: Option<Result<(), StatementBackendHealthFailure>>,
     failure: Option<DmlExecutionError>,
@@ -243,8 +243,8 @@ impl MutationAction {
         self.phase = Phase::Preparing;
     }
     fn compile(&mut self, request: impl FnOnce(Arc<CoordinatorCompletionCustody>) -> PhaseRequest) {
-        self.provider = Some(CoordinatorCompletionCustody::new());
-        self.start(request(Arc::clone(self.provider.as_ref().unwrap())));
+        self.connector = Some(CoordinatorCompletionCustody::new());
+        self.start(request(Arc::clone(self.connector.as_ref().unwrap())));
     }
     fn poll_tails(&mut self, cx: &mut Context<'_>) {
         if let Some(tail) = self.inline_tail.as_mut() {
@@ -289,7 +289,7 @@ impl MutationAction {
             Err(e) => self.fail(internal_error(e.to_string())),
         }
         self.poll_tails(cx);
-        // A pending original Provider F is polled to its actual result before
+        // A pending original Connector F is polled to its actual result before
         // cancellation can start abort. Its Ready value is stored before Drop.
         if self.preparation.future.is_none()
             && self.close.is_none()
@@ -363,8 +363,8 @@ impl MutationAction {
                             let original = self.failure.insert(error);
                             let projected = project_failure(original, &self.original.sql);
                             self.fail(projected);
-                            self.phase = if self.provider.is_some() {
-                                Phase::CloseProvider
+                            self.phase = if self.connector.is_some() {
+                                Phase::CloseConnector
                             } else {
                                 Phase::Publication
                             };
@@ -392,14 +392,14 @@ impl MutationAction {
 
                         PhaseValue::Assembly(assembly) => {
                             self.assembly = Some(assembly);
-                            self.phase = Phase::CloseProvider;
+                            self.phase = Phase::CloseConnector;
                         }
                     }
                 }
-                Phase::CloseProvider => {
+                Phase::CloseConnector => {
                     if self.close.is_none() {
-                        self.close = Some(Box::pin(close_provider(Arc::clone(
-                            self.provider.as_ref().unwrap(),
+                        self.close = Some(Box::pin(close_connector(Arc::clone(
+                            self.connector.as_ref().unwrap(),
                         ))));
                     }
                     match self.close.as_mut().unwrap().as_mut().poll(cx) {
@@ -410,7 +410,7 @@ impl MutationAction {
                         return Poll::Pending;
                     }
                     drop(self.close.take());
-                    drop(self.provider.take());
+                    drop(self.connector.take());
                     drop(self.close_result.take());
                     self.phase = Phase::CloseIo;
                 }
@@ -635,7 +635,7 @@ impl GovernedStatementAction for MutationAction {
             .or_else(|| self.preparation.busy.then(|| self.health.clone()))
             .or_else(|| self.original.receiving.local_health_failure())
             .or_else(|| {
-                self.provider
+                self.connector
                     .as_ref()
                     .and_then(|p| p.local_health_failure())
             })
@@ -826,7 +826,7 @@ pub(crate) fn prepare(
         &target.catalog,
     )?;
     let stack = kernel
-        .typed_connector_control()
+        .connector_control_host()
         .acquire_exact_write_stack(planning_pin.control_runtime_id())
         .map_err(|e| e.to_string())?;
     let profile = stack.session().io_profile().map_err(|e| e.to_string())?;
@@ -906,7 +906,7 @@ pub(crate) fn prepare(
         mor: None,
         preparation: PhasePreparation::default(),
         assembly: None,
-        provider: None,
+        connector: None,
         close: None,
         close_result: None,
         failure: None,

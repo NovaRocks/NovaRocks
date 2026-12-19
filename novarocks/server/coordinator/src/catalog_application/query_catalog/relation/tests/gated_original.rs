@@ -53,7 +53,7 @@ async fn component_watchdog<F: std::future::Future>(future: F) -> F::Output {
         .expect("original component watchdog")
 }
 
-// This exercises the real named gate and its exact Provider preparation. It
+// This exercises the real named gate and its exact Connector preparation. It
 // is a gate-boundary fixture; original physical CPU custody is independently
 // covered by cancelled_create_keeps_the_original_typed_result_until_the_real_cpu_footer.
 async fn with_gate(
@@ -310,7 +310,7 @@ async fn original_gate_keeps_reference_refusals_from_one_complete_observation() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn original_gate_preserves_provider_failures_and_retries_only_transient_outcomes() {
+async fn original_gate_preserves_connector_failures_and_retries_only_transient_outcomes() {
     with_gate(|gate, context| {
         Box::pin(async move {
             for kind in [
@@ -318,7 +318,7 @@ async fn original_gate_preserves_provider_failures_and_retries_only_transient_ou
                 ConnectorErrorKind::Unsupported,
                 ConnectorErrorKind::CorruptData,
             ] {
-                let original = ConnectorError::new(kind, "original provider refusal");
+                let original = ConnectorError::new(kind, "original connector refusal");
                 let resolver = fixture(Some(original.clone()), Some(None));
                 let service =
                     crate::catalog_application::query_catalog::new_query_catalog_service();
@@ -418,7 +418,7 @@ fn assert_no_system_table_probe(resolver: &CountedResolver) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn original_system_gate_resolves_declarations_without_provider_data_work() {
+async fn original_system_gate_resolves_declarations_without_connector_data_work() {
     with_gate(|gate, context| {
         Box::pin(async move {
             let resolver = fixture(Some(absent()), Some(None));
@@ -531,7 +531,7 @@ async fn captured_numeric_overlay_keeps_the_original_binding_on_every_fact_path(
                 .await
                 .unwrap()
             else {
-                panic!("one original Provider table materialization");
+                panic!("one original Connector table materialization");
             };
             assert_eq!(selection.unwrap().snapshot_id(), 10);
             let original_pin = materialization.planning_pin.clone();

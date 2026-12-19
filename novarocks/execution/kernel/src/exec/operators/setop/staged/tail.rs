@@ -46,13 +46,13 @@ use crate::{
 };
 use std::{num::NonZeroUsize, sync::Arc};
 
-pub(crate) struct SetOpTailFactory {
+pub(crate) struct SetOpTailOperatorFactory {
     name: String,
     declaration: Arc<SetOpDeclaration>,
     error: Arc<RuntimeErrorState>,
 }
 
-impl SetOpTailFactory {
+impl SetOpTailOperatorFactory {
     pub(crate) fn new(declaration: Arc<SetOpDeclaration>, error: Arc<RuntimeErrorState>) -> Self {
         Self {
             name: format!("COMPILED_SET_TAIL (node={})", declaration.node.index()),
@@ -61,7 +61,7 @@ impl SetOpTailFactory {
         }
     }
 }
-impl OperatorFactory for SetOpTailFactory {
+impl OperatorFactory for SetOpTailOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -73,7 +73,7 @@ impl OperatorFactory for SetOpTailFactory {
     }
     fn create(&self, dop: i32, driver_id: i32) -> Box<dyn Operator> {
         let position = installed_slot(dop, driver_id, self.declaration.participants.tails);
-        Box::new(Source::new(TailSource {
+        Box::new(Source::new(SetOpTailOperator {
             name: self.name.clone(),
             prepare_failure: position.err(),
             ports: OperatorPorts::new(self.declaration.clone(), self.error.clone()),
@@ -85,7 +85,7 @@ impl OperatorFactory for SetOpTailFactory {
     }
 }
 
-struct TailSource {
+struct SetOpTailOperator {
     name: String,
     ports: OperatorPorts,
     prepare_failure: Option<ExecutionFailure>,
@@ -95,7 +95,7 @@ struct TailSource {
     emitted: Option<CounterRef>,
 }
 
-impl TailSource {
+impl SetOpTailOperator {
     fn fail(&mut self, cause: ExecutionFailure) -> ExecutionFailure {
         let cause = if let Ok(prep) = self.ports.prepared() {
             prep.frame.fail(cause)
@@ -140,7 +140,7 @@ impl TailSource {
     }
 }
 
-impl OperatorLifecycle for TailSource {
+impl OperatorLifecycle for SetOpTailOperator {
     fn name(&self) -> &str {
         &self.name
     }
@@ -183,7 +183,7 @@ impl OperatorLifecycle for TailSource {
     }
 }
 
-impl SourceKernel for TailSource {
+impl SourceKernel for SetOpTailOperator {
     fn control_observable(&self) -> Option<Arc<Observable>> {
         self.ports.observable()
     }
@@ -235,7 +235,7 @@ impl SourceKernel for TailSource {
     }
 }
 
-impl TailSource {
+impl SetOpTailOperator {
     fn output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         if self.done {
             return Ok(StepResult::new(None, NextStep::Finished, 0));

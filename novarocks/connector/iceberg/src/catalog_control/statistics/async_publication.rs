@@ -99,8 +99,8 @@ impl StatisticsPublicationSource {
             .sequence_number
             .ok_or_else(|| corrupt("Statistics session has no measured sequence"))?;
         let projection = Projection {
-            descriptor: session.provider.descriptor().clone(),
-            incarnation: session.provider.incarnation(),
+            descriptor: session.connector.descriptor().clone(),
+            incarnation: session.connector.incarnation(),
             operation_id: session.operation_id,
             target: session.physical_table.identifier().clone(),
             uuid: session.physical_table.metadata().uuid(),
@@ -116,14 +116,14 @@ impl StatisticsPublicationSource {
             intent.token(),
             session.physical_table.metadata().location(),
             session
-                .provider
+                .connector
                 .runtime()
                 .resources()
                 .planning_binding()
                 .clone(),
             session.context.clone(),
             session
-                .provider
+                .connector
                 .runtime()
                 .resources()
                 .catalog_runtime()
@@ -133,12 +133,12 @@ impl StatisticsPublicationSource {
         .map_err(|e| unavailable(e.to_string()))?;
         let journal = PublicationJournal::for_runtime(
             operation.token(),
-            session.provider.runtime().resources().catalog_runtime(),
+            session.connector.runtime().resources().catalog_runtime(),
         );
         let original_publisher = Arc::new(CatalogPublisher {
             expected_table_uuid: None,
             catalog_operation: crate::catalog::admission::CatalogOperation::Statistics,
-            catalog: Arc::clone(session.provider.runtime().novarocks_catalog()),
+            catalog: Arc::clone(session.connector.runtime().novarocks_catalog()),
             ident: projection.target.clone(),
             target_ref: "main".into(),
             operation: operation.token(),
@@ -160,8 +160,8 @@ impl StatisticsPublicationSource {
                 drafts: drafts.into(),
                 cpu: Some(cpu),
                 cpu_owner: Some((
-                    session.provider.descriptor().clone(),
-                    session.provider.incarnation(),
+                    session.connector.descriptor().clone(),
+                    session.connector.incarnation(),
                 )),
             }),
             Arc::new(publisher),
@@ -477,7 +477,7 @@ impl crate::commit::attempt::prepared::PublicationPreparer for ScopedStatisticsP
         self: Arc<Self>,
         request: crate::commit::model::FrozenRequest,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         preparation: ConnectorRequestContext,
     ) -> crate::catalog::publication_send::PreparationResult<
         crate::catalog::publication_send::PreparedPublication,

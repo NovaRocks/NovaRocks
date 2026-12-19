@@ -1,4 +1,4 @@
-//! Query-execution DML reverse ports, sealed write facts, and provider-neutral helpers.
+//! Query-execution DML reverse ports, sealed write facts, and connector-neutral helpers.
 
 pub mod add_files;
 pub mod ctas;

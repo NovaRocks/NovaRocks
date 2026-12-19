@@ -488,7 +488,7 @@ pub(crate) fn project_full_view(
 }
 
 /// Exact same-load metadata retained by a full token. Admission validates its
-/// provider/table scope before use; this function never fetches a newer base.
+/// connector/table scope before use; this function never fetches a newer base.
 pub(crate) fn metadata_from_token(
     token: &FullObservationToken,
 ) -> Result<TableMetadata, ConnectorError> {

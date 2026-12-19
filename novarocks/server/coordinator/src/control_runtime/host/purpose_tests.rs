@@ -1193,15 +1193,15 @@ impl EffectSource for SupervisorSource {
 struct HoldCleanup {
     reached: tokio::sync::oneshot::Sender<(
         FailureCleanupRequest,
-        Vec<novarocks_execution_types::AbortParticipation>,
+        Vec<novarocks_execution_types::AbortNodeExecution>,
     )>,
     release: tokio::sync::oneshot::Receiver<()>,
-    aborts: Vec<novarocks_execution_types::AbortParticipation>,
+    aborts: Vec<novarocks_execution_types::AbortNodeExecution>,
 }
 impl FailureCleanupPort for HoldCleanup {
     fn abort_once(
         &mut self,
-        request: novarocks_execution_types::AbortParticipation,
+        request: novarocks_execution_types::AbortNodeExecution,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(async move {
             self.aborts.push(request);
@@ -1257,7 +1257,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
     use novarocks_control_runtime_core::owned_storage::OwnedSlotKind;
     use novarocks_coordination_types::logical_port::{AttemptToLogical, AttemptToLogicalBody};
     use novarocks_coordination_types::{AttemptActionId, AttemptActivationIdentity};
-    use novarocks_execution_types::ParticipationRef;
+    use novarocks_execution_types::NodeExecutionRef;
     use novarocks_execution_types::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_logical_execution::input::LogicalInput;
@@ -1507,18 +1507,18 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
             config,
         )
         .unwrap_or_else(|_| panic!("same paid LP fact receiver"));
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         execution,
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let late_participation = ParticipationRef::new(
+    let late_node_execution = NodeExecutionRef::new(
         execution,
-        participation.coordinator_process_id(),
+        node_execution.coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let lifecycle = FailureLifecycle::freeze([participation, late_participation].into_iter());
-    lifecycle.starts().record(participation);
+    let lifecycle = FailureLifecycle::freeze([node_execution, late_node_execution].into_iter());
+    lifecycle.starts().record(node_execution);
     let late_start = lifecycle.starts();
     let publications = Arc::new(FailurePublications::new(
         registration.clone(),
@@ -1533,7 +1533,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         execution,
         StageId::new(1).unwrap(),
         TaskId::new(1).unwrap(),
-        participation.worker_process_id(),
+        node_execution.worker_process_id(),
     );
     let root_binding =
         RootControlBinding::for_registered_source(registration.clone(), activation, root).unwrap();
@@ -1560,8 +1560,8 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         registration.clone(),
         activation,
         vec![
-            (participation, standing(InputClass::Control)),
-            (late_participation, standing(InputClass::Control)),
+            (node_execution, standing(InputClass::Control)),
+            (late_node_execution, standing(InputClass::Control)),
         ],
     ));
     let (storage_work, mut storage_payer) = bridge_scope
@@ -1685,7 +1685,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
             .unwrap();
         owner.start().unwrap();
         let credits =
-            ObservationCredits::bind(budget, [participation], &owner, &mut positions, None)
+            ObservationCredits::bind(budget, [node_execution], &owner, &mut positions, None)
                 .unwrap();
         let mut backing = positions.take_position(OwnedSlotKind::Capture).unwrap();
         backing.bind().unwrap();
@@ -1701,7 +1701,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         };
         let ordinary = standing(InputClass::Ordinary, &owner);
         let ordinary_id = ordinary.id();
-        let progress = ReadProgressInput::new(&registration, participation, ordinary);
+        let progress = ReadProgressInput::new(&registration, node_execution, ordinary);
         let control = standing(InputClass::Control, &bridge_work);
         binding.bind_reply_author(control.author().unwrap());
         let ingress = OrderedObservationInput::new(
@@ -1711,7 +1711,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
                 binding.clone(),
                 requests.clone(),
                 credits,
-                [(participation, progress.clone())].into(),
+                [(node_execution, progress.clone())].into(),
                 Arc::new(Metadata(Mutex::new(Some(backing)))),
             ),
             binding,
@@ -1722,7 +1722,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         .unwrap();
         requests.bind_ingress(&ingress).unwrap();
         let key = StreamKey {
-            participation,
+            node_execution,
             generation: NonZeroU64::MIN,
         };
         ingress.register_stream(key).unwrap();
@@ -1955,9 +1955,9 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
     .unwrap();
     assert_eq!(lost.activation, activation);
     assert!(matches!(&lost.body, AttemptToLogicalBody::AttemptLost {
-        failure, unknown_participations, unresolved_actions,
+        failure, unknown_node_executions, unresolved_actions,
     } if failure.input() == &novarocks_attempt::port_projection::owner_failure()
-        && **unknown_participations == [participation] && **unresolved_actions == [unresolved]));
+        && **unknown_node_executions == [node_execution] && **unresolved_actions == [unresolved]));
     if original_prior.is_some() {
         let seen = logical_seen.lock().unwrap();
         let originals = seen
@@ -2006,7 +2006,7 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         reached_cleanup.try_recv(),
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
     ));
-    late_start.record(late_participation);
+    late_start.record(late_node_execution);
     drop(late_start);
     let (original, aborts) =
         tokio::time::timeout(std::time::Duration::from_secs(1), reached_cleanup)
@@ -2037,13 +2037,13 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         original.core_panic.downcast_ref::<&str>().copied(),
         Some("fixture failure after original reply admission")
     );
-    let mut expected = [participation, late_participation];
+    let mut expected = [node_execution, late_node_execution];
     expected.sort();
-    assert_eq!(&*original.unknown_participations, &expected);
+    assert_eq!(&*original.unknown_node_executions, &expected);
     assert!(
         aborts
             .iter()
-            .map(|request| request.participation())
+            .map(|request| request.node_execution())
             .eq(expected)
     );
     assert!(matches!(

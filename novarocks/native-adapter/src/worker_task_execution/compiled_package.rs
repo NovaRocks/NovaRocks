@@ -19,7 +19,7 @@
 //!
 //! A host composes exactly one static plan interpreter. When it composes this
 //! one, a task's static carrier is a physical package that is received,
-//! provider-validated and compiled into a LocalProgram during preparation;
+//! connector-validated and compiled into a LocalProgram during preparation;
 //! the plan-tree decoder is never consulted. The host-owned decode model,
 //! limits and catalogs are built once at composition, never per task.
 
@@ -32,13 +32,13 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_connector_api::connector::ConnectorStopView;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_compiler::{
-    FragmentCreationError, LocalCompileOptions, ProviderPreparationError,
+    ConnectorPreparationError, FragmentCreationError, LocalCompileOptions,
     compile_fragment_with_creation, compile_fragment_with_creation_and_project_metadata_host,
-    validate_fragment_providers,
+    validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::{EdgeId, FragmentSink};
@@ -77,7 +77,7 @@ pub enum CompiledPackageError {
     /// The original receiver cause, including its source/resource model.
     Decode(PackageDecodeError),
     RuntimeFilter(crate::compiled_runtime_filter::CompiledRuntimeFilterBindingError),
-    Provider(SharedFailureCause),
+    Connector(SharedFailureCause),
     Compile(novarocks_local_compiler::FragmentCompileError),
     TypeMaterialization(TypeMaterializationRefusal),
     ProjectMetadata(PreparationMemoryRefusal),
@@ -91,7 +91,7 @@ impl fmt::Display for CompiledPackageError {
             Self::Construction(cause) => cause.fmt(f),
             Self::Decode(cause) => cause.fmt(f),
             Self::RuntimeFilter(source) => source.fmt(f),
-            Self::Provider(source) => source.fmt(f),
+            Self::Connector(source) => source.fmt(f),
             Self::Compile(source) => source.fmt(f),
             Self::TypeMaterialization(cause) => cause.fmt(f),
             Self::ProjectMetadata(cause) => cause.fmt(f),
@@ -107,7 +107,7 @@ impl Error for CompiledPackageError {
             Self::Construction(cause) => Some(cause),
             Self::Decode(cause) => Some(cause),
             Self::RuntimeFilter(source) => Some(source),
-            Self::Provider(source) => Some(source),
+            Self::Connector(source) => Some(source),
             Self::Compile(source) => Some(source),
             Self::TypeMaterialization(cause) => Some(cause),
             Self::ProjectMetadata(cause) => Some(cause),
@@ -123,7 +123,7 @@ impl FailureProjection for CompiledPackageError {
             Self::Construction(source) => source.failure_fact(),
             Self::Decode(source) => source.failure_fact(),
             Self::RuntimeFilter(source) => source.failure_fact(),
-            Self::Provider(source) => source.failure_fact(),
+            Self::Connector(source) => source.failure_fact(),
             Self::Compile(source) => source.failure_fact(),
             Self::TypeMaterialization(source) => source.failure_fact(),
             Self::ProjectMetadata(source) => source.failure_fact(),
@@ -132,22 +132,22 @@ impl FailureProjection for CompiledPackageError {
     }
 }
 
-fn provider_preparation_failure<E: Error + FailureProjection + Send + Sync + 'static>(
-    error: ProviderPreparationError<E>,
+fn connector_preparation_failure<E: Error + FailureProjection + Send + Sync + 'static>(
+    error: ConnectorPreparationError<E>,
 ) -> CompiledPackageError {
-    use novarocks_connector_api::PureProviderProgramError;
-    if let ProviderPreparationError::Control(cause) = error {
+    use novarocks_connector_api::PureConnectorProgramError;
+    if let ConnectorPreparationError::Control(cause) = error {
         return CompiledPackageError::Control(cause);
     }
-    let (ProviderPreparationError::Read { error: cause, .. }
-    | ProviderPreparationError::Write { error: cause, .. }) = &error
+    let (ConnectorPreparationError::Read { error: cause, .. }
+    | ConnectorPreparationError::Write { error: cause, .. }) = &error
     else {
         unreachable!("control cause handled above");
     };
-    if let PureProviderProgramError::Control(cause) = cause {
+    if let PureConnectorProgramError::Control(cause) = cause {
         return CompiledPackageError::Control(cause.clone());
     }
-    CompiledPackageError::Provider(SharedFailureCause::new(error))
+    CompiledPackageError::Connector(SharedFailureCause::new(error))
 }
 
 /// One task's compiled program and the package's original binding facts.
@@ -384,13 +384,13 @@ pub trait CompiledPackageCompiler: Send + Sync + 'static {
     ) -> Result<CompiledTaskProgram, CompiledPackageError>;
 }
 
-/// Receiver, provider validation and local compiler over host-owned inputs.
+/// Receiver, connector validation and local compiler over host-owned inputs.
 pub struct CompiledPackageInterpreter<E: Error + Send + Sync + 'static> {
     /// Shared with the ingress package gate, so one process builds one model.
     model: Arc<FragmentDecodeResourceModel>,
     decode_limits: PackageDecodeLimits,
     functions: Arc<PureEngineFunctionCatalog>,
-    providers: Arc<PureProviderProgramCatalog<E>>,
+    connectors: Arc<PureConnectorProgramCatalog<E>>,
 }
 
 impl<E: Error + Send + Sync + 'static> CompiledPackageInterpreter<E> {
@@ -398,13 +398,13 @@ impl<E: Error + Send + Sync + 'static> CompiledPackageInterpreter<E> {
         model: impl Into<Arc<FragmentDecodeResourceModel>>,
         decode_limits: PackageDecodeLimits,
         functions: Arc<PureEngineFunctionCatalog>,
-        providers: Arc<PureProviderProgramCatalog<E>>,
+        connectors: Arc<PureConnectorProgramCatalog<E>>,
     ) -> Self {
         Self {
             model: model.into(),
             decode_limits,
             functions,
-            providers,
+            connectors,
         }
     }
 }
@@ -412,7 +412,7 @@ impl<E: Error + Send + Sync + 'static> CompiledPackageInterpreter<E> {
 impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageCompiler
     for CompiledPackageInterpreter<E>
 where
-    PureProviderProgramCatalog<E>: Send + Sync,
+    PureConnectorProgramCatalog<E>: Send + Sync,
 {
     fn compile(
         &self,
@@ -528,8 +528,8 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
         // one driver; this width is independent of the task pipeline DOP.
         let root_sink_dop = matches!(package.fragment().sink(), FragmentSink::RootResult(_))
             .then_some(NonZeroUsize::MIN);
-        let validated = validate_fragment_providers(Arc::new(package), &self.providers, control)
-            .map_err(provider_preparation_failure)?;
+        let validated = validate_fragment_connectors(Arc::new(package), &self.connectors, control)
+            .map_err(connector_preparation_failure)?;
         #[cfg(novarocks_dev_controls)]
         let original = type_scopes
             .value_observation
@@ -712,7 +712,7 @@ fn package_decode_failure(
 }
 
 /// Caller control for one exact Task preparation. Its accepted originating
-/// failure or control observation crosses decode, provider validation and
+/// failure or control observation crosses decode, connector validation and
 /// compilation unchanged; an observation never creates a cancellation intent.
 pub(crate) struct TaskPreparationControl {
     stop: ConnectorStopView,
@@ -753,25 +753,25 @@ mod metadata_host_tests;
 mod capability_tests {
     use super::*;
     use crate::worker_test_support::find_source;
-    use novarocks_connector_api::{PureProviderCatalogError, PureProviderProgramError};
+    use novarocks_connector_api::{PureConnectorCatalogError, PureConnectorProgramError};
     use novarocks_connector_types::{
         ConnectorCodecError, ConnectorCodecErrorKind, ConnectorFieldPath,
     };
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderId};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorName};
     use novarocks_execution::runtime::layout_probe::{LayoutProbe, LayoutRefusal};
     use novarocks_execution_types::failure::{FailureClass, RepresentationBoundary, domain};
     use novarocks_physical_plan::NodeId;
     use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 
-    fn provider(error: PureProviderProgramError<ConnectorCodecError>) -> CompiledPackageError {
-        provider_preparation_failure(ProviderPreparationError::Read {
+    fn connector(error: PureConnectorProgramError<ConnectorCodecError>) -> CompiledPackageError {
+        connector_preparation_failure(ConnectorPreparationError::Read {
             node: NodeId::new(1),
             error,
         })
     }
 
     #[test]
-    fn provider_nominal_failures_keep_the_domain_class_reason_and_original_source() {
+    fn connector_nominal_failures_keep_the_domain_class_reason_and_original_source() {
         for (kind, class, reason) in [
             (
                 ConnectorCodecErrorKind::Unsupported,
@@ -803,30 +803,30 @@ mod capability_tests {
             assert_eq!(expected.class(), class);
             assert_eq!(expected.reason().domain(), domain::CONNECTOR.get());
             assert_eq!(expected.reason().code(), reason);
-            let error = provider(PureProviderProgramError::Provider(original.clone()));
+            let error = connector(PureConnectorProgramError::Connector(original.clone()));
             assert_eq!(error.failure_fact(), expected);
             assert_eq!(find_source::<ConnectorCodecError>(&error), Some(&original));
-            let preparation = find_source::<ProviderPreparationError<ConnectorCodecError>>(&error)
-                .expect("original provider preparation author");
+            let preparation = find_source::<ConnectorPreparationError<ConnectorCodecError>>(&error)
+                .expect("original connector preparation author");
             assert!(
-                matches!(preparation, ProviderPreparationError::Read { node, .. }
+                matches!(preparation, ConnectorPreparationError::Read { node, .. }
                 if *node == NodeId::new(1))
             );
         }
-        let id = ConnectorProviderId::parse("iceberg").unwrap();
+        let id = ConnectorName::parse("iceberg").unwrap();
         for (original, class, reason) in [
             (
-                PureProviderCatalogError::ReadUnavailable(id.clone()),
+                PureConnectorCatalogError::ReadUnavailable(id.clone()),
                 FailureClass::Unsupported,
                 147,
             ),
             (
-                PureProviderCatalogError::WriteUnavailable(id.clone()),
+                PureConnectorCatalogError::WriteUnavailable(id.clone()),
                 FailureClass::Unsupported,
                 148,
             ),
             (
-                PureProviderCatalogError::MissingProvider(id),
+                PureConnectorCatalogError::MissingConnector(id),
                 FailureClass::Dependency,
                 146,
             ),
@@ -835,10 +835,10 @@ mod capability_tests {
             assert_eq!(expected.class(), class);
             assert_eq!(expected.reason().domain(), domain::CONNECTOR.get());
             assert_eq!(expected.reason().code(), reason);
-            let error = provider(PureProviderProgramError::Catalog(original.clone()));
+            let error = connector(PureConnectorProgramError::Catalog(original.clone()));
             assert_eq!(error.failure_fact(), expected);
             assert_eq!(
-                find_source::<PureProviderCatalogError>(&error),
+                find_source::<PureConnectorCatalogError>(&error),
                 Some(&original)
             );
         }
@@ -862,7 +862,7 @@ mod capability_tests {
             assert_eq!(expected.class(), class);
             assert_eq!(expected.reason().domain(), domain::CONNECTOR.get());
             assert_eq!(expected.reason().code(), reason);
-            let error = provider(PureProviderProgramError::Contract(original.clone()));
+            let error = connector(PureConnectorProgramError::Contract(original.clone()));
             assert_eq!(error.failure_fact(), expected);
             assert_eq!(find_source::<ConnectorError>(&error), Some(&original));
         }
@@ -870,7 +870,7 @@ mod capability_tests {
 
     #[test]
     fn unsupported_operation_kind_cannot_replace_resource_representation_or_domain_facts() {
-        let tracker = LayoutProbe::new("original provider capacity");
+        let tracker = LayoutProbe::new("original connector capacity");
         tracker.reject_above(1);
         let resource = tracker.request(16).unwrap_err();
         tracker.release(16);
@@ -912,19 +912,19 @@ mod capability_tests {
                 original.map_message(|_| "unsupported Cancelled: ResourceExhausted".into());
             for write in [false, true] {
                 let error =
-                    PureProviderProgramError::<ConnectorCodecError>::Contract(original.clone());
+                    PureConnectorProgramError::<ConnectorCodecError>::Contract(original.clone());
                 let preparation = if write {
-                    ProviderPreparationError::Write {
+                    ConnectorPreparationError::Write {
                         node: NodeId::new(1),
                         error,
                     }
                 } else {
-                    ProviderPreparationError::Read {
+                    ConnectorPreparationError::Read {
                         node: NodeId::new(1),
                         error,
                     }
                 };
-                let projected = provider_preparation_failure(preparation);
+                let projected = connector_preparation_failure(preparation);
                 assert_eq!(projected.failure_fact(), expected);
                 let retained = find_source::<ConnectorError>(&projected)
                     .expect("actual Connector author through Preparation");
@@ -970,10 +970,10 @@ mod capability_tests {
             CompileControlError::from_domain(invariant),
         ] {
             let expected = cause.failure_fact();
-            let direct = provider_preparation_failure::<ConnectorCodecError>(
-                ProviderPreparationError::Control(cause.clone()),
+            let direct = connector_preparation_failure::<ConnectorCodecError>(
+                ConnectorPreparationError::Control(cause.clone()),
             );
-            let nested = provider(PureProviderProgramError::Control(cause.clone()));
+            let nested = connector(PureConnectorProgramError::Control(cause.clone()));
             for projected in [direct, nested] {
                 assert_eq!(projected.failure_fact(), expected);
                 assert_eq!(find_source::<CompileControlError>(&projected), Some(&cause));

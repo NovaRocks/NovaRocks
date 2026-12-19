@@ -27,24 +27,24 @@ pub struct MvRewritePorts {
     pub(crate) controls: Option<Arc<crate::mv::test_controls::MvTestControls>>,
 }
 
-use crate::query_execution::mv_write::MvRefreshProviderActivation;
+use crate::query_execution::mv_write::MvRefreshConnectorActivation;
 
-/// Coordinator composition of the MV statement service and provider activation.
+/// Coordinator composition of the MV statement service and connector activation.
 pub struct CoordinatorMvProductAdapter {
     rewrite: Arc<MvRewritePorts>,
-    provider_activation: Arc<dyn MvRefreshProviderActivation>,
+    connector_activation: Arc<dyn MvRefreshConnectorActivation>,
     product_service: Arc<MvKeyedProductService>,
 }
 
 impl CoordinatorMvProductAdapter {
     pub(crate) fn with_refresh_dependencies(
         rewrite: Arc<MvRewritePorts>,
-        provider_activation: Arc<dyn MvRefreshProviderActivation>,
+        connector_activation: Arc<dyn MvRefreshConnectorActivation>,
         product_service: Arc<MvKeyedProductService>,
     ) -> Self {
         Self {
             rewrite,
-            provider_activation,
+            connector_activation,
             product_service,
         }
     }
@@ -57,11 +57,11 @@ impl CoordinatorMvProductAdapter {
         &self,
     ) -> (
         Arc<MvKeyedProductService>,
-        Arc<dyn MvRefreshProviderActivation>,
+        Arc<dyn MvRefreshConnectorActivation>,
     ) {
         (
             self.product_service.clone(),
-            self.provider_activation.clone(),
+            self.connector_activation.clone(),
         )
     }
 

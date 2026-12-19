@@ -19,7 +19,7 @@
 //!
 //! A change window is the **set difference of the visible rows at its two
 //! endpoints**, never a replay of what happened between them. The enumeration
-//! in `split_source` already guarantees that: a row written and deleted inside
+//! in `split_enumerator` already guarantees that: a row written and deleted inside
 //! the window is invisible at both endpoints, so no split names it. This module
 //! must not reintroduce it, which is why nothing here ever reads a data file's
 //! rows without also subtracting what was already invisible at the endpoint the
@@ -28,7 +28,7 @@
 //! Two things separate this reader from the data reader it delegates to:
 //!
 //! * `__change_op` is derived from the split variant and produced here as an
-//!   Arrow `Int32`, matching the provider's signed public schema. SQL authors
+//!   Arrow `Int32`, matching the connector's signed public schema. SQL authors
 //!   an explicit cast when its internal delta algebra requires an Int8 sign;
 //! * the reverse side *selects* the rows a delete removed instead of hiding
 //!   them by comparing both complete endpoint closures. Added and removed

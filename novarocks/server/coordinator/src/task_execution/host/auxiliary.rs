@@ -280,7 +280,7 @@ impl AttemptAuxiliarySource {
 
     fn retain(&mut self, original: Original) {
         // Read only known metadata from the SAME original before retaining it.
-        // Unknown/provider payloads remain opaque; no ownership downcast/Drop.
+        // Unknown/connector payloads remain opaque; no ownership downcast/Drop.
         #[cfg(test)]
         {
             let value = original.as_ref();

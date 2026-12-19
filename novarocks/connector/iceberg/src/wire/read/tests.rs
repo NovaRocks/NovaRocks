@@ -16,22 +16,22 @@
 // under the License.
 
 //! Exercise the private scanner and validated DTO conversions before the
-//! provider API erases their concrete types and ledger observations.
+//! connector API erases their concrete types and ledger observations.
 
 mod size;
 
 use super::*;
 use novarocks_connector_api::connector::read_stack::ConnectorReadSplitFacts;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
-    ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+    ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorName,
 };
 
 fn header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
     ConnectorEnvelopeHeader::new(
-        ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap(),
+        ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
         CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+            CatalogName::try_from_canonical("lake").unwrap(),
             CatalogVersion::from_bytes([7; 32]),
         ),
         category,
@@ -900,15 +900,15 @@ fn scalar_integer_private_payload_roundtrip_is_closed_and_preserves_authority() 
 mod change_window_wire_tests {
     use super::*;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
-        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorName,
     };
 
     fn scan<T: Message + Default>(bytes: &[u8], schema: Schema) -> Result<T, ConnectorCodecError> {
         let header = ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap(),
+            ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             ConnectorCodecCategory::ReadSplit,
@@ -980,8 +980,8 @@ mod compile_control_tests {
     use std::sync::Mutex;
 
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
-        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorName,
     };
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
@@ -1011,9 +1011,9 @@ mod compile_control_tests {
     }
     fn header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap(),
+            ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             category,
@@ -1260,7 +1260,7 @@ mod compile_control_tests {
             assert!(
                 trace
                     .iter()
-                    .all(|(phase, units)| *phase == CompilePhase::ProviderValidation
+                    .all(|(phase, units)| *phase == CompilePhase::ConnectorValidation
                         && *units <= 256)
             );
             assert_eq!(trace.last().unwrap().1, 1);

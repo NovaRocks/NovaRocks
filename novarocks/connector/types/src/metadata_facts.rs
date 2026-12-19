@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{ConnectorError, ConnectorInstanceId};
+use crate::{CatalogName, ConnectorError};
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
 use serde::de::{SeqAccess, Visitor};
@@ -29,7 +29,7 @@ use std::{fmt, sync::Arc};
 /// admission omits it from SQL-owned write shaping.
 pub const CONNECTOR_FIELD_HIDDEN_FROM_SQL: &str = "novarocks.connector.hidden_from_sql";
 
-/// Upper bounds for the provider-neutral facts returned together with one
+/// Upper bounds for the connector-neutral facts returned together with one
 /// connector table schema. These facts are request-local metadata, not a
 /// durable connector contract or a table-handle payload.
 pub const MAX_CONNECTOR_TABLE_PLANNING_FACT_COLUMNS: usize = 4_096;
@@ -46,7 +46,7 @@ const COLUMN_DEFAULT_NODE_BYTES: usize = 24;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ConnectorNamespaceIdentity {
-    pub instance_id: ConnectorInstanceId,
+    pub catalog_name: CatalogName,
     pub namespace: Arc<str>,
 }
 
@@ -59,17 +59,17 @@ pub struct ConnectorNamespaceListPage {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ConnectorTableIdentity {
-    pub instance_id: ConnectorInstanceId,
+    pub catalog_name: CatalogName,
     pub namespace: Arc<str>,
     pub table: Arc<str>,
 }
 
-/// Maximum durable payload size for one provider-owned physical table object
+/// Maximum durable payload size for one connector-owned physical table object
 /// identifier. This is deliberately far below a coordinator durable record budget
 /// and is independent from table-handle wire bounds.
 pub const MAX_CONNECTOR_TABLE_OBJECT_ID_BYTES: usize = 256;
 
-/// Opaque provider-owned identity for one physical table object.
+/// Opaque connector-owned identity for one physical table object.
 ///
 /// Unlike [`ConnectorTableIdentity`], which is a logical name triplet used for
 /// catalog lookup, this value answers whether a lookup still denotes the same
@@ -169,7 +169,7 @@ impl<'de> Deserialize<'de> for ConnectorTableObjectId {
 /// Selects which table version a physical-object binding resolves.
 ///
 /// STAT-2B supports only the current version. New variants must be handled
-/// explicitly by every provider, so an implementation can never silently
+/// explicitly by every connector, so an implementation can never silently
 /// reinterpret an unknown selector as current.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -206,11 +206,11 @@ pub enum ConnectorTableColumnRole {
     RowLineageSystem,
 }
 
-/// Provider-neutral value a connector applies to one column when a write omits
+/// Connector-neutral value a connector applies to one column when a write omits
 /// it.
 ///
-/// This is a sealed literal tree, not a provider payload: it carries no field
-/// id, no table-format encoding, and no handle bytes. Providers that cannot
+/// This is a sealed literal tree, not a connector payload: it carries no field
+/// id, no table-format encoding, and no handle bytes. Connectors that cannot
 /// express a column default return `None` on the owning fact, and generic write
 /// admission then behaves exactly as it does for a column with no default.
 ///
@@ -266,9 +266,9 @@ pub enum ConnectorColumnDefault {
     Map(Vec<(ConnectorColumnDefault, ConnectorColumnDefault)>),
 }
 
-/// Provider-neutral planning facts for one Arrow schema field. The ordinal is
+/// Connector-neutral planning facts for one Arrow schema field. The ordinal is
 /// deliberately explicit so Core can project facts without inspecting a
-/// provider-private table-handle payload.
+/// connector-private table-handle payload.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorTableColumnPlanningFact {
     field_ordinal: u32,
@@ -323,7 +323,7 @@ impl ConnectorTableColumnPlanningFact {
         self.role
     }
 
-    /// Preserve a complete Provider-authored writer input separately from the
+    /// Preserve a complete Connector-authored writer input separately from the
     /// read schema. None explicitly retains the complete read declaration.
     #[must_use]
     pub fn with_write_input(
@@ -362,7 +362,7 @@ impl ConnectorTableUniqueConstraint {
 
 /// A canonical foreign-key declaration. Local columns are schema ordinals;
 /// the referenced table is a connector identity and its column names are
-/// canonical SQL names. Provider-private IDs never cross this boundary.
+/// canonical SQL names. Connector-private IDs never cross this boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorTableForeignKeyConstraint {
     local_column_ordinals: Vec<u32>,
@@ -396,8 +396,8 @@ impl ConnectorTableForeignKeyConstraint {
     }
 }
 
-/// Bounded provider-neutral facts needed by Core to materialize SQL table
-/// columns and optimizer UK/FK facts. Providers that have no additional facts
+/// Bounded connector-neutral facts needed by Core to materialize SQL table
+/// columns and optimizer UK/FK facts. Connectors that have no additional facts
 /// return [`Self::empty`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorTablePlanningFacts {
@@ -513,13 +513,13 @@ impl ConnectorTablePlanningFacts {
         &self.foreign_key_constraints
     }
 
-    /// Ascending, de-duplicated schema ordinals of the columns the provider
+    /// Ascending, de-duplicated schema ordinals of the columns the connector
     /// currently derives its partitioning from.
     ///
     /// This is a membership fact only: it says which columns participate, never
-    /// how they are transformed. An empty slice means the provider declares no
+    /// how they are transformed. An empty slice means the connector declares no
     /// partition source columns, which is not the same as "unknown" — a
-    /// provider that cannot state this fact must fail its current metadata
+    /// connector that cannot state this fact must fail its current metadata
     /// request rather than return an empty list. None explicitly identifies a
     /// frozen snapshot source for which current write-layout membership is not
     /// applicable; it does not describe that snapshot's file partition specs.
@@ -846,7 +846,7 @@ fn validate_local_constraint_columns(
 /// Canonicalize and validate the partition source ordinals against the frozen
 /// schema. Duplicates and out-of-range ordinals fail closed rather than being
 /// silently dropped, because a caller cannot tell a pruned list apart from a
-/// provider that genuinely has fewer partition columns.
+/// connector that genuinely has fewer partition columns.
 fn validate_partition_source_columns(
     schema: &SchemaRef,
     ordinals: &mut [u32],
@@ -882,8 +882,8 @@ fn compare_foreign_key_constraints(
         .cmp(&right.local_column_ordinals)
         .then_with(|| {
             left.referenced_table
-                .instance_id
-                .cmp(&right.referenced_table.instance_id)
+                .catalog_name
+                .cmp(&right.referenced_table.catalog_name)
         })
         .then_with(|| {
             left.referenced_table
@@ -951,7 +951,7 @@ pub fn planning_facts_bytes(
                                 .len()
                                 .saturating_mul(std::mem::size_of::<u32>()),
                         )
-                        .saturating_add(constraint.referenced_table.instance_id.as_str().len())
+                        .saturating_add(constraint.referenced_table.catalog_name.as_str().len())
                         .saturating_add(constraint.referenced_table.namespace.len())
                         .saturating_add(constraint.referenced_table.table.len())
                         .saturating_add(
@@ -965,14 +965,14 @@ pub fn planning_facts_bytes(
         )
 }
 
-/// Provider-neutral declared type facts for table-definition rendering.
+/// Connector-neutral declared type facts for table-definition rendering.
 ///
 /// The query catalog may also retain an exact declared Variant identity after
 /// validating its read carrier. It must not derive query types generally from
-/// these display spellings: a provider may narrow an integer read carrier.
+/// these display spellings: a connector may narrow an integer read carrier.
 /// This deliberately does not reuse the catalog-mutation type vocabulary:
 /// display metadata must retain fixed-binary width, while mutation inputs own
-/// defaults, aggregation semantics, and provider admission rules.
+/// defaults, aggregation semantics, and connector admission rules.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorTableDefinitionType {
     Boolean,
@@ -1069,7 +1069,7 @@ impl ConnectorTableDefinitionColumn {
 
 /// Bounded definition metadata returned with one exact table load.
 ///
-/// Empty facts mean the provider does not expose definition metadata. A
+/// Empty facts mean the connector does not expose definition metadata. A
 /// populated value is sealed against the same Arrow schema and planning facts
 /// returned by [`ConnectorTableMetadata`].
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

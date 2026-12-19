@@ -252,14 +252,14 @@ impl TaskIdentity {
     /// The coordinator process id is deliberately not part of a task identity, so
     /// it is not compared here: a query context reference carries it, and the
     /// backend fences it against the context it owns.
-    pub fn verify_participation(
+    pub fn verify_node_execution(
         self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Result<(), IdentityMismatch> {
-        if self.query_execution_id != participation.query_execution_id() {
+        if self.query_execution_id != node_execution.query_execution_id() {
             return Err(IdentityMismatch::new(IdentityField::QueryExecution));
         }
-        if self.worker_process_id != participation.worker_process_id() {
+        if self.worker_process_id != node_execution.worker_process_id() {
             return Err(IdentityMismatch::new(IdentityField::BackendProcess));
         }
         Ok(())
@@ -279,19 +279,18 @@ impl fmt::Display for TaskIdentity {
     }
 }
 
-/// Exact reference to the shared execution context of one query on one
-/// backend process.
-///
-/// A backend holds at most one query context per reference. A creation header
-/// may be admitted before the first assigned Task reaches the backend.
+// Design: ADR-0352 (docs/adr/ADR-0352-name-node-execution-connector-bindings-and-operators.md)
+/// Identity of one query execution's shared protocol state on a Worker process.
+/// Tasks across stages can share this reference. A creation header can arrive
+/// before the first Task, and an abort can precede creation.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct ParticipationRef {
+pub struct NodeExecutionRef {
     query_execution_id: QueryExecutionId,
     coordinator_process_id: CoordinatorProcessId,
     worker_process_id: WorkerProcessId,
 }
 
-impl ParticipationRef {
+impl NodeExecutionRef {
     pub const fn new(
         query_execution_id: QueryExecutionId,
         coordinator_process_id: CoordinatorProcessId,
@@ -331,7 +330,7 @@ impl ParticipationRef {
     }
 }
 
-impl fmt::Display for ParticipationRef {
+impl fmt::Display for NodeExecutionRef {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
@@ -346,7 +345,7 @@ impl fmt::Display for ParticipationRef {
 #[cfg(test)]
 mod tests {
     use super::{
-        IdentityField, IdentityMismatch, ParticipationRef, TaskIdentity, TaskOperationId,
+        IdentityField, IdentityMismatch, NodeExecutionRef, TaskIdentity, TaskOperationId,
         TaskOperationIdError,
     };
     use crate::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -419,19 +418,19 @@ mod tests {
     }
 
     #[test]
-    fn create_requires_a_participation_ref_matching_query_and_backend_exactly() {
+    fn create_requires_a_node_execution_ref_matching_query_and_backend_exactly() {
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let task = identity(execution(1), 2, 3, backend);
-        let participation = ParticipationRef::new(execution(1), coordinator, backend);
+        let node_execution = NodeExecutionRef::new(execution(1), coordinator, backend);
 
-        assert_eq!(task.verify_participation(participation), Ok(()));
+        assert_eq!(task.verify_node_execution(node_execution), Ok(()));
         assert_eq!(
-            task.verify_participation(ParticipationRef::new(execution(2), coordinator, backend)),
+            task.verify_node_execution(NodeExecutionRef::new(execution(2), coordinator, backend)),
             Err(IdentityMismatch::new(IdentityField::QueryExecution))
         );
         assert_eq!(
-            task.verify_participation(ParticipationRef::new(
+            task.verify_node_execution(NodeExecutionRef::new(
                 execution(1),
                 coordinator,
                 novarocks_cluster_types::testkit::worker_process_id()
@@ -441,7 +440,7 @@ mod tests {
         // A different coordinator incarnation is fenced by the context owner, not
         // by the task identity: the task tuple never carries it.
         assert_eq!(
-            task.verify_participation(ParticipationRef::new(
+            task.verify_node_execution(NodeExecutionRef::new(
                 execution(1),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 backend
@@ -451,14 +450,14 @@ mod tests {
     }
 
     #[test]
-    fn participation_ref_fences_the_coordinator_incarnation() {
+    fn node_execution_ref_fences_the_coordinator_incarnation() {
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
-        let base = ParticipationRef::new(execution(1), coordinator, backend);
+        let base = NodeExecutionRef::new(execution(1), coordinator, backend);
 
         assert_eq!(base.verify_matches(base), Ok(()));
         assert_eq!(
-            base.verify_matches(ParticipationRef::new(
+            base.verify_matches(NodeExecutionRef::new(
                 execution(1),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 backend

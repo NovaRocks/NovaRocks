@@ -32,7 +32,10 @@ impl Core {
         Ok(())
     }
     pub(super) fn unavailable(&mut self, p: Part) -> Result<(), Error> {
-        let row = self.execution.owner_mut(p).ok_or(Error::UnknownOperation)?;
+        let row = self
+            .execution
+            .remote_node_execution_mut(p)
+            .ok_or(Error::UnknownOperation)?;
         if row.observation_lost {
             return Ok(());
         }
@@ -51,7 +54,7 @@ impl Core {
         self.subscriptions.stop(self.now, p)
     }
     pub(super) fn exhaustion(&mut self, ex: SubscriptionExhaustion) -> Result<(), Error> {
-        let p = ex.participation;
+        let p = ex.node_execution;
         self.unavailable(p)?;
         // A transport break and an authoritative Task failure can be
         // delivered in either order within the same original receiver pass.
@@ -68,7 +71,7 @@ impl Core {
         }
         let root = self.execution.root_seal_facts(false);
         for ex in losses {
-            let p = ex.participation;
+            let p = ex.node_execution;
             let needs_control = self
                 .execution
                 .result_terminal_control_recovery_deadline()
@@ -84,7 +87,7 @@ impl Core {
             {
                 continue;
             }
-            return Err(Error::ParticipantUnobservable {
+            return Err(Error::NodeExecutionUnobservable {
                 backend: p.worker_process_id(),
                 state: ex.state,
             });
@@ -93,8 +96,12 @@ impl Core {
     }
     pub(super) fn observe(&mut self, batch: ObservationBatch) -> Result<(), Error> {
         for item in batch.into_items() {
-            let p = item.participation;
-            if !self.execution.owner(p).is_some_and(|o| o.acknowledged()) {
+            let p = item.node_execution;
+            if !self
+                .execution
+                .remote_node_execution(p)
+                .is_some_and(|o| o.acknowledged())
+            {
                 return Err(Error::UnknownOperation);
             }
             let (disposition, ex) = match self.subscriptions.observe(self.now, item) {
@@ -122,8 +129,16 @@ impl Core {
     pub(super) fn counters(&mut self) -> Result<(), Error> {
         for counters in self.execution.take_counter_changes() {
             let task = counters.identity();
-            let p = self.execution.task(task.task_id()).unwrap().participation();
-            self.execution.owner_mut(p).unwrap().counts.remove(&task);
+            let p = self
+                .execution
+                .task(task.task_id())
+                .unwrap()
+                .node_execution();
+            self.execution
+                .remote_node_execution_mut(p)
+                .unwrap()
+                .counts
+                .remove(&task);
             self.info_candidates.insert(p);
             self.emit(
                 EffectClass::Publication,
@@ -197,7 +212,10 @@ impl Core {
             && matches!(self.terminal.terminal(), Some(AttemptTerminal::Completed))
             && self.terminal.stop_reason().is_none();
         for p in std::mem::take(&mut self.info_candidates) {
-            let row = self.execution.owner(p).ok_or(Error::UnknownOperation)?;
+            let row = self
+                .execution
+                .remote_node_execution(p)
+                .ok_or(Error::UnknownOperation)?;
             let diagnostics =
                 profile.max(lifecycle.filter(|_| self.headers[&p].material.has_runtime_filter));
             // Stop and counter closure can precede the logical owner's
@@ -237,14 +255,14 @@ impl Core {
             self.info_flights.insert(id);
             let deadline = end.min(
                 self.now
-                    .saturating_add(self.caps.for_kind(Kind::GetFinalParticipationInfo).get()),
+                    .saturating_add(self.caps.for_kind(Kind::GetFinalNodeExecutionInfo).get()),
             );
             self.effects.push(AttemptEffect {
                 id,
                 class: EffectClass::Settlement,
-                body: EffectBody::CollectParticipationInfo {
+                body: EffectBody::CollectNodeExecutionInfo {
                     request,
-                    participation: p,
+                    node_execution: p,
                     deadline,
                 },
             });
@@ -312,7 +330,12 @@ impl Core {
         self.convergence.begin(end);
         if first {
             for p in self.convergence.exact.clone().iter().copied() {
-                if !self.execution.owner(p).unwrap().may_have_started() {
+                if !self
+                    .execution
+                    .remote_node_execution(p)
+                    .unwrap()
+                    .may_have_started()
+                {
                     self.convergence.observe(p, Evidence::NeverEstablished);
                 }
                 self.info_candidates.insert(p);
@@ -330,7 +353,7 @@ impl Core {
         let remaining = self
             .execution
             .graph()
-            .participation_on_backend(original)
+            .node_execution_on_backend(original)
             .and_then(|p| {
                 self.dispatch
                     .remaining(self.headers[&p].operation, self.now)
@@ -389,7 +412,7 @@ impl Core {
                         class: EffectClass::Settlement,
                         body: EffectBody::ObserveProcess {
                             request,
-                            participation: p,
+                            node_execution: p,
                         },
                     });
                 }
@@ -419,11 +442,13 @@ impl Core {
             && self.info_flights.is_empty()
             && self.diagnostic_read.is_none()
             && self.diagnostic_publication.is_none()
-            && self
-                .convergence
-                .exact
-                .iter()
-                .all(|p| self.execution.owner(*p).unwrap().counts.is_empty())
+            && self.convergence.exact.iter().all(|p| {
+                self.execution
+                    .remote_node_execution(*p)
+                    .unwrap()
+                    .counts
+                    .is_empty()
+            })
         {
             self.convergence.observations_closing = true;
             self.emit(EffectClass::Cleanup, EffectBody::CloseObservations)?;

@@ -18,6 +18,6 @@ PLAN FRAGMENT 1
 1:PROJECT [payload] stats={rows=3}
   2:SCAN ${case_db}.misleading_sales_fact_dim_lineitem stats={rows=3}
        TABLE: ${case_db}.misleading_sales_fact_dim_lineitem
-       provider-filter scan=pr0 disposition=not-offered
+       connector-filter scan=cr0 disposition=not-offered
        columns: payload
        min-max stats

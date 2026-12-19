@@ -265,8 +265,8 @@ mod tests {
             effect,
             WorkerAction::Reply(reply)
                 if matches!(reply.body.as_ref(),
-                    novarocks_worker_decisions::participation::ParticipationReplyBody::Verdict(
-                        novarocks_worker_decisions::participation::RequestResult::Outcome(
+                    novarocks_worker_decisions::node_execution::NodeExecutionReplyBody::Verdict(
+                        novarocks_worker_decisions::node_execution::RequestResult::Outcome(
                             OperationOutcome::ResourceExhausted)))
         )));
         assert!(host.loader().unwrap().take_input_disposal().unwrap().run());

@@ -22,14 +22,14 @@ use crate::typed_read::system_page_source::{metadata_row_value, value_for_primit
 use novarocks_connector_api::connector::ConnectorDerivedView;
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_types::{ConnectorReadExecutionSchema, PureProviderCompileError};
+use novarocks_connector_types::{ConnectorReadExecutionSchema, PureConnectorCompileError};
 use novarocks_connector_types::{
     ConnectorViewColumn, ConnectorViewDefinition, ConnectorViewDialect,
 };
 use novarocks_sql_parser::{SYNTHETIC, ast, build, printer};
 use std::{alloc::Layout, sync::Arc};
 
-type Failure = PureProviderCompileError<ConnectorError>;
+type Failure = PureConnectorCompileError<ConnectorError>;
 
 pub(crate) fn definition(
     catalog: &str,

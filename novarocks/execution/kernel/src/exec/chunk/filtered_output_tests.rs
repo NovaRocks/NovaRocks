@@ -326,34 +326,34 @@ fn ordered_filter_creator_refuses_a_real_positive_tracker_limit_without_leaking_
 }
 
 #[test]
-fn ordered_filter_creator_provider_token_survives_the_last_cross_thread_buffer() {
-    use crate::exec::pipeline::async_writer::tests::provider_chunk_with_original_token;
+fn ordered_filter_creator_connector_token_survives_the_last_cross_thread_buffer() {
+    use crate::exec::pipeline::async_writer::tests::connector_chunk_with_original_token;
 
     let mut fixture = Fixture::new(false, Some(64 << 20));
     let tracker = fixture.tracker.clone();
-    let provider_tracker = LayoutProbe::new("ordered-filter-original-provider");
-    provider_tracker.reject_above(64 << 20);
+    let connector_tracker = LayoutProbe::new("ordered-filter-original-connector");
+    connector_tracker.reject_above(64 << 20);
     let original_typed = fixture.input.take().unwrap();
-    let (provider, stock) = provider_chunk_with_original_token(
+    let (connector, stock) = connector_chunk_with_original_token(
         original_typed.record_batch().clone(),
-        &provider_tracker,
+        &connector_tracker,
     );
-    let authority = provider.source_authority().owner_identity();
+    let authority = connector.source_authority().owner_identity();
     assert!(authority.0.is_none() && authority.1.is_some());
-    // The exact provider arrays enter through the real typed constructor under
+    // The exact connector arrays enter through the real typed constructor under
     // these independent explicit declarations. Sharing the original token is
     // separate from schema/type construction; no lease is taken or reminted.
     let mut typed = typed_fixture::chunk(
-        provider.record_batch().clone(),
+        connector.record_batch().clone(),
         &[SlotId::new(3), SlotId::new(8)],
         &[
             FunctionValueType::new(DataType::Utf8, true),
             FunctionValueType::new(DataType::Int64, true),
         ],
     );
-    typed.retain_source_buffer_funding(&provider);
+    typed.retain_source_buffer_funding(&connector);
     assert_eq!(typed.source_authority().owner_identity(), authority);
-    drop(provider);
+    drop(connector);
     drop(original_typed);
     fixture.construction = fixture
         ._factory
@@ -375,11 +375,11 @@ fn ordered_filter_creator_provider_token_survives_the_last_cross_thread_buffer()
     drop(output);
     drop(fixture);
     assert!(original.upgrade().is_some());
-    assert_eq!(provider_tracker.current(), i64::try_from(stock).unwrap());
+    assert_eq!(connector_tracker.current(), i64::try_from(stock).unwrap());
     assert_eq!(
-        provider_tracker.allocated(),
+        connector_tracker.allocated(),
         i64::try_from(stock).unwrap(),
-        "the original provider stock was never charged a second time"
+        "the original connector stock was never charged a second time"
     );
     assert!(
         tracker.current() > 0,
@@ -392,7 +392,7 @@ fn ordered_filter_creator_provider_token_survives_the_last_cross_thread_buffer()
     })
     .join()
     .unwrap();
-    assert_eq!(provider_tracker.current(), 0);
+    assert_eq!(connector_tracker.current(), 0);
     assert_eq!(tracker.current(), 0);
 }
 

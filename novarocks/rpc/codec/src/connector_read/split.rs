@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Validation for the provider-neutral split carrier.
+//! Validation for the connector-neutral split carrier.
 //!
 //! The common codec owns only scheduling facts and the public split category.
 //! The category message contains one opaque `ReadSplit` envelope; its concrete
-//! meaning is validated by the selected provider codec.
+//! meaning is validated by the selected connector codec.
 
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadSplitFacts, HostAddress, SplitWeight,
@@ -36,7 +36,7 @@ use super::{
 
 const MAX_HOST_BYTES: usize = 255;
 
-/// Public scheduling category. Provider split contents remain opaque.
+/// Public scheduling category. Connector split contents remain opaque.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SplitCategory {
     Data,
@@ -49,14 +49,14 @@ pub enum SplitCategory {
 /// A validated public split carrier.
 ///
 /// The raw DTO is retained for lossless forwarding, while the independently
-/// validated neutral scheduling facts and opaque provider payload are exposed
+/// validated neutral scheduling facts and opaque connector payload are exposed
 /// to their respective owners.
 #[derive(Clone, Debug)]
 pub struct ValidatedConnectorSplit {
     raw: dto::ConnectorSplit,
     facts: ConnectorReadSplitFacts,
     category: SplitCategory,
-    provider_payload: ConnectorEncodedPayload,
+    connector_payload: ConnectorEncodedPayload,
 }
 
 impl ValidatedConnectorSplit {
@@ -116,7 +116,7 @@ impl ValidatedConnectorSplit {
             ));
         }
 
-        let (category, provider_payload) = decode_category(
+        let (category, connector_payload) = decode_category(
             raw.category.as_ref().ok_or_else(|| {
                 missing(
                     path.clone().field("category"),
@@ -137,7 +137,7 @@ impl ValidatedConnectorSplit {
             raw,
             facts,
             category,
-            provider_payload,
+            connector_payload,
         })
     }
 
@@ -169,8 +169,8 @@ impl ValidatedConnectorSplit {
         self.category
     }
 
-    pub const fn provider_payload(&self) -> &ConnectorEncodedPayload {
-        &self.provider_payload
+    pub const fn connector_payload(&self) -> &ConnectorEncodedPayload {
+        &self.connector_payload
     }
 
     pub const fn as_proto(&self) -> &dto::ConnectorSplit {
@@ -189,28 +189,28 @@ fn decode_category(
     let (category, payload, payload_path) = match raw {
         dto::connector_split::Category::Data(value) => (
             SplitCategory::Data,
-            value.provider_payload.as_ref(),
-            path.field("data").field("provider_payload"),
+            value.connector_payload.as_ref(),
+            path.field("data").field("connector_payload"),
         ),
         dto::connector_split::Category::TableChanges(value) => (
             SplitCategory::TableChanges,
-            value.provider_payload.as_ref(),
-            path.field("table_changes").field("provider_payload"),
+            value.connector_payload.as_ref(),
+            path.field("table_changes").field("connector_payload"),
         ),
         dto::connector_split::Category::ChangeWindow(value) => (
             SplitCategory::ChangeWindow,
-            value.provider_payload.as_ref(),
-            path.field("change_window").field("provider_payload"),
+            value.connector_payload.as_ref(),
+            path.field("change_window").field("connector_payload"),
         ),
         dto::connector_split::Category::SystemRelation(value) => (
             SplitCategory::SystemRelation,
-            value.provider_payload.as_ref(),
-            path.field("system_relation").field("provider_payload"),
+            value.connector_payload.as_ref(),
+            path.field("system_relation").field("connector_payload"),
         ),
         dto::connector_split::Category::SystemManifest(value) => (
             SplitCategory::SystemManifest,
-            value.provider_payload.as_ref(),
-            path.field("system_manifest").field("provider_payload"),
+            value.connector_payload.as_ref(),
+            path.field("system_manifest").field("connector_payload"),
         ),
     };
     let payload = crate::connector_common::decode_embedded_connector_payload(

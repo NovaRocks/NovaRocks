@@ -204,7 +204,7 @@ async fn column_listings_propagate_unmarked_failures_after_staging_a_good_table(
                 .read(source.clone(), listing.typed(), &[])
                 .await
                 .unwrap_err();
-            assert_eq!(failure, SystemTableError::Provider(error));
+            assert_eq!(failure, SystemTableError::Connector(error));
             assert_eq!(*source.batch_sizes.lock().unwrap(), [2]);
         }
     }
@@ -227,7 +227,7 @@ async fn column_isolation_is_local_to_the_base_table_observation() {
                 .read(Arc::new(source), listing.typed(), &[])
                 .await
                 .unwrap_err();
-            assert_eq!(failure, SystemTableError::Provider(error));
+            assert_eq!(failure, SystemTableError::Connector(error));
         }
         let (binding, schema) = listing.relation();
         let error = unavailable(Stage::Load);
@@ -243,7 +243,7 @@ async fn column_isolation_is_local_to_the_base_table_observation() {
         )
         .await
         .unwrap_err();
-        assert_eq!(failure, SystemTableError::Provider(error));
+        assert_eq!(failure, SystemTableError::Connector(error));
     }
 }
 
@@ -287,7 +287,9 @@ async fn final_table_failure_rechecks_original_cancellation_and_deadline() {
                 .snapshot(&request)
                 .await
                 .unwrap_err();
-            assert!(matches!(error, SystemTableError::Provider(error) if error.kind() == expected));
+            assert!(
+                matches!(error, SystemTableError::Connector(error) if error.kind() == expected)
+            );
             assert_eq!(*source.batch_sizes.lock().unwrap(), [2]);
             assert_eq!(
                 source.calls.lock().unwrap().last().unwrap(),

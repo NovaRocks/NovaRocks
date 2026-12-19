@@ -88,7 +88,7 @@ struct RankRetention {
 const PRUNE_FACTOR: usize = 4;
 const PRUNE_MIN_ROWS: usize = 4096;
 
-pub struct CompiledSortProcessorFactory {
+pub struct SortOperatorFactory {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
@@ -103,7 +103,7 @@ pub struct CompiledSortProcessorFactory {
     error: Arc<RuntimeErrorState>,
 }
 
-impl CompiledSortProcessorFactory {
+impl SortOperatorFactory {
     pub(crate) fn try_new(
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
@@ -215,13 +215,13 @@ impl CompiledSortProcessorFactory {
     }
 }
 
-impl OperatorFactory for CompiledSortProcessorFactory {
+impl OperatorFactory for SortOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(CompiledSortProcessor {
+        Box::new(Transform::hydrating(SortOperator {
             name: self.name.clone(),
             program: Arc::clone(&self.program),
             sites: self.sites.clone(),
@@ -250,7 +250,7 @@ struct SortedRun {
     keys: CreatedSortColumns,
 }
 
-struct CompiledSortProcessor {
+struct SortOperator {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
@@ -270,7 +270,7 @@ struct CompiledSortProcessor {
     buffered_rows: usize,
 }
 
-impl CompiledSortProcessor {
+impl SortOperator {
     fn prepared_output(&self) -> ExecutionResult<&ChunkSchemaRef> {
         self.output.as_ref().ok_or_else(|| {
             crate::exec::pipeline::operator::ConstructionFailure::MissingOwner.into()
@@ -597,7 +597,7 @@ impl CompiledSortProcessor {
     }
 }
 
-impl OperatorLifecycle for CompiledSortProcessor {
+impl OperatorLifecycle for SortOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -646,8 +646,8 @@ impl OperatorLifecycle for CompiledSortProcessor {
     }
 }
 
-impl InputEncodingPolicy for CompiledSortProcessor {}
-impl TransformKernel for CompiledSortProcessor {
+impl InputEncodingPolicy for SortOperator {}
+impl TransformKernel for SortOperator {
     fn apply(
         &mut self,
         _: &mut DriverStep<'_>,

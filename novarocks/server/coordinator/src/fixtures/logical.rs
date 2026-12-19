@@ -285,7 +285,7 @@ impl CoordinatorFixture {
         let loan =
             original.expect("actual ActivateAttempt must issue its original link before binding");
         assert_eq!(activation, logical.start.first_attempt.activation);
-        let participations = Arc::from(logical.start.first_attempt.participations.as_ref());
+        let node_executions = Arc::from(logical.start.first_attempt.node_executions.as_ref());
         let input_loan = logical
             .parts
             .inputs
@@ -304,7 +304,7 @@ impl CoordinatorFixture {
                 loan,
                 activation,
                 logical_wake: logical.parts.wake.clone(),
-                participations,
+                node_executions,
                 input_loan,
             },
             script,

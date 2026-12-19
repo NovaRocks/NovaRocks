@@ -841,13 +841,13 @@ fn parse_meta_with_name_binding(
             "kill_fe_after_mv_known_committed" => {
                 meta.kill_fe_after_mv_known_committed = parse_bool(&raw_value)?;
             }
-            "restart_be_after_participation_creation_header_index" => {
+            "restart_be_after_node_execution_creation_header_index" => {
                 let value = raw_value.parse::<usize>().with_context(|| {
                     format!(
-                        "invalid restart_be_after_participation_creation_header_index: {raw_value}"
+                        "invalid restart_be_after_node_execution_creation_header_index: {raw_value}"
                     )
                 })?;
-                meta.restart_be_after_participation_creation_header_index = Some(value);
+                meta.restart_be_after_node_execution_creation_header_index = Some(value);
             }
             "kill_be_after_be_log_contains" => {
                 meta.kill_be_after_be_log_contains =
@@ -1359,9 +1359,9 @@ pub fn merge_meta(base: &QueryMeta, override_meta: &QueryMeta) -> QueryMeta {
             .or(base.restart_be_delay_ms),
         kill_fe_after_mv_known_committed: override_meta.kill_fe_after_mv_known_committed
             || base.kill_fe_after_mv_known_committed,
-        restart_be_after_participation_creation_header_index: override_meta
-            .restart_be_after_participation_creation_header_index
-            .or(base.restart_be_after_participation_creation_header_index),
+        restart_be_after_node_execution_creation_header_index: override_meta
+            .restart_be_after_node_execution_creation_header_index
+            .or(base.restart_be_after_node_execution_creation_header_index),
         restart_fe_after_step: override_meta.restart_fe_after_step || base.restart_fe_after_step,
         kill_fe_after_step: override_meta.kill_fe_after_step || base.kill_fe_after_step,
         publication_catalog_fault: override_meta
@@ -2708,7 +2708,7 @@ mod opt5_directive_tests {
         let re = meta_re();
         let lines = vec![
             "-- @kill_fe_after_mv_known_committed=true".to_string(),
-            "-- @restart_be_after_participation_creation_header_index=1".to_string(),
+            "-- @restart_be_after_node_execution_creation_header_index=1".to_string(),
             format!(
                 "-- @cancel_query_after_be_log_contains={} plan_node=0",
                 novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED
@@ -2719,7 +2719,7 @@ mod opt5_directive_tests {
 
         assert!(meta.kill_fe_after_mv_known_committed);
         assert_eq!(
-            meta.restart_be_after_participation_creation_header_index,
+            meta.restart_be_after_node_execution_creation_header_index,
             Some(1)
         );
         assert_eq!(
@@ -2738,13 +2738,13 @@ mod opt5_directive_tests {
     fn parse_meta_rejects_invalid_query_lifecycle_fault_number_with_context() {
         let re = meta_re();
         let error = parse_meta(
-            &["-- @restart_be_after_participation_creation_header_index=first".into()],
+            &["-- @restart_be_after_node_execution_creation_header_index=first".into()],
             &re,
         )
         .unwrap_err();
         assert!(
             format!("{error:#}")
-                .contains("invalid restart_be_after_participation_creation_header_index: first")
+                .contains("invalid restart_be_after_node_execution_creation_header_index: first")
         );
     }
 
@@ -3100,14 +3100,14 @@ mod opt5_directive_tests {
     fn merge_meta_inherits_and_overrides_query_lifecycle_fault_directives() {
         let base = QueryMeta {
             kill_fe_after_mv_known_committed: true,
-            restart_be_after_participation_creation_header_index: Some(0),
+            restart_be_after_node_execution_creation_header_index: Some(0),
             cancel_query_after_be_log_contains: Some("reader-open".to_string()),
             ..QueryMeta::default()
         };
         let inherited = merge_meta(&base, &QueryMeta::default());
         assert!(inherited.kill_fe_after_mv_known_committed);
         assert_eq!(
-            inherited.restart_be_after_participation_creation_header_index,
+            inherited.restart_be_after_node_execution_creation_header_index,
             Some(0)
         );
         assert_eq!(
@@ -3116,14 +3116,14 @@ mod opt5_directive_tests {
         );
 
         let override_meta = QueryMeta {
-            restart_be_after_participation_creation_header_index: Some(2),
+            restart_be_after_node_execution_creation_header_index: Some(2),
             cancel_query_after_be_log_contains: Some("metadata-open".to_string()),
             ..QueryMeta::default()
         };
         let overridden = merge_meta(&base, &override_meta);
         assert!(overridden.kill_fe_after_mv_known_committed);
         assert_eq!(
-            overridden.restart_be_after_participation_creation_header_index,
+            overridden.restart_be_after_node_execution_creation_header_index,
             Some(2)
         );
         assert_eq!(

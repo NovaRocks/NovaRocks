@@ -33,7 +33,7 @@ use novarocks_coordination_types::{
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
-    OperationKind, OperationOutcome, ParticipationRef, SafeDetail, TaskIdentity, TaskOperationId,
+    NodeExecutionRef, OperationKind, OperationOutcome, SafeDetail, TaskIdentity, TaskOperationId,
     failure::{FailureClass, FailureFact, FailureProjection},
     operation::OperationResult,
 };
@@ -45,8 +45,8 @@ fn operation(seed: u128) -> TaskOperationId {
 fn backend(seed: u128) -> WorkerProcessId {
     WorkerProcessId::try_from_bytes(operation(seed).to_bytes()).unwrap()
 }
-fn participation() -> ParticipationRef {
-    ParticipationRef::new(
+fn node_execution() -> NodeExecutionRef {
+    NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap(),
         CoordinatorProcessId::try_from_bytes(operation(700).to_bytes()).unwrap(),
         backend(1),
@@ -55,7 +55,7 @@ fn participation() -> ParticipationRef {
 
 #[test]
 fn projection_keeps_the_original_establish_or_create_refusal() {
-    let original = participation();
+    let original = node_execution();
     let operation_id = operation(100);
     let rejection = OperationResult::Verdict {
         outcome: OperationOutcome::IdentityMismatch,
@@ -73,7 +73,7 @@ fn projection_keeps_the_original_establish_or_create_refusal() {
             OperationKind::CreationHeader,
             TaskExecutionError::PreReadyHeaderRejected {
                 prior_unknown: false,
-                participation: original,
+                node_execution: original,
                 operation_id,
                 rejection: rejection.clone(),
             },
@@ -83,7 +83,7 @@ fn projection_keeps_the_original_establish_or_create_refusal() {
             TaskExecutionError::OperationFailed {
                 task: Some(task),
                 create_rejected_without_custody: false,
-                participation: original,
+                node_execution: original,
                 operation_id,
                 kind: OperationKind::CreateTask,
                 rejection: rejection.clone(),
@@ -95,7 +95,7 @@ fn projection_keeps_the_original_establish_or_create_refusal() {
         assert_eq!(
             actual.input().site(),
             novarocks_coordination_types::ExecutionFailureSite::Operation {
-                participation: original,
+                node_execution: original,
                 operation_id,
                 kind
             }
@@ -118,9 +118,9 @@ fn attempt_owner_failure_and_worker_owner_failure_keep_distinct_original_facts()
     );
     assert_eq!(attempt.input().detail().as_str(), "Attempt Core failed");
     let worker = operation_failure_input(
-        participation(),
+        node_execution(),
         operation(100),
-        OperationKind::ReleaseParticipation,
+        OperationKind::ReleaseNodeExecution,
         &OperationResult::Verdict {
             outcome: OperationOutcome::OwnerFailed,
             detail: None,
@@ -131,14 +131,14 @@ fn attempt_owner_failure_and_worker_owner_failure_keep_distinct_original_facts()
     assert_ne!(worker.fact(), attempt.input().fact());
     assert_eq!(
         worker.detail().as_str(),
-        "ReleaseParticipation returned OwnerFailed"
+        "ReleaseNodeExecution returned OwnerFailed"
     );
     assert_eq!(
         worker.site(),
         ExecutionFailureSite::Operation {
-            participation: participation(),
+            node_execution: node_execution(),
             operation_id: operation(100),
-            kind: OperationKind::ReleaseParticipation
+            kind: OperationKind::ReleaseNodeExecution
         }
     );
 }
@@ -186,13 +186,13 @@ use novarocks_coordination_types::{
     logical_port as lp,
 };
 use novarocks_execution_types::{
-    ParticipationReceipt, ParticipationState, TaskFailure, TerminationDetail,
+    NodeExecutionReceipt, NodeExecutionState, TaskFailure, TerminationDetail,
 };
 fn action(n: u64) -> AttemptActionId {
     AttemptActionId::new(NonZeroU64::new(n).unwrap())
 }
-fn identity() -> (AttemptActivationIdentity, ParticipationRef, TaskOperationId) {
-    let p = participation();
+fn identity() -> (AttemptActivationIdentity, NodeExecutionRef, TaskOperationId) {
+    let p = node_execution();
     (
         AttemptActivationIdentity::from_parts(72, p.query_execution_id(), 9),
         p,
@@ -211,7 +211,7 @@ fn abort(
             abort_action: action(10),
             generation: action(30),
             receipt_generation,
-            participation: p,
+            node_execution: p,
             operation_id: op,
             settlement,
         },
@@ -220,10 +220,10 @@ fn abort(
 fn receipt(
     message: &AttemptToLogical<AttemptFailure>,
     outcome: OperationOutcome,
-    state: ParticipationState,
+    state: NodeExecutionState,
 ) -> AbortReceiptFact {
     let AttemptToLogicalBody::AbortSettlement {
-        participation,
+        node_execution,
         operation_id,
         receipt_generation,
         ..
@@ -234,9 +234,9 @@ fn receipt(
     AbortReceiptFact {
         generation: receipt_generation.unwrap(),
         operation_id,
-        kind: OperationKind::AbortParticipation,
+        kind: OperationKind::AbortNodeExecution,
         outcome,
-        receipt: Some(ParticipationReceipt::new(participation, state)),
+        receipt: Some(NodeExecutionReceipt::new(node_execution, state)),
     }
 }
 #[test]
@@ -244,14 +244,14 @@ fn exact_older_physical_worker_receipt_preserves_logical_abort_and_all_closing_s
     for outcome in [
         OperationOutcome::Accepted,
         OperationOutcome::Idempotent,
-        OperationOutcome::ParticipationTerminalReceipt,
+        OperationOutcome::NodeExecutionTerminalReceipt,
         OperationOutcome::Gone,
     ] {
         for state in [
-            ParticipationState::Aborting,
-            ParticipationState::Releasing,
-            ParticipationState::TerminalRetained,
-            ParticipationState::Gone,
+            NodeExecutionState::Aborting,
+            NodeExecutionState::Releasing,
+            NodeExecutionState::TerminalRetained,
+            NodeExecutionState::Gone,
         ] {
             let message = abort(AbortIssueSettlement::Worker(outcome), Some(action(20)));
             let original = receipt(&message, outcome, state);
@@ -260,7 +260,7 @@ fn exact_older_physical_worker_receipt_preserves_logical_abort_and_all_closing_s
             let projected = project_abort_settlement(&message, &mut |p, op, generation| {
                 resolved += 1;
                 assert_eq!(generation, action(20));
-                assert_eq!(p, original.receipt.as_ref().unwrap().participation());
+                assert_eq!(p, original.receipt.as_ref().unwrap().node_execution());
                 assert_eq!(op, original.operation_id);
                 Some(original.clone())
             })
@@ -282,7 +282,7 @@ fn every_original_abort_receipt_axis_is_checked_before_positive_projection() {
         let mut original = receipt(
             &message,
             OperationOutcome::Accepted,
-            ParticipationState::Aborting,
+            NodeExecutionState::Aborting,
         );
         let expected = match fault {
             0 => {
@@ -297,7 +297,7 @@ fn every_original_abort_receipt_axis_is_checked_before_positive_projection() {
                 AbortProjectionError::WrongOperation
             }
             2 => {
-                original.kind = OperationKind::UpdateParticipation;
+                original.kind = OperationKind::UpdateNodeExecution;
                 AbortProjectionError::WrongKind
             }
             3 => {
@@ -306,25 +306,25 @@ fn every_original_abort_receipt_axis_is_checked_before_positive_projection() {
             }
             4 => {
                 original.receipt = None;
-                AbortProjectionError::MissingParticipationReceipt
+                AbortProjectionError::MissingNodeExecutionReceipt
             }
             5 => {
                 let (_, p, _) = identity();
-                let foreign = ParticipationRef::new(
+                let foreign = NodeExecutionRef::new(
                     p.query_execution_id(),
                     p.coordinator_process_id(),
                     backend(999),
                 );
-                original.receipt = Some(ParticipationReceipt::new(
+                original.receipt = Some(NodeExecutionReceipt::new(
                     foreign,
-                    ParticipationState::Aborting,
+                    NodeExecutionState::Aborting,
                 ));
-                AbortProjectionError::WrongParticipation
+                AbortProjectionError::WrongNodeExecution
             }
             6 => {
-                original.receipt = Some(ParticipationReceipt::new(
-                    original.receipt.as_ref().unwrap().participation(),
-                    ParticipationState::Active,
+                original.receipt = Some(NodeExecutionReceipt::new(
+                    original.receipt.as_ref().unwrap().node_execution(),
+                    NodeExecutionState::Active,
                 ));
                 AbortProjectionError::NonClosingReceipt
             }
@@ -348,7 +348,7 @@ fn every_original_abort_receipt_axis_is_checked_before_positive_projection() {
     let original = receipt(
         &message,
         OperationOutcome::OwnerFailed,
-        ParticipationState::Aborting,
+        NodeExecutionState::Aborting,
     );
     assert_eq!(
         project_abort_settlement(&message, &mut |_, _, _| Some(original.clone())).unwrap_err(),
@@ -475,7 +475,7 @@ fn logical_identity_refusal_roundtrips_with_same_definitive_input() {
         ),
         SafeDetail::truncating("original CreateTask identity mismatch"),
         ExecutionFailureSite::Operation {
-            participation: p,
+            node_execution: p,
             operation_id: op,
             kind: OperationKind::CreateTask,
         },

@@ -217,13 +217,13 @@ mod sequences {
     use crate::fixtures::*;
 
     use novarocks_execution_types::{
-        AbortCause, CancelReason, OperationOutcome, ParticipationState, TaskConclusion,
+        AbortCause, CancelReason, NodeExecutionState, OperationOutcome, TaskConclusion,
         TaskOutputFacts, TaskState, TerminationDetail,
     };
     use novarocks_worker_decisions::{
         creation::RequestReplyTag,
-        participation::{
-            ParticipationCommand, ParticipationEffect, ParticipationInput, ParticipationReplyBody,
+        node_execution::{
+            NodeExecutionCommand, NodeExecutionEffect, NodeExecutionInput, NodeExecutionReplyBody,
             PhysicalFact, RequestResult,
         },
         proposal_summary::Proposal,
@@ -240,7 +240,7 @@ mod sequences {
         let first = core
             .handle(
                 at(0),
-                ParticipationInput::Settle {
+                NodeExecutionInput::Settle {
                     task: task(1),
                     work: NonZeroU64::new(1).unwrap(),
                 },
@@ -249,7 +249,7 @@ mod sequences {
             .unwrap();
         assert_eq!(
             first.effects,
-            [ParticipationEffect::SettlementBarrier {
+            [NodeExecutionEffect::SettlementBarrier {
                 task: task(1),
                 work: NonZeroU64::new(1).unwrap(),
             }]
@@ -261,7 +261,7 @@ mod sequences {
         let queued = core
             .handle(
                 at(1),
-                ParticipationInput::Proposal {
+                NodeExecutionInput::Proposal {
                     task: task(1),
                     proposal: proposal(cancellation.clone()),
                 },
@@ -272,7 +272,7 @@ mod sequences {
         let second = core
             .handle(
                 at(1),
-                ParticipationInput::Settle {
+                NodeExecutionInput::Settle {
                     task: task(1),
                     work: NonZeroU64::new(2).unwrap(),
                 },
@@ -285,7 +285,7 @@ mod sequences {
             .iter()
             .position(|effect| {
                 matches!(effect,
-        ParticipationEffect::PublishConclusion { conclusion, .. } if conclusion == &cancellation)
+        NodeExecutionEffect::PublishConclusion { conclusion, .. } if conclusion == &cancellation)
             })
             .unwrap();
         let barrier = second
@@ -293,7 +293,7 @@ mod sequences {
             .iter()
             .position(|effect| {
                 matches!(effect,
-        ParticipationEffect::SettlementBarrier { work, .. } if *work == NonZeroU64::new(2).unwrap())
+        NodeExecutionEffect::SettlementBarrier { work, .. } if *work == NonZeroU64::new(2).unwrap())
             })
             .unwrap();
         assert!(publication < barrier);
@@ -335,7 +335,7 @@ mod sequences {
         };
         core.handle(
             at(0),
-            ParticipationInput::Proposal {
+            NodeExecutionInput::Proposal {
                 task: task(1),
                 proposal: proposal(1),
             },
@@ -344,14 +344,14 @@ mod sequences {
         .unwrap();
         core.handle(
             at(0),
-            ParticipationInput::Adjudicate { task: task(1) },
+            NodeExecutionInput::Adjudicate { task: task(1) },
             &mut port,
         )
         .unwrap();
         let version = core.task(task(1)).unwrap().version;
         core.handle(
             at(1),
-            ParticipationInput::Proposal {
+            NodeExecutionInput::Proposal {
                 task: task(1),
                 proposal: proposal(2),
             },
@@ -361,14 +361,14 @@ mod sequences {
         let keep = core
             .handle(
                 at(1),
-                ParticipationInput::Adjudicate { task: task(1) },
+                NodeExecutionInput::Adjudicate { task: task(1) },
                 &mut port,
             )
             .unwrap();
         assert_eq!(core.task(task(1)).unwrap().version, version);
         assert_eq!(
             keep.effects,
-            vec![ParticipationEffect::DisposeSource {
+            vec![NodeExecutionEffect::DisposeSource {
                 task: task(1),
                 source: SourceId(2)
             }]
@@ -405,7 +405,7 @@ mod sequences {
                 let step = core
                     .handle(
                         at(0),
-                        ParticipationInput::Summary {
+                        NodeExecutionInput::Summary {
                             task: task(u32::from(number)),
                             generation: NonZeroU64::new(1).unwrap(),
                             cut: None,
@@ -417,14 +417,14 @@ mod sequences {
                 let disposed: Vec<_> = step
                     .effects
                     .into_iter()
-                    .filter(|effect| matches!(effect, ParticipationEffect::DisposeSource { .. }))
+                    .filter(|effect| matches!(effect, NodeExecutionEffect::DisposeSource { .. }))
                     .collect();
                 if occurrence == 1 {
                     assert!(disposed.is_empty());
                 } else {
                     assert_eq!(
                         disposed,
-                        vec![ParticipationEffect::DisposeSource {
+                        vec![NodeExecutionEffect::DisposeSource {
                             task: task(u32::from(number)),
                             source: SourceId(2),
                         }]
@@ -450,7 +450,7 @@ mod sequences {
                 loaded(&mut core, &mut port, n);
                 core.handle(
                     at(0),
-                    ParticipationInput::Installed {
+                    NodeExecutionInput::Installed {
                         task: task(n.into()),
                     },
                     &mut port,
@@ -467,13 +467,13 @@ mod sequences {
             let mut preceding = ProposalSummary::default();
             preceding.push(proposal(first.clone()));
             // A's preceding segment was already admitted by its driver, but has
-            // not reached the core yet. The participation close only schedules its cut.
+            // not reached the core yet. The node execution close only schedules its cut.
             let begin = core
                 .apply_fixture(
                     at(0),
                     rpc(
                         operation(5),
-                        ParticipationCommand::Abort {
+                        NodeExecutionCommand::Abort {
                             cause: AbortCause::QueryFailed,
                         },
                     ),
@@ -487,10 +487,10 @@ mod sequences {
                     .any(|reply| reply.request.token == port.request_token(operation(5)))
             );
             let a = &begin;
-            assert!(a.effects.contains(&ParticipationEffect::ApplyTaskClose {
+            assert!(a.effects.contains(&NodeExecutionEffect::ApplyTaskClose {
                 task: task(1),
                 generation: NonZeroU64::new(2).unwrap(),
-                intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
+                intent: novarocks_worker_decisions::node_execution::TaskCloseIntent::Abort(
                     novarocks_execution_types::AbortCause::QueryFailed
                 ),
             }));
@@ -499,10 +499,10 @@ mod sequences {
                 1
             );
             let b = &begin;
-            assert!(b.effects.contains(&ParticipationEffect::ApplyTaskClose {
+            assert!(b.effects.contains(&NodeExecutionEffect::ApplyTaskClose {
                 task: task(2),
                 generation: NonZeroU64::new(2).unwrap(),
-                intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
+                intent: novarocks_worker_decisions::node_execution::TaskCloseIntent::Abort(
                     novarocks_execution_types::AbortCause::QueryFailed
                 ),
             }));
@@ -511,7 +511,7 @@ mod sequences {
                     at(0),
                     rpc(
                         operation(6),
-                        ParticipationCommand::Abort {
+                        NodeExecutionCommand::Abort {
                             cause: AbortCause::QueryFailed,
                         },
                     ),
@@ -522,10 +522,10 @@ mod sequences {
             let b_applied = core
                 .handle(
                     at(0),
-                    ParticipationInput::ApplyTaskClose {
+                    NodeExecutionInput::ApplyTaskClose {
                         task: task(2),
                         generation: NonZeroU64::new(2).unwrap(),
-                        intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
+                        intent: novarocks_worker_decisions::node_execution::TaskCloseIntent::Abort(
                             novarocks_execution_types::AbortCause::QueryFailed,
                         ),
                     },
@@ -551,7 +551,7 @@ mod sequences {
             // predecessor required before the close action can apply.
             core.handle(
                 at(0),
-                ParticipationInput::Summary {
+                NodeExecutionInput::Summary {
                     task: task(1),
                     generation: NonZeroU64::new(1).unwrap(),
                     cut: None,
@@ -567,10 +567,10 @@ mod sequences {
             let _a_applied = core
                 .handle(
                     at(0),
-                    ParticipationInput::ApplyTaskClose {
+                    NodeExecutionInput::ApplyTaskClose {
                         task: task(1),
                         generation: NonZeroU64::new(2).unwrap(),
-                        intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
+                        intent: novarocks_worker_decisions::node_execution::TaskCloseIntent::Abort(
                             novarocks_execution_types::AbortCause::QueryFailed,
                         ),
                     },
@@ -578,20 +578,20 @@ mod sequences {
                 )
                 .unwrap();
             assert_eq!(core.task(task(1)).unwrap().conclusion.accepted, Some(first));
-            assert_participation_acknowledgement(
+            assert_node_execution_acknowledgement(
                 &begin.requests,
                 port.request_token(operation(5)),
                 OperationOutcome::Accepted,
-                ParticipationState::Aborting,
+                NodeExecutionState::Aborting,
                 Some(AbortCause::QueryFailed),
             );
             assert!(!core.task(task(1)).unwrap().loader_exited);
             assert!(!core.task(task(1)).unwrap().actual_stopped);
-            assert_participation_acknowledgement(
+            assert_node_execution_acknowledgement(
                 &another_abort.requests,
                 port.request_token(operation(6)),
-                OperationOutcome::ParticipationTerminalReceipt,
-                ParticipationState::Aborting,
+                OperationOutcome::NodeExecutionTerminalReceipt,
+                NodeExecutionState::Aborting,
                 Some(AbortCause::QueryFailed),
             );
             let failure = TaskFailure::new(
@@ -610,7 +610,7 @@ mod sequences {
             });
             core.handle(
                 at(0),
-                ParticipationInput::Summary {
+                NodeExecutionInput::Summary {
                     task: task(1),
                     generation: NonZeroU64::new(2).unwrap(),
                     cut: None,
@@ -635,7 +635,7 @@ mod sequences {
         }
     }
     #[test]
-    fn a_preparation_failure_before_its_ordered_close_is_not_preempted_by_participation_abort() {
+    fn a_preparation_failure_before_its_ordered_close_is_not_preempted_by_node_execution_abort() {
         use novarocks_execution_types::{
             SafeDetail, TaskFailure, TaskFailurePhase,
             failure::{FailureClass, FailureFact, FailureReason, domain},
@@ -663,7 +663,7 @@ mod sequences {
             at(0),
             rpc(
                 operation(5),
-                ParticipationCommand::Abort {
+                NodeExecutionCommand::Abort {
                     cause: AbortCause::QueryFailed,
                 },
             ),
@@ -673,7 +673,7 @@ mod sequences {
 
         core.handle(
             at(0),
-            ParticipationInput::PreparationBodyFailure {
+            NodeExecutionInput::PreparationBodyFailure {
                 task: task(1),
                 preparing: projection(TaskFailurePhase::Preparation),
                 executing: projection(TaskFailurePhase::Execution),
@@ -687,10 +687,10 @@ mod sequences {
         );
         core.handle(
             at(0),
-            ParticipationInput::ApplyTaskClose {
+            NodeExecutionInput::ApplyTaskClose {
                 task: task(1),
                 generation: NonZeroU64::new(2).unwrap(),
-                intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
+                intent: novarocks_worker_decisions::node_execution::TaskCloseIntent::Abort(
                     novarocks_execution_types::AbortCause::QueryFailed,
                 ),
             },
@@ -732,7 +732,7 @@ mod sequences {
                 at(0),
                 rpc(
                     operation(5),
-                    ParticipationCommand::Abort {
+                    NodeExecutionCommand::Abort {
                         cause: AbortCause::QueryFailed,
                     },
                 ),
@@ -742,7 +742,7 @@ mod sequences {
 
         core.handle(
             at(0),
-            ParticipationInput::Summary {
+            NodeExecutionInput::Summary {
                 task: task(1),
                 generation: NonZeroU64::new(1).unwrap(),
                 cut: None,
@@ -754,10 +754,10 @@ mod sequences {
         let closed = core
             .handle(
                 at(0),
-                ParticipationInput::ApplyTaskClose {
+                NodeExecutionInput::ApplyTaskClose {
                     task: task(1),
                     generation: NonZeroU64::new(2).unwrap(),
-                    intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
+                    intent: novarocks_worker_decisions::node_execution::TaskCloseIntent::Abort(
                         novarocks_execution_types::AbortCause::QueryFailed,
                     ),
                 },
@@ -771,16 +771,16 @@ mod sequences {
         assert!(
             !closed
                 .effects
-                .contains(&ParticipationEffect::DisposeSource {
+                .contains(&NodeExecutionEffect::DisposeSource {
                     task: task(1),
                     source: SourceId(17)
                 })
         );
-        assert_participation_acknowledgement(
+        assert_node_execution_acknowledgement(
             &begin.requests,
             port.request_token(operation(5)),
             OperationOutcome::Accepted,
-            ParticipationState::Aborting,
+            NodeExecutionState::Aborting,
             Some(AbortCause::QueryFailed),
         );
         assert!(!core.task(task(1)).unwrap().actual_stopped);
@@ -788,7 +788,7 @@ mod sequences {
     }
     #[test]
     fn succeeded_proposal_requires_actual_stop_and_complete_output_before_handoff() {
-        use novarocks_worker_decisions::participation::CoreError;
+        use novarocks_worker_decisions::node_execution::CoreError;
         let mut core = core();
         let mut port = Port::default();
         activate(&mut core, &mut port);
@@ -797,7 +797,7 @@ mod sequences {
         for complete_output in [false, true] {
             core.handle(
                 at(0),
-                ParticipationInput::OutputFacts {
+                NodeExecutionInput::OutputFacts {
                     task: task(1),
                     facts: TaskOutputFacts::new(complete_output),
                 },
@@ -807,7 +807,7 @@ mod sequences {
             assert_eq!(
                 core.handle(
                     at(0),
-                    ParticipationInput::Proposal {
+                    NodeExecutionInput::Proposal {
                         task: task(1),
                         proposal: proposal(TaskConclusion::Succeeded),
                     },
@@ -822,7 +822,7 @@ mod sequences {
         let _stopped = core
             .handle(
                 at(0),
-                ParticipationInput::Physical {
+                NodeExecutionInput::Physical {
                     task: task(1),
                     fact: PhysicalFact::ActualStopped,
                 },
@@ -833,7 +833,7 @@ mod sequences {
         let _accepted = core
             .handle(
                 at(0),
-                ParticipationInput::Proposal {
+                NodeExecutionInput::Proposal {
                     task: task(1),
                     proposal: proposal(TaskConclusion::Succeeded),
                 },
@@ -843,7 +843,7 @@ mod sequences {
 
         core.handle(
             at(0),
-            ParticipationInput::Adjudicate { task: task(1) },
+            NodeExecutionInput::Adjudicate { task: task(1) },
             &mut port,
         )
         .unwrap();
@@ -860,7 +860,7 @@ mod sequences {
         let intent = completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: Some(TaskOutputFacts::new(true)),
             },
@@ -876,7 +876,7 @@ mod sequences {
         let exited = completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: None,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -893,14 +893,14 @@ mod sequences {
             !exited
                 .effects
                 .iter()
-                .any(|effect| matches!(effect, ParticipationEffect::RetireTask { .. }))
+                .any(|effect| matches!(effect, NodeExecutionEffect::RetireTask { .. }))
         );
         let published = record.published.clone();
         assert!(
             completion_step(
                 &mut core,
                 &mut port,
-                ParticipationInput::CompletionExited {
+                NodeExecutionInput::CompletionExited {
                     task: task(1),
                     operators: None,
                     counters: novarocks_execution_types::TaskExecutionCounters::default()
@@ -918,12 +918,12 @@ mod sequences {
     }
     #[test]
     fn completion_exit_can_precede_success_intent_and_later_output_facts_close_it() {
-        use novarocks_worker_decisions::participation::CoreError;
+        use novarocks_worker_decisions::node_execution::CoreError;
         let (mut core, mut port) = completion_fixture();
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: None,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -933,7 +933,7 @@ mod sequences {
         assert_eq!(
             core.handle(
                 at(0),
-                ParticipationInput::Proposal {
+                NodeExecutionInput::Proposal {
                     task: task(1),
                     proposal: proposal(TaskConclusion::Succeeded),
                 },
@@ -946,7 +946,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: None,
             },
@@ -956,7 +956,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::OutputFacts {
+            NodeExecutionInput::OutputFacts {
                 task: task(1),
                 facts: TaskOutputFacts::new(true),
             },
@@ -970,7 +970,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: Some(TaskOutputFacts::new(true)),
             },
@@ -978,7 +978,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Physical {
+            NodeExecutionInput::Physical {
                 task: task(1),
                 fact: PhysicalFact::ActualStopped,
             },
@@ -990,7 +990,7 @@ mod sequences {
     }
     #[test]
     fn the_last_original_publication_hold_retries_success_without_waiting_for_whole_preparation() {
-        use novarocks_worker_decisions::participation::PreparationExitOwner;
+        use novarocks_worker_decisions::node_execution::PreparationExitOwner;
         let (mut core, mut port) = completion_fixture();
         for preparation_exit_owner in [
             PreparationExitOwner::Admission,
@@ -999,7 +999,7 @@ mod sequences {
             completion_step(
                 &mut core,
                 &mut port,
-                ParticipationInput::PreparationExitHold {
+                NodeExecutionInput::PreparationExitHold {
                     task: task(1),
                     preparation_exit_owner,
                     held: true,
@@ -1009,7 +1009,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: Some(TaskOutputFacts::new(true)),
             },
@@ -1017,7 +1017,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: None,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -1026,7 +1026,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Physical {
+            NodeExecutionInput::Physical {
                 task: task(1),
                 fact: PhysicalFact::PreparationBodyExited,
             },
@@ -1036,7 +1036,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::PreparationExitHold {
+            NodeExecutionInput::PreparationExitHold {
                 task: task(1),
                 preparation_exit_owner: PreparationExitOwner::Admission,
                 held: false,
@@ -1046,7 +1046,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::PreparationExitHold {
+            NodeExecutionInput::PreparationExitHold {
                 task: task(1),
                 preparation_exit_owner: PreparationExitOwner::Preparation,
                 held: false,
@@ -1060,12 +1060,12 @@ mod sequences {
     #[test]
     fn successful_root_production_waits_for_output_and_drain_reply_follows_the_terminal_publication()
      {
-        use novarocks_worker_decisions::participation::RootDrainVerdict;
+        use novarocks_worker_decisions::node_execution::RootDrainVerdict;
         let (mut core, mut port) = completion_fixture();
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: None,
             },
@@ -1073,12 +1073,12 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Flushing { task: task(1) },
+            NodeExecutionInput::Flushing { task: task(1) },
         );
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: None,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -1088,9 +1088,9 @@ mod sequences {
         assert!(core.task(task(1)).unwrap().completion_success_pending);
         // The channel fact keeps the same original correlation even after the
         // data wait deadline. It does not re-enter business RPC admission.
-        port.next_participation_input += 1;
-        let token = NonZeroU64::new(1_000_000 + port.next_participation_input).unwrap();
-        port.participation_tokens.insert(operation(10), token);
+        port.next_node_execution_input += 1;
+        let token = NonZeroU64::new(1_000_000 + port.next_node_execution_input).unwrap();
+        port.node_execution_tokens.insert(operation(10), token);
         let drained = core
             .handle_root_end_acknowledged(
                 at(0),
@@ -1110,7 +1110,7 @@ mod sequences {
             .effects
             .iter()
             .find_map(|effect| match effect {
-                ParticipationEffect::PublishTask {
+                NodeExecutionEffect::PublishTask {
                     state: TaskState::Finished,
                     snapshot,
                     version,
@@ -1131,7 +1131,7 @@ mod sequences {
             RequestResult::Outcome(OperationOutcome::Accepted)
         );
         assert!(
-            matches!(reply.body.as_ref(), ParticipationReplyBody::RootDrain(RootDrainVerdict::Published(version)) if *version == terminal_version)
+            matches!(reply.body.as_ref(), NodeExecutionReplyBody::RootDrain(RootDrainVerdict::Published(version)) if *version == terminal_version)
         );
         assert!(record.output.responsibility_complete());
         assert!(
@@ -1146,7 +1146,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: Some(TaskOutputFacts::new(true)),
             },
@@ -1156,7 +1156,7 @@ mod sequences {
             &mut port,
             rpc(
                 operation(10),
-                ParticipationCommand::Cancel {
+                NodeExecutionCommand::Cancel {
                     task: task(1),
                     reason: CancelReason::UpstreamNoLongerNeeded,
                 },
@@ -1166,7 +1166,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: None,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -1183,7 +1183,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: None,
             },
@@ -1191,7 +1191,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: None,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -1203,7 +1203,7 @@ mod sequences {
             &mut port,
             rpc(
                 operation(10),
-                ParticipationCommand::Cancel {
+                NodeExecutionCommand::Cancel {
                     task: task(1),
                     reason: CancelReason::UpstreamNoLongerNeeded,
                 },
@@ -1216,14 +1216,14 @@ mod sequences {
     }
     #[test]
     fn a_cancel_seal_wait_replays_only_after_resume_and_keeps_the_original_terminal_status() {
-        use novarocks_worker_decisions::participation::TaskReadCommand;
+        use novarocks_worker_decisions::node_execution::TaskReadCommand;
         let (mut core, mut port) = completion_fixture();
         let command = TaskReadCommand::Cancel {
             reason: CancelReason::UpstreamNoLongerNeeded,
         };
         assert!(matches!(
             command.into_command(task(1)),
-            ParticipationCommand::Cancel { task: identity, reason: CancelReason::UpstreamNoLongerNeeded }
+            NodeExecutionCommand::Cancel { task: identity, reason: CancelReason::UpstreamNoLongerNeeded }
                 if identity == task(1)
         ));
         let token = NonZeroU64::new(9_000_020).unwrap();
@@ -1238,7 +1238,7 @@ mod sequences {
             .handle_request(
                 at(0),
                 original,
-                ParticipationCommand::AwaitTaskReadSeal {
+                NodeExecutionCommand::AwaitTaskReadSeal {
                     task: task(1),
                     command,
                 },
@@ -1252,7 +1252,7 @@ mod sequences {
         let wrong = core
             .handle(
                 at(0),
-                ParticipationInput::ResumeTaskRead {
+                NodeExecutionInput::ResumeTaskRead {
                     request: token,
                     task: task(2),
                 },
@@ -1266,7 +1266,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: Some(TaskOutputFacts::new(true)),
             },
@@ -1274,7 +1274,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: None,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -1285,7 +1285,7 @@ mod sequences {
         let resumed = core
             .handle(
                 at(1),
-                ParticipationInput::ResumeTaskRead {
+                NodeExecutionInput::ResumeTaskRead {
                     request: token,
                     task: task(1),
                 },
@@ -1296,7 +1296,7 @@ mod sequences {
         assert_eq!(resumed.requests[0].request, original);
         assert!(matches!(
             resumed.requests[0].body.as_ref(),
-            ParticipationReplyBody::Task { outcome: OperationOutcome::Accepted, status }
+            NodeExecutionReplyBody::Task { outcome: OperationOutcome::Accepted, status }
                 if status.as_ref() == &terminal
         ));
         assert!(resumed.effects.is_empty());
@@ -1309,7 +1309,7 @@ mod sequences {
         let repeated = core
             .handle(
                 at(1),
-                ParticipationInput::ResumeTaskRead {
+                NodeExecutionInput::ResumeTaskRead {
                     request: token,
                     task: task(1),
                 },
@@ -1328,7 +1328,7 @@ mod sequences {
             .handle_request(
                 at(1),
                 expiring,
-                ParticipationCommand::AwaitTaskReadSeal {
+                NodeExecutionCommand::AwaitTaskReadSeal {
                     task: task(1),
                     command,
                 },
@@ -1337,7 +1337,7 @@ mod sequences {
             .unwrap();
         assert!(waiting.requests.is_empty() && waiting.effects.is_empty());
         let expired = core
-            .handle(at(2), ParticipationInput::Tick, &mut port)
+            .handle(at(2), NodeExecutionInput::Tick, &mut port)
             .unwrap();
         assert_eq!(expired.requests.len(), 1);
         assert_eq!(expired.requests[0].request, expiring);
@@ -1348,7 +1348,7 @@ mod sequences {
         let late = core
             .handle(
                 at(3),
-                ParticipationInput::ResumeTaskRead {
+                NodeExecutionInput::ResumeTaskRead {
                     request: expiring_token,
                     task: task(1),
                 },
@@ -1361,7 +1361,7 @@ mod sequences {
     }
     #[test]
     fn a_read_seal_wait_keeps_its_original_deadline_and_late_resume_cannot_revive_it() {
-        use novarocks_worker_decisions::participation::TaskReadCommand;
+        use novarocks_worker_decisions::node_execution::TaskReadCommand;
         let (mut core, mut port) = completion_fixture();
         let token = NonZeroU64::new(9_000_001).unwrap();
         let original = RequestReplyTag {
@@ -1373,7 +1373,7 @@ mod sequences {
             .handle_request(
                 at(0),
                 original,
-                ParticipationCommand::AwaitTaskReadSeal {
+                NodeExecutionCommand::AwaitTaskReadSeal {
                     task: task(1),
                     command: TaskReadCommand::DynamicFilters { acknowledged: None },
                 },
@@ -1388,7 +1388,7 @@ mod sequences {
         let wrong = core
             .handle(
                 at(1),
-                ParticipationInput::ResumeTaskRead {
+                NodeExecutionInput::ResumeTaskRead {
                     request: token,
                     task: task(2),
                 },
@@ -1399,7 +1399,7 @@ mod sequences {
         let resumed = core
             .handle(
                 at(1),
-                ParticipationInput::ResumeTaskRead {
+                NodeExecutionInput::ResumeTaskRead {
                     request: token,
                     task: task(1),
                 },
@@ -1416,7 +1416,7 @@ mod sequences {
         let repeated = core
             .handle(
                 at(1),
-                ParticipationInput::ResumeTaskRead {
+                NodeExecutionInput::ResumeTaskRead {
                     request: token,
                     task: task(1),
                 },
@@ -1435,7 +1435,7 @@ mod sequences {
             .handle_request(
                 at(1),
                 expiring,
-                ParticipationCommand::AwaitTaskReadSeal {
+                NodeExecutionCommand::AwaitTaskReadSeal {
                     task: task(1),
                     command: TaskReadCommand::FinalInfo {
                         stop_version: novarocks_execution_types::TaskStopVersion::FIRST,
@@ -1446,7 +1446,7 @@ mod sequences {
             .unwrap();
         assert!(waiting.requests.is_empty() && waiting.effects.is_empty());
         let expired = core
-            .handle(at(2), ParticipationInput::Tick, &mut port)
+            .handle(at(2), NodeExecutionInput::Tick, &mut port)
             .unwrap();
         assert_eq!(expired.requests.len(), 1);
         assert_eq!(expired.requests[0].request, expiring);
@@ -1457,7 +1457,7 @@ mod sequences {
         let late = core
             .handle(
                 at(3),
-                ParticipationInput::ResumeTaskRead {
+                NodeExecutionInput::ResumeTaskRead {
                     request: token,
                     task: task(1),
                 },
@@ -1478,7 +1478,7 @@ mod sequences {
         core.handle_request(
             at(3),
             completed,
-            ParticipationCommand::AwaitTaskReadSeal {
+            NodeExecutionCommand::AwaitTaskReadSeal {
                 task: task(1),
                 command: TaskReadCommand::FinalInfo {
                     stop_version: novarocks_execution_types::TaskStopVersion::FIRST,
@@ -1490,9 +1490,9 @@ mod sequences {
         let closed = core
             .handle(
                 at(3),
-                ParticipationInput::RequestCompleted {
+                NodeExecutionInput::RequestCompleted {
                     operation: token,
-                    outcome: OperationOutcome::ParticipationTerminalReceipt,
+                    outcome: OperationOutcome::NodeExecutionTerminalReceipt,
                 },
                 &mut port,
             )
@@ -1502,7 +1502,7 @@ mod sequences {
         let late = core
             .handle(
                 at(3),
-                ParticipationInput::ResumeTaskRead {
+                NodeExecutionInput::ResumeTaskRead {
                     request: token,
                     task: task(1),
                 },
@@ -1520,7 +1520,7 @@ mod sequences {
             .handle_request(
                 at(3),
                 unknown,
-                ParticipationCommand::AwaitTaskReadSeal {
+                NodeExecutionCommand::AwaitTaskReadSeal {
                     task: task(2),
                     command: TaskReadCommand::FinalInfo {
                         stop_version: novarocks_execution_types::TaskStopVersion::FIRST,
@@ -1539,7 +1539,7 @@ mod sequences {
         let late = core
             .handle(
                 at(3),
-                ParticipationInput::ResumeTaskRead {
+                NodeExecutionInput::ResumeTaskRead {
                     request: token,
                     task: task(2),
                 },
@@ -1556,7 +1556,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: None,
             },
@@ -1564,7 +1564,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Proposal {
+            NodeExecutionInput::Proposal {
                 task: task(1),
                 proposal: proposal(TaskConclusion::Terminated(TerminationDetail::Aborted(
                     AbortCause::PeerTaskFailed,
@@ -1574,13 +1574,13 @@ mod sequences {
         let stopping = completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Adjudicate { task: task(1) },
+            NodeExecutionInput::Adjudicate { task: task(1) },
         );
         assert_eq!(
             stopping
                 .effects
                 .iter()
-                .filter(|effect| matches!(effect, ParticipationEffect::StopTask { .. }))
+                .filter(|effect| matches!(effect, NodeExecutionEffect::StopTask { .. }))
                 .count(),
             1
         );
@@ -1591,7 +1591,7 @@ mod sequences {
         let refined = completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Summary {
+            NodeExecutionInput::Summary {
                 task: task(1),
                 generation: NonZeroU64::new(1).unwrap(),
                 cut: None,
@@ -1602,7 +1602,7 @@ mod sequences {
             !refined
                 .effects
                 .iter()
-                .any(|effect| matches!(effect, ParticipationEffect::StopTask { .. })),
+                .any(|effect| matches!(effect, NodeExecutionEffect::StopTask { .. })),
             "the original stop call remains once-only while its conclusion refines"
         );
         assert_eq!(
@@ -1613,7 +1613,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: None,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -1629,7 +1629,7 @@ mod sequences {
         let discarded = completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Summary {
+            NodeExecutionInput::Summary {
                 task: task(1),
                 generation: NonZeroU64::new(1).unwrap(),
                 cut: None,
@@ -1639,7 +1639,7 @@ mod sequences {
         assert!(
             discarded
                 .effects
-                .contains(&ParticipationEffect::DisposeSource {
+                .contains(&NodeExecutionEffect::DisposeSource {
                     task: task(1),
                     source: SourceId(18)
                 })
@@ -1661,7 +1661,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: None,
             },
@@ -1669,7 +1669,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: None,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -1678,7 +1678,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Proposal {
+            NodeExecutionInput::Proposal {
                 task: task(1),
                 proposal: proposal(TaskConclusion::Terminated(TerminationDetail::Aborted(
                     AbortCause::PeerTaskFailed,
@@ -1690,7 +1690,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Summary {
+            NodeExecutionInput::Summary {
                 task: task(1),
                 generation: NonZeroU64::new(1).unwrap(),
                 cut: None,
@@ -1708,7 +1708,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: None,
             },
@@ -1718,7 +1718,7 @@ mod sequences {
             &mut port,
             rpc(
                 operation(10),
-                ParticipationCommand::Cancel {
+                NodeExecutionCommand::Cancel {
                     task: task(1),
                     reason: CancelReason::UpstreamNoLongerNeeded,
                 },
@@ -1727,7 +1727,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Finish { task: task(1) },
+            NodeExecutionInput::Finish { task: task(1) },
         );
         assert_eq!(core.task(task(1)).unwrap().state, TaskState::Canceled);
         assert!(!core.task(task(1)).unwrap().actual_stopped);
@@ -1735,7 +1735,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: None,
             },
@@ -1743,7 +1743,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: None,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -1753,17 +1753,17 @@ mod sequences {
     }
     #[test]
     fn completion_intent_rejects_unowned_uninstalled_or_incomplete_positive_output_facts() {
-        use novarocks_worker_decisions::participation::CoreError;
+        use novarocks_worker_decisions::node_execution::CoreError;
         let mut core = core();
         let mut port = Port::default();
         activate(&mut core, &mut port);
         create(&mut core, &mut port, 1);
         for input in [
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: None,
             },
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: None,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -1778,7 +1778,7 @@ mod sequences {
         assert_eq!(
             core.handle(
                 at(0),
-                ParticipationInput::CompletionIntent {
+                NodeExecutionInput::CompletionIntent {
                     task: task(1),
                     completed_output: None
                 },
@@ -1790,12 +1790,12 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Installed { task: task(1) },
+            NodeExecutionInput::Installed { task: task(1) },
         );
         assert_eq!(
             core.handle(
                 at(0),
-                ParticipationInput::CompletionIntent {
+                NodeExecutionInput::CompletionIntent {
                     task: task(1),
                     completed_output: Some(TaskOutputFacts::new(false))
                 },
@@ -1836,7 +1836,7 @@ mod sequences {
                         completion_step(
                             &mut core,
                             &mut port,
-                            ParticipationInput::CompletionIntent {
+                            NodeExecutionInput::CompletionIntent {
                                 task: task(1),
                                 completed_output: None,
                             },
@@ -1844,7 +1844,7 @@ mod sequences {
                         completion_step(
                             &mut core,
                             &mut port,
-                            ParticipationInput::CompletionExited {
+                            NodeExecutionInput::CompletionExited {
                                 task: task(1),
                                 operators: None,
                                 counters: novarocks_execution_types::TaskExecutionCounters::default(
@@ -1861,7 +1861,7 @@ mod sequences {
                             completion_step(
                                 &mut core,
                                 &mut port,
-                                ParticipationInput::Physical {
+                                NodeExecutionInput::Physical {
                                     task: task(1),
                                     fact,
                                 },
@@ -1872,7 +1872,7 @@ mod sequences {
                                 completion_step(
                                     &mut core,
                                     &mut port,
-                                    ParticipationInput::Proposal {
+                                    NodeExecutionInput::Proposal {
                                         task: task(1),
                                         proposal,
                                     },
@@ -1888,7 +1888,7 @@ mod sequences {
                         let step = core
                             .handle(
                                 at(31),
-                                ParticipationInput::Summary {
+                                NodeExecutionInput::Summary {
                                     task: task(1),
                                     generation: NonZeroU64::new(1).unwrap(),
                                     cut: None,
@@ -1901,7 +1901,7 @@ mod sequences {
                             .effects
                             .iter()
                             .find_map(|effect| match effect {
-                                ParticipationEffect::ApplyTaskClose {
+                                NodeExecutionEffect::ApplyTaskClose {
                                     generation, intent, ..
                                 } => Some((*generation, *intent)),
                                 _ => None,
@@ -1909,7 +1909,7 @@ mod sequences {
                             .unwrap();
                         core.handle(
                             at(31),
-                            ParticipationInput::ApplyTaskClose {
+                            NodeExecutionInput::ApplyTaskClose {
                                 task: task(1),
                                 generation,
                                 intent,
@@ -1937,7 +1937,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: None,
             },
@@ -1945,7 +1945,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: None,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -1956,7 +1956,7 @@ mod sequences {
             &mut port,
             rpc(
                 operation(10),
-                ParticipationCommand::Abort {
+                NodeExecutionCommand::Abort {
                     cause: AbortCause::PeerTaskFailed,
                 },
             ),
@@ -1965,10 +1965,10 @@ mod sequences {
         let closed = completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::ApplyTaskClose {
+            NodeExecutionInput::ApplyTaskClose {
                 task: task(1),
                 generation: NonZeroU64::new(2).unwrap(),
-                intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
+                intent: novarocks_worker_decisions::node_execution::TaskCloseIntent::Abort(
                     novarocks_execution_types::AbortCause::PeerTaskFailed,
                 ),
             },
@@ -1979,7 +1979,7 @@ mod sequences {
         assert!(!record.output.responsibility_complete());
         assert!(closed.effects.iter().any(|effect| matches!(
             effect,
-            ParticipationEffect::PublishTask {
+            NodeExecutionEffect::PublishTask {
                 state: TaskState::Aborted,
                 ..
             }
@@ -1987,12 +1987,12 @@ mod sequences {
     }
     #[test]
     fn a_root_drain_applies_its_positive_output_before_finishing_a_buffered_peer_abort() {
-        use novarocks_worker_decisions::participation::RootDrainVerdict;
+        use novarocks_worker_decisions::node_execution::RootDrainVerdict;
         let (mut core, mut port) = completion_fixture();
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionIntent {
+            NodeExecutionInput::CompletionIntent {
                 task: task(1),
                 completed_output: None,
             },
@@ -2000,7 +2000,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::CompletionExited {
+            NodeExecutionInput::CompletionExited {
                 task: task(1),
                 operators: None,
                 counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -2009,7 +2009,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Proposal {
+            NodeExecutionInput::Proposal {
                 task: task(1),
                 proposal: proposal(TaskConclusion::Terminated(TerminationDetail::Aborted(
                     AbortCause::PeerTaskFailed,
@@ -2018,9 +2018,9 @@ mod sequences {
         );
         // The channel fact keeps the same original correlation even after the
         // data wait deadline. It does not re-enter business RPC admission.
-        port.next_participation_input += 1;
-        let token = NonZeroU64::new(1_000_000 + port.next_participation_input).unwrap();
-        port.participation_tokens.insert(operation(10), token);
+        port.next_node_execution_input += 1;
+        let token = NonZeroU64::new(1_000_000 + port.next_node_execution_input).unwrap();
+        port.node_execution_tokens.insert(operation(10), token);
         let drained = core
             .handle_root_end_acknowledged(
                 at(0),
@@ -2051,7 +2051,7 @@ mod sequences {
             RequestResult::Outcome(OperationOutcome::Accepted)
         );
         assert!(
-            matches!(reply.body.as_ref(), ParticipationReplyBody::RootDrain(RootDrainVerdict::Published(version)) if *version == record.version)
+            matches!(reply.body.as_ref(), NodeExecutionReplyBody::RootDrain(RootDrainVerdict::Published(version)) if *version == record.version)
         );
     }
     #[test]
@@ -2062,7 +2062,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Proposal {
+            NodeExecutionInput::Proposal {
                 task: task(1),
                 proposal: completion_failure(77),
             },
@@ -2070,7 +2070,7 @@ mod sequences {
         let finish = completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::FinishWithOutput {
+            NodeExecutionInput::FinishWithOutput {
                 task: task(1),
                 output: Some(TaskOutputFacts::new(true)),
             },
@@ -2081,7 +2081,7 @@ mod sequences {
         assert!(record.published.output().responsibility_complete());
         assert!(!record.actual_stopped && !record.resources_converged && !record.output_released);
         let published = finish.effects.iter().position(|effect| matches!(effect,
-        ParticipationEffect::PublishTask { task: original, state: TaskState::Failed, snapshot, .. }
+        NodeExecutionEffect::PublishTask { task: original, state: TaskState::Failed, snapshot, .. }
             if *original == task(1) && *snapshot == record.published
     )).expect("the original failure and output are published together");
         let finalized = finish
@@ -2089,7 +2089,7 @@ mod sequences {
         .iter()
         .position(|effect| {
             matches!(effect,
-                ParticipationEffect::FinalizeTaskExecution { task: original, normally_stopped: false }
+                NodeExecutionEffect::FinalizeTaskExecution { task: original, normally_stopped: false }
                     if *original == task(1)
             )
         })
@@ -2101,7 +2101,7 @@ mod sequences {
         completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::FinishWithOutput {
+            NodeExecutionInput::FinishWithOutput {
                 task: task(1),
                 output: None,
             },
@@ -2134,7 +2134,7 @@ mod sequences {
         let consumed = completion_step(
             &mut core,
             &mut port,
-            ParticipationInput::Summary {
+            NodeExecutionInput::Summary {
                 task: task(1),
                 generation: NonZeroU64::new(1).unwrap(),
                 cut: None,
@@ -2145,7 +2145,7 @@ mod sequences {
             .effects
             .iter()
             .find_map(|effect| match effect {
-                ParticipationEffect::SummaryConsumed { diagnostics, .. } => Some(diagnostics),
+                NodeExecutionEffect::SummaryConsumed { diagnostics, .. } => Some(diagnostics),
                 _ => None,
             })
             .expect("the existing summary receipt carries the author's bounded view");
@@ -2167,7 +2167,7 @@ mod terminal_observation {
                 cancel()
             };
             let expected = proposed.conclusion.clone();
-            model.apply(ParticipationInput::Proposal {
+            model.apply(NodeExecutionInput::Proposal {
                 task: task(),
                 proposal: proposed,
             });
@@ -2194,19 +2194,19 @@ mod terminal_observation {
                 .position(|effect| {
                     matches!(
                         effect,
-                        ParticipationEffect::PublishTask {
+                        NodeExecutionEffect::PublishTask {
                             state: TaskState::Failed | TaskState::Canceled,
                             ..
                         }
                     )
                 })
                 .unwrap();
-            let output = observed.effects.iter().position(|effect| matches!(effect, ParticipationEffect::LocalTaskProgress {snapshot, ..} if snapshot.output_released())).unwrap();
+            let output = observed.effects.iter().position(|effect| matches!(effect, NodeExecutionEffect::LocalTaskProgress {snapshot, ..} if snapshot.output_released())).unwrap();
             assert!(terminal < output);
             model.complete(finish(true).final_statistics);
             let info = model.final_info(10);
-            assert_eq!(info.operator_statistics(), statistics(7));
-            assert!(info.operator_statistics_truncated());
+            assert_eq!(info.operator_stats(), statistics(7));
+            assert!(info.operator_stats_truncated());
         }
     }
     #[test]
@@ -2215,19 +2215,19 @@ mod terminal_observation {
             for lease_expired in [false, true] {
                 let mut model = Model::new();
                 if prior_cancel {
-                    model.apply(ParticipationInput::Proposal {
+                    model.apply(NodeExecutionInput::Proposal {
                         task: task(),
                         proposal: cancel(),
                     });
-                    model.apply(ParticipationInput::Adjudicate { task: task() });
+                    model.apply(NodeExecutionInput::Adjudicate { task: task() });
                 }
                 model.other_physical_gates();
                 model.complete(finish(true).final_statistics);
-                model.apply(ParticipationInput::Proposal {
+                model.apply(NodeExecutionInput::Proposal {
                     task: task(),
                     proposal: failure(11, FailureEvidence::StopObservation),
                 });
-                model.apply(ParticipationInput::Proposal {
+                model.apply(NodeExecutionInput::Proposal {
                     task: task(),
                     proposal: failure(12, FailureEvidence::Originating),
                 });
@@ -2247,14 +2247,14 @@ mod terminal_observation {
                         .effects
                         .iter()
                         .find_map(|effect| match effect {
-                            ParticipationEffect::ApplyTaskClose {
+                            NodeExecutionEffect::ApplyTaskClose {
                                 generation, intent, ..
                             } => Some((*generation, *intent)),
                             _ => None,
                         })
                         .unwrap();
                     assert!(has_retire(&model.apply(
-                        ParticipationInput::ApplyTaskClose {
+                        NodeExecutionInput::ApplyTaskClose {
                             task: task(),
                             generation,
                             intent
@@ -2262,19 +2262,19 @@ mod terminal_observation {
                     )));
                     assert!(observed.effects.iter().any(|effect| matches!(
                         effect,
-                        ParticipationEffect::CloseExternalAdmission { .. }
+                        NodeExecutionEffect::CloseExternalAdmission { .. }
                     )));
                 }
                 let released = observed
                     .effects
                     .iter()
-                    .filter(|effect| matches!(effect, ParticipationEffect::DisposeSource { .. }))
+                    .filter(|effect| matches!(effect, NodeExecutionEffect::DisposeSource { .. }))
                     .count();
                 assert!(released >= 1);
                 if prior_cancel {
                     assert_eq!(released, 2);
                 }
-                assert_eq!(model.final_info(20).operator_statistics(), statistics(7));
+                assert_eq!(model.final_info(20).operator_stats(), statistics(7));
             }
         }
     }
@@ -2282,11 +2282,11 @@ mod terminal_observation {
     fn cancellation_between_the_grouped_success_intent_and_exit_keeps_its_winning_conclusion() {
         let mut model = Model::new();
         model.observe(success(true));
-        model.apply(ParticipationInput::Proposal {
+        model.apply(NodeExecutionInput::Proposal {
             task: task(),
             proposal: cancel(),
         });
-        model.apply(ParticipationInput::Adjudicate { task: task() });
+        model.apply(NodeExecutionInput::Adjudicate { task: task() });
         assert_eq!(model.core.task(task()).unwrap().state, TaskState::Canceling);
         model.complete(success(true).final_statistics);
         let record = model.core.task(task()).unwrap();
@@ -2298,6 +2298,6 @@ mod terminal_observation {
             )))
         ));
         assert!(!record.completion_success_pending);
-        assert_eq!(model.final_info(40).operator_statistics(), statistics(7));
+        assert_eq!(model.final_info(40).operator_stats(), statistics(7));
     }
 }

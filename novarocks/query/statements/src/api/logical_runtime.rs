@@ -22,12 +22,12 @@ pub use crate::coordination::LogicalRegistryCommit;
 use crate::coordination::executor::ConsumerObservationPort;
 use crate::coordination::executor::LogicalExecutors;
 use novarocks_coordination_types::{AttemptActivationIdentity, QueryExecutionError};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_logical_execution::{
     LogicalRequestToken, LogicalSourceId,
     cancel::LogicalCancellationReason,
     input::{
-        InternalRequest, LogicalInput, RegistryClose, RegistryParticipationConvergence,
+        InternalRequest, LogicalInput, RegistryClose, RegistryNodeExecutionConvergence,
         RelayRequest,
     },
     start::{LogicalStart, StartRefusal},
@@ -42,7 +42,7 @@ use std::{
 pub type LogicalFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// One standing source position. The variant determines its admitted input
-/// class; participation fan-in is serialized by the original source owner.
+/// class; node execution fan-in is serialized by the original source owner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogicalSourceKind {
     AttemptData(AttemptActivationIdentity),
@@ -67,10 +67,10 @@ pub enum LogicalHostFact {
         request: InternalRequest,
     },
     Cancelled(LogicalCancellationReason),
-    RegistryParticipation {
+    RegistryNodeExecution {
         activation: AttemptActivationIdentity,
-        participation: ParticipationRef,
-        convergence: RegistryParticipationConvergence,
+        node_execution: NodeExecutionRef,
+        convergence: RegistryNodeExecutionConvergence,
     },
     RegistryJoinReadiness {
         token: LogicalRequestToken,
@@ -107,13 +107,13 @@ impl LogicalHostFact {
                 request,
             },
             Self::Cancelled(reason) => LogicalInput::Cancelled(reason),
-            Self::RegistryParticipation {
+            Self::RegistryNodeExecution {
                 activation,
-                participation,
+                node_execution,
                 convergence,
-            } => LogicalInput::RegistryParticipation {
+            } => LogicalInput::RegistryNodeExecution {
                 activation,
-                participation,
+                node_execution,
                 convergence,
             },
             Self::RegistryJoinReadiness {
@@ -136,7 +136,7 @@ impl LogicalHostFact {
             (Self::Internal { .. } | Self::ConsumerClosed, LogicalSourceKind::Consumer)
             | (Self::Cancelled(_), LogicalSourceKind::Cancellation)
             | (
-                Self::RegistryParticipation { .. } | Self::RegistryJoinReadiness { .. },
+                Self::RegistryNodeExecution { .. } | Self::RegistryJoinReadiness { .. },
                 LogicalSourceKind::Registry,
             )
             | (Self::Snapshot { .. }, LogicalSourceKind::Snapshot) => true,

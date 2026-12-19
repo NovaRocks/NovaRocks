@@ -21,15 +21,13 @@
 //! protobuf representation.  The codec is the only place that converts them
 //! to or from the central closed wire family.
 
-use novarocks_connector_api::connector::read_stack::adapter::ProviderReadRuntime;
+use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadRuntime;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorMergeTableHandle as _, ConnectorSession, ConnectorSplit, ConnectorTableHandle as _,
     HostAddress, SchemaTableName, SessionPropertyValue, SplitWeight,
 };
 use novarocks_connector_types::ConnectorReadRelationKind;
-use novarocks_connector_types::{
-    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::catalog_config::{
     IcebergCatalogReadConfig, PARQUET_READ_BLOCK_ROW_COUNT_SESSION_PROPERTY,
@@ -217,46 +215,35 @@ pub enum IcebergReadSplit {
 /// catalog client, table cache, or any other coordinator planning authority.
 #[derive(Clone, Debug)]
 pub struct IcebergExecutionReadRuntime {
-    descriptor: ConnectorInstanceDescriptor,
-    catalog_handle: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorReadBinding,
     transaction: super::HiveTransactionHandle,
 }
 
 impl IcebergExecutionReadRuntime {
     pub const fn new(
-        descriptor: ConnectorInstanceDescriptor,
-        catalog_handle: CatalogHandle,
+        binding: novarocks_connector_types::ConnectorReadBinding,
         transaction: super::HiveTransactionHandle,
     ) -> Self {
         Self {
-            descriptor,
-            catalog_handle,
+            binding,
             transaction,
         }
     }
 
-    pub const fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-        &self.descriptor
-    }
-
-    pub const fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog_handle
+    pub const fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
 }
 
-impl ProviderReadRuntime for IcebergExecutionReadRuntime {
+impl TypedConnectorReadRuntime for IcebergExecutionReadRuntime {
     type Table = IcebergRuntimeRelation;
     type Execution = IcebergReadExecution;
     type Column = super::IcebergColumnHandle;
     type Transaction = super::HiveTransactionHandle;
     type Split = IcebergReadSplit;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog_handle
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
 
     fn transaction(&self) -> Self::Transaction {
@@ -323,28 +310,25 @@ impl ConnectorSplit for IcebergReadSplit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
 
     #[test]
     fn execution_runtime_retains_the_full_catalog_version() {
         let catalog_handle = CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("lake.analytics")
-                .expect("canonical catalog name"),
+            CatalogName::try_from_canonical("lake.analytics").expect("canonical catalog name"),
             CatalogVersion::from_bytes(std::array::from_fn(|index| index as u8)),
         );
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("static provider"),
-            instance_id: catalog_handle.catalog_name().clone(),
-        };
         let runtime = IcebergExecutionReadRuntime::new(
-            descriptor,
-            catalog_handle.clone(),
+            novarocks_connector_types::ConnectorReadBinding::new(
+                catalog_handle.clone(),
+                ConnectorName::parse("iceberg").expect("static connector"),
+            ),
             super::super::HiveTransactionHandle::new(true, [0; 16]),
         );
 
-        assert_eq!(runtime.catalog_handle(), &catalog_handle);
+        assert_eq!(runtime.binding().catalog_handle(), &catalog_handle);
         assert_eq!(
-            runtime.catalog_handle().version().as_bytes(),
+            runtime.binding().catalog_handle().version().as_bytes(),
             &std::array::from_fn(|index| index as u8),
         );
     }

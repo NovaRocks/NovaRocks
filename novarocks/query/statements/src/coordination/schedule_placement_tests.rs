@@ -209,10 +209,10 @@ fn conflicting_stage_policies_refuse_instead_of_silently_overriding_width() {
 }
 
 fn catalog(name: &str, version: u8) -> CatalogHandle {
-    use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId};
+    use novarocks_connector_types::{CatalogVersion, CatalogName};
 
     CatalogHandle::new(
-        ConnectorInstanceId::try_from_canonical(name).unwrap(),
+        CatalogName::try_from_canonical(name).unwrap(),
         CatalogVersion::from_bytes([version; 32]),
     )
 }

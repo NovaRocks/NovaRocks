@@ -839,7 +839,7 @@ impl ExchangeReceiverPin {
                             sequence,
                             || {
                                 let mut detail = format!(
-                                    " query_generation={} node_query_limit={} allocated={} requested={}",
+                                    " query_generation={} query_memory_limit_per_node={} allocated={} requested={}",
                                     scope.query().generation(),
                                     limit.limit_bytes,
                                     limit.allocated_bytes,

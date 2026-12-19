@@ -45,11 +45,11 @@ use novarocks_coordination_types::logical_port::{
 };
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptRequestToken, LogicalToAttempt,
-    LogicalToAttemptBody, MonotonicInstant, ResultParticipationWithdrawal, SelectedTaskTermination,
+    LogicalToAttemptBody, MonotonicInstant, ResultNodeExecutionWithdrawal, SelectedTaskTermination,
 };
 use novarocks_execution_types::{
-    AbortCause, AbortParticipation, ExchangeDeliveryRequirement, OperationKind, OperationOutcome,
-    ParticipationRef, SafeDetail, TaskFailure, TaskFailurePhase, TaskIdentity, TaskOperationId,
+    AbortCause, AbortNodeExecution, ExchangeDeliveryRequirement, NodeExecutionRef, OperationKind,
+    OperationOutcome, SafeDetail, TaskFailure, TaskFailurePhase, TaskIdentity, TaskOperationId,
     TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion, TerminationDetail,
     failure::FailureProjection,
 };
@@ -73,7 +73,7 @@ fn id(value: u64) -> NonZeroU64 {
 struct PendingSealReply {
     action: AttemptActionId,
     token: AttemptRequestToken,
-    withdrawals: Arc<[ResultParticipationWithdrawal]>,
+    withdrawals: Arc<[ResultNodeExecutionWithdrawal]>,
     original: AttemptToLogical<AttemptFailure>,
 }
 
@@ -202,7 +202,7 @@ impl StrictTail {
                         if batch
                             .operations
                             .iter()
-                            .all(|op| op.kind() == OperationKind::ReleaseParticipation) =>
+                            .all(|op| op.kind() == OperationKind::ReleaseNodeExecution) =>
                     {
                         assert!(step.stop_producing);
                     }
@@ -316,7 +316,7 @@ impl StrictTail {
     fn issue_residual_abort(
         &mut self,
         activation: AttemptActivationIdentity,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> (TaskOperationId, AttemptActionId) {
         let operation = novarocks_execution_types::testkit::task_operation_id();
         let step = self.input(
@@ -325,9 +325,9 @@ impl StrictTail {
                 activation,
                 body: LogicalToAttemptBody::Abort {
                     action: AttemptActionId::new(id(9002)),
-                    request: AbortParticipation::new(
+                    request: AbortNodeExecution::new(
                         operation,
-                        participation,
+                        node_execution,
                         AbortCause::QueryFailed,
                     ),
                 },
@@ -355,12 +355,12 @@ impl StrictTail {
 
     fn residual_abort_failure(
         &mut self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         (operation, generation): (TaskOperationId, AttemptActionId),
     ) -> (AttemptStep, AttemptFailure) {
         let original = OperationAcknowledgement::worker_receipt(
             operation,
-            OperationKind::AbortParticipation,
+            OperationKind::AbortNodeExecution,
             OperationOutcome::OwnerFailed,
             AckPayload::None,
         )
@@ -379,18 +379,18 @@ impl StrictTail {
             AttemptEffect {
                 body: EffectBody::Port(AttemptToLogical {
                     body: AttemptToLogicalBody::AbortSettlement {
-                        abort_action, generation: original, participation: exact, operation_id,
+                        abort_action, generation: original, node_execution: exact, operation_id,
                         settlement: AbortIssueSettlement::FailedClosed, ..
                     }, ..
                 }), ..
             } if abort_action.get() == 9002 && *original == generation
-                && *exact == participation && *operation_id == operation)));
+                && *exact == node_execution && *operation_id == operation)));
         let failure = AttemptFailure::TaskProtocol(Box::new(ProtocolError::OperationFailed {
             task: None,
             create_rejected_without_custody: false,
-            participation,
+            node_execution,
             operation_id: operation,
-            kind: OperationKind::AbortParticipation,
+            kind: OperationKind::AbortNodeExecution,
             rejection: original.worker_header().unwrap(),
         }));
         (step, failure)
@@ -552,23 +552,23 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
                     .for_kind(OperationKind::CreateTask),
             )
             .unwrap();
-        let participations = graph
+        let node_executions = graph
             .tasks
             .values()
-            .map(|task| task.participation)
+            .map(|task| task.node_execution)
             .collect::<BTreeSet<_>>();
         let mut start = start();
         start.activation.identity = activation;
         start.plan.graph = graph;
         start.plan.writers = writers;
         start.plan.summary_sources = summaries;
-        start.plan.headers = participations
+        start.plan.headers = node_executions
             .iter()
-            .map(|&participation| {
+            .map(|&node_execution| {
                 let material = PayloadRef(payload);
                 payload = payload.checked_add(1).unwrap();
                 (
-                    participation,
+                    node_execution,
                     FrozenHeader {
                         material,
                         has_runtime_filter: false,
@@ -601,14 +601,14 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
             } else {
                 status
             };
-            let participation = participations
+            let node_execution = node_executions
                 .iter()
                 .copied()
                 .find(|part| part.worker_process_id() == status.identity().worker_process_id())
                 .unwrap();
             ReceivedObservation {
-                participation,
-                generation: generations[&participation],
+                node_execution,
+                generation: generations[&node_execution],
                 received_at: now,
                 opening: ObservationOpening {
                     started_at: now,
@@ -666,13 +666,13 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
             workload.close_admission();
             assert!(workload.shutdown().is_ok());
         };
-        let residual_participation = participations
+        let residual_node_execution = node_executions
             .iter()
             .copied()
             .find(|part| part.worker_process_id() == root.worker_process_id())
             .unwrap();
         let residual = matches!(case, TailCase::SealVsBackendFailure { .. })
-            .then(|| tail.issue_residual_abort(activation, residual_participation));
+            .then(|| tail.issue_residual_abort(activation, residual_node_execution));
         let token = AttemptRequestToken::new(id(1000));
         let seal_request = || {
             AttemptInput::Port(LogicalToAttempt {
@@ -682,7 +682,7 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
         };
         if matches!(case, TailCase::SealVsBackendFailure { seal_first: false }) {
             let (step, failure) =
-                tail.residual_abort_failure(residual_participation, residual.unwrap());
+                tail.residual_abort_failure(residual_node_execution, residual.unwrap());
             let mut observed_round = None;
             let mut observed_terminal = Vec::new();
             assert!(
@@ -714,9 +714,9 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
             assert_eq!(
                 backend_failure.input().site(),
                 ExecutionFailureSite::Operation {
-                    participation: residual_participation,
+                    node_execution: residual_node_execution,
                     operation_id: residual.unwrap().0,
-                    kind: OperationKind::AbortParticipation,
+                    kind: OperationKind::AbortNodeExecution,
                 }
             );
             assert_eq!(
@@ -809,17 +809,17 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
         if strict {
             assert!(reply.withdrawals.is_empty());
         } else {
-            let participant = participations
+            let node_execution_ref = node_executions
                 .iter()
                 .copied()
                 .find(|part| part.worker_process_id() == writer.worker_process_id())
                 .unwrap();
             assert_eq!(
                 reply.withdrawals.as_ref(),
-                &[ResultParticipationWithdrawal::new(
+                &[ResultNodeExecutionWithdrawal::new(
                     activation,
                     root,
-                    participant
+                    node_execution_ref
                 )]
             );
         }
@@ -876,7 +876,7 @@ async fn run_tail_cases(cases: impl IntoIterator<Item = TailCase>) {
             // or actual Host delivery is inferred from this local storage.
             assert!(tail.terminal().is_none());
             let (step, failure) =
-                tail.residual_abort_failure(residual_participation, residual.unwrap());
+                tail.residual_abort_failure(residual_node_execution, residual.unwrap());
             // Once the original terminal is selected the same residual
             // operation failure is diagnostic. It must keep its exact payload.
             assert_eq!(step.diagnostic_failure, Some(failure));

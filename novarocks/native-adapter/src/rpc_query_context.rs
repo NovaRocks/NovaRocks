@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Process-supplied resource construction and exact Participation references.
+//! Process-supplied resource construction and exact NodeExecution references.
 //! This object owns no query directory, independent query lifetime, expiry
 //! service, registration counter, or task-key route.
 
 use novarocks_execution::runtime::{
-    participation_resources::{ParticipationResources, ParticipationTaskGuard},
+    node_execution_resources::{NodeExecutionResources, NodeExecutionTaskGuard},
     profile::Profiler,
     query_memory::{QueryMemoryBinding, QueryMemoryBindingError},
     query_options::QueryOptions,
@@ -49,21 +49,23 @@ pub struct RpcQueryContextRuntime {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct QueryMemoryRequest {
-    node_query_bytes: Option<i64>,
+    query_memory_limit_per_node_bytes: Option<i64>,
 }
 
 impl From<&QueryOptions> for QueryMemoryRequest {
     fn from(options: &QueryOptions) -> Self {
         Self {
-            node_query_bytes: options.node_query_memory_limit_bytes,
+            query_memory_limit_per_node_bytes: options.query_memory_limit_per_node_bytes,
         }
     }
 }
 
 #[cfg(test)]
 impl From<Option<i64>> for QueryMemoryRequest {
-    fn from(node_query_bytes: Option<i64>) -> Self {
-        Self { node_query_bytes }
+    fn from(query_memory_limit_per_node_bytes: Option<i64>) -> Self {
+        Self {
+            query_memory_limit_per_node_bytes,
+        }
     }
 }
 
@@ -110,22 +112,22 @@ impl RpcQueryContextRuntime {
         &self,
         execution: QueryExecutionId,
         request: impl Into<QueryMemoryRequest>,
-    ) -> Result<Arc<ParticipationResources>, RpcTaskAdmissionError> {
-        self.establish_participation_query_resources(
+    ) -> Result<Arc<NodeExecutionResources>, RpcTaskAdmissionError> {
+        self.establish_node_execution_query_resources(
             execution,
             request.into(),
             &Arc::new(AttemptMemoryLimit::new()),
         )
     }
 
-    pub(crate) fn establish_participation_query_resources(
+    pub(crate) fn establish_node_execution_query_resources(
         &self,
         execution: QueryExecutionId,
         request: QueryMemoryRequest,
         attempt: &Arc<AttemptMemoryLimit>,
-    ) -> Result<Arc<ParticipationResources>, RpcTaskAdmissionError> {
+    ) -> Result<Arc<NodeExecutionResources>, RpcTaskAdmissionError> {
         let requested = request
-            .node_query_bytes
+            .query_memory_limit_per_node_bytes
             .map(|raw| u64::try_from(raw).map_err(|_| RpcTaskAdmissionError::InvalidLimit(raw)))
             .transpose()?;
         let id = execution.query_id();
@@ -141,18 +143,18 @@ impl RpcQueryContextRuntime {
             .map_err(RpcTaskAdmissionError::Record)?;
         let memory = QueryMemoryBinding::for_worker_context(execution, &self.manager, filter)
             .map_err(RpcTaskAdmissionError::Binding)?;
-        ParticipationResources::try_new(execution, memory)
+        NodeExecutionResources::try_new(execution, memory)
             .map(Arc::new)
             .map_err(RpcTaskAdmissionError::Binding)
     }
 
     fn validate_limit(
         &self,
-        context: &ParticipationResources,
+        context: &NodeExecutionResources,
         request: QueryMemoryRequest,
     ) -> Result<(), RpcTaskAdmissionError> {
         let requested = request
-            .node_query_bytes
+            .query_memory_limit_per_node_bytes
             .map(|raw| u64::try_from(raw).map_err(|_| RpcTaskAdmissionError::InvalidLimit(raw)))
             .transpose()?;
         let scope = context.memory_binding().memory_context();
@@ -164,14 +166,14 @@ impl RpcQueryContextRuntime {
             return Err(RpcTaskAdmissionError::ForeignMemoryPool);
         }
         if self.manager.effective_query_limit(requested) != Some(scope.query().limit_bytes()) {
-            return Err(RpcTaskAdmissionError::NodeQueryMemoryMismatch);
+            return Err(RpcTaskAdmissionError::QueryMemoryLimitPerNodeMismatch);
         }
         Ok(())
     }
 
     pub(crate) fn prepare_task_memory(
         &self,
-        context: &Arc<ParticipationResources>,
+        context: &Arc<NodeExecutionResources>,
         identity: TaskIdentity,
         request: impl Into<QueryMemoryRequest>,
     ) -> Result<RpcQueryPreparationMemory, RpcTaskAdmissionError> {
@@ -195,7 +197,7 @@ impl RpcQueryContextRuntime {
     /// and never a task-side context creation or replacement.
     pub(crate) fn prepare_query_memory_typed(
         &self,
-        context: &Arc<ParticipationResources>,
+        context: &Arc<NodeExecutionResources>,
         request: impl Into<QueryMemoryRequest>,
     ) -> Result<RpcQueryPreparationMemory, RpcTaskAdmissionError> {
         self.validate_limit(context, request.into())?;
@@ -206,7 +208,7 @@ impl RpcQueryContextRuntime {
     }
     pub(crate) fn validate_type_construction(
         &self,
-        context: &ParticipationResources,
+        context: &NodeExecutionResources,
         request: impl Into<QueryMemoryRequest>,
     ) -> Result<(), RpcTaskAdmissionError> {
         self.validate_limit(context, request.into())
@@ -232,7 +234,7 @@ impl RpcQueryContextRuntime {
 #[derive(Debug)]
 pub(crate) enum RpcTaskAdmissionError {
     InvalidLimit(i64),
-    NodeQueryMemoryMismatch,
+    QueryMemoryLimitPerNodeMismatch,
     ForeignMemoryPool,
     Binding(QueryMemoryBindingError),
     Pool(QueryMemoryError),
@@ -244,11 +246,11 @@ impl std::fmt::Display for RpcTaskAdmissionError {
             Self::InvalidLimit(limit) => {
                 write!(f, "invalid query memory limit {limit}")
             }
-            Self::NodeQueryMemoryMismatch => f.write_str(
-                "Task node query memory request differs from the original frozen request",
+            Self::QueryMemoryLimitPerNodeMismatch => f.write_str(
+                "Task per-node query memory request differs from the original frozen request",
             ),
             Self::ForeignMemoryPool => {
-                f.write_str("Participation belongs to a different Worker memory pool")
+                f.write_str("NodeExecution belongs to a different Worker memory pool")
             }
             Self::Binding(error) => error.fmt(f),
             Self::Pool(error) => error.fmt(f),
@@ -262,7 +264,7 @@ impl std::error::Error for RpcTaskAdmissionError {
             Self::Binding(error) => Some(error),
             Self::Pool(error) => Some(error),
             Self::InvalidLimit(_)
-            | Self::NodeQueryMemoryMismatch
+            | Self::QueryMemoryLimitPerNodeMismatch
             | Self::ForeignMemoryPool
             | Self::Record(_) => None,
         }
@@ -285,7 +287,7 @@ impl novarocks_execution_types::failure::FailureProjection for RpcTaskAdmissionE
                 FailureReason::new(domain::RPC, std::num::NonZeroU16::new(835).unwrap()),
             ),
             // RPC reasons 830, 831, and 833 are retired.
-            Self::InvalidLimit(_) | Self::NodeQueryMemoryMismatch => FailureFact::new(
+            Self::InvalidLimit(_) | Self::QueryMemoryLimitPerNodeMismatch => FailureFact::new(
                 FailureClass::Invariant,
                 FailureReason::new(domain::RPC, std::num::NonZeroU16::new(832).unwrap()),
             ),
@@ -294,7 +296,7 @@ impl novarocks_execution_types::failure::FailureProjection for RpcTaskAdmissionE
 }
 pub(crate) struct RpcQueryPreparationMemory {
     query_memory: QueryMemoryBinding,
-    query_task: ParticipationTaskGuard,
+    query_task: NodeExecutionTaskGuard,
 }
 impl RpcQueryPreparationMemory {
     pub(crate) fn binding(&self) -> &QueryMemoryBinding {
@@ -304,7 +306,7 @@ impl RpcQueryPreparationMemory {
 
 pub struct RpcTaskAdmissionResources {
     query_memory: Option<QueryMemoryBinding>,
-    query_task: Option<ParticipationTaskGuard>,
+    query_task: Option<NodeExecutionTaskGuard>,
     runtime_filter: Option<RuntimeFilterSessionRef>,
 }
 

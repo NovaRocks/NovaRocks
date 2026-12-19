@@ -29,7 +29,7 @@ use crate::query_execution::kernels::ViewExecutionKernel;
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorRequestContext, ConnectorViewRequest,
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogName, ConnectorError, ConnectorErrorKind};
 use novarocks_connector_types::{
     ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity, CreateOrReplacePolicy,
     DropPolicy,
@@ -134,17 +134,17 @@ impl ViewEngine for CoordinatorViewEngine {
             })
             .collect::<Vec<_>>()
             .into();
-        let instance_id = ConnectorInstanceId::parse(&request.target.catalog).map_err(|error| {
+        let catalog_name = CatalogName::parse(&request.target.catalog).map_err(|error| {
             novarocks_query::api::CommandError::from_failure_cause(
                 novarocks_failure_types::SharedFailureCause::new(error),
             )
         })?;
         crate::connector::mutation::execute_catalog_mutation_for_command(
             self.connector_control(),
-            &instance_id,
+            &catalog_name,
             ConnectorCatalogMutationOperation::CreateView {
                 view: ConnectorViewIdentity {
-                    instance_id: instance_id.clone(),
+                    catalog_name: catalog_name.clone(),
                     namespace: Arc::from(request.target.database),
                     view: Arc::from(request.target.view),
                 },
@@ -180,17 +180,17 @@ impl ViewEngine for CoordinatorViewEngine {
         context: &ConnectorRequestContext,
         policy: DropPolicy,
     ) -> Result<(), novarocks_query::api::CommandError> {
-        let instance_id = ConnectorInstanceId::parse(&target.catalog).map_err(|error| {
+        let catalog_name = CatalogName::parse(&target.catalog).map_err(|error| {
             novarocks_query::api::CommandError::from_failure_cause(
                 novarocks_failure_types::SharedFailureCause::new(error),
             )
         })?;
         crate::connector::mutation::execute_catalog_mutation_for_command(
             self.connector_control(),
-            &instance_id,
+            &catalog_name,
             ConnectorCatalogMutationOperation::DropView {
                 view: ConnectorViewIdentity {
-                    instance_id: instance_id.clone(),
+                    catalog_name: catalog_name.clone(),
                     namespace: Arc::from(target.database.as_str()),
                     view: Arc::from(target.view.as_str()),
                 },
@@ -219,12 +219,12 @@ impl ViewEngine for CoordinatorViewEngine {
                 "connector control generation does not declare view metadata",
             ))
         })?;
-        let instance_id = binding.descriptor().instance_id.clone();
+        let catalog_name = binding.descriptor().catalog_name.clone();
         match crate::connector::schema_creation::load_coordinator_view(
             capability.as_ref(),
             ConnectorViewRequest {
                 view: ConnectorViewIdentity {
-                    instance_id,
+                    catalog_name,
                     namespace: Arc::from(target.database.as_str()),
                     view: Arc::from(target.view.as_str()),
                 },
@@ -248,8 +248,8 @@ impl ViewEngine for CoordinatorViewEngine {
     ) -> Result<Vec<ViewColumnDefinition>, novarocks_sql::compiler::SqlCompileError> {
         let catalog_service_snapshot =
             crate::catalog_application::query_catalog::catalog_service_snapshot(self);
-        let provider =
-            crate::catalog_application::query_materializer::build_catalog_service_provider(
+        let connector =
+            crate::catalog_application::query_materializer::build_catalog_service_connector(
                 Some(request.catalog),
                 &catalog_service_snapshot,
                 self.connector_control(),
@@ -259,7 +259,7 @@ impl ViewEngine for CoordinatorViewEngine {
             );
         let control =
             crate::query_execution::planning::sql_compile_control_from_connector_request(context);
-        let provider = provider
+        let connector = connector
             .with_local_views(request.local_views.clone())
             .with_system_relations(self.kernel.system_relations().clone());
         let candidates = novarocks_sql::compiler::quoted_metadata_catalogs(
@@ -268,7 +268,7 @@ impl ViewEngine for CoordinatorViewEngine {
             request.database,
             &control,
         )?;
-        let qualifications = provider.observe_catalog_qualifications(&candidates)?;
+        let qualifications = connector.observe_catalog_qualifications(&candidates)?;
         let mut preparation =
             novarocks_sql::compiler::SqlCapturedCatalogPreparation::try_new_definition_with_qualifications(
                 request.query.clone(),
@@ -287,7 +287,7 @@ impl ViewEngine for CoordinatorViewEngine {
                 .needs()
                 .iter()
                 .map(|need| {
-                    provider.resolve_relation_fact_sync_with_coverage(
+                    connector.resolve_relation_fact_sync_with_coverage(
                         need,
                         preparation.needs().iter().any(|candidate| {
                             candidate.version().is_some() && candidate.relation() == need.relation()
@@ -297,7 +297,7 @@ impl ViewEngine for CoordinatorViewEngine {
                 .collect::<Result<Vec<_>, novarocks_sql::compiler::SqlCompileError>>()?;
             preparation = preparation.continue_catalog(facts.into_boxed_slice())?;
         }
-        provider.seal_catalog_observations();
+        connector.seal_catalog_observations();
         preparation
             .analyze_view_definition(
                 self.function_catalog(),

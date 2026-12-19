@@ -744,10 +744,10 @@ async fn manifest_roundtrip_preserves_d12_sequences_and_carried_row_ids() {
     assert_eq!(entries[3].snapshot_id, Some(11));
     assert_eq!(entries[3].data_file.first_row_id(), Some(100));
 }
-// Canonical provider-read protection: the expected inheritance is the legacy
+// Canonical connector-read protection: the expected inheritance is the legacy
 // physical-entry contract, independent of the SDK's v3 row-ID assignment.
 #[tokio::test]
-async fn provider_manifest_read_inherits_sequences_without_assigning_v3_row_ids() {
+async fn connector_manifest_read_inherits_sequences_without_assigning_v3_row_ids() {
     let metadata = fixture(FormatVersion::V3);
     let artifacts = TestWriter::new();
     let object = artifacts.allocate(ArtifactKind::Manifest).unwrap();

@@ -14,14 +14,14 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Pipeline structure metadata.
+//! Driver factory for a single pipeline.
 //!
 //! Responsibilities:
-//! - Represents one pipeline with ordered operator factories and dependency edges.
-//! - Carries execution properties used by scheduler and driver construction.
+//! - Builds parallel drivers from ordered operator factories.
+//! - Binds the pipeline ID, parallelism and work pages for these drivers.
 //!
 //! Key exported interfaces:
-//! - Types: `Pipeline`.
+//! - Types: `DriverFactory`.
 //!
 //! Current limitations:
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
@@ -31,7 +31,7 @@ use crate::runtime::task::ExecutionResult;
 
 use std::sync::Arc;
 
-use super::driver::{PipelineDriver, PipelineDriverBindings};
+use super::driver::{Driver, DriverBindings};
 use super::driver_step::WorkPages;
 use super::instance::OperatorInstance;
 use super::operator::input_construction::{
@@ -56,15 +56,15 @@ pub fn representation_construction_profile()
     })
 }
 
-/// One pipeline definition containing ordered operator factories and dependency links.
-pub struct Pipeline {
+/// Creates drivers for a pipeline with ordered operator factories.
+pub struct DriverFactory {
     id: i32,
     op_factories: Vec<Box<dyn OperatorFactory>>,
     dop: i32,
     work_pages: WorkPages,
 }
 
-impl Pipeline {
+impl DriverFactory {
     pub fn new(id: i32, op_factories: Vec<Box<dyn OperatorFactory>>, dop: i32) -> Self {
         Self {
             id,
@@ -90,7 +90,7 @@ impl Pipeline {
     pub(crate) fn instantiate_drivers(
         &self,
         ctx: &Arc<TaskContext>,
-    ) -> ExecutionResult<Vec<PipelineDriver>> {
+    ) -> ExecutionResult<Vec<Driver>> {
         self.instantiate_drivers_with_schema_preparation(ctx, None)
     }
 
@@ -100,7 +100,7 @@ impl Pipeline {
         mut schema_preparation: Option<
             &mut dyn crate::runtime::preparation_metadata::CompiledSchemaPreparationScope,
         >,
-    ) -> ExecutionResult<Vec<PipelineDriver>> {
+    ) -> ExecutionResult<Vec<Driver>> {
         for factory in &self.op_factories {
             factory.bind_pipeline_dop(self.dop)?;
         }
@@ -127,13 +127,13 @@ impl Pipeline {
                     .collect::<Vec<_>>()
                     .join(" -> ");
                 debug!(
-                    "Pipeline driver created: pipeline_id={} driver_id={} local_index={} dop={} operators={}",
+                    "Driver created: pipeline_id={} driver_id={} local_index={} dop={} operators={}",
                     self.id, driver_id, i, self.dop, op_names
                 );
             }
             let driver_profiler = pipeline_profiler
                 .as_ref()
-                .map(|p| p.child(format!("PipelineDriver (id={})", driver_id)));
+                .map(|p| p.child(format!("Driver (id={})", driver_id)));
             for (idx, factory) in self.op_factories.iter().enumerate() {
                 if factory.is_source() {
                     if source_idx.is_some() {
@@ -234,14 +234,14 @@ impl Pipeline {
             if sink_idx + 1 != operators.len() {
                 return Err(PipelineShapeFailure::SinkPosition.into());
             }
-            drivers.push(PipelineDriver::from_prepared(
+            drivers.push(Driver::from_prepared(
                 driver_id,
                 operators,
                 driver_profiler,
                 operator_profiles,
                 std::sync::Arc::clone(ctx.runtime_state()),
                 ctx.task_key(),
-                PipelineDriverBindings::new(ctx.event_sink())
+                DriverBindings::new(ctx.event_sink())
                     .with_work_pages(self.work_pages)
                     .with_query_memory(ctx.runtime_state().query_memory().cloned())
                     .with_task_input_pipeline(self.op_factories[source_idx].counts_task_input()),

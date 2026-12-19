@@ -60,11 +60,11 @@ impl MaintenanceCommandExecutor {
         })?;
         // Coordinator fixed Source/header/F inventory is already paid by the
         // original per-root process backing. Do not charge it again here.
-        let provider_bytes = profile.geometry().metadata_bytes().get();
+        let connector_bytes = profile.geometry().metadata_bytes().get();
         let io = super::io_admission::MetadataIoAdmission::new(
             capacity.root_scope().clone(),
             profile,
-            provider_bytes,
+            connector_bytes,
         )
         .map_err(|e| format!("metadata source construction refused: {e:?}"))?;
         let connector =
@@ -152,7 +152,7 @@ impl crate::wake::StatusIntakeWake for MetadataCpuWake {
 }
 
 struct MetadataCpu {
-    port: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+    port: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     wake: Arc<MetadataCpuWake>,
     close_failure: Option<novarocks_query::api::StatementBackendHealthFailure>,
 }
@@ -192,7 +192,7 @@ impl MetadataProductPreparation {
         let port = runtime
             .execution
             .0
-            .provider_creator_cpu()?
+            .connector_creator_cpu()?
             .planning_metadata_cpu_port(
                 capacity.root_scope(),
                 capacity.try_window_alias()?,
@@ -404,7 +404,7 @@ impl MaintenanceCommandCall {
                 });
             match started {
                 Ok(future) => self.future = Some(future),
-                // No Provider call has been polled. The same source still
+                // No Connector call has been polled. The same source still
                 // settles its paid I/O, plus the CPU port if it was bound.
                 Err(error) => self.result = Some(Err(error)),
             }

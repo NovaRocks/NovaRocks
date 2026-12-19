@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral, test-only read fixture connector.
+//! Connector-neutral, test-only read fixture connector.
 //!
 //! Core test files need a `ConnectorControlBinding` that plans reads over a
 //! caller-supplied list of physical read units. They must not reach for a
-//! concrete provider crate to get one: naming a provider inside Core test code
-//! re-couples Core to provider vocabulary and makes the resulting assertions a
-//! test of that provider rather than of Core.
+//! concrete connector crate to get one: naming a connector inside Core test code
+//! re-couples Core to connector vocabulary and makes the resulting assertions a
+//! test of that connector rather than of Core.
 //!
 //! Everything here speaks only three vocabularies:
 //!
@@ -35,16 +35,16 @@
 //!
 //! # This fixture deliberately does not prune
 //!
-//! A real provider may drop a read unit that its statistics prove cannot
+//! A real connector may drop a read unit that its statistics prove cannot
 //! satisfy a pushed-down predicate. Min/max and partition pruning are
-//! provider semantics, so this fixture emits one split for **every** unit it
+//! connector semantics, so this fixture emits one split for **every** unit it
 //! was given and reports `candidate_units_pruned: 0`. Replicating pruning here
-//! would duplicate provider logic and turn any pruning assertion into a test of
+//! would duplicate connector logic and turn any pruning assertion into a test of
 //! the fixture. Tests that positively assert pruning belong beside the real
 //! implementation.
 //!
 //! Predicate negotiation is still modelled honestly: a plain comparison on a
-//! resolvable column is answered `PruningOnly` (the provider *may* use it to
+//! resolvable column is answered `PruningOnly` (the connector *may* use it to
 //! prune, and Core must keep its residual), and everything else is answered
 //! `Unsupported`. The fixture never answers `Exact`, because it never filters.
 
@@ -62,20 +62,20 @@ use novarocks_connector_api::connector::{
     ConnectorTableRequest,
 };
 use novarocks_connector_types::{
-    CONNECTOR_FIELD_HIDDEN_FROM_SQL, CatalogHandle, CatalogProperties, CatalogVersion,
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorProviderBinding,
-    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorScanHandle, ConnectorScanSelection,
-    ConnectorSplit, ConnectorStaticComparisonOp, ConnectorStaticPredicate,
-    ConnectorStaticPredicateKind, ConnectorTableHandle, ProviderBindingEpoch,
+    CONNECTOR_FIELD_HIDDEN_FROM_SQL, CatalogConnectorBinding, CatalogHandle, CatalogName,
+    CatalogProperties, CatalogVersion, ConnectorError, ConnectorErrorKind, ConnectorName,
+    ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorScanHandle,
+    ConnectorScanSelection, ConnectorSplit, ConnectorStaticComparisonOp, ConnectorStaticPredicate,
+    ConnectorStaticPredicateKind, ConnectorTableHandle, LocalConnectorBinding,
+    LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 use serde::{Deserialize, Serialize};
 
-/// Neutral provider identity for the fixture. It intentionally names no real
-/// provider so a Core assertion can never accidentally depend on one.
+/// Neutral connector identity for the fixture. It intentionally names no real
+/// connector so a Core assertion can never accidentally depend on one.
 // The fixture emits the closed Iceberg declaration variant, so its descriptor
-// must carry the same derived provider identity.
-const FIXTURE_PROVIDER_ID: &str = "iceberg";
+// must carry the same derived connector identity.
+const FIXTURE_CONNECTOR_NAME: &str = "iceberg";
 const FIXTURE_SPLIT_PAYLOAD_V1: u16 = 1;
 /// Wildcard key in a table -> files map: it answers for every table name that
 /// has no explicit entry.
@@ -105,7 +105,7 @@ pub struct FixtureScanFile {
     pub partition_values: Vec<FixturePartitionValue>,
     pub sequence_number: Option<i64>,
     pub deletes: Vec<FixtureDeleteFile>,
-    /// Arbitrary provider-private bytes. Core must round-trip them untouched.
+    /// Arbitrary connector-private bytes. Core must round-trip them untouched.
     pub opaque_payload: Vec<u8>,
 }
 
@@ -123,7 +123,7 @@ impl FixtureScanFile {
 }
 
 /// Opaque per-column statistics. Bounds stay encoded: decoding them is a
-/// provider concern and this fixture has no pruning path that would need them.
+/// connector concern and this fixture has no pruning path that would need them.
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FixtureColumnStats {
     pub null_count: Option<i64>,
@@ -236,7 +236,7 @@ struct ScanPayload {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct SplitPayload {
     version: u16,
-    owner_instance_id: String,
+    owner_catalog_name: String,
     namespace: String,
     table: String,
     file: FixtureScanFile,
@@ -421,7 +421,7 @@ pub(crate) fn fixture_read_schema_for_table(table: &str) -> SchemaRef {
     fixture_read_schema()
 }
 
-/// The closed fixture provider publishes its own complete scalar declarations.
+/// The closed fixture connector publishes its own complete scalar declarations.
 fn fixture_read_value_types_for_table(
     table: &str,
 ) -> Vec<novarocks_scalar_types::FunctionValueType> {
@@ -525,8 +525,8 @@ fn required_physical_columns(files: &[FixtureScanFile]) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 struct Fixture {
-    instance_id: ConnectorInstanceId,
-    incarnation: ProviderBindingEpoch,
+    catalog_name: CatalogName,
+    incarnation: LocalConnectorBindingEpoch,
     files_by_table: HashMap<String, Vec<FixtureScanFile>>,
     seen_projections: Option<Arc<Mutex<Vec<Vec<usize>>>>>,
 }
@@ -540,8 +540,8 @@ impl Fixture {
 }
 
 impl ConnectorScanPlanning for Fixture {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
     fn begin_scan(
@@ -597,13 +597,13 @@ impl ConnectorScanPlanning for Fixture {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let owner = ConnectorProviderBindingKey {
-            instance_id: self.instance_id.clone(),
+        let owner = LocalConnectorBindingKey {
+            catalog_name: self.catalog_name.clone(),
             incarnation: self.incarnation,
         };
         let required_physical_columns = required_physical_columns(table.effective_files());
         let scan_handle = ConnectorScanHandle::try_new(
-            self.instance_id.clone(),
+            self.catalog_name.clone(),
             encode_payload(
                 &ScanPayload {
                     table,
@@ -654,12 +654,12 @@ impl ConnectorScanPlanning for Fixture {
             .map(|(index, file)| {
                 let estimated_bytes = u64::try_from(file.size).ok();
                 ConnectorSplit::try_new(
-                    self.instance_id.clone(),
+                    self.catalog_name.clone(),
                     format!("fixture-{index}"),
                     encode_payload(
                         &SplitPayload {
                             version: FIXTURE_SPLIT_PAYLOAD_V1,
-                            owner_instance_id: self.instance_id.as_str().to_string(),
+                            owner_catalog_name: self.catalog_name.as_str().to_string(),
                             namespace: scan.table.namespace.clone(),
                             table: scan.table.table.clone(),
                             file,
@@ -690,8 +690,8 @@ impl ConnectorScanPlanning for Fixture {
 }
 
 impl ConnectorMetadata for Fixture {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
     fn namespace_exists(&self, _: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
@@ -717,9 +717,9 @@ impl ConnectorMetadata for Fixture {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
-        if request.table.instance_id != self.instance_id {
+        if request.table.catalog_name != self.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "read fixture received a table for another connector",
@@ -763,7 +763,7 @@ impl ConnectorMetadata for Fixture {
                 version: None,
                 statistics_data_version: None,
                 table: ConnectorTableHandle::try_new(
-                    self.instance_id.clone(),
+                    self.catalog_name.clone(),
                     encode_payload(
                         &payload,
                         "table handle",
@@ -787,25 +787,25 @@ fn unsupported_metadata() -> ConnectorError {
 
 /// Declaration producer for one exact fixture instance generation.
 struct FixtureDistribution {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
 }
 
 impl ConnectorExecutionDistribution for FixtureDistribution {
     fn declaration(
         &self,
         context: &ConnectorRequestContext,
-    ) -> Result<ConnectorProviderBinding, ConnectorError> {
+    ) -> Result<LocalConnectorBinding, ConnectorError> {
         if context.is_cancelled() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Cancelled,
                 "read fixture observed caller cancellation",
             ));
         }
-        ConnectorProviderBinding::try_new(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("valid static provider identity"),
-            self.descriptor.instance_id.as_str(),
+        LocalConnectorBinding::try_new(
+            novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("valid static connector identity"),
+            self.descriptor.catalog_name.as_str(),
             self.incarnation.to_bytes(),
             "fixture",
         )
@@ -823,7 +823,7 @@ impl ConnectorExecutionDistribution for FixtureDistribution {
 /// table with no explicit entry. `seen_projections`, when supplied, records
 /// each projection the fixture observed in `begin_scan`.
 // Design: ADR-0056 (docs/adr/ADR-0056-provider-test-assertion-ownership.md)
-// This fixture deliberately does not implement provider semantics such as
+// This fixture deliberately does not implement connector semantics such as
 // predicate pruning. A test that needs those belongs beside the implementation
 // that owns them, not here.
 pub fn planned_files_fixture_binding(
@@ -831,35 +831,35 @@ pub fn planned_files_fixture_binding(
     files_by_table: HashMap<String, Vec<FixtureScanFile>>,
     seen_projections: Option<Arc<Mutex<Vec<Vec<usize>>>>>,
 ) -> ConnectorControlBinding {
-    planned_files_fixture_binding_for_provider(
-        ConnectorProviderId::parse(FIXTURE_PROVIDER_ID).expect("fixture provider ID"),
+    planned_files_fixture_binding_for_connector(
+        ConnectorName::parse(FIXTURE_CONNECTOR_NAME).expect("fixture connector name"),
         catalog,
         files_by_table,
         seen_projections,
     )
 }
 
-/// Build the same opaque read fixture under an explicitly selected provider ID.
+/// Build the same opaque read fixture under an explicitly selected connector name.
 #[cfg(test)]
-pub fn planned_files_fixture_binding_for_provider(
-    provider_id: ConnectorProviderId,
+pub fn planned_files_fixture_binding_for_connector(
+    connector_name: ConnectorName,
     catalog: &str,
     files_by_table: HashMap<String, Vec<FixtureScanFile>>,
     seen_projections: Option<Arc<Mutex<Vec<Vec<usize>>>>>,
 ) -> ConnectorControlBinding {
-    let instance_id = ConnectorInstanceId::parse(catalog).expect("fixture instance ID");
+    let catalog_name = CatalogName::parse(catalog).expect("fixture catalog name");
     let catalog_handle =
-        CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([0; 32]));
-    let incarnation = ProviderBindingEpoch::from_bytes([0; 16]);
+        CatalogHandle::new(catalog_name.clone(), CatalogVersion::from_bytes([0; 32]));
+    let incarnation = LocalConnectorBindingEpoch::from_bytes([0; 16]);
     let read = Arc::new(Fixture {
-        instance_id: instance_id.clone(),
+        catalog_name: catalog_name.clone(),
         incarnation,
         files_by_table,
         seen_projections,
     });
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id,
-        instance_id,
+    let descriptor = CatalogConnectorBinding {
+        connector_name,
+        catalog_name,
     };
     ConnectorControlBinding::try_new(
         descriptor.clone(),
@@ -877,7 +877,7 @@ pub fn planned_files_fixture_binding_for_provider(
     .with_catalog_properties(
         CatalogProperties::new(
             catalog_handle,
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             Vec::new(),
             Vec::new(),
@@ -936,7 +936,7 @@ pub(crate) fn freeze_explicit_files(
 
 /// Read the neutral fact back out of a planned split, byte-for-byte.
 ///
-/// Tests use this to assert Core never reinterpreted a provider fact.
+/// Tests use this to assert Core never reinterpreted a connector fact.
 pub fn planned_split_file_for_test(split: &ConnectorSplit) -> Result<FixtureScanFile, String> {
     decode_payload::<SplitPayload>(split.payload(), "split")
         .map(|payload| payload.file)
@@ -991,7 +991,7 @@ mod tests {
             .metadata()
             .load_coordinator_table(ConnectorTableRequest {
                 table: ConnectorTableIdentity {
-                    instance_id: ConnectorInstanceId::parse(CATALOG).expect("instance ID"),
+                    catalog_name: CatalogName::parse(CATALOG).expect("catalog name"),
                     namespace: Arc::from("db"),
                     table: Arc::from(table),
                 },
@@ -1418,7 +1418,7 @@ mod tests {
         let controls = crate::connector::FixtureControlResolver::new(registry);
         let lease = novarocks_connector_api::connector::ConnectorControlResolver::acquire_current(
             &controls,
-            &ConnectorInstanceId::parse(CATALOG).expect("instance ID"),
+            &CatalogName::parse(CATALOG).expect("catalog name"),
         )
         .expect("fixture planning pin");
 
@@ -1454,7 +1454,7 @@ mod tests {
         let controls = crate::connector::FixtureControlResolver::new(registry);
         let lease = novarocks_connector_api::connector::ConnectorControlResolver::acquire_current(
             &controls,
-            &ConnectorInstanceId::parse(CATALOG).expect("instance ID"),
+            &CatalogName::parse(CATALOG).expect("catalog name"),
         )
         .expect("fixture planning pin");
         let metadata = load(&lease, "not_registered");
@@ -1494,16 +1494,19 @@ mod tests {
     }
 
     #[test]
-    fn the_binding_declares_a_neutral_provider_identity() {
+    fn the_binding_declares_a_neutral_connector_identity() {
         let lease = lease(Vec::new());
         let declaration = lease
             .binding()
             .execution_distribution()
             .declaration(&crate::connector::test_request_context())
-            .expect("fixture provider binding");
+            .expect("fixture connector binding");
 
-        assert_eq!(declaration.provider_id().as_str(), FIXTURE_PROVIDER_ID);
-        assert_eq!(declaration.binding_key().instance_id(), CATALOG);
+        assert_eq!(
+            declaration.connector_name().as_str(),
+            FIXTURE_CONNECTOR_NAME
+        );
+        assert_eq!(declaration.binding_key().catalog_name(), CATALOG);
     }
 
     #[test]
@@ -1544,7 +1547,7 @@ mod tests {
             .metadata()
             .table_exists(ConnectorTableRequest {
                 table: ConnectorTableIdentity {
-                    instance_id: ConnectorInstanceId::parse(CATALOG).expect("instance ID"),
+                    catalog_name: CatalogName::parse(CATALOG).expect("catalog name"),
                     namespace: Arc::from("db"),
                     table: Arc::from("orders"),
                 },

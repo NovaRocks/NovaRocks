@@ -58,7 +58,7 @@ enum Role {
     Probe { lane: usize, offset: usize },
 }
 
-pub(crate) struct SetOpInputFactory {
+pub(crate) struct SetOpInputOperatorFactory {
     name: String,
     declaration: Arc<SetOpDeclaration>,
     error: Arc<RuntimeErrorState>,
@@ -66,7 +66,7 @@ pub(crate) struct SetOpInputFactory {
     dop: usize,
 }
 
-impl SetOpInputFactory {
+impl SetOpInputOperatorFactory {
     pub(crate) fn build(declaration: Arc<SetOpDeclaration>, error: Arc<RuntimeErrorState>) -> Self {
         Self {
             name: format!("COMPILED_SET_BUILD (node={})", declaration.node.index()),
@@ -98,7 +98,7 @@ impl SetOpInputFactory {
     }
 }
 
-impl OperatorFactory for SetOpInputFactory {
+impl OperatorFactory for SetOpInputOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -117,7 +117,7 @@ impl OperatorFactory for SetOpInputFactory {
                 .filter(|&slot| slot < self.declaration.participants.probes)
                 .ok_or_else(|| contract("set operation probe position is outside its roster")),
         });
-        Box::new(Transform::hydrating(InputSink {
+        Box::new(Transform::hydrating(SetOpInputOperator {
             name: self.name.clone(),
             ports: OperatorPorts::new(self.declaration.clone(), self.error.clone()),
             role: self.role,
@@ -130,7 +130,7 @@ impl OperatorFactory for SetOpInputFactory {
     }
 }
 
-struct InputSink {
+struct SetOpInputOperator {
     name: String,
     ports: OperatorPorts,
     role: Role,
@@ -141,7 +141,7 @@ struct InputSink {
     hits: Option<CounterRef>,
 }
 
-impl InputSink {
+impl SetOpInputOperator {
     fn retain_failure(&self, cause: ExecutionFailure) -> ExecutionFailure {
         let Ok(prep) = self.ports.prepared() else {
             return cause;
@@ -199,7 +199,7 @@ impl InputSink {
     }
 }
 
-impl OperatorLifecycle for InputSink {
+impl OperatorLifecycle for SetOpInputOperator {
     fn name(&self) -> &str {
         &self.name
     }
@@ -252,7 +252,7 @@ impl OperatorLifecycle for InputSink {
     }
 }
 
-impl InputEncodingPolicy for InputSink {
+impl InputEncodingPolicy for SetOpInputOperator {
     fn retains_encoded_column(
         &self,
         _: novarocks_local_program::SlotId,
@@ -263,7 +263,7 @@ impl InputEncodingPolicy for InputSink {
     }
 }
 
-impl SinkKernel for InputSink {
+impl SinkKernel for SetOpInputOperator {
     fn control_observable(&self) -> Option<Arc<Observable>> {
         self.ports.observable()
     }

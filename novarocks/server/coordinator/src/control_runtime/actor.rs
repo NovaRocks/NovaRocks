@@ -33,7 +33,7 @@ use novarocks_control_runtime_core::{
     mailbox::InputEnvelope,
 };
 use novarocks_coordination_types::MonotonicClock;
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use std::{num::NonZeroU64, sync::Arc};
 
 pub(crate) struct CoordinatorClock(pub(crate) Arc<dyn MonotonicClock>);
@@ -99,7 +99,7 @@ pub(crate) enum CoordinatorLaneKey {
         control_progress: bool,
     },
     Subscription {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         generation: NonZeroU64,
     },
     AttemptPort,

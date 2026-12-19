@@ -42,9 +42,9 @@ pub(crate) struct AttemptHostGeometry {
     /// Independent Ordinary and Control transport purposes, in that order.
     pub(crate) send_results: [usize; 2],
     pub(crate) transport_joins: usize,
-    participants: NonZeroUsize,
+    node_execution_count: NonZeroUsize,
     tasks: usize,
-    diagnostic_participations: usize,
+    diagnostic_node_executions: usize,
     pumps: Pumps,
 }
 
@@ -94,24 +94,24 @@ impl Pumps {
 impl AttemptHostGeometry {
     pub(crate) fn derive(
         scope: ScopeId,
-        participants: NonZeroUsize,
+        node_execution_count: NonZeroUsize,
         tasks: usize,
         control_permits: usize,
         pumps: &[(PayloadRef, PumpKind)],
         read_final_task_info: bool,
-        diagnostic_participations: usize,
+        diagnostic_node_executions: usize,
     ) -> Result<Self, &'static str> {
         let pumps = Pumps::from_plan(pumps, read_final_task_info)?;
         // Ordinary work can split down to a single Task per request, plus
         // standalone headers. Keep the configured per-participant control
         // storage independent from these requests. A control-only Update
         // and a Cancel can overlap, and closure still has its own position.
-        let ordinary = sum([tasks, participants.get()]).ok_or(OVERFLOW)?;
-        let control_floor = participants
+        let ordinary = sum([tasks, node_execution_count.get()]).ok_or(OVERFLOW)?;
+        let control_floor = node_execution_count
             .get()
             .checked_mul(control_permits)
             .ok_or(OVERFLOW)?;
-        let control = sum([tasks, tasks, participants.get()])
+        let control = sum([tasks, tasks, node_execution_count.get()])
             .ok_or(OVERFLOW)?
             .max(control_floor);
         let send_results = [ordinary, control];
@@ -121,12 +121,12 @@ impl AttemptHostGeometry {
             CALL_SOURCES,
             // SubscriptionExited may be the input authorizing the next
             // Open. Both original result positions still require custody.
-            participants.get(),
-            participants.get(),
+            node_execution_count.get(),
+            node_execution_count.get(),
             pumps.join_roles(),
-            // One short read per eligible participation can overlap the
+            // One short read per eligible node execution can overlap the
             // original Task read and every other participant's short read.
-            diagnostic_participations,
+            diagnostic_node_executions,
         ])
         .ok_or(OVERFLOW)?;
         // Every actual physical send owns a start position alongside the
@@ -134,8 +134,8 @@ impl AttemptHostGeometry {
         let report_positions = sum([
             tasks,
             tasks,
-            participants.get(),
-            participants.get(),
+            node_execution_count.get(),
+            node_execution_count.get(),
             ordinary,
             control,
         ])
@@ -153,15 +153,15 @@ impl AttemptHostGeometry {
                 .ok_or(OVERFLOW)?,
             report_positions,
             5, // also reserve counter-observation closure
-            participants.get(),
+            node_execution_count.get(),
             split_lifecycle,
         ])
         .ok_or(OVERFLOW)?;
         // Control is one Abort per participant plus root, Stop and BeginConvergence.
-        let control = participants.get().checked_add(3).ok_or(OVERFLOW)?;
+        let control = node_execution_count.get().checked_add(3).ok_or(OVERFLOW)?;
         // Ordinary is one read-progress role per participant plus membership,
         // and the independent split delivery and profile when enabled.
-        let ordinary = sum([participants.get(), 1, split_ordinary]).ok_or(OVERFLOW)?;
+        let ordinary = sum([node_execution_count.get(), 1, split_ordinary]).ok_or(OVERFLOW)?;
         // CR owns one Timer occurrence. Its builtin IsolateScope failure
         // input and batch are funded independently by supervised registration.
         let mut mailbox = [0; InputClass::ALL.len()];
@@ -174,9 +174,9 @@ impl AttemptHostGeometry {
             sources: attempt_sources(scope, mailbox)?,
             send_results,
             transport_joins,
-            participants,
+            node_execution_count,
             tasks,
-            diagnostic_participations,
+            diagnostic_node_executions,
             pumps,
         })
     }
@@ -184,9 +184,9 @@ impl AttemptHostGeometry {
     pub(crate) fn actor_config(&self, start: &AttemptStart) -> Result<ActorConfig, &'static str> {
         let plan = &start.plan;
         if start.sources != self.sources
-            || plan.headers.len() != self.participants.get()
+            || plan.headers.len() != self.node_execution_count.get()
             || plan.graph.tasks.len() != self.tasks
-            || self.diagnostic_participations
+            || self.diagnostic_node_executions
                 != plan
                     .headers
                     .values()

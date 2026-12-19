@@ -59,7 +59,7 @@ pub(crate) trait OriginalSplitPublisher: Send + Sync {
     ) -> Result<(), TaskExecutionError>;
     fn publish_original_failure(
         &self,
-        failure: SplitAssignmentDriverError,
+        failure: SplitAssignmentSchedulerError,
     ) -> Result<(), TaskExecutionError>;
 }
 
@@ -76,7 +76,7 @@ impl OriginalSplitPublisher for UnstartedSplitClose {
 
     fn publish_original_failure(
         &self,
-        _: SplitAssignmentDriverError,
+        _: SplitAssignmentSchedulerError,
     ) -> Result<(), TaskExecutionError> {
         Ok(())
     }
@@ -88,8 +88,8 @@ pub(crate) struct SplitAssignmentExecutor {
     changed: Arc<Notify>,
     stop_requested: AtomicBool,
     started: AtomicBool,
-    failure: Arc<Mutex<Option<SplitAssignmentDriverError>>>,
-    outcome: Arc<Mutex<Option<Result<SplitSourceProfile, SplitAssignmentDriverError>>>>,
+    failure: Arc<Mutex<Option<SplitAssignmentSchedulerError>>>,
+    outcome: Arc<Mutex<Option<Result<SplitSourceProfile, SplitAssignmentSchedulerError>>>>,
     primary: Mutex<Option<TaskExecutionError>>,
     unresolved: Arc<Mutex<SplitUnresolved>>,
 }
@@ -193,7 +193,7 @@ impl SplitAssignmentExecutor {
     }
     /// Bind this exact runner wake to its original delivery transport before
     /// handing the runner job to an executor. A Source wake alone cannot wake
-    /// a physical future parked on a driver delivery.
+    /// a physical future parked on a scheduler delivery.
     pub(crate) fn wake_handle(&self) -> Arc<dyn StatusIntakeWake> {
         Arc::new(ExecutorWake(self.changed.clone()))
     }
@@ -250,7 +250,7 @@ impl SplitAssignmentExecutor {
             } else if let Some(cause) = faults.enumeration.as_ref().or(faults.close.as_ref()) {
                 cause.clone()
             } else if !faults.close_joined {
-                faults.provider_close.as_ref()?.clone()
+                faults.connector_close.as_ref()?.clone()
             } else {
                 return None;
             };
@@ -295,9 +295,9 @@ impl SplitAssignmentExecutor {
                     .pump
                     .as_mut()
                     .expect("original split runner has not exited");
-                // Serialize stop with the driver's own delivery turn. A
+                // Serialize stop with the scheduler's own delivery turn. A
                 // concurrent stop cannot turn a legitimate in-flight update
-                // into the driver's TaskUpdateTransportError::Closed path.
+                // into the scheduler's TaskUpdateTransportError::Closed path.
                 if self.stop_requested.load(Ordering::Acquire) {
                     self.stop.stop();
                 }

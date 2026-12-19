@@ -27,21 +27,21 @@ use crate::exec::pipeline::{shape::StepOperator, test_driver::TestDriver};
 use crate::runtime::layout_probe::LayoutProbe;
 
 fn populated(f: &Fixture, tracker: Arc<LayoutProbe>) -> GroupedTopNStep {
-    let factory = CompiledGroupedTopNProcessorFactory::try_new(
+    let factory = GroupedTopNOperatorFactory::try_new(
         f.program.clone(),
         f.grouped,
         Arc::new(RuntimeErrorState::default()),
     )
     .unwrap();
-    let mut processor = factory.processor();
-    processor
+    let mut operator = factory.create_operator();
+    operator
         .kernel_for_test_mut()
         .control
         .observe_allocations(tracker.clone());
 
-    prepare_typed_fixture_operator(&mut processor);
+    prepare_typed_fixture_operator(&mut operator);
     let state = RuntimeState::default();
-    let mut calls = TestDriver::new(&mut processor, &state);
+    let mut calls = TestDriver::new(&mut operator, &state);
     // Independent Partial processors preserve each original contribution.
     for offset in 0..f.input.len() {
         for chunk in partial_chunks(f, offset, 1) {
@@ -50,12 +50,12 @@ fn populated(f: &Fixture, tracker: Arc<LayoutProbe>) -> GroupedTopNStep {
     }
     assert!(matches!(calls.next(), NextStep::NeedInput));
     drop(calls);
-    processor
+    operator
 }
 
-fn drain(processor: &mut GroupedTopNStep) -> Vec<Chunk> {
+fn drain(operator: &mut GroupedTopNStep) -> Vec<Chunk> {
     let state = RuntimeState::default();
-    let mut calls = TestDriver::new(processor, &state);
+    let mut calls = TestDriver::new(operator, &state);
     calls.signal_eos().unwrap();
     calls.collect_until_finished().unwrap()
 }
@@ -82,11 +82,11 @@ fn text_fixture(keys: &[String], limit: usize) -> Fixture {
 fn compiled_grouped_topn_actual_key_array_clone_keeps_stock_after_all_parents_drop() {
     let f = text_fixture(&["a".into(), "é中".into()], 2);
     let tracker = LayoutProbe::new("grouped-key-array-alias");
-    let mut processor = populated(&f, tracker.clone());
-    let output = drain(&mut processor);
+    let mut operator = populated(&f, tracker.clone());
+    let output = drain(&mut operator);
     let alias = output[1].record_batch().column(0).clone();
     drop(output);
-    drop(processor);
+    drop(operator);
     drop(f);
     assert_eq!(array_key(&alias, 0), Some(KeyCell::Text("é中".into())));
     assert!(tracker.current() > 0, "actual key custody remains live");
@@ -98,13 +98,13 @@ fn compiled_grouped_topn_actual_key_array_clone_keeps_stock_after_all_parents_dr
 fn compiled_grouped_topn_actual_key_buffer_keeps_stock_after_parent_array_drop() {
     let f = text_fixture(&["a".into(), "é中".into()], 2);
     let tracker = LayoutProbe::new("grouped-key-buffer-alias");
-    let mut processor = populated(&f, tracker.clone());
-    let output = drain(&mut processor);
+    let mut operator = populated(&f, tracker.clone());
+    let output = drain(&mut operator);
     let array = output[1].record_batch().column(0).clone();
     let alias = array.to_data().buffers()[1].clone();
     drop(array);
     drop(output);
-    drop(processor);
+    drop(operator);
     drop(f);
     assert_eq!(alias.as_slice(), "é中".as_bytes());
     assert!(
@@ -143,11 +143,11 @@ fn compiled_grouped_topn_sum_intermediate_remains_exact_before_final_and_evictio
     ] {
         let f = sum_fixture(&rows);
         let tracker = LayoutProbe::new("grouped-exact-sum");
-        let mut processor = populated(&f, tracker.clone());
-        let intermediate = drain(&mut processor);
+        let mut operator = populated(&f, tracker.clone());
+        let intermediate = drain(&mut operator);
         assert_eq!(intermediate.len(), 1);
         assert_eq!(collect_final(&f, intermediate), [expected]);
-        drop(processor);
+        drop(operator);
         drop(f);
         assert_eq!(tracker.current(), 0);
     }
@@ -157,8 +157,8 @@ fn compiled_grouped_topn_sum_intermediate_remains_exact_before_final_and_evictio
 fn compiled_grouped_topn_retained_sum_overflow_is_only_a_final_data_failure() {
     let f = sum_fixture(&[(1, i64::MAX), (1, 1), (2, 5)]);
     let tracker = LayoutProbe::new("grouped-overflowing-sum-intermediate");
-    let mut processor = populated(&f, tracker.clone());
-    let intermediate = drain(&mut processor);
+    let mut operator = populated(&f, tracker.clone());
+    let intermediate = drain(&mut operator);
     assert_eq!(
         intermediate.len(),
         1,
@@ -179,7 +179,7 @@ fn compiled_grouped_topn_retained_sum_overflow_is_only_a_final_data_failure() {
     let source = std::error::Error::source(original).expect("original SUM domain cause");
     assert_eq!(source.to_string(), "sum result overflows BIGINT");
     drop(error);
-    drop(processor);
+    drop(operator);
     drop(f);
     assert_eq!(tracker.current(), 0);
     assert_eq!(final_tracker.current(), 0);
@@ -229,11 +229,11 @@ fn compiled_grouped_topn_later_emission_refusal_keeps_published_prefix_and_disca
     let long = "z".repeat(usize::try_from(headroom).unwrap() + 1);
     let f = text_fixture(&["a".into(), long], 2);
     let tracker = LayoutProbe::new("grouped-unpublished-finish-prefix");
-    let mut processor = populated(&f, tracker.clone());
+    let mut operator = populated(&f, tracker.clone());
     let limit = tracker.current().checked_add(headroom).unwrap();
     tracker.reject_above(limit);
     let state = RuntimeState::default();
-    let mut calls = TestDriver::new(&mut processor, &state);
+    let mut calls = TestDriver::new(&mut operator, &state);
     calls.signal_eos().unwrap();
     let published = calls
         .advance_to_boundary()
@@ -316,7 +316,7 @@ fn compiled_grouped_topn_second_call_merge_data_survives_state_drop_and_keeps_fi
     let f =
         fixture_with_independent_limits(&[int64(true)], &rows, &[(0, true, true)], 1, true, true);
     let tracker = LayoutProbe::new("grouped-second-call-data");
-    let factory = CompiledGroupedTopNProcessorFactory::try_new(
+    let factory = GroupedTopNOperatorFactory::try_new(
         f.program.clone(),
         f.grouped,
         Arc::new(RuntimeErrorState::default()),
@@ -324,15 +324,15 @@ fn compiled_grouped_topn_second_call_merge_data_survives_state_drop_and_keeps_fi
     .unwrap();
     let first_contract = factory.plan.calls[0].contract.clone();
     let second_contract = factory.plan.calls[1].contract.clone();
-    let mut processor = factory.processor();
+    let mut operator = factory.create_operator();
 
-    processor
+    operator
         .kernel_for_test_mut()
         .control
         .observe_allocations(tracker.clone());
-    prepare_typed_fixture_operator(&mut processor);
+    prepare_typed_fixture_operator(&mut operator);
     let state = RuntimeState::default();
-    let mut calls = TestDriver::new(&mut processor, &state);
+    let mut calls = TestDriver::new(&mut operator, &state);
     for chunk in partial_chunks(&f, 0, 1) {
         calls.input_without_output(chunk).unwrap();
     }
@@ -388,7 +388,7 @@ fn compiled_grouped_topn_second_call_merge_data_survives_state_drop_and_keeps_fi
     calls.operator_mut().cancel();
     calls.operator_mut().close().unwrap();
     drop(calls);
-    drop(processor);
+    drop(operator);
     drop(factory);
     drop(f);
     assert!(
@@ -432,9 +432,9 @@ fn compiled_grouped_topn_actual_storage_refuses_replacement_coexistence_and_new_
     for storage in ["candidates", "key", "inline-state"] {
         let f = fixture(2, true, true);
         let tracker = LayoutProbe::new("grouped-owned-storage-refusal");
-        let mut processor = populated(&f, tracker.clone());
+        let mut operator = populated(&f, tracker.clone());
         let before = tracker.current();
-        let kernel = processor.kernel_for_test_mut();
+        let kernel = operator.kernel_for_test_mut();
         let set = kernel.candidates.as_mut().unwrap();
         let original_keys = set
             .entries
@@ -528,19 +528,19 @@ fn compiled_grouped_topn_actual_storage_refuses_replacement_coexistence_and_new_
             original_keys
         );
         let first = kernel.latch::<()>(Err(failure.into())).unwrap_err();
-        assert!(processor.drive_for_test(&RuntimeState::default()).is_err());
+        assert!(operator.drive_for_test(&RuntimeState::default()).is_err());
         assert_eq!(
             tracker.current(),
             0,
             "real storage and typed states destroyed"
         );
         assert_eq!(
-            processor
+            operator
                 .drive_for_test(&RuntimeState::default())
                 .map(|step| step.output)
                 .unwrap_err(),
             first
         );
-        processor.close().unwrap();
+        operator.close().unwrap();
     }
 }

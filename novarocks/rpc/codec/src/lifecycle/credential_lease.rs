@@ -434,7 +434,7 @@ mod tests {
         CredentialRenewalPath, CredentialRoutingContext, CredentialTableIdentity,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageAccessDomainId,
+        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId,
         StorageCredentialScopePrefix,
     };
     use novarocks_proto::novarocks;
@@ -464,7 +464,7 @@ mod tests {
             CredentialLeaseId::try_from_bytes([1; 16]).expect("lease"),
             3,
             CatalogHandle::new(
-                ConnectorInstanceId::parse("warehouse").expect("catalog"),
+                CatalogName::parse("warehouse").expect("catalog"),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             CredentialLeaseProvider::S3,
@@ -497,7 +497,7 @@ mod tests {
             CredentialLeaseId::try_from_bytes([1; 16]).expect("lease"),
             3,
             CatalogHandle::new(
-                ConnectorInstanceId::parse("warehouse").expect("catalog"),
+                CatalogName::parse("warehouse").expect("catalog"),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             CredentialLeaseProvider::S3,
@@ -532,7 +532,7 @@ mod tests {
             CredentialLeaseId::try_from_bytes([1; 16]).expect("lease"),
             3,
             CatalogHandle::new(
-                ConnectorInstanceId::parse("warehouse").expect("catalog"),
+                CatalogName::parse("warehouse").expect("catalog"),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             CredentialLeaseProvider::S3,
@@ -566,7 +566,7 @@ mod tests {
             CredentialLeaseId::try_from_bytes([1; 16]).expect("lease"),
             3,
             CatalogHandle::new(
-                ConnectorInstanceId::parse("warehouse").expect("catalog"),
+                CatalogName::parse("warehouse").expect("catalog"),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             CredentialLeaseProvider::S3,

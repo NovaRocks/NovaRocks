@@ -23,14 +23,14 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use novarocks_connector_api::{
-    ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition,
+    ConnectorReadProgramCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+    PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::*;
 use novarocks_functions::*;
 use novarocks_local_compiler::{
     LocalCompileOptions, compile_fragment, compile_fragment_with_creation,
-    validate_fragment_providers,
+    validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::*;
@@ -74,7 +74,7 @@ fn policy() -> ConstantPolicy {
         max_library_validation_bytes: 1 << 20,
     }
 }
-// The same canonicalizing provider seam used by existing LocalCompiler tests.
+// The same canonicalizing connector seam used by existing LocalCompiler tests.
 // This closes the exact private/public recipe contract, not an Iceberg service.
 struct Port;
 impl ConnectorReadProgramCompiler for Port {
@@ -83,8 +83,8 @@ impl ConnectorReadProgramCompiler for Port {
         &self,
         input: &FrozenConnectorRead,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<ConnectorError>> {
-        control.checkpoint(CompilePhase::ProviderValidation, 0)?;
+    ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<ConnectorError>> {
+        control.checkpoint(CompilePhase::ConnectorValidation, 0)?;
         let recipe = input.scan().recipe();
         let result = ConnectorReadRelationRecipeDraft::try_new(
             recipe.binding().clone(),
@@ -92,20 +92,20 @@ impl ConnectorReadProgramCompiler for Port {
             recipe.columns().to_vec(),
         )
         .map_err(|error| {
-            PureProviderCompileError::Provider(ConnectorError::new(
+            PureConnectorCompileError::Connector(ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 error.to_string(),
             ))
         });
-        control.checkpoint(CompilePhase::ProviderValidation, 0)?;
+        control.checkpoint(CompilePhase::ConnectorValidation, 0)?;
         result
     }
 }
-fn providers() -> PureProviderProgramCatalog<ConnectorError> {
-    let id = ConnectorProviderId::parse("iceberg").unwrap();
-    PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(id.clone(), true, false)],
-        vec![PureProviderProgramDefinition::new(
+fn connectors() -> PureConnectorProgramCatalog<ConnectorError> {
+    let id = ConnectorName::parse("iceberg").unwrap();
+    PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(id.clone(), true, false)],
+        vec![PureConnectorProgramDefinition::new(
             id,
             Some(Arc::new(Port)
                 as Arc<
@@ -119,27 +119,27 @@ fn providers() -> PureProviderProgramCatalog<ConnectorError> {
 }
 fn frozen_reads(
     source: &SqlAuthoredPhysicalPlan,
-) -> BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead> {
+) -> BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead> {
     frozen_reads_with_residual_mode(source, false)
 }
 fn frozen_reads_with_residual_mode(
     source: &SqlAuthoredPhysicalPlan,
     admit_original_scan_residuals: bool,
-) -> BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead> {
+) -> BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead> {
     frozen_reads_with_explicit_source_shape(source, admit_original_scan_residuals, false)
 }
 pub fn frozen_reads_with_explicit_source_shape(
     source: &SqlAuthoredPhysicalPlan,
     admit_original_scan_residuals: bool,
     admit_extended_source_shape: bool,
-) -> BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead> {
+) -> BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead> {
     let mut reads = BTreeMap::new();
     for fragment in source.plan().fragments().values() {
         for node in fragment.nodes().values() {
             if let NodeKind::Scan {
                 occurrence,
                 relation,
-                provider_outputs,
+                connector_outputs,
                 residuals,
             } = &node.kind
             {
@@ -147,7 +147,7 @@ pub fn frozen_reads_with_explicit_source_shape(
                     assert!(residuals.is_empty());
                 }
                 // Residual definitions remain in the original physical Scan.
-                // This fixture supplies no provider predicate guarantees.
+                // This fixture supplies no connector predicate guarantees.
                 assert!(relation.predicate_guarantees().is_empty());
                 assert_eq!(
                     relation.provided_properties().distribution,
@@ -155,8 +155,8 @@ pub fn frozen_reads_with_explicit_source_shape(
                 );
                 assert!(relation.provided_properties().ordering.is_empty());
                 assert_eq!(relation.schema().len(), 1);
-                assert_eq!(provider_outputs.len(), 1);
-                assert_eq!(provider_outputs[0].0, relation.schema()[0].column);
+                assert_eq!(connector_outputs.len(), 1);
+                assert_eq!(connector_outputs[0].0, relation.schema()[0].column);
                 let field = &relation.schema()[0];
                 if !admit_extended_source_shape {
                     assert!(!field.ty.nullable());
@@ -341,7 +341,7 @@ fn programs_with_original_frozen_reads(
     admit_original_scan_residuals: bool,
     admit_extended_source_shape: bool,
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
-    let providers = providers();
+    let connectors = connectors();
     fragment_packages_with_original_frozen_reads(
         source,
         admit_original_scan_residuals,
@@ -350,7 +350,7 @@ fn programs_with_original_frozen_reads(
     .into_iter()
     .map(|(id, package)| {
         let compiled = compile_fragment(
-            validate_fragment_providers(Arc::new(package), &providers, &Control).unwrap(),
+            validate_fragment_connectors(Arc::new(package), &connectors, &Control).unwrap(),
             functions,
             fixture_local_options(),
             &Control,
@@ -417,7 +417,7 @@ pub fn programs_with_checked_catalogue(
     source: &SqlAuthoredPhysicalPlan,
     functions: &PureEngineFunctionCatalog,
 ) -> BTreeMap<FragmentId, Arc<LocalProgram>> {
-    let providers = providers();
+    let connectors = connectors();
     let factory = FixtureCreationFactory;
     fragment_packages_with_original_frozen_reads(source, false, false)
         .into_iter()
@@ -429,7 +429,7 @@ pub fn programs_with_checked_catalogue(
             let mut opaque = |bytes| main.borrow_mut().observe_opaque_upper_bound(bytes);
             let mut creation = ValueSchemaCreation::new(storage, &mut request, &mut opaque);
             let validated =
-                validate_fragment_providers(Arc::new(package), &providers, &Control).unwrap();
+                validate_fragment_connectors(Arc::new(package), &connectors, &Control).unwrap();
             let program = compile_fragment_with_creation(
                 validated,
                 functions,
@@ -631,10 +631,10 @@ fn approx_distinct_final_local_compiler_refuses_a_nonconstant_frozen_accuracy() 
             Some((package, site))
         })
         .expect("fixed DOUBLE selection yields a Final package");
-    let providers = providers();
+    let connectors = connectors();
     let compile = |package| {
         compile_fragment(
-            validate_fragment_providers(Arc::new(package), &providers, &Control).unwrap(),
+            validate_fragment_connectors(Arc::new(package), &connectors, &Control).unwrap(),
             &functions,
             fixture_local_options(),
             &Control,

@@ -43,7 +43,7 @@ use novarocks_connector_api::connector::{
     ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
 };
 use novarocks_connector_types::LakePublicationDisposition;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LocalConnectorBindingKey};
 use std::collections::BTreeMap;
 #[cfg(test)]
 use std::collections::BTreeSet;
@@ -319,7 +319,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             return Ok(None);
         };
         let retained = payload
-            .value::<RetainedJournalEvidence<R>>(evidence.descriptor().instance_id.as_str())?;
+            .value::<RetainedJournalEvidence<R>>(evidence.descriptor().catalog_name.as_str())?;
         if retained.evidence != *evidence {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -362,8 +362,8 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
 
     fn retained_evidence(&self, checked: Checked<R>) -> ExternalMutationEvidence {
         let evidence = checked.evidence.without_process_local_payload();
-        let owner = ConnectorProviderBindingKey {
-            instance_id: evidence.descriptor().instance_id.clone(),
+        let owner = LocalConnectorBindingKey {
+            catalog_name: evidence.descriptor().catalog_name.clone(),
             incarnation: evidence.incarnation(),
         };
         let retained = Arc::new(RetainedJournalEvidence {
@@ -1981,8 +1981,8 @@ mod tests {
     use bytes::Bytes;
     use novarocks_connector_api::connector::ExternalMutationEffect;
     use novarocks_connector_types::{
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId,
-        ConnectorProviderId, ProviderBindingEpoch,
+        CatalogConnectorBinding, CatalogName, ConnectorMutationOperationId, ConnectorName,
+        LocalConnectorBindingEpoch,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2025,11 +2025,11 @@ mod tests {
             decoded.validate(operation.token())?;
             let evidence = ExternalMutationEvidence::try_new(
                 2,
-                ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                    instance_id: ConnectorInstanceId::parse("observation-test").unwrap(),
+                CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("iceberg").unwrap(),
+                    catalog_name: CatalogName::parse("observation-test").unwrap(),
                 },
-                ProviderBindingEpoch::from_bytes([1; 16]),
+                LocalConnectorBindingEpoch::from_bytes([1; 16]),
                 ConnectorMutationOperationId::from_bytes(self.operation.token().to_bytes()),
                 "observation-test",
                 Bytes::from(encoded),
@@ -2128,7 +2128,7 @@ mod tests {
                 self: Arc<Self>,
                 request: FrozenRequest,
                 descriptor: PublicationDescriptor,
-                _: ProviderBindingEpoch,
+                _: LocalConnectorBindingEpoch,
                 preparation: ConnectorRequestContext,
             ) -> PreparationResult<PreparedPublication> {
                 preparation.check_active()?;
@@ -2297,7 +2297,7 @@ mod tests {
                 self: Arc<Self>,
                 request: FrozenRequest,
                 _: PublicationDescriptor,
-                _: ProviderBindingEpoch,
+                _: LocalConnectorBindingEpoch,
                 preparation: ConnectorRequestContext,
             ) -> PreparationResult<PreparedPublication> {
                 *self.received_deadline.lock().unwrap() = Some(preparation.deadline());
@@ -2318,8 +2318,8 @@ mod tests {
         }
 
         let root = crate::activity::CatalogActivity::new(CatalogScopeIdentity::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
-            ConnectorInstanceId::parse("preparation.policy").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
+            CatalogName::parse("preparation.policy").unwrap(),
             Uuid::now_v7(),
         ));
         let fixture = Fixture::new_observed(root.generation());
@@ -2606,7 +2606,7 @@ mod tests {
                     let checked = journal.current_checked().expect("checked request retained");
                     assert_eq!(evidence, checked.evidence);
                     let facts: FrozenPublicationFacts =
-                        serde_json::from_slice(evidence.provider_payload()).unwrap();
+                        serde_json::from_slice(evidence.connector_payload()).unwrap();
                     facts.validate(operation.token()).unwrap();
                 }
                 Behavior::Commit | Behavior::CommitFinalizationFailure => {
@@ -3099,11 +3099,11 @@ mod tests {
         let journal = PublicationJournal::new(operation);
         let evidence = ExternalMutationEvidence::try_new(
             2,
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("catalog-journal").unwrap(),
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("catalog-journal").unwrap(),
             },
-            ProviderBindingEpoch::from_bytes([2; 16]),
+            LocalConnectorBindingEpoch::from_bytes([2; 16]),
             ConnectorMutationOperationId::from_bytes(operation.to_bytes()),
             "create_namespace",
             Bytes::from_static(b"{}"),
@@ -3171,20 +3171,20 @@ mod tests {
                     slots: vec![slot.clone()],
                 },
             );
-            let instance = ConnectorInstanceId::parse("catalog-journal").unwrap();
+            let selected_catalog_name = CatalogName::parse("catalog-journal").unwrap();
             journal.keyed_operation = Some(Arc::new(RetainedKeyedOperation {
                 operation: operation.clone(),
                 observation: KeyedDocumentObservationRequest {
-                    owner: ConnectorProviderBindingKey {
-                        instance_id: instance.clone(),
-                        incarnation: ProviderBindingEpoch::from_bytes([2; 16]),
+                    owner: LocalConnectorBindingKey {
+                        catalog_name: selected_catalog_name.clone(),
+                        incarnation: LocalConnectorBindingEpoch::from_bytes([2; 16]),
                     },
                     catalog_handle: CatalogHandle::new(
-                        instance.clone(),
+                        selected_catalog_name.clone(),
                         CatalogVersion::from_bytes([1; 32]),
                     ),
                     target: ConnectorTableIdentity {
-                        instance_id: instance,
+                        catalog_name: selected_catalog_name,
                         namespace: "db".into(),
                         table: "mv".into(),
                     },
@@ -4166,7 +4166,7 @@ mod tests {
             evidence.incarnation(),
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             evidence.operation_kind(),
-            evidence.provider_payload().clone(),
+            evidence.connector_payload().clone(),
         )
         .unwrap()
         .with_process_local_payload(evidence.process_local_payload().unwrap().clone())

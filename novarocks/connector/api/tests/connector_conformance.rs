@@ -28,16 +28,16 @@ use novarocks_connector_api::connector::{
     ConnectorTableMetadata, ConnectorTableRequest, ConnectorViewMetadata, ConnectorViewRequest,
     ExternalMutationOutcome, StatisticsReadRequest,
 };
-use novarocks_connector_types::{ConnectorDataMutationPlan, ConnectorDataMutationReceipt};
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorProviderBinding,
-    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorScalarType, ConnectorScalarValue,
-    ConnectorScanHandle, ConnectorStaticComparisonOp, ConnectorStaticPredicate,
-    ConnectorStaticPredicateColumn, ConnectorStaticPredicateId, ConnectorStaticPredicateKind,
-    ConnectorTableHandle, ConnectorTableIdentity, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorErrorKind, ConnectorName,
+    ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorScalarType,
+    ConnectorScalarValue, ConnectorScanHandle, ConnectorStaticComparisonOp,
+    ConnectorStaticPredicate, ConnectorStaticPredicateColumn, ConnectorStaticPredicateId,
+    ConnectorStaticPredicateKind, ConnectorTableHandle, ConnectorTableIdentity,
+    LocalConnectorBinding, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     normalize_predicate_dispositions, validate_static_predicates,
 };
+use novarocks_connector_types::{ConnectorDataMutationPlan, ConnectorDataMutationReceipt};
 use novarocks_connector_types::{
     ConnectorObjectKind, ConnectorViewIdentity, ConnectorViewMetadataValue,
     StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision,
@@ -50,12 +50,12 @@ use novarocks_connector_types::{
 };
 
 struct OwnerPlanning {
-    instance_id: ConnectorInstanceId,
+    catalog_name: CatalogName,
 }
 
 impl ConnectorScanPlanning for OwnerPlanning {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
     fn begin_scan(
@@ -76,19 +76,19 @@ impl ConnectorScanPlanning for OwnerPlanning {
 }
 
 struct OwnerDistribution {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
 }
 
 impl ConnectorExecutionDistribution for OwnerDistribution {
     fn declaration(
         &self,
         _: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<ConnectorProviderBinding, ConnectorError> {
-        ConnectorProviderBinding::try_new(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("valid static provider identity"),
-            self.descriptor.instance_id.as_str(),
+    ) -> Result<LocalConnectorBinding, ConnectorError> {
+        LocalConnectorBinding::try_new(
+            novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("valid static connector identity"),
+            self.descriptor.catalog_name.as_str(),
             self.incarnation.to_bytes(),
             "owner-fixture",
         )
@@ -97,20 +97,20 @@ impl ConnectorExecutionDistribution for OwnerDistribution {
 }
 
 struct OwnerMetadata {
-    instance_id: ConnectorInstanceId,
+    catalog_name: CatalogName,
 }
 
 impl OwnerMetadata {
-    fn new(instance_id: &str) -> Self {
+    fn new(catalog_name: &str) -> Self {
         Self {
-            instance_id: ConnectorInstanceId::parse(instance_id).expect("instance ID"),
+            catalog_name: CatalogName::parse(catalog_name).expect("catalog name"),
         }
     }
 }
 
 impl ConnectorMetadata for OwnerMetadata {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
     fn namespace_exists(
@@ -139,16 +139,16 @@ impl ConnectorMetadata for OwnerMetadata {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         unreachable!("instance construction must not resolve metadata")
     }
 }
 
-fn descriptor(instance_id: &str) -> ConnectorInstanceDescriptor {
-    ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("file").expect("provider ID"),
-        instance_id: ConnectorInstanceId::parse(instance_id).expect("instance ID"),
+fn descriptor(catalog_name: &str) -> CatalogConnectorBinding {
+    CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("file").expect("connector name"),
+        catalog_name: CatalogName::parse(catalog_name).expect("catalog name"),
     }
 }
 
@@ -158,15 +158,15 @@ fn control_binding_rejects_metadata_owned_by_another_instance() {
     assert_eq!(
         ConnectorControlBinding::try_new(
             descriptor.clone(),
-            ProviderBindingEpoch::from_bytes([1; 16]),
+            LocalConnectorBindingEpoch::from_bytes([1; 16]),
             novarocks_connector_types::testkit::connector_control_runtime_id(),
             Arc::new(OwnerMetadata::new("foreign")),
             Arc::new(OwnerPlanning {
-                instance_id: descriptor.instance_id.clone(),
+                catalog_name: descriptor.catalog_name.clone(),
             }),
             Arc::new(OwnerDistribution {
                 descriptor,
-                incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+                incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
             }),
             None,
         )
@@ -178,16 +178,16 @@ fn control_binding_rejects_metadata_owned_by_another_instance() {
 }
 
 struct OwnerStatistics {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
 }
 
 impl novarocks_connector_api::connector::StatisticsReader for OwnerStatistics {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
 
@@ -201,13 +201,13 @@ impl novarocks_connector_api::connector::StatisticsReader for OwnerStatistics {
 
 impl ConnectorStatistics for OwnerStatistics {}
 
-/// A sketch-derived NDV is an estimate in both directions, so no provider may
+/// A sketch-derived NDV is an estimate in both directions, so no connector may
 /// present one as exact or as a one-sided bound. The check lives in the only
-/// constructor and the fields are private, so this holds for any provider
+/// constructor and the fields are private, so this holds for any connector
 /// outside the SPI crate — which is what this test, in a separate crate,
 /// demonstrates.
 #[test]
-fn no_provider_can_present_a_theta_sketch_as_an_exact_value() {
+fn no_connector_can_present_a_theta_sketch_as_an_exact_value() {
     let data_version = StatisticsDataVersion::try_new(bytes::Bytes::from_static(b"data-v1"))
         .expect("data version");
     let revision =
@@ -252,10 +252,10 @@ fn no_provider_can_present_a_theta_sketch_as_an_exact_value() {
 #[test]
 fn control_binding_rejects_statistics_owned_by_another_generation() {
     let descriptor = descriptor("file");
-    let incarnation = ProviderBindingEpoch::from_bytes([1; 16]);
+    let incarnation = LocalConnectorBindingEpoch::from_bytes([1; 16]);
     let foreign = Arc::new(OwnerStatistics {
         descriptor: descriptor.clone(),
-        incarnation: ProviderBindingEpoch::from_bytes([2; 16]),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([2; 16]),
     });
     assert_eq!(
         ConnectorControlBinding::try_new_with_statistics(
@@ -264,7 +264,7 @@ fn control_binding_rejects_statistics_owned_by_another_generation() {
             novarocks_connector_types::testkit::connector_control_runtime_id(),
             Arc::new(OwnerMetadata::new("file")),
             Arc::new(OwnerPlanning {
-                instance_id: descriptor.instance_id.clone(),
+                catalog_name: descriptor.catalog_name.clone(),
             }),
             Arc::new(OwnerDistribution {
                 descriptor,
@@ -382,8 +382,8 @@ fn spi5b_reference_facts_enforce_the_request_total_payload_budget() {
 }
 
 struct OwnerViewMetadata {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
 }
 
 impl ConnectorViewMetadata for OwnerViewMetadata {
@@ -401,11 +401,11 @@ impl ConnectorViewMetadata for OwnerViewMetadata {
         unreachable!("control binding construction must not list classified views")
     }
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
 
@@ -419,7 +419,7 @@ impl ConnectorViewMetadata for OwnerViewMetadata {
         _: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorViewMetadataValue,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         unreachable!("control binding construction must not resolve views")
     }
@@ -435,14 +435,14 @@ impl ConnectorViewMetadata for OwnerViewMetadata {
 #[test]
 fn spi5b_control_binding_rejects_view_capability_owned_by_another_generation() {
     let descriptor = descriptor("file");
-    let incarnation = ProviderBindingEpoch::from_bytes([1; 16]);
+    let incarnation = LocalConnectorBindingEpoch::from_bytes([1; 16]);
     let binding = ConnectorControlBinding::try_new(
         descriptor.clone(),
         incarnation,
         novarocks_connector_types::testkit::connector_control_runtime_id(),
         Arc::new(OwnerMetadata::new("file")),
         Arc::new(OwnerPlanning {
-            instance_id: descriptor.instance_id.clone(),
+            catalog_name: descriptor.catalog_name.clone(),
         }),
         Arc::new(OwnerDistribution {
             descriptor: descriptor.clone(),
@@ -453,7 +453,7 @@ fn spi5b_control_binding_rejects_view_capability_owned_by_another_generation() {
     .expect("base binding");
     let foreign = Arc::new(OwnerViewMetadata {
         descriptor,
-        incarnation: ProviderBindingEpoch::from_bytes([2; 16]),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([2; 16]),
     });
 
     let error = match binding.try_with_view_metadata(Some(foreign)) {
@@ -464,16 +464,16 @@ fn spi5b_control_binding_rejects_view_capability_owned_by_another_generation() {
 }
 
 struct OwnerDataMutation {
-    descriptor: ConnectorInstanceDescriptor,
-    key: ConnectorProviderBindingKey,
+    descriptor: CatalogConnectorBinding,
+    key: LocalConnectorBindingKey,
 }
 
 impl ConnectorDataMutation for OwnerDataMutation {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn binding_key(&self) -> &ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &LocalConnectorBindingKey {
         &self.key
     }
 
@@ -502,12 +502,12 @@ impl ConnectorDataMutation for OwnerDataMutation {
 #[test]
 fn control_binding_rejects_data_mutation_owned_by_another_generation() {
     let descriptor = descriptor("file");
-    let incarnation = ProviderBindingEpoch::from_bytes([1; 16]);
+    let incarnation = LocalConnectorBindingEpoch::from_bytes([1; 16]);
     let foreign = Arc::new(OwnerDataMutation {
         descriptor: descriptor.clone(),
-        key: ConnectorProviderBindingKey {
-            instance_id: descriptor.instance_id.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([2; 16]),
+        key: LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name.clone(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([2; 16]),
         },
     });
     assert_eq!(
@@ -517,7 +517,7 @@ fn control_binding_rejects_data_mutation_owned_by_another_generation() {
             novarocks_connector_types::testkit::connector_control_runtime_id(),
             Arc::new(OwnerMetadata::new("file")),
             Arc::new(OwnerPlanning {
-                instance_id: descriptor.instance_id.clone(),
+                catalog_name: descriptor.catalog_name.clone(),
             }),
             Arc::new(OwnerDistribution {
                 descriptor,
@@ -587,7 +587,7 @@ fn static_predicate_conformance_rejects_unknown_or_duplicate_response_ids() {
             },
         ],
     )
-    .expect_err("unknown ID is malformed provider output");
+    .expect_err("unknown ID is malformed connector output");
     assert_eq!(unknown.kind(), ConnectorErrorKind::CorruptData);
 
     let duplicate = normalize_predicate_dispositions(
@@ -603,7 +603,7 @@ fn static_predicate_conformance_rejects_unknown_or_duplicate_response_ids() {
             },
         ],
     )
-    .expect_err("duplicate ID is malformed provider output");
+    .expect_err("duplicate ID is malformed connector output");
     assert_eq!(duplicate.kind(), ConnectorErrorKind::CorruptData);
 }
 

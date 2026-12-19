@@ -476,7 +476,7 @@ impl InternalComputationConsumer for ProfileComputationConsumer {
             // continues to own root/failure observation; retain no status copy.
             drop(initial);
             drop(protocol);
-            // Root Finished and shared failure and participation gates belong to QA.
+            // Root Finished and shared failure and node execution gates belong to QA.
             // CountOnly has no Arrow/body codec or independent success seal.
             let end = match stream.next().await? {
                 Some(InternalResultDelivery::End(delivery)) => delivery,

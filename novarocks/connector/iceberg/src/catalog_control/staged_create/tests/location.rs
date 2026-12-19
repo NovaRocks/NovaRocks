@@ -298,7 +298,7 @@ fn ordinary_create_uses_the_same_location_author_in_its_catalog_publication() {
             context: original.context,
         };
         let outcome =
-            ConnectorCatalogMutation::execute(adapter.provider.as_ref(), request).unwrap();
+            ConnectorCatalogMutation::execute(adapter.connector.as_ref(), request).unwrap();
         let ExternalMutationOutcome::KnownUncommitted { failure, .. } = outcome else {
             panic!("the spy only responds with a commit rejection");
         };

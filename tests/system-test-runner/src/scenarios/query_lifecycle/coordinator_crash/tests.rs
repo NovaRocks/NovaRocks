@@ -26,7 +26,7 @@ const BACKEND: &str = "original-be";
 #[test]
 fn offline_exit_requires_original_generation_socket_and_peer() {
     let original = format!(
-        "{PARTICIPATION_SUBSCRIPTION} backend={BACKEND} execution_id={EXECUTION} generation=3 connection_id=4 peer=127.0.0.1:46 event=caught_up"
+        "{NODE_EXECUTION_SUBSCRIPTION} backend={BACKEND} execution_id={EXECUTION} generation=3 connection_id=4 peer=127.0.0.1:46 event=caught_up"
     );
     let exit = original.replace("caught_up", "exited");
     for wrong in [
@@ -42,13 +42,13 @@ fn offline_exit_requires_original_generation_socket_and_peer() {
 
 fn abandonment() -> String {
     format!(
-        "{PARTICIPATION_ABANDONED} execution_id={EXECUTION} coordinator={COORDINATOR} backend={BACKEND} close_epoch=3\n"
+        "{NODE_EXECUTION_ABANDONED} execution_id={EXECUTION} coordinator={COORDINATOR} backend={BACKEND} close_epoch=3\n"
     )
 }
 
 fn terminal() -> String {
     format!(
-        "{PARTICIPATION_TERMINATION_COMPLETED} execution_id={EXECUTION} coordinator={COORDINATOR} backend={BACKEND} close_epoch=3 cause=ABANDONED\n"
+        "{NODE_EXECUTION_TERMINATION_COMPLETED} execution_id={EXECUTION} coordinator={COORDINATOR} backend={BACKEND} close_epoch=3 cause=ABANDONED\n"
     )
 }
 
@@ -65,7 +65,7 @@ fn accepts_exact_abandonment_before_termination_only() {
 }
 
 #[test]
-fn rejects_foreign_participation_identity_close_epoch_or_cause() {
+fn rejects_foreign_node_execution_identity_close_epoch_or_cause() {
     for terminal in [
         terminal().replace("-14:9:1", "-14:9:2"),
         terminal().replace(COORDINATOR, "successor-fe"),

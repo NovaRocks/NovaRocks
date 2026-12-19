@@ -28,7 +28,7 @@ fn generation(n: u64) -> NonZeroU64 {
 }
 fn key() -> StreamKey {
     StreamKey {
-        participation: novarocks_execution_types::ParticipationRef::new(
+        node_execution: novarocks_execution_types::NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(71, 73), AttemptId::new(1).unwrap()).unwrap(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -53,7 +53,7 @@ fn original_loss(number: u64, error: BackendSubscriptionFailure, expected: bool)
     assert_eq!(cause.original, record.reference());
     assert_eq!(
         cause.site,
-        AttemptFailureSite::Participation(key.participation)
+        AttemptFailureSite::NodeExecution(key.node_execution)
     );
     assert!(
         !record.is_terminal_candidate(),

@@ -26,15 +26,18 @@ use crate::binding::SqlTableBindingScopeId;
 
 fn write_handle(byte: u8) -> ConnectorEncodedPayload {
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEnvelopeHeader,
-        ConnectorInstanceId, ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+        ConnectorEnvelopeHeader, ConnectorName,
     };
 
-    let instance = ConnectorInstanceId::parse("warehouse").unwrap();
+    let selected_catalog_name = CatalogName::parse("warehouse").unwrap();
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
-            CatalogHandle::new(instance, CatalogVersion::from_bytes([byte; 32])),
+            ConnectorName::parse("iceberg").unwrap(),
+            CatalogHandle::new(
+                selected_catalog_name,
+                CatalogVersion::from_bytes([byte; 32]),
+            ),
             ConnectorCodecCategory::WriteHandle,
         ),
         vec![byte].into(),
@@ -95,7 +98,7 @@ fn sqlx2_write_sink_contract_keeps_only_binding_and_sql_facts() {
 }
 
 #[test]
-fn sqlx2_write_sink_contract_rejects_duplicate_provider_token() {
+fn sqlx2_write_sink_contract_rejects_duplicate_connector_token() {
     let error = SqlWriteSinkTargetContract::try_new(
         binding(),
         SqlTableIdentity {
@@ -118,9 +121,9 @@ fn sqlx2_write_sink_contract_rejects_duplicate_provider_token() {
             },
         ],
     )
-    .expect_err("duplicate provider token must fail");
+    .expect_err("duplicate connector token must fail");
 
-    assert!(error.contains("duplicate provider field token"));
+    assert!(error.contains("duplicate connector field token"));
 }
 
 #[test]

@@ -24,7 +24,7 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitSource;
+use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitSource;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadSplitPreparation, ConnectorSplitBatch, DynamicFilterSnapshot, SplitSourceProfile,
 };
@@ -56,8 +56,8 @@ use super::runtime::IcebergReadSplit;
 use super::split::{
     IcebergFileFormat, IcebergSplitDeletes, IcebergSplitWeightParameters, iceberg_split_weight,
 };
-use super::split_source::{
-    FileRangeCursor, IcebergSplitSourceOptions, READ_SPLIT_TARGET_SIZE_PROPERTY,
+use super::split_enumerator::{
+    FileRangeCursor, IcebergSplitEnumeratorOptions, READ_SPLIT_TARGET_SIZE_PROPERTY,
     resolve_target_split_size,
 };
 use super::table_changes_relation::{table_changes_snapshots, validate_table_changes_observation};
@@ -115,7 +115,7 @@ pub(crate) struct TableChangesSplitSource {
     context: ConnectorRequestContext,
     runtime: tokio::runtime::Handle,
     bytes: Retention,
-    options: IcebergSplitSourceOptions,
+    options: IcebergSplitEnumeratorOptions,
     weight: IcebergSplitWeightParameters,
     commits: Vec<EventCommit>,
     _commit_retention: Retention,
@@ -133,7 +133,7 @@ impl TableChangesSplitSource {
         table: Table,
         handle: &TableChangesFunctionHandle,
         context: ConnectorRequestContext,
-        options: IcebergSplitSourceOptions,
+        options: IcebergSplitEnumeratorOptions,
         preparation: ConnectorReadSplitPreparation,
         boundary: &IcebergTypedBoundary,
     ) -> Result<Self, ConnectorError> {
@@ -189,7 +189,7 @@ impl TableChangesSplitSource {
             )
             .await?;
             let list = crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal::decode_event_manifest_list(
-                boundary.descriptor().clone(),
+                boundary.binding().catalog_binding(),
                 boundary.incarnation(),
                 preparation.cpu(),
                 content.clone(),
@@ -355,7 +355,7 @@ impl TableChangesSplitSource {
     }
 }
 
-impl ProviderReadSplitSource<IcebergTypedBoundary> for TableChangesSplitSource {
+impl TypedConnectorSplitSource<IcebergTypedBoundary> for TableChangesSplitSource {
     fn profile_snapshot(&self) -> SplitSourceProfile {
         self.profile
     }

@@ -37,8 +37,8 @@ async fn desired_handles_follow_removal_and_same_name_recreation() {
         .require_development_authority()
         .unwrap();
     let config = CatalogLogicalConfig::try_new(
-        ConnectorInstanceId::parse("lake").unwrap(),
-        ConnectorProviderId::parse("iceberg").unwrap(),
+        CatalogName::parse("lake").unwrap(),
+        ConnectorName::parse("iceberg").unwrap(),
         "lake",
         vec![
             ("iceberg.catalog.type".into(), "rest".into()),
@@ -57,7 +57,7 @@ async fn desired_handles_follow_removal_and_same_name_recreation() {
         assert_ne!(previous.as_ref(), Some(handle));
         assert_eq!(
             service.desired_catalogs().unwrap(),
-            BTreeMap::from([(handle.clone(), config.provider_id().clone())])
+            BTreeMap::from([(handle.clone(), config.connector_name().clone())])
         );
         source.remove_exact(handle).unwrap();
         assert!(service.desired_catalogs().unwrap().is_empty());

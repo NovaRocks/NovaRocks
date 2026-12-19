@@ -38,11 +38,11 @@ impl std::fmt::Display for ReadFailure {
     }
 }
 impl ReadFailure {
-    /// Preserve provider classification and original source custody through
+    /// Preserve connector classification and original source custody through
     /// ordinary scan preparation without formatting either domain cause.
     pub(crate) fn into_connector(self) -> ConnectorError {
         match self {
-            Self::Original(ConnectorScopedBeginCause::Provider(error)) => error,
+            Self::Original(ConnectorScopedBeginCause::Connector(error)) => error,
             Self::Original(ConnectorScopedBeginCause::OriginalResult(error)) => {
                 ConnectorError::from_domain_static(
                     ConnectorErrorKind::Internal,
@@ -95,7 +95,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ordinary_read_keeps_the_original_unsupported_provider_error() {
+    fn ordinary_read_keeps_the_original_unsupported_connector_error() {
         let original = ConnectorError::new(
             ConnectorErrorKind::Unsupported,
             crate::schema_capability::UNSUPPORTED_SCHEMA,

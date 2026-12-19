@@ -155,7 +155,7 @@ pub(crate) fn equality_delete_target_for_compile(
 ) -> Result<EqualityDeleteFileTarget, EqualitySchemaError> {
     let mut work = Work(Some(CompileCheckpoints::try_new(
         control,
-        CompilePhase::ProviderValidation,
+        CompilePhase::ConnectorValidation,
     )?));
     let result = resolve_core(recipe, expected_schema, &mut work);
     if matches!(&result, Err(EqualitySchemaError::Control(_))) {

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact, provider-admitted target partition selection for an MV read.
+//! Exact, connector-admitted target partition selection for an MV read.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -31,7 +31,7 @@ pub const MAX_MV_TARGET_PARTITION_KEYS: usize = 4096;
 pub const MAX_MV_TARGET_PARTITION_VALUE_BYTES: usize = 4096;
 
 /// A value from one ordered target partition key. Its spelling is an input to
-/// the provider, which alone decides whether a file value can be compared.
+/// the connector, which alone decides whether a file value can be compared.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum ConnectorMvPartitionValue {
     Null,

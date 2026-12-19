@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The Worker host owner holds the actual Participation and Task inventories.
+//! The Worker host owner holds the actual NodeExecution and Task inventories.
 //! Protocol decisions and synchronous admission stay in the registered actors;
 //! host executors borrow no mutable Core and never hold this owner while
-//! invoking a provider. Transport facades and driver composition use this same
+//! invoking a connector. Transport facades and driver composition use this same
 //! inventory. This module does not make bootstrap equivalent to Active or exit.
 
 mod directory;
-pub(crate) use directory::{ParticipationDirectory, ParticipationHostAddress};
+pub(crate) use directory::{NodeExecutionDirectory, NodeExecutionHostAddress};
 
 #[cfg(test)]
 use novarocks_control_runtime::actor_turn::ActorTurnError;
@@ -30,12 +30,12 @@ use novarocks_control_runtime::actor_turn::ActorTurnError;
 use super::{
     actors::{WorkerAction, WorkerActor},
     host_executor::HostExecutorLimits,
-    participation_executors::{
-        ParticipationExecutorStartError, ParticipationExecutorStartRefusal, ParticipationExecutors,
+    node_execution_executors::{
+        NodeExecutionExecutorStartError, NodeExecutionExecutorStartRefusal, NodeExecutionExecutors,
     },
-    participation_host::{
-        ParticipationHostBinding, ParticipationHostError, ParticipationHostRecord,
-        ParticipationHostRefusal,
+    node_execution_host::{
+        NodeExecutionHostBinding, NodeExecutionHostError, NodeExecutionHostRecord,
+        NodeExecutionHostRefusal,
     },
     process_control::RegisteredControl,
 };
@@ -45,7 +45,7 @@ use novarocks_control_runtime::{
     transaction::RuntimeLedger,
 };
 use novarocks_control_runtime_core::identity::ActorId;
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_worker_decisions::control::ControlEffect;
 
 #[derive(Debug)]
@@ -53,9 +53,9 @@ pub(crate) enum ServiceHostError {
     #[cfg(test)]
     ActorTurn(ActorTurnError),
     WrongEffect,
-    ParticipationAlreadyOwned,
+    NodeExecutionAlreadyOwned,
     ActorAlreadyOwned,
-    Participation(ParticipationHostRefusal),
+    NodeExecution(NodeExecutionHostRefusal),
 }
 
 impl std::fmt::Display for ServiceHostError {
@@ -64,13 +64,13 @@ impl std::fmt::Display for ServiceHostError {
             #[cfg(test)]
             Self::ActorTurn(error) => write!(f, "Worker service driver failed: {error}"),
             Self::WrongEffect => f.write_str("Worker service received a different effect"),
-            Self::ParticipationAlreadyOwned => {
-                f.write_str("Worker service already owns this Participation")
+            Self::NodeExecutionAlreadyOwned => {
+                f.write_str("Worker service already owns this NodeExecution")
             }
             Self::ActorAlreadyOwned => f.write_str("Worker service already owns this actor"),
-            Self::Participation(original) => write!(
+            Self::NodeExecution(original) => write!(
                 f,
-                "Worker service Participation admission failed: {}",
+                "Worker service NodeExecution admission failed: {}",
                 original.error
             ),
         }
@@ -91,8 +91,8 @@ pub(crate) struct WorkerService {
     ledger: RuntimeLedger,
     control: ActorId,
     process_source_parent: WorkChildAuthority,
-    directory: ParticipationDirectory,
-    participation_executors_started: bool,
+    directory: NodeExecutionDirectory,
+    node_execution_executors_started: bool,
 }
 impl WorkerService {
     pub(super) fn from_registered_control(registered: RegisteredControl) -> Self {
@@ -120,12 +120,12 @@ impl WorkerService {
         process_source_parent: WorkChildAuthority,
     ) -> Self {
         Self {
-            participation_executors_started: false,
+            node_execution_executors_started: false,
             runtime,
             ledger,
             control,
             process_source_parent,
-            directory: ParticipationDirectory::default(),
+            directory: NodeExecutionDirectory::default(),
         }
     }
     pub(super) fn ledger(&self) -> &RuntimeLedger {
@@ -134,19 +134,19 @@ impl WorkerService {
     pub(crate) fn runtime(&self) -> &ActorRuntime<WorkerActor> {
         &self.runtime
     }
-    pub(crate) fn start_participation_executors(
+    pub(crate) fn start_node_execution_executors(
         &mut self,
         materialization: HostExecutorLimits,
         cleanup: HostExecutorLimits,
         capacity: super::task_capacity::TaskCapacitySignal,
-    ) -> Result<ParticipationExecutors, ParticipationExecutorStartRefusal> {
-        if std::mem::replace(&mut self.participation_executors_started, true) {
-            return Err(ParticipationExecutorStartRefusal {
-                error: ParticipationExecutorStartError::AlreadyStarted,
+    ) -> Result<NodeExecutionExecutors, NodeExecutionExecutorStartRefusal> {
+        if std::mem::replace(&mut self.node_execution_executors_started, true) {
+            return Err(NodeExecutionExecutorStartRefusal {
+                error: NodeExecutionExecutorStartError::AlreadyStarted,
                 owner: None,
             });
         }
-        ParticipationExecutors::start(
+        NodeExecutionExecutors::start(
             self.runtime.clone(),
             self.control,
             materialization,
@@ -155,102 +155,102 @@ impl WorkerService {
         )
     }
 
-    /// Take only a real committed Materialize effect's original Participation guard.
+    /// Take only a real committed Materialize effect's original NodeExecution guard.
     /// A refusal after binding returns the same partial resource inventory;
     /// the caller must retain it in its actual failure/cleanup owner. Shared
     /// admission-binding invariants are process failures, not query refusals.
-    pub(crate) fn adopt_participation(
+    pub(crate) fn adopt_node_execution(
         &mut self,
         ticket: &EffectTicket<WorkerAction>,
-        binding: ParticipationHostBinding,
+        binding: NodeExecutionHostBinding,
     ) -> Result<(), ServiceHostError> {
-        let participation = match &ticket.effect {
+        let node_execution = match &ticket.effect {
             WorkerAction::Control {
-                effect: ControlEffect::Materialize { participation, .. },
+                effect: ControlEffect::Materialize { node_execution, .. },
                 ..
-            } if ticket.actor == self.control => *participation,
+            } if ticket.actor == self.control => *node_execution,
             _ => return Err(ServiceHostError::WrongEffect),
         };
         // Registration and publication are one directory transaction. A host
         // poller cannot resolve the newly registered actor before its original
-        // Participation cell has been published here.
+        // NodeExecution cell has been published here.
         let mut directory = self.directory.state();
-        if directory.participations.contains_key(&participation)
+        if directory.node_executions.contains_key(&node_execution)
             || directory
                 .executions
-                .contains_key(&participation.query_execution_id())
+                .contains_key(&node_execution.query_execution_id())
         {
-            return Err(ServiceHostError::ParticipationAlreadyOwned);
+            return Err(ServiceHostError::NodeExecutionAlreadyOwned);
         }
         if directory.actors.contains_key(&binding.actor) || binding.actor == self.control {
             return Err(ServiceHostError::ActorAlreadyOwned);
         }
-        let mut host = ParticipationHostRecord::adopt(
+        let mut host = NodeExecutionHostRecord::adopt(
             &self.runtime,
             &self.ledger,
             ticket,
             binding,
             self.process_source_parent.clone(),
         )
-        .map_err(ServiceHostError::Participation)?;
+        .map_err(ServiceHostError::NodeExecution)?;
         if let Err(error) = host.register_ready() {
             let (resources, tasks) = host.into_resources();
             assert!(tasks.is_empty(), "a bootstrap has not captured Task work");
-            return Err(ServiceHostError::Participation(ParticipationHostRefusal {
-                error: ParticipationHostError::Ready(error),
+            return Err(ServiceHostError::NodeExecution(NodeExecutionHostRefusal {
+                error: NodeExecutionHostError::Ready(error),
                 resources: Some(Box::new(resources)),
             }));
         }
-        assert_eq!(host.identity(), participation);
+        assert_eq!(host.identity(), node_execution);
         host.bind_live_task_counter(self.directory.live_task_counter());
         assert!(
             directory
                 .executions
-                .insert(participation.query_execution_id(), participation)
+                .insert(node_execution.query_execution_id(), node_execution)
                 .is_none()
         );
         assert!(
             directory
                 .actors
-                .insert(host.actor(), participation)
+                .insert(host.actor(), node_execution)
                 .is_none()
         );
         assert!(
             directory
-                .participations
-                .insert(participation, ParticipationHostAddress::new(host))
+                .node_executions
+                .insert(node_execution, NodeExecutionHostAddress::new(host))
                 .is_none()
         );
         Ok(())
     }
 
-    pub(crate) fn directory(&self) -> ParticipationDirectory {
+    pub(crate) fn directory(&self) -> NodeExecutionDirectory {
         self.directory.clone()
     }
-    pub(crate) fn participation(
+    pub(crate) fn node_execution(
         &self,
-        participation: ParticipationRef,
-    ) -> Option<ParticipationHostAddress> {
-        self.directory.participation(participation)
+        node_execution: NodeExecutionRef,
+    ) -> Option<NodeExecutionHostAddress> {
+        self.directory.node_execution(node_execution)
     }
     /// Move the original owner for component tests which directly hold its
     /// removal effect. The returned owner retains all physical obligations.
     #[cfg(test)]
-    pub(crate) fn take_removing_participation(
+    pub(crate) fn take_removing_node_execution(
         &mut self,
         ticket: &EffectTicket<WorkerAction>,
-    ) -> Result<Option<ParticipationHostRecord>, ServiceHostError> {
+    ) -> Result<Option<NodeExecutionHostRecord>, ServiceHostError> {
         self.runtime
             .validate_effect_ticket(ticket)
             .map_err(ServiceHostError::ActorTurn)?;
-        let participation = match &ticket.effect {
+        let node_execution = match &ticket.effect {
             WorkerAction::Control {
-                effect: ControlEffect::RemoveHost { participation },
+                effect: ControlEffect::RemoveHost { node_execution },
                 ..
-            } if ticket.actor == self.control => *participation,
+            } if ticket.actor == self.control => *node_execution,
             _ => return Err(ServiceHostError::WrongEffect),
         };
-        let Some(address) = self.participation(participation) else {
+        let Some(address) = self.node_execution(node_execution) else {
             return Ok(None);
         };
         let owner = address.take();

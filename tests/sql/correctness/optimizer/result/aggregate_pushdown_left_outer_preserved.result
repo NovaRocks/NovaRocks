@@ -36,7 +36,7 @@ PLAN FRAGMENT 2
   aggregations: sum(a.v)
   9:SCAN ${case_db}.t_agg_pd_lo_a (alias=a) stats={rows=20000}
        TABLE: ${case_db}.t_agg_pd_lo_a
-       provider-filter scan=pr0 disposition=not-offered
+       connector-filter scan=cr0 disposition=not-offered
        columns: k, v
        min-max stats
 PLAN FRAGMENT 3
@@ -49,6 +49,6 @@ PLAN FRAGMENT 3
     PARTITION: HASH_PARTITIONED (b.k)
 10:SCAN ${case_db}.t_agg_pd_lo_b (alias=b) stats={rows=50}
      TABLE: ${case_db}.t_agg_pd_lo_b
-     provider-filter scan=pr1 disposition=not-offered
+     connector-filter scan=cr1 disposition=not-offered
      columns: k
      min-max stats

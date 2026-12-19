@@ -82,11 +82,11 @@ const POST_FRAGMENT_START_POLL_INTERVAL: Duration = Duration::from_millis(10);
 ///
 /// It is armed through the generic lifecycle-fault hook, which takes the kind
 /// by name, so the runner and the backend agree on this one string.
-const RESTART_AFTER_PARTICIPATION_CREATION_HEADER: &str =
-    "restart-after-participation-creation-header";
+const RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER: &str =
+    "restart-after-node-execution-creation-header";
 /// The token-scoped marker that rendezvous publishes.
-const PARTICIPATION_HEADER_OBSERVED: &str =
-    novarocks_observation_markers::PARTICIPATION_HEADER_OBSERVED;
+const NODE_EXECUTION_HEADER_OBSERVED: &str =
+    novarocks_observation_markers::NODE_EXECUTION_HEADER_OBSERVED;
 /// What a replaced backend process must not be found doing.
 ///
 /// A restart proof is only as good as the markers it looks for: a fresh
@@ -111,14 +111,14 @@ struct RestartNonRestoreContract {
 /// a task-protocol identity is a component of the operation's identity rather
 /// than a separate attribution field.
 const TASK_RESTART_CONTRACT: RestartNonRestoreContract = RestartNonRestoreContract {
-    kind: "be-restart-after-participation-creation-header",
+    kind: "be-restart-after-node-execution-creation-header",
     forbidden: &[
-        novarocks_observation_markers::PARTICIPATION_HEADER_APPLIED,
+        novarocks_observation_markers::NODE_EXECUTION_HEADER_APPLIED,
         novarocks_observation_markers::TASK_CREATE_APPLIED,
     ],
     families: &[
         novarocks_observation_markers::MarkerFamily::Task,
-        novarocks_observation_markers::MarkerFamily::Participation,
+        novarocks_observation_markers::MarkerFamily::NodeExecution,
     ],
     identity_field: "backend",
 };
@@ -318,7 +318,7 @@ pub(crate) fn query_lifecycle_fault_step_guard(
 ) -> FaultStepGuard {
     let armed = meta.kill_fe_after_mv_known_committed
         || meta
-            .restart_be_after_participation_creation_header_index
+            .restart_be_after_node_execution_creation_header_index
             .is_some()
         || meta.cancel_query_after_be_log_contains.is_some()
         || meta.kill_fe_after_be_log_contains.is_some()
@@ -337,7 +337,7 @@ pub(crate) fn has_fault(meta: &QueryMeta) -> bool {
         || meta.restart_be_delay_ms.is_some()
         || meta.kill_fe_after_mv_known_committed
         || meta
-            .restart_be_after_participation_creation_header_index
+            .restart_be_after_node_execution_creation_header_index
             .is_some()
         || meta.cancel_query_after_be_log_contains.is_some()
         || meta.kill_fe_after_be_log_contains.is_some()
@@ -400,7 +400,7 @@ pub(crate) fn apply_pre_query_with_token(
 
     let lifecycle_fault_count = [
         meta.kill_fe_after_mv_known_committed,
-        meta.restart_be_after_participation_creation_header_index
+        meta.restart_be_after_node_execution_creation_header_index
             .is_some(),
         meta.cancel_query_after_be_log_contains.is_some(),
         meta.kill_fe_after_be_log_contains.is_some(),
@@ -425,13 +425,13 @@ pub(crate) fn apply_pre_query_with_token(
 
     let be_count = server.be_count();
     let mut selected = Vec::new();
-    if let Some(index) = meta.restart_be_after_participation_creation_header_index {
+    if let Some(index) = meta.restart_be_after_node_execution_creation_header_index {
         if index >= be_count {
             bail!(
-                "restart_be_after_participation_creation_header_index {index} is out of bounds for {be_count} BE(s)"
+                "restart_be_after_node_execution_creation_header_index {index} is out of bounds for {be_count} BE(s)"
             );
         }
-        selected.push((index, RESTART_AFTER_PARTICIPATION_CREATION_HEADER));
+        selected.push((index, RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER));
     }
     for fault in configured {
         // The exact MV action belongs to the selected FE role grant.
@@ -498,7 +498,7 @@ where
     #[derive(Clone)]
     enum PostQueryFault {
         KillCoordinatorAfterMvKnownCommitted,
-        RestartBackendAfterParticipationCreationHeader(usize),
+        RestartBackendAfterNodeExecutionCreationHeader(usize),
         KillCoordinatorAfterBeLogContains {
             pattern: String,
         },
@@ -543,8 +543,8 @@ where
     let faults = [
         meta.kill_fe_after_mv_known_committed
             .then_some(PostQueryFault::KillCoordinatorAfterMvKnownCommitted),
-        meta.restart_be_after_participation_creation_header_index
-            .map(PostQueryFault::RestartBackendAfterParticipationCreationHeader),
+        meta.restart_be_after_node_execution_creation_header_index
+            .map(PostQueryFault::RestartBackendAfterNodeExecutionCreationHeader),
         meta.kill_fe_after_be_log_contains
             .as_deref()
             .map(|pattern| PostQueryFault::KillCoordinatorAfterBeLogContains {
@@ -609,7 +609,7 @@ where
                     .collect::<Result<Vec<_>>>()?;
                 FaultBaseline::BeLogPattern { pattern, counts }
             }
-            PostQueryFault::RestartBackendAfterParticipationCreationHeader(index) => {
+            PostQueryFault::RestartBackendAfterNodeExecutionCreationHeader(index) => {
                 if index >= server.be_count() {
                     bail!(
                         "post-query fault index {index} is out of bounds for {} BE(s)",
@@ -621,15 +621,15 @@ where
                     token: server
                         .armed_query_lifecycle_fault_token(
                             index,
-                            RESTART_AFTER_PARTICIPATION_CREATION_HEADER,
+                            RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER,
                         )?
                         .context(
-                            "restart-after-ParticipationCreationHeader fault has no armed token",
+                            "restart-after-NodeExecutionCreationHeader fault has no armed token",
                         )?,
                     // The harness already parses it: a process identity crosses
                     // this boundary as a type, not as text to re-parse.
                     process_id: server.worker_process_id(index)?,
-                    marker: PARTICIPATION_HEADER_OBSERVED,
+                    marker: NODE_EXECUTION_HEADER_OBSERVED,
                 }
             }
             PostQueryFault::KillCoordinatorAfterMvKnownCommitted => {
@@ -643,7 +643,7 @@ where
     };
     let restart_rendezvous = match (&fault, &baseline) {
         (
-            PostQueryFault::RestartBackendAfterParticipationCreationHeader(_),
+            PostQueryFault::RestartBackendAfterNodeExecutionCreationHeader(_),
             FaultBaseline::BackendInit { token, .. },
         ) => Some(RestartAfterHeaderRendezvous::bind(token)?),
         _ => None,
@@ -765,7 +765,7 @@ where
                 let mut evidence_execution = None;
                 let action_result = (|| -> Result<()> {
                     match fault.clone() {
-                        PostQueryFault::RestartBackendAfterParticipationCreationHeader(index) => {
+                        PostQueryFault::RestartBackendAfterNodeExecutionCreationHeader(index) => {
                             if worker_fault_state.query_is_done() {
                                 bail!("query completed before backend restart");
                             }
@@ -1322,7 +1322,7 @@ mod tests {
 
         for meta in [
             QueryMeta {
-                restart_be_after_participation_creation_header_index: Some(0),
+                restart_be_after_node_execution_creation_header_index: Some(0),
                 ..QueryMeta::default()
             },
             mixed_faults(),
@@ -1343,7 +1343,7 @@ mod tests {
     fn lifecycle_fault_directives_reject_mutually_exclusive_faults_before_mutation() {
         let mut server = RecordingServerHandle::default();
         let meta = QueryMeta {
-            restart_be_after_participation_creation_header_index: Some(0),
+            restart_be_after_node_execution_creation_header_index: Some(0),
             ..mixed_faults()
         };
 
@@ -1397,7 +1397,7 @@ mod tests {
     fn missing_token_rejects_controlled_faults_before_any_mutation() {
         for mut meta in [
             QueryMeta {
-                restart_be_after_participation_creation_header_index: Some(1),
+                restart_be_after_node_execution_creation_header_index: Some(1),
                 ..Default::default()
             },
             mixed_faults(),
@@ -1967,7 +1967,7 @@ mod tests {
         let path = rendezvous.path.clone();
         let original = restart_process_id("018f3d8a-2b4c-7d6e-8f90-123456789abc");
         let marker = format!(
-            "{PARTICIPATION_HEADER_OBSERVED} execution_id=10:20:1 backend_index=1 process_id={original} token={token}\n"
+            "{NODE_EXECUTION_HEADER_OBSERVED} execution_id=10:20:1 backend_index=1 process_id={original} token={token}\n"
         );
         let deadline = Instant::now() + Duration::from_secs(2);
         let (first_read, empty_read) = std::sync::mpsc::channel();
@@ -1989,7 +1989,7 @@ mod tests {
             &server,
             1,
             &token,
-            PARTICIPATION_HEADER_OBSERVED,
+            NODE_EXECUTION_HEADER_OBSERVED,
             deadline,
             || {
                 assert!(
@@ -2006,7 +2006,7 @@ mod tests {
             1,
             &token,
             original,
-            PARTICIPATION_HEADER_OBSERVED,
+            NODE_EXECUTION_HEADER_OBSERVED,
             &observed,
             TASK_RESTART_CONTRACT,
             deadline,
@@ -2029,7 +2029,7 @@ mod tests {
             &server,
             1,
             "selected",
-            PARTICIPATION_HEADER_OBSERVED,
+            NODE_EXECUTION_HEADER_OBSERVED,
             deadline,
             || Ok(false),
         )
@@ -2040,7 +2040,7 @@ mod tests {
             &server,
             1,
             "selected",
-            PARTICIPATION_HEADER_OBSERVED,
+            NODE_EXECUTION_HEADER_OBSERVED,
             Instant::now() + Duration::from_secs(2),
             || {
                 assert!(server.try_lock().is_ok());
@@ -2067,9 +2067,9 @@ mod tests {
             // Ignore a sibling token, but reject the first exact-token line
             // even when a later exact-token line has a more favorable identity.
             std::fs::write(&log, format!(
-                "{PARTICIPATION_HEADER_OBSERVED} execution_id=10:20:1 process_id={original} token=selected-other\n\
-                 {PARTICIPATION_HEADER_OBSERVED} execution_id=10:20:1 process_id={process} token=selected\n\
-                 {PARTICIPATION_HEADER_OBSERVED} execution_id=10:20:1 process_id={original} token=selected\n"
+                "{NODE_EXECUTION_HEADER_OBSERVED} execution_id=10:20:1 process_id={original} token=selected-other\n\
+                 {NODE_EXECUTION_HEADER_OBSERVED} execution_id=10:20:1 process_id={process} token=selected\n\
+                 {NODE_EXECUTION_HEADER_OBSERVED} execution_id=10:20:1 process_id={original} token=selected\n"
             )).unwrap();
             let deadline = Instant::now() + Duration::from_secs(2);
             let (server, restarts) = durable_restart_server(log, deadline, None);
@@ -2077,7 +2077,7 @@ mod tests {
                 &server,
                 1,
                 "selected",
-                PARTICIPATION_HEADER_OBSERVED,
+                NODE_EXECUTION_HEADER_OBSERVED,
                 deadline,
                 || Ok(false),
             )
@@ -2087,7 +2087,7 @@ mod tests {
                 1,
                 "selected",
                 original,
-                PARTICIPATION_HEADER_OBSERVED,
+                NODE_EXECUTION_HEADER_OBSERVED,
                 &observed,
                 TASK_RESTART_CONTRACT,
                 deadline,
@@ -2135,7 +2135,7 @@ mod tests {
         let old = restart_process_id("018f3d8a-2b4c-7d6e-8f90-123456789abc");
         let new = restart_process_id("018f3d8a-2b4c-7d6f-8f90-123456789abc");
         for marker in [
-            novarocks_observation_markers::PARTICIPATION_HEADER_APPLIED,
+            novarocks_observation_markers::NODE_EXECUTION_HEADER_APPLIED,
             novarocks_observation_markers::TASK_CREATE_APPLIED,
         ] {
             let log = format!("{marker} execution_id=10:20:1 coordinator=fe backend={new}\n");
@@ -2174,7 +2174,7 @@ mod tests {
     fn task_restart_directive_arms_the_generic_lifecycle_hook() {
         let mut server = RecordingServerHandle::default();
         let meta = QueryMeta {
-            restart_be_after_participation_creation_header_index: Some(1),
+            restart_be_after_node_execution_creation_header_index: Some(1),
             ..QueryMeta::default()
         };
 
@@ -2183,7 +2183,7 @@ mod tests {
 
         assert_eq!(
             server.events,
-            vec!["arm:restart-after-participation-creation-header:1:statement-a"]
+            vec!["arm:restart-after-node-execution-creation-header:1:statement-a"]
         );
     }
 
@@ -2191,7 +2191,7 @@ mod tests {
     fn task_restart_directive_validates_its_backend_index() {
         let mut server = RecordingServerHandle::default();
         let meta = QueryMeta {
-            restart_be_after_participation_creation_header_index: Some(3),
+            restart_be_after_node_execution_creation_header_index: Some(3),
             ..QueryMeta::default()
         };
 
@@ -2200,7 +2200,7 @@ mod tests {
 
         assert!(
             error.to_string().contains(
-                "restart_be_after_participation_creation_header_index 3 is out of bounds for 3 BE(s)"
+                "restart_be_after_node_execution_creation_header_index 3 is out of bounds for 3 BE(s)"
             ),
             "unexpected error: {error}"
         );
@@ -2211,7 +2211,7 @@ mod tests {
     fn fe_kill_after_be_log_and_task_restart_are_mutually_exclusive() {
         let mut server = RecordingServerHandle::default();
         let meta = QueryMeta {
-            restart_be_after_participation_creation_header_index: Some(1),
+            restart_be_after_node_execution_creation_header_index: Some(1),
             kill_fe_after_be_log_contains: Some(
                 novarocks_observation_markers::TASK_CREATE_APPLIED.to_string(),
             ),

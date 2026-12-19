@@ -42,7 +42,7 @@ use novarocks_connector_types::{
     ConnectorReadSourceSelection,
 };
 use novarocks_connector_types::{
-    ConnectorReadSelector, IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType,
+    ConnectorReadSelector, ConnectorSourceType, IcebergSourcePrimitive, IcebergSourceTypeNode,
 };
 use novarocks_mv::persistence::codec::SourceNodeKind;
 use novarocks_sql::planning::mv::first_refresh::{
@@ -52,7 +52,7 @@ use novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregateStateTableLayout
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-/// To's separate original-provider receipt. The signed Delta binding remains
+/// To's separate original-connector receipt. The signed Delta binding remains
 /// on the unsliced original source even when this read wins the cost comparison.
 pub(crate) struct PreparedAggregateRepairToSlice {
     window: SqlMvPrivateAggregateSourceWindow,
@@ -153,7 +153,7 @@ pub(super) async fn prepare(
     else {
         return Ok(None);
     };
-    // The provider currently supplies only a flag for changes to existing
+    // The connector currently supplies only a flag for changes to existing
     // row-delete closures. Added and removed files carry exact coordinates.
     if impact.has_row_deletes() {
         return Ok(None);
@@ -216,7 +216,7 @@ pub(super) async fn prepare(
         return Ok(None);
     };
     if field.name != key.field.field_name()
-        || !matches!(&field.source_type, ProviderSourceType::Iceberg(iceberg)
+        || !matches!(&field.source_type, ConnectorSourceType::Iceberg(iceberg)
             if iceberg.nodes() == [IcebergSourceTypeNode::Primitive(primitive)])
         || !occurrence.paths.iter().any(|path| {
             matches!(&path.nodes[..], [node] if node.kind == SourceNodeKind::Scalar
@@ -265,7 +265,9 @@ pub(super) async fn prepare(
         || receipt.to_metadata().identity != to.identity
         || receipt.to_metadata().version != to.version
     {
-        return Err("Aggregate repair To slice differs from the original To provider facts".into());
+        return Err(
+            "Aggregate repair To slice differs from the original To connector facts".into(),
+        );
     }
     Ok(receipt.exact_partition_slice_volume().map(|volume| {
         Arc::new(PreparedAggregateRepairToSlice {
@@ -305,7 +307,7 @@ enum IntegralGroup {
 /// comparable value. Reject another transform, key type or source coordinate.
 fn identity_partition_keys<'a>(
     changed: impl IntoIterator<Item = &'a ConnectorChangePartition>,
-    provider_field: &[u8],
+    connector_field: &[u8],
     column_name: &str,
     nullable: bool,
     domain: IntegralGroup,
@@ -316,7 +318,7 @@ fn identity_partition_keys<'a>(
             return None;
         };
         if field.transform() != Identity
-            || field.source_field_identity().as_ref() != provider_field
+            || field.source_field_identity().as_ref() != connector_field
             || field.source_column() != column_name
         {
             return None;

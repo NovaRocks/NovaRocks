@@ -399,7 +399,7 @@ mod tests {
             failure_fact: None,
             failure_detail: None,
             failure_site: None,
-            worker_participations_converged: false,
+            worker_node_executions_converged: false,
             runtime_filter: RuntimeFilterTerminalRollup::Unavailable {
                 reason: RuntimeFilterTerminalRollupUnavailable::TerminalOutcomesIncomplete,
             },

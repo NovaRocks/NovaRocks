@@ -510,7 +510,7 @@ fn cross_fragment_runtime_filter_validates_local_prefix_and_suffix() {
                     else {
                         unreachable!()
                     };
-                    *mapping_ordinal = 2; // The other projected value cannot reach the requested provider field.
+                    *mapping_ordinal = 2; // The other projected value cannot reach the requested connector field.
                 }
                 1 => {
                     let RuntimeFilterLineageStep::ProjectIdentity { output_ordinal, .. } =
@@ -628,7 +628,7 @@ fn runtime_filter_join_equality_lineage_recomputes_inner_key_direction() {
 }
 
 #[test]
-fn runtime_filter_scan_field_rejects_a_same_typed_non_key_provider_field() {
+fn runtime_filter_scan_field_rejects_a_same_typed_non_key_connector_field() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let (fragment, mut filter, second) =

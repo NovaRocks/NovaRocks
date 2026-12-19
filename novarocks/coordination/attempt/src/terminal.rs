@@ -20,7 +20,7 @@
 
 use crate::port_output::AttemptTerminal;
 use crate::{
-    error::{ParticipantObservationFailure, TaskExecutionError},
+    error::{NodeExecutionObservationFailure, TaskExecutionError},
     failure::AttemptFailure,
     input::MembershipObservation,
 };
@@ -175,14 +175,14 @@ impl TerminalController {
                     // A replay refusal cannot settle an earlier unknown send.
                     // Only a separate process observation can prove replacement.
                     TaskExecutionError::PreReadyHeaderRejected {
-                        participation,
+                        node_execution,
                         prior_unknown: true,
                         rejection,
                         ..
                     } if rejection.outcome()
                         == novarocks_execution_types::OperationOutcome::IdentityMismatch =>
                     {
-                        Some(participation.worker_process_id())
+                        Some(node_execution.worker_process_id())
                     }
                     TaskExecutionError::PreReadyHeaderTransportUnknown { backend } => {
                         Some(*backend)
@@ -193,9 +193,9 @@ impl TerminalController {
                     observation,
                     matches!(
                         error.as_ref(),
-                        TaskExecutionError::ParticipantUnobservable {
-                            state: ParticipantObservationFailure::ConnectionLost
-                                | ParticipantObservationFailure::Transport(_),
+                        TaskExecutionError::NodeExecutionUnobservable {
+                            state: NodeExecutionObservationFailure::ConnectionLost
+                                | NodeExecutionObservationFailure::Transport(_),
                             ..
                         }
                     ),

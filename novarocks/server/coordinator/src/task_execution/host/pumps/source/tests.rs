@@ -20,7 +20,7 @@
 use super::*;
 use crate::{
     query_execution::{
-        split_assignment::SplitAssignmentDriverError,
+        split_assignment::SplitAssignmentSchedulerError,
         split_assignment_round::{failure_observation_plan, failure_observation_plan_with_close},
     },
     rpc::data_runtime::CoordinatorDataRuntime,
@@ -73,7 +73,7 @@ impl Drop for CloseRelease {
     }
 }
 
-fn provider_resource_fact() -> novarocks_execution_types::failure::FailureFact {
+fn connector_resource_fact() -> novarocks_execution_types::failure::FailureFact {
     ConnectorError::new(ConnectorErrorKind::ResourceExhausted, "fixture").failure_fact()
 }
 
@@ -159,7 +159,7 @@ async fn original_source_joins_dormant_split_close_before_returning_its_roles() 
                 original_failure = Some(
                     *error
                         .downcast::<TaskExecutionError>()
-                        .expect("original provider failure"),
+                        .expect("original connector failure"),
                 );
             }
             source.progress(false, true, true, 4, true, drop);
@@ -171,10 +171,10 @@ async fn original_source_joins_dormant_split_close_before_returning_its_roles() 
     let original_failure = original_failure.expect("one original dormant close diagnostic");
     assert!(matches!(
         original_failure,
-        TaskExecutionError::SplitAssignment(SplitAssignmentDriverError::SourceClose { .. })
+        TaskExecutionError::SplitAssignment(SplitAssignmentSchedulerError::SourceClose { .. })
     ));
     let projected = original_failure.preparation_input();
-    assert_eq!(projected.fact(), provider_resource_fact());
+    assert_eq!(projected.fact(), connector_resource_fact());
     assert_eq!(
         projected.detail().as_str(),
         "closing the connector split source failed"
@@ -212,7 +212,7 @@ async fn original_source_joins_dormant_split_close_before_returning_its_roles() 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn original_split_enumeration_settles_before_actual_provider_close_without_recovery() {
+async fn original_split_enumeration_settles_before_actual_connector_close_without_recovery() {
     use crate::task_execution::host::{
         adapter::tests::start, custody::TransportRetirements, transport::handoff_actor_transport,
     };
@@ -233,8 +233,8 @@ async fn original_split_enumeration_settles_before_actual_provider_close_without
     use novarocks_query::execution_error::QueryFailureReason;
 
     let mut frozen = start();
-    let participation = *frozen.plan.headers.keys().next().unwrap();
-    let execution = participation.query_execution_id();
+    let node_execution = *frozen.plan.headers.keys().next().unwrap();
+    let execution = node_execution.query_execution_id();
     let activation = frozen.activation.identity;
     // The fixture runtime's original external Source is the transport callback role.
     std::mem::swap(
@@ -396,7 +396,7 @@ async fn original_split_enumeration_settles_before_actual_provider_close_without
         unreachable!()
     };
     assert_eq!(batch.operations[0].kind(), OperationKind::CreationHeader);
-    assert_eq!(batch.backend, participation.worker_process_id());
+    assert_eq!(batch.backend, node_execution.worker_process_id());
     assert!(
         effects
             .iter()
@@ -432,7 +432,7 @@ async fn original_split_enumeration_settles_before_actual_provider_close_without
     };
     assert_eq!(*original_pump, pump);
     let AttemptFailure::Host(first_host) = first else {
-        panic!("the provider error stays in the original host record");
+        panic!("the connector error stays in the original host record");
     };
     let first = first.clone();
     let reference = first_host.original;
@@ -472,8 +472,8 @@ async fn original_split_enumeration_settles_before_actual_provider_close_without
             }
         }
     }
-    let terminal =
-        terminal.expect("ordinary terminal must publish while the original provider close is held");
+    let terminal = terminal
+        .expect("ordinary terminal must publish while the original connector close is held");
     assert!(matches!(
         terminal.body,
         AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Failed(ref held)) if held == &first
@@ -484,7 +484,7 @@ async fn original_split_enumeration_settles_before_actual_provider_close_without
     assert!(matches!(
         original_error,
         OriginalHostFailure::Task(TaskExecutionError::SplitAssignment(
-            SplitAssignmentDriverError::SourceEnumeration { .. }
+            SplitAssignmentSchedulerError::SourceEnumeration { .. }
         ))
     ));
     let canonical = novarocks_attempt::port_projection::project_attempt_message(
@@ -500,7 +500,7 @@ async fn original_split_enumeration_settles_before_actual_provider_close_without
         panic!("the original enumeration is a typed failure")
     };
     assert_eq!(terminal.input(), &selected);
-    assert_eq!(selected.fact(), provider_resource_fact());
+    assert_eq!(selected.fact(), connector_resource_fact());
     assert_ne!(
         selected.fact(),
         QueryFailureReason::SplitAssignmentFailed.failure_fact()
@@ -513,7 +513,7 @@ async fn original_split_enumeration_settles_before_actual_provider_close_without
         selected.detail().as_str(),
         "enumerating the connector split source failed"
     );
-    assert!(!terminal.error().message().contains("opaque provider text"));
+    assert!(!terminal.error().message().contains("opaque connector text"));
     assert_eq!(terminal.class(), AttemptFailureClass::ResourceGovernance);
     assert!(!retirement.is_empty());
     assert!(!source.local_exited());

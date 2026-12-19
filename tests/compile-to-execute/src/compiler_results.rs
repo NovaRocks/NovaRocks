@@ -17,13 +17,13 @@
 //! Real SQL package extraction and LocalCompiler results for seam consumers.
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_connector_api::{
-    ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition,
+    ConnectorReadProgramCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+    PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::*;
 use novarocks_functions::*;
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::*;
@@ -60,7 +60,7 @@ fn policy() -> ConstantPolicy {
         max_library_validation_bytes: 1 << 20,
     }
 }
-// The same canonicalizing provider seam used by existing LocalCompiler tests.
+// The same canonicalizing connector seam used by existing LocalCompiler tests.
 // This closes the exact private/public recipe contract, not an Iceberg service.
 struct Port;
 impl ConnectorReadProgramCompiler for Port {
@@ -69,8 +69,8 @@ impl ConnectorReadProgramCompiler for Port {
         &self,
         input: &FrozenConnectorRead,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<ConnectorError>> {
-        control.checkpoint(CompilePhase::ProviderValidation, 0)?;
+    ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<ConnectorError>> {
+        control.checkpoint(CompilePhase::ConnectorValidation, 0)?;
         let recipe = input.scan().recipe();
         let result = ConnectorReadRelationRecipeDraft::try_new(
             recipe.binding().clone(),
@@ -78,20 +78,20 @@ impl ConnectorReadProgramCompiler for Port {
             recipe.columns().to_vec(),
         )
         .map_err(|error| {
-            PureProviderCompileError::Provider(ConnectorError::new(
+            PureConnectorCompileError::Connector(ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 error.to_string(),
             ))
         });
-        control.checkpoint(CompilePhase::ProviderValidation, 0)?;
+        control.checkpoint(CompilePhase::ConnectorValidation, 0)?;
         result
     }
 }
-fn providers() -> PureProviderProgramCatalog<ConnectorError> {
-    let id = ConnectorProviderId::parse("iceberg").unwrap();
-    PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(id.clone(), true, false)],
-        vec![PureProviderProgramDefinition::new(
+fn connectors() -> PureConnectorProgramCatalog<ConnectorError> {
+    let id = ConnectorName::parse("iceberg").unwrap();
+    PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(id.clone(), true, false)],
+        vec![PureConnectorProgramDefinition::new(
             id,
             Some(Arc::new(Port)
                 as Arc<
@@ -105,25 +105,25 @@ fn providers() -> PureProviderProgramCatalog<ConnectorError> {
 }
 fn frozen_reads(
     source: &SqlAuthoredPhysicalPlan,
-) -> BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead> {
+) -> BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead> {
     frozen_reads_with_declared_fields(source, None)
 }
 fn frozen_reads_with_declared_fields(
     source: &SqlAuthoredPhysicalPlan,
     declared_fields: Option<&[Field]>,
-) -> BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead> {
+) -> BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead> {
     let mut reads = BTreeMap::new();
     for fragment in source.plan().fragments().values() {
         for node in fragment.nodes().values() {
             if let NodeKind::Scan {
                 occurrence,
                 relation,
-                provider_outputs,
+                connector_outputs,
                 residuals,
             } = &node.kind
             {
                 // Local residuals stay in the original Scan, outside the
-                // provider recipe used by this fixture.
+                // connector recipe used by this fixture.
                 for residual in residuals {
                     let unit = fragment.unit(node.id).expect("original Scan unit exists");
                     let root = unit
@@ -149,7 +149,7 @@ fn frozen_reads_with_declared_fields(
                         "the engine rechecks exactly the pruning-only guarantees"
                     );
                 }
-                assert_eq!(relation.schema().len(), provider_outputs.len());
+                assert_eq!(relation.schema().len(), connector_outputs.len());
                 if let Some(declared) = declared_fields {
                     assert_eq!(relation.schema().len(), declared.len());
                 }
@@ -158,7 +158,7 @@ fn frozen_reads_with_declared_fields(
                 let mut fields = Vec::new();
                 let mut complete_types = Vec::new();
                 for (ordinal, field) in relation.schema().iter().enumerate() {
-                    assert_eq!(provider_outputs[ordinal].0, field.column);
+                    assert_eq!(connector_outputs[ordinal].0, field.column);
                     if let Some(declared) = declared_fields {
                         assert_eq!(
                             field.ty,
@@ -196,10 +196,10 @@ fn frozen_reads_with_declared_fields(
                         let [value] = consumer.endpoint.values.as_ref() else {
                             panic!("original ScanSource endpoint must name exactly one value");
                         };
-                        let ordinal = provider_outputs
+                        let ordinal = connector_outputs
                             .iter()
                             .position(|(_, output)| output == value)
-                            .expect("original ScanSource endpoint belongs to provider output");
+                            .expect("original ScanSource endpoint belongs to connector output");
                         let variable: Arc<str> = Arc::from(assignments[ordinal].variable());
                         if let Some(previous) =
                             dynamic_filters_by_id.insert(filter.id.get(), Arc::clone(&variable))
@@ -244,7 +244,7 @@ fn frozen_reads_with_declared_fields(
                 )
                 .unwrap();
                 // The original relation fields already own complete execution
-                // declarations. Names remain fixture/provider source facts.
+                // declarations. Names remain fixture/connector source facts.
                 let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
                 let schema = Arc::new(Schema::new(fields));
                 let execution = ConnectorReadExecutionSchema::try_new(
@@ -297,7 +297,7 @@ pub fn source_packages_with_declared_read_fields(
 }
 fn source_packages_with_reads(
     source: &SqlAuthoredPhysicalPlan,
-    reads: BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead>,
+    reads: BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
 ) -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
     let pruning = source
         .plan()
@@ -379,7 +379,7 @@ fn compiler_results_from_packages(
             (
                 id,
                 compile_fragment(
-                    validate_fragment_providers(package, &providers(), &Control).unwrap(),
+                    validate_fragment_connectors(package, &connectors(), &Control).unwrap(),
                     functions,
                     compile_options(),
                     &Control,
@@ -390,6 +390,6 @@ fn compiler_results_from_packages(
 }
 pub fn validate_package(
     package: Arc<FragmentPackage>,
-) -> novarocks_local_compiler::ProviderValidatedFragment {
-    validate_fragment_providers(package, &providers(), &Control).unwrap()
+) -> novarocks_local_compiler::ConnectorValidatedFragment {
+    validate_fragment_connectors(package, &connectors(), &Control).unwrap()
 }

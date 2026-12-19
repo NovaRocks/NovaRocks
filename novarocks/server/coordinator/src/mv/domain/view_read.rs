@@ -119,7 +119,7 @@ impl QualifiedMvStorageRead {
     }
 }
 
-pub(crate) fn provider_error(error: ConnectorError) -> SqlCompileError {
+pub(crate) fn connector_error(error: ConnectorError) -> SqlCompileError {
     CatalogResolutionError::from_connector(error).into_compile()
 }
 
@@ -128,7 +128,7 @@ fn document_error(error: MvDocumentError) -> SqlCompileError {
         MvDocumentError::Connector(error)
         | MvDocumentError::KeyedStorage(
             novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error),
-        ) => provider_error(error),
+        ) => connector_error(error),
         error => SqlCompileError::Compilation(error.to_string()),
     }
 }
@@ -256,13 +256,13 @@ fn project_storage_candidate(
     let catalog = planning
         .binding()
         .catalog_handle()
-        .map_err(provider_error)?
+        .map_err(connector_error)?
         .clone();
     let storage = planning
         .derive_document_storage_lease()
-        .map_err(provider_error)?;
+        .map_err(connector_error)?;
     let context = crate::connector::context_for_planning_pin_typed(planning, context)
-        .map_err(provider_error)?;
+        .map_err(connector_error)?;
     let observe =
         |snapshot| storage.project_keyed_snapshot(&original, snapshot, true, context.clone());
     let current = if let Some(edge) = expected {
@@ -301,23 +301,23 @@ async fn complete_governed_storage(
 ) -> Result<ConnectorTableMetadata, SqlCompileError> {
     use crate::connector::schema_creation::{connector_schema_error, with_schema_creation};
     let context = crate::connector::context_for_planning_pin_typed(planning, context)
-        .map_err(provider_error)?;
-    let provider = planning.binding().metadata();
-    if provider
+        .map_err(connector_error)?;
+    let connector = planning.binding().metadata();
+    if connector
         .observed_read_references(original, &context)
-        .map_err(provider_error)?
+        .map_err(connector_error)?
         .1
     {
         return Ok(original.clone());
     }
-    let prepared = provider
+    let prepared = connector
         .complete_table_observation(original, context.clone())
         .await
-        .map_err(provider_error)?;
+        .map_err(connector_error)?;
     with_schema_creation(&context, |creation| {
-        provider.create_prepared_table(prepared, creation)
+        connector.create_prepared_table(prepared, creation)
     })
-    .map_err(|error| provider_error(connector_schema_error(error)))
+    .map_err(|error| connector_error(connector_schema_error(error)))
 }
 
 impl MvStorageReadCandidate {
@@ -330,7 +330,7 @@ impl MvStorageReadCandidate {
         let metadata = current
             .metadata
             .as_ref()
-            .map_err(|error| provider_error(error.clone()))?;
+            .map_err(|error| connector_error(error.clone()))?;
         let property = |key: &str| {
             metadata
                 .properties
@@ -446,7 +446,7 @@ impl MvStorageReadCandidate {
                 }
                 let revision =
                     restore_exact_query_revision(&input.object_id, &input.native_data_version)
-                        .map_err(provider_error)?;
+                        .map_err(connector_error)?;
                 let Some(ConnectorCanonicalReadPoint::Snapshot(Some(snapshot))) =
                     revision.canonical_read_point()
                 else {
@@ -473,7 +473,7 @@ impl MvStorageReadCandidate {
                 identity: identity.clone(),
                 view_uuid: *view_uuid,
                 view_version_id: *version_id,
-                storage_object: restore_persisted_object(object_id).map_err(provider_error)?,
+                storage_object: restore_persisted_object(object_id).map_err(connector_error)?,
                 scan_snapshot,
             };
             if children
@@ -548,7 +548,7 @@ impl MvStorageReadCandidate {
                 SqlCompileError::Compilation("MV source occurrence has no exact revision".into())
             })?;
             let Some(from) = mv_read_source_from_revision(published, input, current, to)
-                .map_err(provider_error)?
+                .map_err(connector_error)?
             else {
                 return Ok(None);
             };
@@ -565,7 +565,7 @@ impl MvStorageReadCandidate {
                     .map_err(SqlCompileError::Compilation)?;
                 let metadata = source.source_metadata.as_ref().ok_or_else(|| {
                     SqlCompileError::Compilation(
-                        "MV source is missing original Provider metadata".into(),
+                        "MV source is missing original Connector metadata".into(),
                     )
                 })?;
                 let pin = source
@@ -574,7 +574,7 @@ impl MvStorageReadCandidate {
                     .map_err(SqlCompileError::Compilation)?;
                 let context =
                     crate::connector::context_for_planning_pin_typed(&pin, context.clone())
-                        .map_err(provider_error)?;
+                        .map_err(connector_error)?;
                 match source_window_relation(&pin, metadata, &from, to, &context).await? {
                     ConnectorMvSourceWindow::Equivalent => true,
                     ConnectorMvSourceWindow::Advanced => false,
@@ -608,7 +608,7 @@ impl MvStorageReadCandidate {
     ) -> Result<QualifiedMvStorageRead, SqlCompileError> {
         let planning = self.planning_pin();
         let context = crate::connector::context_for_planning_pin_typed(planning, context)
-            .map_err(provider_error)?;
+            .map_err(connector_error)?;
         let current = &self.current;
         let scan_snapshot = current
             .scan_snapshot
@@ -653,13 +653,13 @@ impl MvStorageReadCandidate {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let provider = planning.binding().metadata();
-        let revision = provider
+        let connector = planning.binding().metadata();
+        let revision = connector
             .exact_semantic_revision(
                 &self.original.table,
                 ConnectorReadSelector::SnapshotId(scan_snapshot),
             )
-            .map_err(provider_error)?;
+            .map_err(connector_error)?;
         if revision.object_identity().value() != current.view.object_id.as_bytes()
             || revision.canonical_read_point()
                 != Some(ConnectorCanonicalReadPoint::Snapshot(Some(scan_snapshot)))
@@ -723,7 +723,7 @@ impl MvStorageReadCandidate {
                 context.clone(),
             )
         }
-        .map_err(provider_error)?;
+        .map_err(connector_error)?;
         if observed.target_object != current.view.object_id
             || observed.target_version != current.view.metadata_version
             || observed.columns.len() != mapping.len()
@@ -735,8 +735,8 @@ impl MvStorageReadCandidate {
                         || current.field_id.as_ref() != stored.storage_field_id.as_bytes()
                         || current.storage_type != stored.storage_type
                         || current.storage_nullable != stored.storage_nullable
-                        || current.declaration.provider_declaration
-                            != stored.provider_storage_declaration
+                        || current.declaration.connector_declaration
+                            != stored.connector_storage_declaration
                         || current.declaration.storage_format_version
                             != stored.storage_format_version
                         || current.declaration.encode_identity != stored.encode_identity
@@ -750,7 +750,7 @@ impl MvStorageReadCandidate {
         }
         let schema = storage
             .observe_source_schema(planning, metadata, context.clone())
-            .map_err(provider_error)?;
+            .map_err(connector_error)?;
         if schema.selected_snapshot_id() != Some(scan_snapshot)
             || schema.object_id() != &current.view.object_id
         {
@@ -761,7 +761,7 @@ impl MvStorageReadCandidate {
         let fields = schema
             .fields()
             .iter()
-            .map(|field| (field.provider_field_id().as_ref(), field))
+            .map(|field| (field.connector_field_id().as_ref(), field))
             .collect::<BTreeMap<_, _>>();
         let storage_names = mapping
             .iter()
@@ -838,29 +838,29 @@ async fn source_window_relation(
     context: &ConnectorRequestContext,
 ) -> Result<ConnectorMvSourceWindow, SqlCompileError> {
     use crate::connector::schema_creation::{connector_schema_error, with_schema_creation};
-    let provider = pin.binding().metadata();
-    let observed = provider
+    let connector = pin.binding().metadata();
+    let observed = connector
         .mv_source_window_relation(metadata, from, to, context)
-        .map_err(provider_error)?;
+        .map_err(connector_error)?;
     if observed != ConnectorMvSourceWindow::Unproven {
         return Ok(observed);
     }
-    if provider
+    if connector
         .observed_read_references(metadata, context)
-        .map_err(provider_error)?
+        .map_err(connector_error)?
         .1
     {
         return Ok(ConnectorMvSourceWindow::Unproven);
     }
-    let complete = provider
+    let complete = connector
         .complete_table_observation(metadata, context.clone())
         .await
-        .map_err(provider_error)?;
+        .map_err(connector_error)?;
     let complete = with_schema_creation(context, |creation| {
-        provider.create_prepared_table(complete, creation)
+        connector.create_prepared_table(complete, creation)
     })
-    .map_err(|error| provider_error(connector_schema_error(error)))?;
-    provider
+    .map_err(|error| connector_error(connector_schema_error(error)))?;
+    connector
         .mv_source_window_relation(&complete, from, to, context)
-        .map_err(provider_error)
+        .map_err(connector_error)
 }

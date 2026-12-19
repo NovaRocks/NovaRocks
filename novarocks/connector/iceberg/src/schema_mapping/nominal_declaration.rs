@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Explicit provider property declarations, frozen once into source field IDs.
+//! Explicit connector property declarations, frozen once into source field IDs.
 //! This owner never reads Arrow annotations or derives a domain from bytes.
 
 use crate::iceberg::spec::{PrimitiveType, Schema, TableMetadata, Type};
@@ -288,7 +288,7 @@ pub(crate) fn validate_frozen_schema(
     Ok(())
 }
 
-/// This versioned provider namespace cannot be set by property mutations.
+/// This versioned connector namespace cannot be set by property mutations.
 pub(crate) fn reserved_property(key: &str) -> bool {
     key.starts_with(VERSIONED_PREFIX)
 }
@@ -677,7 +677,7 @@ fn project_field(
         });
     if let Some(domain) = explicit {
         // The logical domain may support several carriers elsewhere. This
-        // provider's SQL read declaration owns one exact storage projection.
+        // connector's SQL read declaration owns one exact storage projection.
         let expected = match domain {
             NominalSourceDomain::Hll | NominalSourceDomain::Bitmap => DataType::Binary,
         };

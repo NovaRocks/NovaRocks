@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use std::mem::size_of;
 use std::sync::Arc;
 
-use novarocks_connector_api::connector::provider::ProviderReadTypes;
+use novarocks_connector_api::connector::implementation::TypedConnectorReadTypes;
 use novarocks_connector_api::connector::read_stack::{
     ColumnHandle, ConnectorSplit, ConnectorTableHandle, SchemaTableName, SplitWeight,
 };
@@ -591,7 +591,7 @@ impl ConnectorSplit for PaimonSplit {
 
 pub struct PaimonReadTypes;
 
-impl ProviderReadTypes for PaimonReadTypes {
+impl TypedConnectorReadTypes for PaimonReadTypes {
     type Table = PaimonTable;
     type Column = PaimonColumn;
     type ReadView = PaimonReadView;

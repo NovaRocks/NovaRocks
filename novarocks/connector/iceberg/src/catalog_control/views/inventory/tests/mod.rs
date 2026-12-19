@@ -21,7 +21,7 @@
 use crate::catalog_control::views::tests::{
     listing_request,
     local_refusal::{load_view_value, rest_runtime},
-    test_context, view_provider,
+    test_context, view_connector,
 };
 use crate::rest_protocol::test_server::{Reply, Script, TestServer};
 use novarocks_connector_api::connector::{
@@ -93,13 +93,13 @@ fn mv_reference_inventory_lists_each_exact_parent_and_namespace_once() {
             ),
     );
     let (executor, runtime) = rest_runtime(&server);
-    let provider = view_provider(runtime);
-    let request = listing_request(&provider, small_context());
+    let connector = view_connector(runtime);
+    let request = listing_request(&connector, small_context());
     let outcome = executor
         .block_on(
-            provider.find_mv_storage_reference(ConnectorMvStorageReferenceRequest {
+            connector.find_mv_storage_reference(ConnectorMvStorageReferenceRequest {
                 storage: ConnectorTableIdentity {
-                    instance_id: request.namespace.instance_id,
+                    catalog_name: request.namespace.catalog_name,
                     namespace: Arc::from("a"),
                     table: Arc::from("__novarocks_mv_storage_kept"),
                 },
@@ -157,12 +157,12 @@ fn mv_reference_inventory_requires_closed_and_authorized_pages() {
                 .on("GET", "/v1/namespaces/db/views", terminal),
         );
         let (executor, runtime) = rest_runtime(&server);
-        let provider = view_provider(runtime);
-        let request = listing_request(&provider, test_context());
-        let outcome = executor.block_on(provider.find_mv_storage_reference(
+        let connector = view_connector(runtime);
+        let request = listing_request(&connector, test_context());
+        let outcome = executor.block_on(connector.find_mv_storage_reference(
             ConnectorMvStorageReferenceRequest {
                 storage: ConnectorTableIdentity {
-                    instance_id: request.namespace.instance_id,
+                    catalog_name: request.namespace.catalog_name,
                     namespace: request.namespace.namespace,
                     table: Arc::from("__novarocks_mv_storage_unreferenced"),
                 },
@@ -228,13 +228,13 @@ fn mv_reference_inventory_refuses_unclassified_views_and_unresolved_local_aliase
                 .on("GET", "/v1/namespaces/db/views/v", Reply::json(200, &view)),
         );
         let (executor, runtime) = rest_runtime(&server);
-        let provider = view_provider(runtime);
-        let request = listing_request(&provider, test_context());
+        let connector = view_connector(runtime);
+        let request = listing_request(&connector, test_context());
         let refusal = executor
             .block_on(
-                provider.find_mv_storage_reference(ConnectorMvStorageReferenceRequest {
+                connector.find_mv_storage_reference(ConnectorMvStorageReferenceRequest {
                     storage: ConnectorTableIdentity {
-                        instance_id: request.namespace.instance_id,
+                        catalog_name: request.namespace.catalog_name,
                         namespace: request.namespace.namespace,
                         table: Arc::from("__novarocks_mv_storage_target"),
                     },
@@ -270,8 +270,8 @@ fn mv_raw_table_inventory_preserves_private_names_and_denied_continuations() {
             ),
     );
     let (executor, runtime) = rest_runtime(&server);
-    let provider = view_provider(runtime);
-    let request = listing_request(&provider, test_context());
+    let connector = view_connector(runtime);
+    let request = listing_request(&connector, test_context());
     let listing = ConnectorListTablesRequest {
         namespace: request.namespace,
         page_size: ConnectorListingPageSize::new(2).unwrap(),
@@ -279,7 +279,7 @@ fn mv_raw_table_inventory_preserves_private_names_and_denied_continuations() {
     };
     let page = executor
         .block_on(
-            provider.list_mv_inventory_table_page(ConnectorMvInventoryTablePageRequest {
+            connector.list_mv_inventory_table_page(ConnectorMvInventoryTablePageRequest {
                 listing: listing.clone(),
                 mode: ConnectorListingMode::Page(None),
             }),
@@ -297,7 +297,7 @@ fn mv_raw_table_inventory_preserves_private_names_and_denied_continuations() {
     );
     let denied = executor
         .block_on(
-            provider.list_mv_inventory_table_page(ConnectorMvInventoryTablePageRequest {
+            connector.list_mv_inventory_table_page(ConnectorMvInventoryTablePageRequest {
                 listing,
                 mode: ConnectorListingMode::Page(page.next_page_token),
             }),
@@ -338,16 +338,18 @@ fn namespace_pages_use_the_original_token_and_validate_before_hiding_internal_na
             ),
     );
     let (executor, runtime) = rest_runtime(&server);
-    let provider = view_provider(runtime);
+    let connector = view_connector(runtime);
     let page = |page_token| {
-        executor.block_on(provider.list_namespace_page(ConnectorNamespacePageRequest {
-            listing: ConnectorListNamespacesRequest {
-                instance_id: provider.descriptor().instance_id.clone(),
-                context: small_context(),
-                page_size: ConnectorListingPageSize::new(1).unwrap(),
-            },
-            page_token,
-        }))
+        executor.block_on(
+            connector.list_namespace_page(ConnectorNamespacePageRequest {
+                listing: ConnectorListNamespacesRequest {
+                    catalog_name: connector.descriptor().catalog_name.clone(),
+                    context: small_context(),
+                    page_size: ConnectorListingPageSize::new(1).unwrap(),
+                },
+                page_token,
+            }),
+        )
     };
     let first = page(None).unwrap();
     assert!(first.namespaces.is_empty());
@@ -415,14 +417,14 @@ fn incomplete_or_ambiguous_inventories_are_refused_without_a_followup_request() 
             .on_sequence("GET", "/v1/namespaces/db/tables", responses()),
     );
     let (executor, runtime) = rest_runtime(&server);
-    let provider = view_provider(runtime);
-    let listing = listing_request(&provider, small_context());
+    let connector = view_connector(runtime);
+    let listing = listing_request(&connector, small_context());
     let storage = ConnectorTableIdentity {
-        instance_id: listing.namespace.instance_id.clone(),
+        catalog_name: listing.namespace.catalog_name.clone(),
         namespace: listing.namespace.namespace.clone(),
         table: "__novarocks_mv_storage_default".into(),
     };
-    let outcome = executor.block_on(provider.find_mv_storage_reference(
+    let outcome = executor.block_on(connector.find_mv_storage_reference(
         ConnectorMvStorageReferenceRequest {
             storage,
             context: test_context(),
@@ -438,12 +440,12 @@ fn incomplete_or_ambiguous_inventories_are_refused_without_a_followup_request() 
         ConnectorErrorKind::Unsupported,
         ConnectorErrorKind::PermissionDenied,
     ] {
-        let views = executor.block_on(provider.list_view_page(ConnectorViewPageRequest {
+        let views = executor.block_on(connector.list_view_page(ConnectorViewPageRequest {
             listing: listing.clone(),
             mode: ConnectorListingMode::Complete,
         }));
         assert_eq!(views.unwrap_err().kind(), kind);
-        let tables = executor.block_on(provider.list_mv_inventory_table_page(
+        let tables = executor.block_on(connector.list_mv_inventory_table_page(
             ConnectorMvInventoryTablePageRequest {
                 listing: ConnectorListTablesRequest {
                     namespace: listing.namespace.clone(),
@@ -521,14 +523,14 @@ fn offset_discovery_may_miss_the_last_name_but_complete_inventories_retain_it() 
                 }),
         );
         let (executor, runtime) = rest_runtime(&server);
-        let provider = view_provider(runtime);
-        let mut listing = listing_request(&provider, small_context());
+        let connector = view_connector(runtime);
+        let mut listing = listing_request(&connector, small_context());
         listing.page_size = ConnectorListingPageSize::new(size).unwrap();
         for tables in [true, false] {
             let read = |mode| -> (Vec<String>, Option<Arc<str>>) {
                 if tables {
                     let page = executor
-                        .block_on(provider.list_mv_inventory_table_page(
+                        .block_on(connector.list_mv_inventory_table_page(
                             ConnectorMvInventoryTablePageRequest {
                                 listing: ConnectorListTablesRequest {
                                     namespace: listing.namespace.clone(),
@@ -548,7 +550,7 @@ fn offset_discovery_may_miss_the_last_name_but_complete_inventories_retain_it() 
                     )
                 } else {
                     let page = executor
-                        .block_on(provider.list_view_page(ConnectorViewPageRequest {
+                        .block_on(connector.list_view_page(ConnectorViewPageRequest {
                             listing: listing.clone(),
                             mode,
                         }))
@@ -579,9 +581,9 @@ fn offset_discovery_may_miss_the_last_name_but_complete_inventories_retain_it() 
         deleted.store(false, Ordering::SeqCst);
         let found = executor
             .block_on(
-                provider.find_mv_storage_reference(ConnectorMvStorageReferenceRequest {
+                connector.find_mv_storage_reference(ConnectorMvStorageReferenceRequest {
                     storage: ConnectorTableIdentity {
-                        instance_id: listing.namespace.instance_id,
+                        catalog_name: listing.namespace.catalog_name,
                         namespace: listing.namespace.namespace,
                         table: "kept".into(),
                     },
@@ -646,12 +648,12 @@ fn complete_namespace_inventory_keeps_the_only_reference_in_the_last_namespace()
             }),
     );
     let (executor, runtime) = rest_runtime(&server);
-    let provider = view_provider(runtime);
+    let connector = view_connector(runtime);
     let found = executor
         .block_on(
-            provider.find_mv_storage_reference(ConnectorMvStorageReferenceRequest {
+            connector.find_mv_storage_reference(ConnectorMvStorageReferenceRequest {
                 storage: ConnectorTableIdentity {
-                    instance_id: provider.descriptor().instance_id.clone(),
+                    catalog_name: connector.descriptor().catalog_name.clone(),
                     namespace: "db".into(),
                     table: "kept".into(),
                 },

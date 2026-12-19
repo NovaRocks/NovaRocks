@@ -18,8 +18,8 @@ PLAN FRAGMENT 1
 1:PROJECT [b] stats={rows=20}
   2:SCAN ${case_db}.oq12_stats_or stats={rows=20}
        TABLE: ${case_db}.oq12_stats_or
-       provider-filter scan=pr0 disposition=pruning-only
-         provider-constraint occurrence=0 column=a ordinal=0 values=[1,1] U [2,2] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
+       connector-filter scan=cr0 disposition=pruning-only
+         connector-constraint occurrence=0 column=a ordinal=0 values=[1,1] U [2,2] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
        columns: a, b
        min-max stats
        predicates: a = 1 OR a = 2

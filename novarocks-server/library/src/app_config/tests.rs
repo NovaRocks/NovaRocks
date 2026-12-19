@@ -30,7 +30,10 @@ fn worker_memory_defaults_use_the_existing_process_bound() {
 
     assert_eq!(layout.process_bound_bytes(), bound);
     assert_eq!(layout.headroom_bytes(), thirty_percent);
-    assert_eq!(layout.node_query_limit_bytes().get(), thirty_percent);
+    assert_eq!(
+        layout.query_memory_limit_per_node_bytes().get(),
+        thirty_percent
+    );
     assert_eq!(layout.pool_capacity_bytes(), bound - thirty_percent);
 }
 
@@ -161,7 +164,7 @@ fn query_control_config_defaults_are_fixed() {
     assert_eq!(runtime.catalog_bind_max_failed, 64);
     assert_eq!(runtime.catalog_bind_failed_retention_ms, 60_000);
     assert_eq!(runtime.catalog_bind_transient_retry_cooldown_ms, 1_000);
-    assert_eq!(runtime.catalog_bind_provider_max_concurrent, 4);
+    assert_eq!(runtime.catalog_bind_connector_max_concurrent, 4);
     assert_eq!(runtime.query_control_pre_start_timeout_ms, 30_000);
     assert_eq!(runtime.query_control_task_update_rpc_timeout_ms, 5_000);
     assert_eq!(
@@ -369,7 +372,7 @@ fn catalog_materialization_config_rejects_invalid_bounds() {
     assert!(validate_query_control_config(&runtime).is_err());
 
     let runtime = RuntimeConfig {
-        catalog_bind_provider_max_concurrent: 0,
+        catalog_bind_connector_max_concurrent: 0,
         ..RuntimeConfig::default()
     };
     assert!(validate_query_control_config(&runtime).is_err());

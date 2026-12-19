@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned cache of Iceberg manifest facts.
+//! Connector-owned cache of Iceberg manifest facts.
 //!
-//! The cache is scoped to one provider control generation. Its values are
+//! The cache is scoped to one connector control generation. Its values are
 //! Iceberg manifest facts, never Core SQL projections or application state.
 
 use std::collections::HashMap;

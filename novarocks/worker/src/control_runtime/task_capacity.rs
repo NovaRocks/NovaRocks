@@ -274,7 +274,7 @@ impl TaskCapacitySignal {
             let original = state
                 .original
                 .get(&actor)
-                .expect("queued original Participation registration");
+                .expect("queued original NodeExecution registration");
             if original.before < revision {
                 // Keep the metadata lock through this fixed Common mark. A
                 // concurrent Busy registration cannot coalesce into the old

@@ -21,7 +21,7 @@ use arrow::{
     array::{Array, Int64Array},
     datatypes::DataType,
 };
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_execution::{
     exec::pipeline::executor::run_compiled_component_for_test,
     runtime::{
@@ -31,7 +31,7 @@ use novarocks_execution::{
 };
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::ConstantValue;
-use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
+use novarocks_local_compiler::{compile_fragment, validate_fragment_connectors};
 use novarocks_memory::LocalMemoryManager;
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
@@ -185,10 +185,10 @@ fn package(bounds: [i64; 3], limit: Option<u64>) -> Arc<FragmentPackage> {
 }
 
 fn values(bounds: [i64; 3], limit: Option<u64>) -> (Vec<i64>, Vec<usize>) {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let package =
-        validate_fragment_providers(package(bounds, limit), &providers, &Control).unwrap();
+        validate_fragment_connectors(package(bounds, limit), &connectors, &Control).unwrap();
     let mut functions = ExecutionFunctionSetBuilder::new();
     novarocks_builtin_functions::contribute_builtin_functions(functions.catalog_builder_mut())
         .unwrap();

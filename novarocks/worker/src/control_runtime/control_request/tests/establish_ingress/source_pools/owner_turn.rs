@@ -239,7 +239,7 @@ fn full_cleanup_executor_parks_and_retries_the_same_original_disposal() {
         AdmissionStorage {
             loading: Default::default(),
             accepted: Default::default(),
-            participation: Default::default(),
+            node_execution: Default::default(),
         },
         extra.checked_add(extra).unwrap().resources().unwrap(),
     );

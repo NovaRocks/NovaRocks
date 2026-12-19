@@ -20,7 +20,7 @@
 use super::*;
 use crate::catalog::publication_send::PreparationResult;
 use crate::catalog_control::statistics::scoped_cpu::{
-    IcebergMetadataCpuOriginal, run_provider_metadata,
+    IcebergMetadataCpuOriginal, run_connector_metadata,
 };
 use std::sync::Weak;
 
@@ -67,7 +67,7 @@ impl Work {
         let value = match &self.stage {
             Stage::Preflight => Output::Preflight(
                 prepare_create_preflight(
-                    &original.provider,
+                    &original.connector,
                     &original.request,
                     table,
                     columns,
@@ -77,7 +77,7 @@ impl Work {
                 .map(Box::new),
             ),
             Stage::Freeze(facts) => Output::Freeze(freeze_ordinary_create(
-                &original.provider,
+                &original.connector,
                 &original.request,
                 table,
                 columns,
@@ -104,11 +104,11 @@ async fn run(
         unsupported("asynchronous CREATE requires its original metadata CPU capability")
     })?;
     let source = IcebergMetadataCpuOriginal::catalog_create(
-        original.provider.descriptor().clone(),
-        original.provider.incarnation(),
+        original.connector.descriptor().clone(),
+        original.connector.incarnation(),
         Work::new(Arc::downgrade(original), stage),
     );
-    run_provider_metadata(cpu, &source).await?;
+    run_connector_metadata(cpu, &source).await?;
     source.take_catalog_create_output()
 }
 
@@ -121,7 +121,7 @@ pub(super) async fn preflight(
     {
         Output::Preflight(result) => result
             .map(|facts| *facts)
-            .map_err(CreatePreparationFailure::Provider),
+            .map_err(CreatePreparationFailure::Connector),
         _ => Err(CreatePreparationFailure::Source(internal(
             "CREATE CPU preflight returned another phase",
         ))),
@@ -136,7 +136,7 @@ pub(super) async fn freeze(
         .await
         .map_err(CreatePreparationFailure::Source)?
     {
-        Output::Freeze(result) => result.map_err(CreatePreparationFailure::Provider),
+        Output::Freeze(result) => result.map_err(CreatePreparationFailure::Connector),
         _ => Err(CreatePreparationFailure::Source(internal(
             "CREATE CPU freeze returned another phase",
         ))),

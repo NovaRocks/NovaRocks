@@ -17,10 +17,10 @@
 
 use super::fixtures::*;
 use novarocks_execution_types::{
-    AttemptId, OperationOutcome, ParticipationRef, QueryExecutionId, QueryId,
+    AttemptId, NodeExecutionRef, OperationOutcome, QueryExecutionId, QueryId,
 };
 use novarocks_worker_decisions::{
-    control::ControlInput, creation::RequestReplyTag, participation::RequestResult,
+    control::ControlInput, creation::RequestReplyTag, node_execution::RequestResult,
 };
 use std::num::NonZeroU64;
 
@@ -44,9 +44,9 @@ fn existing_routes_keep_independent_tokens_before_and_after_materialization() {
             .handle_request(at(0), original, active_header_input(1), &mut port)
             .unwrap();
         assert!(first.requests.is_empty());
-        let (participation, decision) = active_decision_from_original_materialization(&first);
+        let (node_execution, decision) = active_decision_from_original_materialization(&first);
         let finish = || ControlInput::HeaderDecided {
-            participation,
+            node_execution,
             decision: decision.clone(),
         };
         let mut routes = Vec::new();
@@ -115,15 +115,15 @@ fn routed_waiters_do_not_block_another_acquire_or_establish() {
         let next = request(4, if acquire { 8 } else { 2 }, 20);
 
         let input = if acquire {
-            let another = ParticipationRef::new(
+            let another = NodeExecutionRef::new(
                 QueryExecutionId::new(QueryId::new(7002, 8002), AttemptId::new(1).unwrap())
                     .unwrap(),
-                participation().coordinator_process_id(),
-                participation().worker_process_id(),
+                node_execution().coordinator_process_id(),
+                node_execution().worker_process_id(),
             );
             ControlInput::CreationHeader {
                 request: next.operation,
-                participation: another,
+                node_execution: another,
                 payload: novarocks_worker_decisions::creation::PayloadId(8),
                 semantics: semantics(),
                 generation: NonZeroU64::MIN,
@@ -164,8 +164,8 @@ fn routed_waiters_do_not_block_another_acquire_or_establish() {
 
 #[test]
 fn local_work_failure_requests_one_abort_even_before_a_task_exists() {
-    use novarocks_execution_types::{AbortCause, ParticipationState};
-    use novarocks_worker_decisions::participation::{ParticipationEffect, ParticipationInput};
+    use novarocks_execution_types::{AbortCause, NodeExecutionState};
+    use novarocks_worker_decisions::node_execution::{NodeExecutionEffect, NodeExecutionInput};
     for active in [false, true] {
         let mut owner = core();
         let mut port = Port::default();
@@ -173,20 +173,20 @@ fn local_work_failure_requests_one_abort_even_before_a_task_exists() {
             activate(&mut owner, &mut port);
         }
         let first = owner
-            .handle(at(0), ParticipationInput::HostWorkFailed, &mut port)
+            .handle(at(0), NodeExecutionInput::HostWorkFailed, &mut port)
             .unwrap();
-        assert_eq!(owner.state(), ParticipationState::Aborting);
+        assert_eq!(owner.state(), NodeExecutionState::Aborting);
         assert!(first.effects.iter().any(|effect| matches!(effect,
-            ParticipationEffect::CloseExternalAdmission { close, .. }
+            NodeExecutionEffect::CloseExternalAdmission { close, .. }
                 if close.abort_cause() == Some(AbortCause::QueryFailed))));
         let again = owner
-            .handle(at(0), ParticipationInput::HostWorkFailed, &mut port)
+            .handle(at(0), NodeExecutionInput::HostWorkFailed, &mut port)
             .unwrap();
         assert!(
             !again
                 .effects
                 .iter()
-                .any(|effect| matches!(effect, ParticipationEffect::CloseExternalAdmission { .. }))
+                .any(|effect| matches!(effect, NodeExecutionEffect::CloseExternalAdmission { .. }))
         );
     }
 }
@@ -195,8 +195,8 @@ mod header_routes {
     use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_execution_types::{
-        ContentFingerprint, CredentialDomainId, CredentialEpoch, OperationOutcome,
-        ParticipationRef, ParticipationState, TaskOperationId,
+        ContentFingerprint, CredentialDomainId, CredentialEpoch, NodeExecutionRef,
+        NodeExecutionState, OperationOutcome, TaskOperationId,
     };
     use novarocks_worker_decisions::{
         control::{
@@ -204,7 +204,7 @@ mod header_routes {
             HeaderFacts,
         },
         creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal, PayloadId, RequestReplyTag},
-        participation::{
+        node_execution::{
             DomainRefusal, HeaderClaim, HeaderDecision, HeaderReplayRequest, RequestResult,
         },
         retention::MonotonicInstant,
@@ -224,8 +224,8 @@ mod header_routes {
     fn operation(value: u8) -> TaskOperationId {
         TaskOperationId::try_from_bytes(bytes(value)).unwrap()
     }
-    fn participation(value: u64) -> ParticipationRef {
-        ParticipationRef::new(
+    fn node_execution(value: u64) -> NodeExecutionRef {
+        NodeExecutionRef::new(
             QueryExecutionId::new(
                 QueryId::new(
                     i64::try_from(7000 + value).unwrap(),
@@ -278,7 +278,7 @@ mod header_routes {
     impl Fixture {
         fn new(original_deadline: u64) -> Self {
             let root = ControlCore::new(
-                participation(1).worker_process_id(),
+                node_execution(1).worker_process_id(),
                 ControlConfig {
                     info_max_age: Duration::from_secs(120),
                 },
@@ -298,7 +298,7 @@ mod header_routes {
             assert_eq!(
                 fresh.effects,
                 [ControlEffect::Materialize {
-                    participation: participation(1),
+                    node_execution: node_execution(1),
                     header: HeaderClaim {
                         operation: f.original.operation,
                         payload: PayloadId(1),
@@ -311,8 +311,8 @@ mod header_routes {
             );
             assert!(fresh.requests.is_empty());
             assert_eq!(
-                f.root.route(participation(1)),
-                ParticipationState::Establishing
+                f.root.route(node_execution(1)),
+                NodeExecutionState::Establishing
             );
             f.assert_original_admissions();
             f
@@ -325,7 +325,7 @@ mod header_routes {
         ) -> ControlInput {
             ControlInput::CreationHeader {
                 request: request.operation,
-                participation: participation(1),
+                node_execution: node_execution(1),
 
                 payload,
                 semantics,
@@ -352,7 +352,7 @@ mod header_routes {
             assert_eq!(
                 step.effects,
                 [ControlEffect::RouteHeader {
-                    participation: participation(1),
+                    node_execution: node_execution(1),
                     request: HeaderReplayRequest {
                         request,
 
@@ -369,20 +369,20 @@ mod header_routes {
         fn decide_original(
             &mut self,
             now: u64,
-            state: ParticipationState,
+            state: NodeExecutionState,
             outcome: OperationOutcome,
         ) -> ControlStep {
             self.event(
             now,
             ControlInput::HeaderDecided {
-                participation: participation(1),
+                node_execution: node_execution(1),
                 decision: HeaderDecision {
                     state,
                     outcome: Ok(outcome),
-                    acknowledgement: Some(novarocks_worker_decisions::participation::ParticipationAcknowledgement {
+                    acknowledgement: Some(novarocks_worker_decisions::node_execution::NodeExecutionAcknowledgement {
                         outcome,
-                        receipt: std::sync::Arc::new(novarocks_execution_types::ParticipationReceipt::new(
-                            participation(1), state,
+                        receipt: std::sync::Arc::new(novarocks_execution_types::NodeExecutionReceipt::new(
+                            node_execution(1), state,
 )),
                         termination_cause: None,
                     }),
@@ -401,7 +401,7 @@ mod header_routes {
             self.event(
                 now,
                 ControlInput::RoutedHeaderFinished {
-                    participation: participation(1),
+                    node_execution: node_execution(1),
                     request,
                     result,
                     acknowledgement: None,
@@ -412,8 +412,8 @@ mod header_routes {
         fn assert_original_admissions(&self) {
             assert_eq!(
                 self.capacity.calls,
-                [AdmissionNeed::Participation {
-                    participation: participation(1),
+                [AdmissionNeed::NodeExecution {
+                    node_execution: node_execution(1),
                     generation: NonZeroU64::new(1).unwrap()
                 }]
             );
@@ -430,16 +430,16 @@ mod header_routes {
         step: &ControlStep,
         expected: RequestReplyTag,
         outcome: OperationOutcome,
-        state: ParticipationState,
+        state: NodeExecutionState,
     ) {
         assert_eq!(step.requests.len(), 1);
         assert_eq!(step.requests[0].request, expected);
         assert_eq!(step.requests[0].result, RequestResult::Outcome(outcome));
-        let ControlReplyBody::Participation(ack) = &step.requests[0].body else {
-            panic!("the original entity decision keeps its complete Participation acknowledgement");
+        let ControlReplyBody::NodeExecution(ack) = &step.requests[0].body else {
+            panic!("the original entity decision keeps its complete NodeExecution acknowledgement");
         };
         assert_eq!(ack.outcome, outcome);
-        assert_eq!(ack.receipt.participation(), participation(1));
+        assert_eq!(ack.receipt.node_execution(), node_execution(1));
         assert_eq!(ack.receipt.state(), state);
         assert!(
             ack.receipt.domains().is_empty(),
@@ -449,7 +449,7 @@ mod header_routes {
     }
 
     #[test]
-    fn same_operation_routes_each_existing_participation_request_without_joining_the_original_materialization()
+    fn same_operation_routes_each_existing_node_execution_request_without_joining_the_original_materialization()
      {
         let mut f = Fixture::new(8);
         let second = request(3, f.original.operation, 6);
@@ -458,27 +458,27 @@ mod header_routes {
             catalog: ContentFingerprint::from_bytes([9; 16]),
             ..semantics()
         };
-        // Even incompatible candidate facts go to the actual Participation, not the
-        // Root's original operation body or a second participation admission.
+        // Even incompatible candidate facts go to the actual NodeExecution, not the
+        // Root's original operation body or a second node execution admission.
         f.route(2, second, PayloadId(9), changed);
-        let first = f.decide_original(4, ParticipationState::Active, OperationOutcome::Accepted);
+        let first = f.decide_original(4, NodeExecutionState::Active, OperationOutcome::Accepted);
         assert_header_acknowledgement(
             &first,
             f.original,
             OperationOutcome::Accepted,
-            ParticipationState::Active,
+            NodeExecutionState::Active,
         );
         // The read was decided before its own deadline; delivery after that
         // deadline must not substitute the Root's current time or first body.
-        let replay = f.complete_route(9, second, 5, Ok(OperationOutcome::ParticipationConflict));
+        let replay = f.complete_route(9, second, 5, Ok(OperationOutcome::NodeExecutionConflict));
         assert_verdict(
             &replay,
             second,
-            RequestResult::Outcome(OperationOutcome::ParticipationConflict),
+            RequestResult::Outcome(OperationOutcome::NodeExecutionConflict),
         );
         let third = request(4, f.original.operation, 20);
         f.route(10, third, PayloadId(1), semantics());
-        let old = f.complete_route(10, second, 5, Ok(OperationOutcome::ParticipationConflict));
+        let old = f.complete_route(10, second, 5, Ok(OperationOutcome::NodeExecutionConflict));
         assert!(old.requests.is_empty() && old.effects.is_empty());
         let current = f.complete_route(11, third, 10, Ok(OperationOutcome::Idempotent));
         assert_verdict(
@@ -486,7 +486,7 @@ mod header_routes {
             third,
             RequestResult::Outcome(OperationOutcome::Idempotent),
         );
-        assert_eq!(f.root.route(participation(1)), ParticipationState::Active);
+        assert_eq!(f.root.route(node_execution(1)), NodeExecutionState::Active);
         f.assert_original_admissions();
     }
 
@@ -497,11 +497,11 @@ mod header_routes {
             let second = request(3, f.original.operation, 20);
             f.route(2, second, PayloadId(1), semantics());
             let mut candidate = second;
-            let mut target = participation(1);
+            let mut target = node_execution(1);
             let mut decided_at = at(3);
-            let mut result = Ok(OperationOutcome::ParticipationConflict);
+            let mut result = Ok(OperationOutcome::NodeExecutionConflict);
             match wrong {
-                0 => target = participation(2),
+                0 => target = node_execution(2),
                 1 => candidate.operation = operation(9),
                 2 => candidate.deadline = at(21),
                 3 => candidate = f.original, // M's original R was not routed.
@@ -514,7 +514,7 @@ mod header_routes {
                 .handle(
                     at(5),
                     ControlInput::RoutedHeaderFinished {
-                        participation: target,
+                        node_execution: target,
                         request: candidate,
                         result,
                         acknowledgement: None,
@@ -526,22 +526,22 @@ mod header_routes {
             assert!(refused, "malformed route fact {wrong}");
             f.assert_original_admissions();
             assert_eq!(
-                f.root.route(participation(1)),
-                ParticipationState::Establishing
+                f.root.route(node_execution(1)),
+                NodeExecutionState::Establishing
             );
-            let valid = f.complete_route(6, second, 3, Ok(OperationOutcome::ParticipationConflict));
+            let valid = f.complete_route(6, second, 3, Ok(OperationOutcome::NodeExecutionConflict));
             assert_verdict(
                 &valid,
                 second,
-                RequestResult::Outcome(OperationOutcome::ParticipationConflict),
+                RequestResult::Outcome(OperationOutcome::NodeExecutionConflict),
             );
             let original =
-                f.decide_original(7, ParticipationState::Active, OperationOutcome::Accepted);
+                f.decide_original(7, NodeExecutionState::Active, OperationOutcome::Accepted);
             assert_header_acknowledgement(
                 &original,
                 f.original,
                 OperationOutcome::Accepted,
-                ParticipationState::Active,
+                NodeExecutionState::Active,
             );
         }
     }
@@ -554,39 +554,39 @@ mod header_routes {
         let expired = f.event(5, ControlInput::Tick);
         assert_verdict(&expired, second, RequestResult::TimeoutWhileAccepted);
         assert!(expired.effects.contains(&ControlEffect::CancelHeaderRoute {
-            participation: participation(1),
+            node_execution: node_execution(1),
             request: second
         }));
         assert_eq!(
-            f.root.route(participation(1)),
-            ParticipationState::Establishing
+            f.root.route(node_execution(1)),
+            NodeExecutionState::Establishing
         );
         let third = request(4, f.original.operation, 10);
         f.route(6, third, PayloadId(1), semantics());
-        let late = f.complete_route(6, second, 4, Ok(OperationOutcome::ParticipationConflict));
+        let late = f.complete_route(6, second, 4, Ok(OperationOutcome::NodeExecutionConflict));
         assert!(late.requests.is_empty() && late.effects.is_empty());
-        let current = f.complete_route(7, third, 7, Ok(OperationOutcome::ParticipationConflict));
+        let current = f.complete_route(7, third, 7, Ok(OperationOutcome::NodeExecutionConflict));
         assert_verdict(
             &current,
             third,
-            RequestResult::Outcome(OperationOutcome::ParticipationConflict),
+            RequestResult::Outcome(OperationOutcome::NodeExecutionConflict),
         );
-        let original = f.decide_original(8, ParticipationState::Active, OperationOutcome::Accepted);
+        let original = f.decide_original(8, NodeExecutionState::Active, OperationOutcome::Accepted);
         assert_header_acknowledgement(
             &original,
             f.original,
             OperationOutcome::Accepted,
-            ParticipationState::Active,
+            NodeExecutionState::Active,
         );
         f.assert_original_admissions();
     }
 
     #[test]
-    fn a_participation_decision_at_the_exact_rpc_deadline_is_timeout_even_if_delivered_later() {
+    fn a_node_execution_decision_at_the_exact_rpc_deadline_is_timeout_even_if_delivered_later() {
         let mut f = Fixture::new(100);
         let second = request(3, f.original.operation, 5);
         f.route(2, second, PayloadId(1), semantics());
-        let result = f.complete_route(6, second, 5, Ok(OperationOutcome::ParticipationConflict));
+        let result = f.complete_route(6, second, 5, Ok(OperationOutcome::NodeExecutionConflict));
         assert_verdict(&result, second, RequestResult::TimeoutWhileAccepted);
         assert!(!result.effects.iter().any(|effect| matches!(
             effect,
@@ -596,47 +596,47 @@ mod header_routes {
     }
 
     #[test]
-    fn existing_closing_and_retained_participations_still_choose_their_own_replay_verdict() {
+    fn existing_closing_and_retained_node_executions_still_choose_their_own_replay_verdict() {
         for state in [
-            ParticipationState::Aborting,
-            ParticipationState::Releasing,
-            ParticipationState::TerminalRetained,
+            NodeExecutionState::Aborting,
+            NodeExecutionState::Releasing,
+            NodeExecutionState::TerminalRetained,
         ] {
             let mut f = Fixture::new(100);
             let original =
-                f.decide_original(2, state, OperationOutcome::ParticipationTerminalReceipt);
+                f.decide_original(2, state, OperationOutcome::NodeExecutionTerminalReceipt);
             assert_header_acknowledgement(
                 &original,
                 f.original,
-                OperationOutcome::ParticipationTerminalReceipt,
+                OperationOutcome::NodeExecutionTerminalReceipt,
                 state,
             );
             let second = request(3, f.original.operation, 10);
             f.route(3, second, PayloadId(1), semantics());
-            assert_eq!(f.root.route(participation(1)), state);
+            assert_eq!(f.root.route(node_execution(1)), state);
             let result = f.complete_route(
                 4,
                 second,
                 3,
-                Ok(OperationOutcome::ParticipationTerminalReceipt),
+                Ok(OperationOutcome::NodeExecutionTerminalReceipt),
             );
             assert_verdict(
                 &result,
                 second,
-                RequestResult::Outcome(OperationOutcome::ParticipationTerminalReceipt),
+                RequestResult::Outcome(OperationOutcome::NodeExecutionTerminalReceipt),
             );
-            assert_eq!(f.root.route(participation(1)), state);
+            assert_eq!(f.root.route(node_execution(1)), state);
             f.assert_original_admissions();
         }
     }
 
     #[test]
-    fn permanent_fence_and_original_participation_expiry_win_until_actual_route_removal() {
+    fn permanent_fence_and_original_node_execution_expiry_win_until_actual_route_removal() {
         let mut f = Fixture::new(100);
         f.event(
             2,
             ControlInput::FenceCoordinator {
-                coordinator: participation(1).coordinator_process_id(),
+                coordinator: node_execution(1).coordinator_process_id(),
             },
         );
         let probe = request(3, f.original.operation, 2);
@@ -656,29 +656,29 @@ mod header_routes {
         let mut f = Fixture::new(100);
         f.decide_original(
             2,
-            ParticipationState::TerminalRetained,
-            OperationOutcome::ParticipationTerminalReceipt,
+            NodeExecutionState::TerminalRetained,
+            OperationOutcome::NodeExecutionTerminalReceipt,
         );
         // Terminal M cannot prove execution exit. These explicit original facts
-        // model P06 retirement and ParticipationCore's H, not an actual Backend exit.
+        // model P06 retirement and NodeExecutionCore's H, not an actual Backend exit.
         f.event(
             2,
             ControlInput::ExecutionRetired {
-                participation: participation(1),
+                node_execution: node_execution(1),
                 retirement: NonZeroU64::new(3).unwrap(),
             },
         );
         let removing = f.event(
             122,
-            ControlInput::ParticipationExpired {
-                participation: participation(1),
+            ControlInput::NodeExecutionExpired {
+                node_execution: node_execution(1),
                 retirement: NonZeroU64::new(3).unwrap(),
             },
         );
         assert!(removing.effects.contains(&ControlEffect::RemoveHost {
-            participation: participation(1)
+            node_execution: node_execution(1)
         }));
-        // The original expired Participation still owns Gone until its actual route is
+        // The original expired NodeExecution still owns Gone until its actual route is
         // removed. Its fact takes priority even at this new request's deadline.
         let probe = request(3, f.original.operation, 122);
         let input = f.establish(probe, PayloadId(1), semantics());
@@ -692,10 +692,10 @@ mod header_routes {
         f.event(
             123,
             ControlInput::HostRemoved {
-                participation: participation(1),
+                node_execution: node_execution(1),
             },
         );
-        assert_eq!(f.root.route(participation(1)), ParticipationState::Absent);
+        assert_eq!(f.root.route(node_execution(1)), NodeExecutionState::Absent);
         // No second Root-owned Gone timer survives the original request horizon.
         // An expired new request sees its own deadline without issuing admission.
         let probe = request(4, f.original.operation, 124);
@@ -730,7 +730,7 @@ mod header_routes {
                     FailureClass::Data,
                     FailureReason::new(domain::EXECUTION, std::num::NonZeroU16::new(91).unwrap()),
                 ),
-                SafeDetail::truncating("the original Participation decided this exact probe"),
+                SafeDetail::truncating("the original NodeExecution decided this exact probe"),
             ),
         };
         let result = f.complete_route(6, second, 4, Err(refusal.clone()));
@@ -741,12 +741,12 @@ mod header_routes {
             RequestResult::Outcome(OperationOutcome::InvalidStateOrRequest)
         );
         assert_eq!(result.requests[0].body, ControlReplyBody::Domain(refusal));
-        let original = f.decide_original(7, ParticipationState::Active, OperationOutcome::Accepted);
+        let original = f.decide_original(7, NodeExecutionState::Active, OperationOutcome::Accepted);
         assert_header_acknowledgement(
             &original,
             f.original,
             OperationOutcome::Accepted,
-            ParticipationState::Active,
+            NodeExecutionState::Active,
         );
         f.assert_original_admissions();
     }
@@ -756,19 +756,19 @@ mod header_replay {
     use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution_types::{
         AbortCause, ContentFingerprint, CredentialDomainId, CredentialEpoch, DomainProgression,
-        DomainVersion, OperationOutcome, ParticipationRef, ParticipationState, TaskOperationId,
+        DomainVersion, NodeExecutionRef, NodeExecutionState, OperationOutcome, TaskOperationId,
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_worker_decisions::{
         control::HeaderFacts,
         creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal, PayloadId, RequestReplyTag},
         domain::{
-            CredentialInput, CredentialState, ParticipationDomainInput, ParticipationDomains,
+            CredentialInput, CredentialState, NodeExecutionDomainInput, NodeExecutionDomains,
         },
-        participation::{
+        node_execution::{
             CoreError, HeaderClaim, HeaderCredentialComparison, HeaderReplayRequest,
-            HeaderReplayResult, ParticipationCommand, ParticipationConfig, ParticipationCore,
-            ParticipationEffect, ParticipationInput, ParticipationMaterialized, ParticipationStep,
+            HeaderReplayResult, NodeExecutionCommand, NodeExecutionConfig, NodeExecutionCore,
+            NodeExecutionEffect, NodeExecutionInput, NodeExecutionMaterialized, NodeExecutionStep,
         },
         retention::MonotonicInstant,
     };
@@ -784,11 +784,11 @@ mod header_replay {
         bytes[8] = 0x80;
         TaskOperationId::try_from_bytes(bytes).unwrap()
     }
-    fn participation(query: i64) -> ParticipationRef {
+    fn node_execution(query: i64) -> NodeExecutionRef {
         let mut bytes = [1; 16];
         bytes[6] = 0x70;
         bytes[8] = 0x80;
-        ParticipationRef::new(
+        NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(query, query + 1), AttemptId::new(1).unwrap())
                 .unwrap(),
             CoordinatorProcessId::try_from_bytes(bytes).unwrap(),
@@ -813,12 +813,12 @@ mod header_replay {
             elected_at: at(0),
         }
     }
-    fn core() -> ParticipationCore {
-        ParticipationCore::new(
-            participation(100),
+    fn core() -> NodeExecutionCore {
+        NodeExecutionCore::new(
+            node_execution(100),
             NonZeroU64::new(1).unwrap(),
             original(),
-            ParticipationConfig {
+            NodeExecutionConfig {
                 client_timeout: Duration::from_secs(30),
                 metric_publish_interval: Duration::from_millis(100),
                 info_max_age: Duration::from_secs(120),
@@ -828,12 +828,12 @@ mod header_replay {
     }
 
     fn command_step(
-        core: &mut ParticipationCore,
+        core: &mut NodeExecutionCore,
         now: u64,
         token: u64,
         operation: TaskOperationId,
-        command: ParticipationCommand,
-    ) -> ParticipationStep {
+        command: NodeExecutionCommand,
+    ) -> NodeExecutionStep {
         core.handle_request(
             at(now),
             RequestReplyTag {
@@ -854,10 +854,10 @@ mod header_replay {
         }
     }
     fn step(
-        core: &mut ParticipationCore,
+        core: &mut NodeExecutionCore,
         now: u64,
-        input: ParticipationInput,
-    ) -> ParticipationStep {
+        input: NodeExecutionInput,
+    ) -> NodeExecutionStep {
         core.handle(at(now), input, &mut NoAdmission).unwrap()
     }
     fn request() -> HeaderReplayRequest {
@@ -873,17 +873,17 @@ mod header_replay {
         }
     }
     fn probe(
-        core: &mut ParticipationCore,
+        core: &mut NodeExecutionCore,
         now: u64,
         request: HeaderReplayRequest,
         comparison: Option<HeaderCredentialComparison>,
     ) -> HeaderReplayResult {
-        let participation = core.identity();
+        let node_execution = core.identity();
         let result = step(
             core,
             now,
-            ParticipationInput::ProbeHeader {
-                participation,
+            NodeExecutionInput::ProbeHeader {
+                node_execution,
                 request,
                 comparison,
             },
@@ -892,13 +892,13 @@ mod header_replay {
         assert!(result.requests.is_empty());
         assert_eq!(result.effects.len(), 1);
         match result.effects.into_iter().next().unwrap() {
-            ParticipationEffect::HeaderProbed {
-                participation: actual,
+            NodeExecutionEffect::HeaderProbed {
+                node_execution: actual,
                 request: correlated,
                 result,
                 decided_at,
             } => {
-                assert_eq!(actual, participation);
+                assert_eq!(actual, node_execution);
                 assert_eq!(correlated, request.request);
                 assert_eq!(decided_at, at(now));
                 result
@@ -906,21 +906,21 @@ mod header_replay {
             _ => panic!("one original neutral probe result"),
         }
     }
-    fn materialize(core: &mut ParticipationCore, resource: u64, now: u64) {
+    fn materialize(core: &mut NodeExecutionCore, resource: u64, now: u64) {
         step(
             core,
             now,
-            ParticipationInput::MaterializationFinished {
-                result: Ok(ParticipationMaterialized {
+            NodeExecutionInput::MaterializationFinished {
+                result: Ok(NodeExecutionMaterialized {
                     initial_credential_resource: resource,
                 }),
             },
         );
     }
-    fn active(resource: u64) -> ParticipationCore {
+    fn active(resource: u64) -> NodeExecutionCore {
         let mut core = core();
         materialize(&mut core, resource, 0);
-        assert_eq!(core.state(), ParticipationState::Active);
+        assert_eq!(core.state(), NodeExecutionState::Active);
         core
     }
     fn expected(resource: u64, epoch: CredentialEpoch) -> CredentialState {
@@ -940,8 +940,8 @@ mod header_replay {
         })
     }
     fn update(
-        core: &mut ParticipationCore,
-        input: ParticipationDomainInput,
+        core: &mut NodeExecutionCore,
+        input: NodeExecutionDomainInput,
         now: u64,
         token: u64,
     ) -> DomainProgression {
@@ -950,20 +950,20 @@ mod header_replay {
             now,
             token,
             operation(50),
-            ParticipationCommand::UpdateParticipation {
+            NodeExecutionCommand::UpdateNodeExecution {
                 payload: PayloadId(901),
                 update: input,
             },
         );
         let progression = initiated.effects.iter().find_map(|effect| match effect {
-            ParticipationEffect::ApplyParticipationDomain { progression, .. } => Some(*progression),
+            NodeExecutionEffect::ApplyNodeExecutionDomain { progression, .. } => Some(*progression),
             _ => None,
         });
         let progression = progression.expect("the symbolic domain change was admitted");
         step(
             core,
             now,
-            ParticipationInput::ParticipationUpdateApplied {
+            NodeExecutionInput::NodeExecutionUpdateApplied {
                 request: NonZeroU64::new(token).unwrap(),
                 result: Ok(()),
             },
@@ -973,7 +973,7 @@ mod header_replay {
 
     #[test]
     fn materialization_installs_the_initial_domains_only_after_real_success() {
-        assert_eq!(ParticipationDomains::default().credential(), None);
+        assert_eq!(NodeExecutionDomains::default().credential(), None);
         let mut core = core();
         assert_eq!(
             probe(&mut core, 0, request(), None),
@@ -987,11 +987,11 @@ mod header_replay {
         );
         let facts = original().semantics;
         for (token, input) in [
-            ParticipationDomainInput::Catalog {
+            NodeExecutionDomainInput::Catalog {
                 version: DomainVersion::FIRST,
                 fingerprint: facts.catalog,
             },
-            ParticipationDomainInput::Filter {
+            NodeExecutionDomainInput::Filter {
                 version: DomainVersion::FIRST,
                 fingerprint: facts.shared_filter,
             },
@@ -1032,7 +1032,7 @@ mod header_replay {
                 _ => unreachable!(),
             }
             assert!(
-                matches!(probe(&mut core, 1, candidate, comparison(current, true)), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+                matches!(probe(&mut core, 1, candidate, comparison(current, true)), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionConflict)
             );
         }
         for payload in [PayloadId(900), PayloadId(901), original().payload] {
@@ -1043,7 +1043,7 @@ mod header_replay {
             );
         }
         assert!(
-            matches!(probe(&mut core, 1, request(), comparison(current, false)), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+            matches!(probe(&mut core, 1, request(), comparison(current, false)), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionConflict)
         );
     }
 
@@ -1062,9 +1062,9 @@ mod header_replay {
         let mut changed = request();
         changed.semantics.catalog = ContentFingerprint::from_bytes([21; 16]);
         assert!(
-            matches!(probe(&mut core, 1, changed, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+            matches!(probe(&mut core, 1, changed, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionConflict)
         );
-        assert_eq!(core.state(), ParticipationState::Establishing);
+        assert_eq!(core.state(), NodeExecutionState::Establishing);
     }
 
     #[test]
@@ -1076,7 +1076,7 @@ mod header_replay {
         assert_eq!(
             update(
                 &mut core,
-                ParticipationDomainInput::Credential(CredentialInput {
+                NodeExecutionDomainInput::Credential(CredentialInput {
                     credential_domain_id: old.credential_domain_id,
                     epoch,
                     current_resource: old.resource,
@@ -1102,7 +1102,7 @@ mod header_replay {
         );
         // Even equal material cannot make the old initial epoch current again.
         assert!(
-            matches!(probe(&mut core, 1, request(), comparison(current, true)), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+            matches!(probe(&mut core, 1, request(), comparison(current, true)), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionConflict)
         );
         assert_eq!(core.header(), original());
     }
@@ -1145,12 +1145,12 @@ mod header_replay {
                 1,
                 10002,
                 operation(60),
-                ParticipationCommand::Release,
+                NodeExecutionCommand::Release,
             );
             materialize(&mut core, 999, 1);
-            assert_eq!(core.state(), ParticipationState::Releasing);
+            assert_eq!(core.state(), NodeExecutionState::Releasing);
             assert!(
-                matches!(probe(&mut core, 1, mismatched, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationTerminalReceipt)
+                matches!(probe(&mut core, 1, mismatched, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionTerminalReceipt)
             );
         }
         let mut unmaterialized = core();
@@ -1159,19 +1159,19 @@ mod header_replay {
             1,
             10003,
             operation(62),
-            ParticipationCommand::Abort {
+            NodeExecutionCommand::Abort {
                 cause: AbortCause::QueryFailed,
             },
         );
         materialize(&mut unmaterialized, 999, 1);
         assert!(
-            matches!(probe(&mut unmaterialized, 1, mismatched, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationTerminalReceipt)
+            matches!(probe(&mut unmaterialized, 1, mismatched, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionTerminalReceipt)
         );
         let mut core = active(700);
-        step(&mut core, 30, ParticipationInput::Tick);
-        assert_eq!(core.state(), ParticipationState::Aborting);
+        step(&mut core, 30, NodeExecutionInput::Tick);
+        assert_eq!(core.state(), NodeExecutionState::Aborting);
         assert!(
-            matches!(probe(&mut core, 30, mismatched, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationTerminalReceipt)
+            matches!(probe(&mut core, 30, mismatched, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionTerminalReceipt)
         );
         let mut core = active(700);
         command_step(
@@ -1179,29 +1179,29 @@ mod header_replay {
             1,
             10005,
             operation(61),
-            ParticipationCommand::Release,
+            NodeExecutionCommand::Release,
         );
-        assert_eq!(core.state(), ParticipationState::Releasing);
+        assert_eq!(core.state(), NodeExecutionState::Releasing);
         assert!(
-            matches!(probe(&mut core, 1, mismatched, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationTerminalReceipt)
+            matches!(probe(&mut core, 1, mismatched, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionTerminalReceipt)
         );
         step(
             &mut core,
             1,
-            ParticipationInput::RuntimeFiltersSealed {
-                participation: participation(100),
+            NodeExecutionInput::RuntimeFiltersSealed {
+                node_execution: node_execution(100),
             },
         );
-        step(&mut core, 1, ParticipationInput::HostReleased);
-        assert_eq!(core.state(), ParticipationState::TerminalRetained);
+        step(&mut core, 1, NodeExecutionInput::HostReleased);
+        assert_eq!(core.state(), NodeExecutionState::TerminalRetained);
         let mut different_subject = request();
         different_subject.semantics.identity = ContentFingerprint::from_bytes([99; 16]);
         assert!(
-            matches!(probe(&mut core, 1, different_subject, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationConflict)
+            matches!(probe(&mut core, 1, different_subject, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionConflict)
         );
         materialize(&mut core, 999, 1);
         assert!(
-            matches!(probe(&mut core, 1, mismatched, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::ParticipationTerminalReceipt)
+            matches!(probe(&mut core, 1, mismatched, None), HeaderReplayResult::Decided(ack) if ack.outcome == OperationOutcome::NodeExecutionTerminalReceipt)
         );
     }
 
@@ -1211,8 +1211,8 @@ mod header_replay {
         let error = core
             .handle(
                 at(31),
-                ParticipationInput::ProbeHeader {
-                    participation: participation(200),
+                NodeExecutionInput::ProbeHeader {
+                    node_execution: node_execution(200),
                     request: request(),
                     comparison: None,
                 },
@@ -1220,7 +1220,7 @@ mod header_replay {
             )
             .unwrap_err();
         assert_eq!(error, CoreError::WrongIdentity);
-        assert_eq!(core.state(), ParticipationState::Active);
+        assert_eq!(core.state(), NodeExecutionState::Active);
         assert_eq!(
             probe(&mut core, 1, request(), None),
             HeaderReplayResult::CompareCredential {
@@ -1230,8 +1230,8 @@ mod header_replay {
         let error = core
             .handle(
                 at(0),
-                ParticipationInput::ProbeHeader {
-                    participation: core.identity(),
+                NodeExecutionInput::ProbeHeader {
+                    node_execution: core.identity(),
                     request: request(),
                     comparison: None,
                 },
@@ -1240,7 +1240,7 @@ mod header_replay {
             .unwrap_err();
         assert_eq!(error, CoreError::TimeRegressed);
         // Repeating the same original Root token is a new observation, not a
-        // Participation handle_request join or a duplicate-token failure.
+        // NodeExecution handle_request join or a duplicate-token failure.
         assert_eq!(
             probe(&mut core, 1, request(), None),
             HeaderReplayResult::CompareCredential {
@@ -1255,7 +1255,7 @@ mod request_correlation {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{
         CancelReason, ContentFingerprint, CredentialDomainId, CredentialEpoch, DomainVersion,
-        OperationOutcome, ParticipationRef, TaskIdentity, TaskOperationId, TaskState,
+        NodeExecutionRef, OperationOutcome, TaskIdentity, TaskOperationId, TaskState,
     };
     use novarocks_worker_decisions::{
         control::HeaderFacts,
@@ -1263,11 +1263,11 @@ mod request_correlation {
             AdmissionNeed, AdmissionPort, AdmissionRefusal, CreationCost, PayloadId,
             RequestReplyTag,
         },
-        domain::ParticipationDomainInput,
-        participation::{
-            HeaderClaim, ParticipationCommand, ParticipationConfig, ParticipationCore,
-            ParticipationEffect, ParticipationInput, ParticipationMaterialized,
-            ParticipationReplyBody, ParticipationRequestSettlement, ParticipationStep,
+        domain::NodeExecutionDomainInput,
+        node_execution::{
+            HeaderClaim, NodeExecutionCommand, NodeExecutionConfig, NodeExecutionCore,
+            NodeExecutionEffect, NodeExecutionInput, NodeExecutionMaterialized,
+            NodeExecutionReplyBody, NodeExecutionRequestSettlement, NodeExecutionStep,
             RequestResult,
         },
         retention::MonotonicInstant,
@@ -1288,15 +1288,15 @@ mod request_correlation {
     fn at(seconds: u64) -> MonotonicInstant {
         MonotonicInstant::from_origin(Duration::from_secs(seconds))
     }
-    fn participation() -> ParticipationRef {
-        ParticipationRef::new(
+    fn node_execution() -> NodeExecutionRef {
+        NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(7511, 7512), AttemptId::new(1).unwrap()).unwrap(),
             CoordinatorProcessId::try_from_bytes(bytes(1)).unwrap(),
             WorkerProcessId::try_from_bytes(bytes(2)).unwrap(),
         )
     }
     fn task(n: u32) -> TaskIdentity {
-        let c = participation();
+        let c = node_execution();
         TaskIdentity::new(
             c.query_execution_id(),
             StageId::new(1).unwrap(),
@@ -1324,14 +1324,14 @@ mod request_correlation {
         }
     }
     struct Model {
-        core: ParticipationCore,
+        core: NodeExecutionCore,
         port: Port,
         now: MonotonicInstant,
     }
     impl Model {
         fn new() -> Self {
-            let core = ParticipationCore::new(
-                participation(),
+            let core = NodeExecutionCore::new(
+                node_execution(),
                 NonZeroU64::new(1).unwrap(),
                 HeaderClaim {
                     operation: operation(2),
@@ -1349,7 +1349,7 @@ mod request_correlation {
                         credential_epoch: CredentialEpoch::FIRST,
                     },
                 },
-                ParticipationConfig {
+                NodeExecutionConfig {
                     client_timeout: Duration::from_secs(30),
                     metric_publish_interval: Duration::from_millis(100),
                     info_max_age: Duration::from_secs(120),
@@ -1361,30 +1361,30 @@ mod request_correlation {
                 port: Port::default(),
                 now: at(0),
             };
-            m.apply(ParticipationInput::MaterializationFinished {
-                result: Ok(ParticipationMaterialized {
+            m.apply(NodeExecutionInput::MaterializationFinished {
+                result: Ok(NodeExecutionMaterialized {
                     initial_credential_resource: 101,
                 }),
             });
             m
         }
-        fn apply(&mut self, input: ParticipationInput) -> ParticipationStep {
+        fn apply(&mut self, input: NodeExecutionInput) -> NodeExecutionStep {
             self.core.handle(self.now, input, &mut self.port).unwrap()
         }
         fn command(
             &mut self,
             request: RequestReplyTag,
-            command: ParticipationCommand,
-        ) -> ParticipationStep {
+            command: NodeExecutionCommand,
+        ) -> NodeExecutionStep {
             self.core
                 .handle_request(self.now, request, command, &mut self.port)
                 .unwrap()
         }
-        fn settle(&mut self, first: ParticipationStep) -> Vec<ParticipationRequestSettlement> {
+        fn settle(&mut self, first: NodeExecutionStep) -> Vec<NodeExecutionRequestSettlement> {
             first.requests
         }
-        fn loaded_step(&mut self, task: TaskIdentity) -> ParticipationStep {
-            self.apply(ParticipationInput::Loaded {
+        fn loaded_step(&mut self, task: TaskIdentity) -> NodeExecutionStep {
+            self.apply(NodeExecutionInput::Loaded {
                 task,
                 result: Ok(CreationCost {
                     input_retained_bytes: 1,
@@ -1393,13 +1393,13 @@ mod request_correlation {
                 }),
             })
         }
-        fn loaded(&mut self, task: TaskIdentity) -> Vec<ParticipationRequestSettlement> {
+        fn loaded(&mut self, task: TaskIdentity) -> Vec<NodeExecutionRequestSettlement> {
             let step = self.loaded_step(task);
             self.settle(step)
         }
     }
     fn assert_reply(
-        reply: &ParticipationRequestSettlement,
+        reply: &NodeExecutionRequestSettlement,
         original: RequestReplyTag,
         task: Option<TaskIdentity>,
         result: RequestResult,
@@ -1409,8 +1409,8 @@ mod request_correlation {
         assert_eq!(reply.result, result);
         assert!(reply.body.matches(result));
     }
-    fn loader_count(step: &ParticipationStep, task: TaskIdentity) -> usize {
-        step.effects.iter().filter(|effect| matches!(effect, ParticipationEffect::LoadInput { task: original, .. } if *original == task)).count()
+    fn loader_count(step: &NodeExecutionStep, task: TaskIdentity) -> usize {
+        step.effects.iter().filter(|effect| matches!(effect, NodeExecutionEffect::LoadInput { task: original, .. } if *original == task)).count()
     }
 
     #[test]
@@ -1421,14 +1421,14 @@ mod request_correlation {
         let second = request(2, shared, 20);
         let a = m.command(
             first,
-            ParticipationCommand::Create {
+            NodeExecutionCommand::Create {
                 task: task(1),
                 payload: PayloadId(11),
             },
         );
         let b = m.command(
             second,
-            ParticipationCommand::Create {
+            NodeExecutionCommand::Create {
                 task: task(2),
                 payload: PayloadId(22),
             },
@@ -1468,7 +1468,7 @@ mod request_correlation {
         let second = request(4, shared, 20);
         let a = m.command(
             first,
-            ParticipationCommand::Create {
+            NodeExecutionCommand::Create {
                 task: task(1),
                 payload: PayloadId(31),
             },
@@ -1476,7 +1476,7 @@ mod request_correlation {
         // PayloadId addresses another captured carrier, not Task entity equality.
         let b = m.command(
             second,
-            ParticipationCommand::Create {
+            NodeExecutionCommand::Create {
                 task: task(1),
                 payload: PayloadId(999),
             },
@@ -1508,7 +1508,7 @@ mod request_correlation {
         let replay = request(5, shared, 20);
         let step = m.command(
             replay,
-            ParticipationCommand::Create {
+            NodeExecutionCommand::Create {
                 task: task(1),
                 payload: PayloadId(1001),
             },
@@ -1529,7 +1529,7 @@ mod request_correlation {
         let mut m = Model::new();
         let create = m.command(
             request(10, operation(50), 20),
-            ParticipationCommand::Create {
+            NodeExecutionCommand::Create {
                 task: task(1),
                 payload: PayloadId(10),
             },
@@ -1538,7 +1538,7 @@ mod request_correlation {
         assert_eq!(m.loaded(task(1)).len(), 1);
         let version = DomainVersion::new(5).unwrap();
         let payload = PayloadId(55);
-        m.apply(ParticipationInput::DynamicFilterPublished {
+        m.apply(NodeExecutionInput::DynamicFilterPublished {
             task: task(1),
             version,
             payload,
@@ -1546,20 +1546,20 @@ mod request_correlation {
         });
         let cancel = m.command(
             request(11, operation(51), 20),
-            ParticipationCommand::Cancel {
+            NodeExecutionCommand::Cancel {
                 task: task(1),
                 reason: CancelReason::UpstreamNoLongerNeeded,
             },
         );
         assert_eq!(m.settle(cancel).len(), 1);
-        m.apply(ParticipationInput::Finish { task: task(1) });
+        m.apply(NodeExecutionInput::Finish { task: task(1) });
         assert_eq!(m.core.task(task(1)).unwrap().state, TaskState::Canceled);
 
-        let stopped = m.apply(ParticipationInput::CompletionExited {
+        let stopped = m.apply(NodeExecutionInput::CompletionExited {
             task: task(1),
             counters: novarocks_execution_types::TaskExecutionCounters::no_work(),
             operators: Some(
-                novarocks_worker_decisions::participation::TerminalStatistics {
+                novarocks_worker_decisions::node_execution::TerminalStatistics {
                     statistics: Vec::new(),
                     truncated: false,
                 },
@@ -1569,7 +1569,7 @@ mod request_correlation {
             .effects
             .iter()
             .find_map(|effect| match effect {
-                ParticipationEffect::LocalTaskProgress {
+                NodeExecutionEffect::LocalTaskProgress {
                     version,
                     first_actual_stop: true,
                     ..
@@ -1583,20 +1583,20 @@ mod request_correlation {
         let final_info = request(21, shared, 20);
         let filters_step = m.command(
             filters,
-            ParticipationCommand::GetDynamicFilters {
+            NodeExecutionCommand::GetDynamicFilters {
                 task: task(1),
                 acknowledged: None,
             },
         );
         let final_step = m.command(
             final_info,
-            ParticipationCommand::GetFinalInfo {
+            NodeExecutionCommand::GetFinalInfo {
                 task: task(1),
                 stop_version,
             },
         );
         assert!(filters_step.effects.iter().any(|effect| matches!(effect,
-        ParticipationEffect::PrepareReadPayload { request, task: original_task, version: original_version, payload: original_payload }
+        NodeExecutionEffect::PrepareReadPayload { request, task: original_task, version: original_version, payload: original_payload }
             if *request == filters.token && *original_task == task(1) && *original_version == version && *original_payload == payload)));
         let filter_replies = m.settle(filters_step);
         let final_replies = m.settle(final_step);
@@ -1609,7 +1609,7 @@ mod request_correlation {
             RequestResult::Outcome(OperationOutcome::Accepted),
         );
         assert!(
-            matches!(filter_replies[0].body.as_ref(), ParticipationReplyBody::ReadPayload { version: original_version, payload: original_payload, outcome: OperationOutcome::Accepted } if *original_version == version && *original_payload == payload)
+            matches!(filter_replies[0].body.as_ref(), NodeExecutionReplyBody::ReadPayload { version: original_version, payload: original_payload, outcome: OperationOutcome::Accepted } if *original_version == version && *original_payload == payload)
         );
         assert_reply(
             &final_replies[0],
@@ -1617,7 +1617,7 @@ mod request_correlation {
             Some(task(1)),
             RequestResult::Outcome(OperationOutcome::Accepted),
         );
-        let ParticipationReplyBody::FinalInfo(info) = final_replies[0].body.as_ref() else {
+        let NodeExecutionReplyBody::FinalInfo(info) = final_replies[0].body.as_ref() else {
             panic!("an equal wire operation cannot substitute the filter body")
         };
         let original_info = info.clone();
@@ -1629,7 +1629,7 @@ mod request_correlation {
         let replay = request(22, shared, 20);
         let repeated = m.command(
             replay,
-            ParticipationCommand::GetDynamicFilters {
+            NodeExecutionCommand::GetDynamicFilters {
                 task: task(1),
                 acknowledged: Some(version),
             },
@@ -1643,7 +1643,7 @@ mod request_correlation {
             RequestResult::Outcome(OperationOutcome::Idempotent),
         );
         assert!(
-            matches!(repeated[0].body.as_ref(), ParticipationReplyBody::ReadPayload { version: original_version, payload: original_payload, outcome: OperationOutcome::Idempotent } if *original_version == version && *original_payload == payload)
+            matches!(repeated[0].body.as_ref(), NodeExecutionReplyBody::ReadPayload { version: original_version, payload: original_payload, outcome: OperationOutcome::Idempotent } if *original_version == version && *original_payload == payload)
         );
         assert!(
             filter_replies[0]
@@ -1654,7 +1654,7 @@ mod request_correlation {
         let replay_info = request(23, shared, 20);
         let final_step = m.command(
             replay_info,
-            ParticipationCommand::GetFinalInfo {
+            NodeExecutionCommand::GetFinalInfo {
                 task: task(1),
                 stop_version,
             },
@@ -1667,32 +1667,32 @@ mod request_correlation {
             Some(task(1)),
             RequestResult::Outcome(OperationOutcome::Accepted),
         );
-        let ParticipationReplyBody::FinalInfo(info) = repeated_info[0].body.as_ref() else {
+        let NodeExecutionReplyBody::FinalInfo(info) = repeated_info[0].body.as_ref() else {
             panic!("replay preserves the original final-info body")
         };
         assert!(Arc::ptr_eq(info, &original_info));
     }
 
     #[test]
-    fn an_expired_participation_host_token_cannot_complete_a_new_create_with_the_same_wire_operation()
+    fn an_expired_node_execution_host_token_cannot_complete_a_new_create_with_the_same_wire_operation()
      {
         let mut m = Model::new();
         let shared = operation(61);
         let old = request(30, shared, 1);
         let pending = m.command(
             old,
-            ParticipationCommand::UpdateParticipation {
+            NodeExecutionCommand::UpdateNodeExecution {
                 payload: PayloadId(91),
-                update: ParticipationDomainInput::Catalog {
+                update: NodeExecutionDomainInput::Catalog {
                     version: DomainVersion::new(2).unwrap(),
                     fingerprint: ContentFingerprint::from_bytes([9; 16]),
                 },
             },
         );
         assert!(pending.requests.is_empty());
-        assert!(pending.effects.iter().any(|effect| matches!(effect, ParticipationEffect::ApplyParticipationDomain { request, .. } if *request == old.token)));
+        assert!(pending.effects.iter().any(|effect| matches!(effect, NodeExecutionEffect::ApplyNodeExecutionDomain { request, .. } if *request == old.token)));
         m.now = at(2);
-        let expired = m.apply(ParticipationInput::Tick);
+        let expired = m.apply(NodeExecutionInput::Tick);
         let expired = m.settle(expired);
         assert_eq!(expired.len(), 1);
         assert_reply(&expired[0], old, None, RequestResult::TimeoutWhileAccepted);
@@ -1700,14 +1700,14 @@ mod request_correlation {
         let new = request(31, shared, 20);
         let created = m.command(
             new,
-            ParticipationCommand::Create {
+            NodeExecutionCommand::Create {
                 task: task(1),
                 payload: PayloadId(92),
             },
         );
         assert_eq!(loader_count(&created, task(1)), 1);
         assert!(created.requests.is_empty());
-        let host_returned = m.apply(ParticipationInput::ParticipationUpdateApplied {
+        let host_returned = m.apply(NodeExecutionInput::NodeExecutionUpdateApplied {
             request: old.token,
             result: Ok(()),
         });
@@ -1725,7 +1725,7 @@ mod request_correlation {
         );
         assert!(matches!(
             replies[0].body.as_ref(),
-            ParticipationReplyBody::Create { outcome: OperationOutcome::Accepted, receipt } if receipt.identity() == task(1)
+            NodeExecutionReplyBody::Create { outcome: OperationOutcome::Accepted, receipt } if receipt.identity() == task(1)
         ));
     }
 
@@ -1736,9 +1736,9 @@ mod request_correlation {
         let old = request(40, shared, 20);
         let pending = m.command(
             old,
-            ParticipationCommand::UpdateParticipation {
+            NodeExecutionCommand::UpdateNodeExecution {
                 payload: PayloadId(101),
-                update: ParticipationDomainInput::Catalog {
+                update: NodeExecutionDomainInput::Catalog {
                     version: DomainVersion::new(2).unwrap(),
                     fingerprint: ContentFingerprint::from_bytes([10; 16]),
                 },
@@ -1746,14 +1746,14 @@ mod request_correlation {
         );
         assert!(pending.requests.is_empty());
         assert!(pending.effects.iter().any(|effect| matches!(effect,
-        ParticipationEffect::ApplyParticipationDomain { request, .. } if *request == old.token)));
+        NodeExecutionEffect::ApplyNodeExecutionDomain { request, .. } if *request == old.token)));
         m.now = at(2);
         let expired = request(41, shared, 1);
         let refused = m.command(
             expired,
-            ParticipationCommand::UpdateParticipation {
+            NodeExecutionCommand::UpdateNodeExecution {
                 payload: PayloadId(102),
-                update: ParticipationDomainInput::Catalog {
+                update: NodeExecutionDomainInput::Catalog {
                     version: DomainVersion::new(3).unwrap(),
                     fingerprint: ContentFingerprint::from_bytes([11; 16]),
                 },
@@ -1761,8 +1761,8 @@ mod request_correlation {
         );
         assert!(!refused.effects.iter().any(|effect| matches!(
             effect,
-            ParticipationEffect::ApplyParticipationDomain { .. }
-                | ParticipationEffect::WaitParticipationDomain { .. }
+            NodeExecutionEffect::ApplyNodeExecutionDomain { .. }
+                | NodeExecutionEffect::WaitNodeExecutionDomain { .. }
         )));
         let replies = m.settle(refused);
         assert_eq!(replies.len(), 1);
@@ -1772,7 +1772,7 @@ mod request_correlation {
             None,
             RequestResult::Outcome(OperationOutcome::OperationTimedOut),
         );
-        let original_returned = m.apply(ParticipationInput::ParticipationUpdateApplied {
+        let original_returned = m.apply(NodeExecutionInput::NodeExecutionUpdateApplied {
             request: old.token,
             result: Ok(()),
         });
@@ -1786,17 +1786,17 @@ mod request_correlation {
         );
         assert!(matches!(
             replies[0].body.as_ref(),
-            ParticipationReplyBody::ParticipationDomain { .. }
+            NodeExecutionReplyBody::NodeExecutionDomain { .. }
         ));
     }
 
     #[test]
     fn the_lifecycle_entry_cannot_execute_a_request_body_without_its_actual_request_context() {
-        use novarocks_worker_decisions::participation::CoreError;
+        use novarocks_worker_decisions::node_execution::CoreError;
         let mut m = Model::new();
         let refused = m.core.handle(
             m.now,
-            ParticipationInput::Request(ParticipationCommand::Create {
+            NodeExecutionInput::Request(NodeExecutionCommand::Create {
                 task: task(1),
                 payload: PayloadId(111),
             }),
@@ -1808,7 +1808,7 @@ mod request_correlation {
         let original = request(42, operation(72), 20);
         let admitted = m.command(
             original,
-            ParticipationCommand::Create {
+            NodeExecutionCommand::Create {
                 task: task(1),
                 payload: PayloadId(111),
             },
@@ -1831,7 +1831,7 @@ mod request_correlation {
         let mut m = Model::new();
         let create = m.command(
             request(50, operation(80), 20),
-            ParticipationCommand::Create {
+            NodeExecutionCommand::Create {
                 task: task(1),
                 payload: PayloadId(121),
             },
@@ -1841,7 +1841,7 @@ mod request_correlation {
         let shared = operation(81);
         let v1 = DomainVersion::FIRST;
         let p1 = PayloadId(122);
-        m.apply(ParticipationInput::DynamicFilterPublished {
+        m.apply(NodeExecutionInput::DynamicFilterPublished {
             task: task(1),
             version: v1,
             payload: p1,
@@ -1850,20 +1850,20 @@ mod request_correlation {
         let first = request(51, shared, 20);
         let step = m.command(
             first,
-            ParticipationCommand::GetDynamicFilters {
+            NodeExecutionCommand::GetDynamicFilters {
                 task: task(1),
                 acknowledged: None,
             },
         );
         assert!(step.effects.iter().any(|effect| matches!(effect,
-        ParticipationEffect::PrepareReadPayload { request, task: original_task, version, payload }
+        NodeExecutionEffect::PrepareReadPayload { request, task: original_task, version, payload }
             if *request == first.token && *original_task == task(1) && *version == v1 && *payload == p1)));
         let first_replies = m.settle(step);
         assert_eq!(first_replies.len(), 1);
         let original_body = first_replies[0].body.clone();
         let v2 = DomainVersion::new(2).unwrap();
         let p2 = PayloadId(123);
-        m.apply(ParticipationInput::DynamicFilterPublished {
+        m.apply(NodeExecutionInput::DynamicFilterPublished {
             task: task(1),
             version: v2,
             payload: p2,
@@ -1872,13 +1872,13 @@ mod request_correlation {
         let second = request(52, shared, 20);
         let step = m.command(
             second,
-            ParticipationCommand::GetDynamicFilters {
+            NodeExecutionCommand::GetDynamicFilters {
                 task: task(1),
                 acknowledged: None,
             },
         );
         assert!(step.effects.iter().any(|effect| matches!(effect,
-        ParticipationEffect::PrepareReadPayload { request, task: original_task, version, payload }
+        NodeExecutionEffect::PrepareReadPayload { request, task: original_task, version, payload }
             if *request == second.token && *original_task == task(1) && *version == v2 && *payload == p2)));
         let second_replies = m.settle(step);
         assert_eq!(second_replies.len(), 1);
@@ -1897,12 +1897,12 @@ mod request_correlation {
         assert!(Arc::ptr_eq(&original_body, &first_replies[0].body));
         assert!(!Arc::ptr_eq(&original_body, &second_replies[0].body));
         assert!(
-            matches!(original_body.as_ref(), ParticipationReplyBody::ReadPayload {
+            matches!(original_body.as_ref(), NodeExecutionReplyBody::ReadPayload {
         version, payload, outcome: OperationOutcome::Accepted
     } if *version == v1 && *payload == p1)
         );
         assert!(
-            matches!(second_replies[0].body.as_ref(), ParticipationReplyBody::ReadPayload {
+            matches!(second_replies[0].body.as_ref(), NodeExecutionReplyBody::ReadPayload {
         version, payload, outcome: OperationOutcome::Accepted
     } if *version == v2 && *payload == p2)
         );
@@ -1915,14 +1915,14 @@ mod request_correlation {
         let second = request(61, operation(91), 1);
         m.command(
             first,
-            ParticipationCommand::Create {
+            NodeExecutionCommand::Create {
                 task: task(1),
                 payload: PayloadId(131),
             },
         );
         m.command(
             second,
-            ParticipationCommand::Create {
+            NodeExecutionCommand::Create {
                 task: task(1),
                 payload: PayloadId(132),
             },
@@ -1936,7 +1936,7 @@ mod request_correlation {
             RequestResult::Outcome(OperationOutcome::Accepted),
         );
         m.now = at(2);
-        let tick = m.apply(ParticipationInput::Tick);
+        let tick = m.apply(NodeExecutionInput::Tick);
         assert!(tick.requests.is_empty());
         let replies = &decided.requests[1..];
         assert_reply(
@@ -1956,14 +1956,14 @@ mod request_correlation {
             let decided = {
                 m.command(
                     first,
-                    ParticipationCommand::Create {
+                    NodeExecutionCommand::Create {
                         task: task(1),
                         payload: PayloadId(133),
                     },
                 );
                 m.command(
                     second,
-                    ParticipationCommand::Create {
+                    NodeExecutionCommand::Create {
                         task: task(1),
                         payload: PayloadId(134),
                     },
@@ -1979,7 +1979,7 @@ mod request_correlation {
                 task,
                 RequestResult::TimeoutWhileAccepted,
             );
-            let tick = m.apply(ParticipationInput::Tick);
+            let tick = m.apply(NodeExecutionInput::Tick);
             assert!(tick.requests.is_empty());
             let replies = &decided.requests[1..];
             assert_reply(
@@ -1996,7 +1996,7 @@ mod owner_fence {
     use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution_types::{
         AbortCause, CancelReason, ContentFingerprint, CredentialDomainId, CredentialEpoch,
-        ParticipationRef, ParticipationState, TaskIdentity, TaskOperationId, TaskState,
+        NodeExecutionRef, NodeExecutionState, TaskIdentity, TaskOperationId, TaskState,
         TerminationDetail,
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -2006,10 +2006,10 @@ mod owner_fence {
             AdmissionNeed, AdmissionPort, AdmissionRefusal, CreationCost, PayloadId,
             RequestReplyTag,
         },
-        participation::{
-            HeaderClaim, ParticipationAbortOrigin, ParticipationClose, ParticipationCommand,
-            ParticipationConfig, ParticipationCore, ParticipationEffect, ParticipationInput,
-            ParticipationMaterialized, ParticipationStep,
+        node_execution::{
+            HeaderClaim, NodeExecutionAbortOrigin, NodeExecutionClose, NodeExecutionCommand,
+            NodeExecutionConfig, NodeExecutionCore, NodeExecutionEffect, NodeExecutionInput,
+            NodeExecutionMaterialized, NodeExecutionStep,
         },
         retention::MonotonicInstant,
     };
@@ -2029,8 +2029,8 @@ mod owner_fence {
     fn operation(n: u8) -> TaskOperationId {
         TaskOperationId::try_from_bytes(bytes(n)).unwrap()
     }
-    fn participation() -> ParticipationRef {
-        ParticipationRef::new(
+    fn node_execution() -> NodeExecutionRef {
+        NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(8211, 8212), AttemptId::new(1).unwrap()).unwrap(),
             CoordinatorProcessId::try_from_bytes(bytes(1)).unwrap(),
             WorkerProcessId::try_from_bytes(bytes(2)).unwrap(),
@@ -2038,10 +2038,10 @@ mod owner_fence {
     }
     fn task() -> TaskIdentity {
         TaskIdentity::new(
-            participation().query_execution_id(),
+            node_execution().query_execution_id(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            participation().worker_process_id(),
+            node_execution().worker_process_id(),
         )
     }
     #[derive(Default)]
@@ -2055,15 +2055,15 @@ mod owner_fence {
         }
     }
     struct Model {
-        core: ParticipationCore,
+        core: NodeExecutionCore,
         port: Port,
         next_token: u64,
     }
     impl Model {
         fn new() -> Self {
             Self {
-                core: ParticipationCore::new(
-                    participation(),
+                core: NodeExecutionCore::new(
+                    node_execution(),
                     NonZeroU64::new(1).unwrap(),
                     HeaderClaim {
                         operation: operation(1),
@@ -2081,7 +2081,7 @@ mod owner_fence {
                             credential_epoch: CredentialEpoch::FIRST,
                         },
                     },
-                    ParticipationConfig {
+                    NodeExecutionConfig {
                         client_timeout: Duration::from_secs(30),
                         metric_publish_interval: Duration::from_millis(100),
                         info_max_age: Duration::from_secs(120),
@@ -2096,21 +2096,21 @@ mod owner_fence {
             let mut model = Self::new();
             model.fact(
                 0,
-                ParticipationInput::MaterializationFinished {
-                    result: Ok(ParticipationMaterialized {
+                NodeExecutionInput::MaterializationFinished {
+                    result: Ok(NodeExecutionMaterialized {
                         initial_credential_resource: 101,
                     }),
                 },
             );
-            assert_eq!(model.core.state(), ParticipationState::Active);
+            assert_eq!(model.core.state(), NodeExecutionState::Active);
             model
         }
-        fn fact(&mut self, now: u64, input: ParticipationInput) -> ParticipationStep {
+        fn fact(&mut self, now: u64, input: NodeExecutionInput) -> NodeExecutionStep {
             self.core.handle(at(now), input, &mut self.port).unwrap()
         }
-        fn fence(&mut self, now: u64) -> ParticipationStep {
+        fn fence(&mut self, now: u64) -> NodeExecutionStep {
             let admitted = self.port.admitted;
-            let step = self.fact(now, ParticipationInput::OwnerFenced);
+            let step = self.fact(now, NodeExecutionInput::OwnerFenced);
             assert!(
                 step.requests.is_empty(),
                 "an owner fence creates no RPC reply role"
@@ -2118,7 +2118,7 @@ mod owner_fence {
             assert_eq!(self.port.admitted, admitted);
             step
         }
-        fn command(&mut self, now: u64, command: ParticipationCommand) -> ParticipationStep {
+        fn command(&mut self, now: u64, command: NodeExecutionCommand) -> NodeExecutionStep {
             let token = self.next_token;
             self.next_token += 1;
             self.core
@@ -2137,14 +2137,14 @@ mod owner_fence {
         fn accept_task(&mut self) {
             self.command(
                 1,
-                ParticipationCommand::Create {
+                NodeExecutionCommand::Create {
                     task: task(),
                     payload: PayloadId(2),
                 },
             );
             let loaded = self.fact(
                 1,
-                ParticipationInput::Loaded {
+                NodeExecutionInput::Loaded {
                     task: task(),
                     result: Ok(CreationCost {
                         input_retained_bytes: 1,
@@ -2159,8 +2159,8 @@ mod owner_fence {
         fn follow_close(
             &mut self,
             now: u64,
-            effects: Vec<ParticipationEffect>,
-        ) -> Vec<ParticipationEffect> {
+            effects: Vec<NodeExecutionEffect>,
+        ) -> Vec<NodeExecutionEffect> {
             let mut pending = VecDeque::from(effects);
             let mut observed = Vec::new();
             for _ in 0..16 {
@@ -2168,16 +2168,16 @@ mod owner_fence {
                     return observed;
                 };
                 let input = match &effect {
-                    ParticipationEffect::SealRuntimeFilters { participation } => {
-                        Some(ParticipationInput::RuntimeFiltersSealed {
-                            participation: *participation,
+                    NodeExecutionEffect::SealRuntimeFilters { node_execution } => {
+                        Some(NodeExecutionInput::RuntimeFiltersSealed {
+                            node_execution: *node_execution,
                         })
                     }
-                    ParticipationEffect::ApplyTaskClose {
+                    NodeExecutionEffect::ApplyTaskClose {
                         task,
                         generation,
                         intent,
-                    } => Some(ParticipationInput::ApplyTaskClose {
+                    } => Some(NodeExecutionInput::ApplyTaskClose {
                         task: *task,
                         generation: *generation,
                         intent: *intent,
@@ -2194,15 +2194,15 @@ mod owner_fence {
             panic!("the one-task close exceeded its finite effect bound");
         }
     }
-    fn closes_started(effects: &[ParticipationEffect]) -> usize {
+    fn closes_started(effects: &[NodeExecutionEffect]) -> usize {
         effects
             .iter()
-            .filter(|effect| matches!(effect, ParticipationEffect::CloseExternalAdmission { .. }))
+            .filter(|effect| matches!(effect, NodeExecutionEffect::CloseExternalAdmission { .. }))
             .count()
     }
 
     #[test]
-    fn establishing_and_active_fences_close_once_without_rpc_and_do_not_reopen_terminal_participations()
+    fn establishing_and_active_fences_close_once_without_rpc_and_do_not_reopen_terminal_node_executions()
      {
         for active in [false, true] {
             let mut model = if active {
@@ -2215,11 +2215,11 @@ mod owner_fence {
             if !active {
                 first.effects.extend(
                     model
-                        .fact(1, ParticipationInput::MaterializationWithdrawn)
+                        .fact(1, NodeExecutionInput::MaterializationWithdrawn)
                         .effects,
                 );
             }
-            assert_eq!(model.core.state(), ParticipationState::Aborting);
+            assert_eq!(model.core.state(), NodeExecutionState::Aborting);
             assert_eq!(model.core.generation(), original.checked_add(1).unwrap());
             assert_eq!(closes_started(&first.effects), 1);
             let close_epoch = model.core.generation();
@@ -2230,18 +2230,18 @@ mod owner_fence {
             assert_eq!(
                 applied
                     .iter()
-                    .filter(|effect| matches!(effect, ParticipationEffect::ReleaseHost { .. }))
+                    .filter(|effect| matches!(effect, NodeExecutionEffect::ReleaseHost { .. }))
                     .count(),
                 1
             );
             assert!(model.fence(2).effects.is_empty());
             // This explicit pure environment fact is not a Backend or Work exit
             // receipt. It exercises the existing TerminalRetained protocol state.
-            model.fact(2, ParticipationInput::HostReleased);
-            assert_eq!(model.core.state(), ParticipationState::TerminalRetained);
+            model.fact(2, NodeExecutionInput::HostReleased);
+            assert_eq!(model.core.state(), NodeExecutionState::TerminalRetained);
             let late = model.fence(31);
             assert!(late.effects.is_empty());
-            assert_eq!(model.core.state(), ParticipationState::TerminalRetained);
+            assert_eq!(model.core.state(), NodeExecutionState::TerminalRetained);
             assert_eq!(model.core.generation(), close_epoch);
         }
     }
@@ -2249,11 +2249,11 @@ mod owner_fence {
     #[test]
     fn a_late_owner_fence_preserves_original_release() {
         let mut model = Model::active();
-        let release = model.command(1, ParticipationCommand::Release);
+        let release = model.command(1, NodeExecutionCommand::Release);
         assert_eq!(release.requests.len(), 1);
-        assert_eq!(model.core.state(), ParticipationState::Releasing);
+        assert_eq!(model.core.state(), NodeExecutionState::Releasing);
         assert!(model.fence(2).effects.is_empty());
-        assert_eq!(model.core.state(), ParticipationState::Releasing);
+        assert_eq!(model.core.state(), NodeExecutionState::Releasing);
     }
     #[test]
     fn lease_deadline_and_an_existing_close_keep_the_original_cause_before_owner_fence() {
@@ -2261,19 +2261,19 @@ mod owner_fence {
             (
                 2,
                 false,
-                ParticipationAbortOrigin::RequestOrPolicy {
+                NodeExecutionAbortOrigin::RequestOrPolicy {
                     cause: AbortCause::QueryFailed,
                 },
             ),
-            (31, false, ParticipationAbortOrigin::LocalAbandonment),
-            (32, true, ParticipationAbortOrigin::LocalAbandonment),
+            (31, false, NodeExecutionAbortOrigin::LocalAbandonment),
+            (32, true, NodeExecutionAbortOrigin::LocalAbandonment),
         ] {
             let mut model = Model::active();
             model.accept_task();
             let original = model.core.generation();
             let mut effects = Vec::new();
             if prior_expiry {
-                let expiry = model.fact(31, ParticipationInput::Tick);
+                let expiry = model.fact(31, NodeExecutionInput::Tick);
                 assert!(expiry.requests.is_empty());
                 effects.extend(expiry.effects);
             }
@@ -2282,10 +2282,10 @@ mod owner_fence {
             assert_eq!(model.core.generation(), original.checked_add(1).unwrap());
             assert_eq!(closes_started(&effects), 1);
             assert!(
-                effects.contains(&ParticipationEffect::CloseExternalAdmission {
-                    participation: participation(),
+                effects.contains(&NodeExecutionEffect::CloseExternalAdmission {
+                    node_execution: node_execution(),
                     generation: model.core.generation(),
-                    close: ParticipationClose::Abort(expected),
+                    close: NodeExecutionClose::Abort(expected),
                 })
             );
             model.follow_close(now, effects);
@@ -2305,14 +2305,14 @@ mod owner_fence {
         model.accept_task();
         model.command(
             1,
-            ParticipationCommand::Cancel {
+            NodeExecutionCommand::Cancel {
                 task: task(),
                 reason: CancelReason::UpstreamNoLongerNeeded,
             },
         );
         model.fact(
             1,
-            ParticipationInput::FinishWithOutput {
+            NodeExecutionInput::FinishWithOutput {
                 task: task(),
                 output: None,
             },
@@ -2341,15 +2341,15 @@ mod sequences {
     use crate::fixtures::*;
     use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
     use novarocks_execution_types::{
-        AbortCause, AttemptId, CancelReason, OperationOutcome, ParticipationRef,
-        ParticipationState, QueryExecutionId, QueryId, TaskConclusion, TaskIdentity,
+        AbortCause, AttemptId, CancelReason, NodeExecutionRef, NodeExecutionState,
+        OperationOutcome, QueryExecutionId, QueryId, TaskConclusion, TaskIdentity,
         TerminationDetail,
     };
     use novarocks_worker_decisions::{
         creation::{AdmissionRefusal, PayloadId, RequestReplyTag},
-        participation::{
-            HeaderClaim, HeaderDecision, ParticipationCommand, ParticipationCore,
-            ParticipationEffect, ParticipationInput, ParticipationMaterialized, ParticipationStep,
+        node_execution::{
+            HeaderClaim, HeaderDecision, NodeExecutionCommand, NodeExecutionCore,
+            NodeExecutionEffect, NodeExecutionInput, NodeExecutionMaterialized, NodeExecutionStep,
             PhysicalFact, RequestResult,
         },
         retention::MonotonicInstant,
@@ -2358,21 +2358,21 @@ mod sequences {
 
     #[test]
     fn administrative_control_inputs_keep_the_same_process_fence() {
-        use novarocks_worker_decisions::{control::ControlInput, participation::CoreError};
+        use novarocks_worker_decisions::{control::ControlInput, node_execution::CoreError};
         let mut f = ActiveControlFixture::new(100);
-        let p = participation();
-        let foreign = ParticipationRef::new(
+        let p = node_execution();
+        let foreign = NodeExecutionRef::new(
             p.query_execution_id(),
             p.coordinator_process_id(),
             WorkerProcessId::try_from_bytes(bytes(3)).unwrap(),
         );
         for input in [
             ControlInput::HeaderDecided {
-                participation: foreign,
+                node_execution: foreign,
                 decision: active_header_decision(),
             },
             ControlInput::ExecutionRetired {
-                participation: foreign,
+                node_execution: foreign,
                 retirement: NonZeroU64::MIN,
             },
         ] {
@@ -2390,12 +2390,12 @@ mod sequences {
         f.finish_original();
         let retirement = NonZeroU64::new(2).unwrap();
         let report = || ControlInput::ExecutionRetired {
-            participation: participation(),
+            node_execution: node_execution(),
             retirement,
         };
         let first = f.control.handle(at(0), report(), &mut f.port).unwrap();
         assert!(
-            matches!(first.effects.as_slice(), [ControlEffect::Route {participation:original,state:novarocks_execution_types::ParticipationState::TerminalRetained,..},ControlEffect::RetireReservation(reservation)] if *original==participation() && *reservation==NonZeroU64::MIN)
+            matches!(first.effects.as_slice(), [ControlEffect::Route {node_execution:original,state:novarocks_execution_types::NodeExecutionState::TerminalRetained,..},ControlEffect::RetireReservation(reservation)] if *original==node_execution() && *reservation==NonZeroU64::MIN)
         );
         assert!(
             f.control
@@ -2411,16 +2411,16 @@ mod sequences {
             &routed,
             1,
             1,
-            Ok(OperationOutcome::ParticipationTerminalReceipt),
+            Ok(OperationOutcome::NodeExecutionTerminalReceipt),
         );
         assert_eq!(
             terminal.requests[0].result,
-            RequestResult::Outcome(OperationOutcome::ParticipationTerminalReceipt)
+            RequestResult::Outcome(OperationOutcome::NodeExecutionTerminalReceipt)
         );
         assert_eq!(f.port.calls.len(), 1);
         assert_eq!(
-            f.control.route(participation()),
-            ParticipationState::TerminalRetained
+            f.control.route(node_execution()),
+            NodeExecutionState::TerminalRetained
         );
     }
     #[test]
@@ -2439,7 +2439,7 @@ mod sequences {
                 .handle_request(
                     at(0),
                     tag,
-                    ParticipationCommand::Abort {
+                    NodeExecutionCommand::Abort {
                         cause: AbortCause::QueryFailed,
                     },
                     &mut port,
@@ -2451,19 +2451,19 @@ mod sequences {
                 RequestResult::Outcome(if n == 1 {
                     OperationOutcome::Accepted
                 } else {
-                    OperationOutcome::ParticipationTerminalReceipt
+                    OperationOutcome::NodeExecutionTerminalReceipt
                 })
             );
             assert_eq!(
                 step.effects
                     .iter()
-                    .filter(|e| matches!(e, ParticipationEffect::ApplyTaskClose { .. }))
+                    .filter(|e| matches!(e, NodeExecutionEffect::ApplyTaskClose { .. }))
                     .count(),
                 usize::from(n == 1)
             );
         }
         assert!(
-            c.handle(at(1), ParticipationInput::Tick, &mut port)
+            c.handle(at(1), NodeExecutionInput::Tick, &mut port)
                 .unwrap()
                 .requests
                 .is_empty()
@@ -2476,7 +2476,7 @@ mod sequences {
         let mut root = control();
         let mut port = Port::default();
         for n in 1..=4u8 {
-            let p = selector_participation(u64::from(n) + 500, n % 2 + 1);
+            let p = selector_node_execution(u64::from(n) + 500, n % 2 + 1);
             let tag = RequestReplyTag {
                 token: NonZeroU64::new(n.into()).unwrap(),
                 operation: operation(n),
@@ -2488,7 +2488,7 @@ mod sequences {
                     tag,
                     ControlInput::CreationHeader {
                         request: tag.operation,
-                        participation: p,
+                        node_execution: p,
                         payload: PayloadId(n.into()),
                         semantics: semantics(),
                         generation: NonZeroU64::MIN,
@@ -2515,8 +2515,8 @@ mod sequences {
                     .iter()
                     .filter(|e| matches!(
                         e,
-                        ControlEffect::AbortParticipation { participation, .. }
-                            if participation.coordinator_process_id() == coordinator
+                        ControlEffect::AbortNodeExecution { node_execution, .. }
+                            if node_execution.coordinator_process_id() == coordinator
                     ))
                     .count(),
                 count
@@ -2536,7 +2536,7 @@ mod sequences {
                 deadline: at(2),
             };
             let reply = c
-                .handle_request(at(1), tag, ParticipationCommand::Release, &mut port)
+                .handle_request(at(1), tag, NodeExecutionCommand::Release, &mut port)
                 .unwrap();
             assert_eq!(reply.requests.len(), 1);
             assert_eq!(reply.requests[0].request, tag);
@@ -2545,15 +2545,15 @@ mod sequences {
                 RequestResult::Outcome(if n == 1 {
                     OperationOutcome::Accepted
                 } else {
-                    OperationOutcome::ParticipationTerminalReceipt
+                    OperationOutcome::NodeExecutionTerminalReceipt
                 })
             );
         }
         let late = c
             .handle(
                 at(2),
-                ParticipationInput::MaterializationFinished {
-                    result: Ok(ParticipationMaterialized {
+                NodeExecutionInput::MaterializationFinished {
+                    result: Ok(NodeExecutionMaterialized {
                         initial_credential_resource: 777,
                     }),
                 },
@@ -2562,9 +2562,9 @@ mod sequences {
             .unwrap();
         assert_eq!(
             header_decision(&late).1.outcome,
-            Ok(OperationOutcome::ParticipationTerminalReceipt)
+            Ok(OperationOutcome::NodeExecutionTerminalReceipt)
         );
-        assert_eq!(c.state(), ParticipationState::Releasing);
+        assert_eq!(c.state(), NodeExecutionState::Releasing);
         assert_eq!(c.current_credential(), None);
         assert_eq!(c.retention_origin().unwrap().closed_at(), at(1));
     }
@@ -2578,21 +2578,21 @@ mod sequences {
                 .handle(
                     at(0),
                     ControlInput::FenceCoordinator {
-                        coordinator: participation().coordinator_process_id(),
+                        coordinator: node_execution().coordinator_process_id(),
                     },
                     &mut f.port,
                 )
                 .unwrap();
-            let mut participation_core = core();
+            let mut node_execution_core = core();
             let now = if branch == 2 { 30 } else { 0 };
-            let finished = participation_core
+            let finished = node_execution_core
                 .handle(
                     at(now),
-                    ParticipationInput::MaterializationFinished {
+                    NodeExecutionInput::MaterializationFinished {
                         result: if branch == 1 {
                             Err(materialization_refusal())
                         } else {
-                            Ok(ParticipationMaterialized {
+                            Ok(NodeExecutionMaterialized {
                                 initial_credential_resource: 101,
                             })
                         },
@@ -2605,23 +2605,23 @@ mod sequences {
                 .handle(
                     at(now),
                     ControlInput::HeaderDecided {
-                        participation: participation(),
+                        node_execution: node_execution(),
                         decision: header_decision(&finished).1,
                     },
                     &mut f.port,
                 )
                 .unwrap();
             assert_eq!(
-                f.control.route(participation()),
-                ParticipationState::Aborting
+                f.control.route(node_execution()),
+                NodeExecutionState::Aborting
             );
             assert_eq!(result.requests.len(), 1);
             assert_eq!(
                 result.requests[0].result,
                 RequestResult::Outcome(match branch {
-                    0 => OperationOutcome::ParticipationTerminalReceipt,
+                    0 => OperationOutcome::NodeExecutionTerminalReceipt,
                     1 => OperationOutcome::InvalidStateOrRequest,
-                    _ => OperationOutcome::ParticipationTerminalReceipt,
+                    _ => OperationOutcome::NodeExecutionTerminalReceipt,
                 })
             );
             assert_eq!(
@@ -2631,7 +2631,7 @@ mod sequences {
             assert!(!result.effects.iter().any(|effect| matches!(
                 effect,
                 ControlEffect::Route {
-                    state: ParticipationState::Active,
+                    state: NodeExecutionState::Active,
                     ..
                 }
             )));
@@ -2648,7 +2648,7 @@ mod sequences {
             f.control
                 .handle_request(at(0), tag, active_header_input(2), &mut f.port)
                 .unwrap_err(),
-            novarocks_worker_decisions::participation::CoreError::WrongIdentity
+            novarocks_worker_decisions::node_execution::CoreError::WrongIdentity
         );
         let low_reply = finish_routed_header(
             &mut f.control,
@@ -2656,7 +2656,7 @@ mod sequences {
             &low,
             0,
             0,
-            Ok(OperationOutcome::ParticipationConflict),
+            Ok(OperationOutcome::NodeExecutionConflict),
         );
         assert_eq!(low_reply.requests[0].request, tag);
         let high_reply = finish_routed_header(
@@ -2705,7 +2705,7 @@ mod sequences {
             .handle(
                 at(2),
                 ControlInput::HeaderDecided {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     decision: active_header_decision(),
                 },
                 &mut f.port,
@@ -2728,7 +2728,7 @@ mod sequences {
             .handle(
                 at(1),
                 ControlInput::RoutedHeaderOwnerFailed {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     request: routed_header_request(&routed).1.request,
                 },
                 &mut f.port,
@@ -2740,7 +2740,7 @@ mod sequences {
         );
         assert!(matches!(
             &first.requests[0].body,
-            ControlReplyBody::Participation(ack)
+            ControlReplyBody::NodeExecution(ack)
                 if ack.outcome == OperationOutcome::Accepted
         ));
         assert_eq!(
@@ -2753,7 +2753,7 @@ mod sequences {
         );
     }
     #[test]
-    fn a_same_time_coordinator_fence_defeats_either_participation_establishment_delivery_order() {
+    fn a_same_time_coordinator_fence_defeats_either_node_execution_establishment_delivery_order() {
         use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
         for decision_first in [false, true] {
             let mut f = ActiveControlFixture::new(100);
@@ -2761,25 +2761,25 @@ mod sequences {
                 f.finish_original();
             }
             let fence = || ControlInput::FenceCoordinator {
-                coordinator: participation().coordinator_process_id(),
+                coordinator: node_execution().coordinator_process_id(),
             };
             let step = f.control.handle(at(0), fence(), &mut f.port).unwrap();
             assert_eq!(
                 step.effects
                     .iter()
-                    .filter(|e| matches!(e, ControlEffect::AbortParticipation { .. }))
+                    .filter(|e| matches!(e, ControlEffect::AbortNodeExecution { .. }))
                     .count(),
                 1
             );
             if !decision_first {
                 assert_eq!(
                     f.materialized().requests[0].result,
-                    RequestResult::Outcome(OperationOutcome::ParticipationTerminalReceipt)
+                    RequestResult::Outcome(OperationOutcome::NodeExecutionTerminalReceipt)
                 );
             }
             assert_eq!(
-                f.control.route(participation()),
-                ParticipationState::Aborting
+                f.control.route(node_execution()),
+                NodeExecutionState::Aborting
             );
             assert!(
                 f.control
@@ -2792,7 +2792,7 @@ mod sequences {
         }
     }
     #[test]
-    fn original_participation_expiry_and_execution_retirement_keep_one_horizon_in_either_root_order()
+    fn original_node_execution_expiry_and_execution_retirement_keep_one_horizon_in_either_root_order()
      {
         use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
         for retire_first in [false, true] {
@@ -2803,12 +2803,12 @@ mod sequences {
             for retire in [retire_first, !retire_first] {
                 let input = if retire {
                     ControlInput::ExecutionRetired {
-                        participation: participation(),
+                        node_execution: node_execution(),
                         retirement,
                     }
                 } else {
-                    ControlInput::ParticipationExpired {
-                        participation: participation(),
+                    ControlInput::NodeExecutionExpired {
+                        node_execution: node_execution(),
                         retirement,
                     }
                 };
@@ -2829,11 +2829,11 @@ mod sequences {
                     usize::from(exits == 2)
                 );
                 assert_eq!(
-                    f.control.route(participation()),
+                    f.control.route(node_execution()),
                     if retire && exits == 1 {
-                        ParticipationState::TerminalRetained
+                        NodeExecutionState::TerminalRetained
                     } else {
-                        ParticipationState::Gone
+                        NodeExecutionState::Gone
                     }
                 );
             }
@@ -2842,7 +2842,7 @@ mod sequences {
                 .handle(
                     at(121),
                     ControlInput::ExecutionRetired {
-                        participation: participation(),
+                        node_execution: node_execution(),
                         retirement,
                     },
                     &mut f.port,
@@ -2853,12 +2853,15 @@ mod sequences {
                 .handle(
                     at(121),
                     ControlInput::HostRemoved {
-                        participation: participation(),
+                        node_execution: node_execution(),
                     },
                     &mut f.port,
                 )
                 .unwrap();
-            assert_eq!(f.control.route(participation()), ParticipationState::Absent);
+            assert_eq!(
+                f.control.route(node_execution()),
+                NodeExecutionState::Absent
+            );
         }
     }
 
@@ -2868,7 +2871,7 @@ mod sequences {
         let mut port = Port::default();
         activate(&mut core, &mut port);
         let mut ordinal = 9_100_000;
-        let mut inspect = |core: &mut ParticipationCore,
+        let mut inspect = |core: &mut NodeExecutionCore,
                            port: &mut Port,
                            identity: TaskIdentity,
                            deadline: MonotonicInstant,
@@ -2885,7 +2888,7 @@ mod sequences {
                 .handle_request(
                     at(0),
                     request,
-                    ParticipationCommand::InspectTaskUpdate { task: identity },
+                    NodeExecutionCommand::InspectTaskUpdate { task: identity },
                     port,
                 )
                 .unwrap();
@@ -2936,7 +2939,7 @@ mod sequences {
         assert_eq!(core.status(task(1)).unwrap(), &live_status);
         core.handle(
             at(0),
-            ParticipationInput::Proposal {
+            NodeExecutionInput::Proposal {
                 task: task(1),
                 proposal: proposal(TaskConclusion::Terminated(TerminationDetail::Canceled(
                     CancelReason::UpstreamNoLongerNeeded,
@@ -2947,7 +2950,7 @@ mod sequences {
         .unwrap();
         core.handle(
             at(0),
-            ParticipationInput::Adjudicate { task: task(1) },
+            NodeExecutionInput::Adjudicate { task: task(1) },
             &mut port,
         )
         .unwrap();
@@ -2960,7 +2963,7 @@ mod sequences {
         ] {
             core.handle(
                 at(0),
-                ParticipationInput::Physical {
+                NodeExecutionInput::Physical {
                     task: task(1),
                     fact,
                 },
@@ -2970,7 +2973,7 @@ mod sequences {
         }
         core.handle(
             at(0),
-            ParticipationInput::Finish { task: task(1) },
+            NodeExecutionInput::Finish { task: task(1) },
             &mut port,
         )
         .unwrap();
@@ -2990,7 +2993,7 @@ mod sequences {
         );
         core.handle(
             at(0),
-            ParticipationInput::Physical {
+            NodeExecutionInput::Physical {
                 task: task(1),
                 fact: PhysicalFact::ResourcesConverged,
             },
@@ -2998,13 +3001,13 @@ mod sequences {
         )
         .unwrap();
         let record = core.task(task(1)).unwrap();
-        let custody = ParticipationInput::TaskExecutionCustodyRetired {
+        let custody = NodeExecutionInput::TaskExecutionCustodyRetired {
             task: task(1),
             payload: record.payload,
             close_epoch: record.applied_close_generation,
         };
         core.handle(at(0), custody, &mut port).unwrap();
-        assert_eq!(core.state(), ParticipationState::Active);
+        assert_eq!(core.state(), NodeExecutionState::Active);
         assert!(core.task(task(1)).is_none() && core.decided_task(task(1)).is_some());
         inspect(
             &mut core,
@@ -3025,7 +3028,7 @@ mod sequences {
             operation: operation(operation_id),
             deadline: at(1),
         };
-        let command = || ParticipationCommand::Create {
+        let command = || NodeExecutionCommand::Create {
             task: task(1),
             payload: PayloadId(99),
         };
@@ -3038,7 +3041,7 @@ mod sequences {
         );
         core.handle(
             at(1),
-            ParticipationInput::Loaded {
+            NodeExecutionInput::Loaded {
                 task: task(1),
                 result: Ok(cost()),
             },
@@ -3076,7 +3079,7 @@ mod sequences {
             core.handle_request(
                 at(0),
                 request,
-                ParticipationCommand::Create {
+                NodeExecutionCommand::Create {
                     task: task(n),
                     payload: PayloadId(u64::from(n)),
                 },
@@ -3090,7 +3093,7 @@ mod sequences {
         let first = core
             .handle(
                 at(0),
-                ParticipationInput::Loaded {
+                NodeExecutionInput::Loaded {
                     task: task(1),
                     result: Ok(cost()),
                 },
@@ -3104,7 +3107,7 @@ mod sequences {
         let second = core
             .handle(
                 at(0),
-                ParticipationInput::Loaded {
+                NodeExecutionInput::Loaded {
                     task: task(2),
                     result: Err(OperationOutcome::ResourceExhausted.into()),
                 },
@@ -3134,8 +3137,8 @@ mod sequences {
             assert!(reply.body.matches(reply.result));
         }
     }
-    fn selector_participation(query: u64, coordinator: u8) -> ParticipationRef {
-        ParticipationRef::new(
+    fn selector_node_execution(query: u64, coordinator: u8) -> NodeExecutionRef {
+        NodeExecutionRef::new(
             QueryExecutionId::new(
                 QueryId::new(
                     i64::try_from(query).unwrap(),
@@ -3145,15 +3148,15 @@ mod sequences {
             )
             .unwrap(),
             CoordinatorProcessId::try_from_bytes(bytes(coordinator)).unwrap(),
-            participation().worker_process_id(),
+            node_execution().worker_process_id(),
         )
     }
 
-    fn another_control_participation() -> ParticipationRef {
-        ParticipationRef::new(
+    fn another_control_node_execution() -> NodeExecutionRef {
+        NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(7301, 7302), AttemptId::new(1).unwrap()).unwrap(),
-            participation().coordinator_process_id(),
-            participation().worker_process_id(),
+            node_execution().coordinator_process_id(),
+            node_execution().worker_process_id(),
         )
     }
     struct ActiveControlFixture {
@@ -3226,7 +3229,7 @@ mod sequences {
                 .handle(
                     at(0),
                     novarocks_worker_decisions::control::ControlInput::HeaderDecided {
-                        participation: participation(),
+                        node_execution: node_execution(),
                         decision: active_header_decision(),
                     },
                     &mut self.port,
@@ -3248,17 +3251,17 @@ mod sequences {
             assert_eq!(self.port.calls.len(), 1);
         }
     }
-    fn header_decision(step: &ParticipationStep) -> (NonZeroU64, HeaderDecision) {
+    fn header_decision(step: &NodeExecutionStep) -> (NonZeroU64, HeaderDecision) {
         let decisions: Vec<_> = step
             .effects
             .iter()
             .filter_map(|effect| match effect {
-                ParticipationEffect::HeaderDecided {
-                    participation: identity,
+                NodeExecutionEffect::HeaderDecided {
+                    node_execution: identity,
                     close_epoch,
                     decision,
                 } => {
-                    assert_eq!(*identity, participation());
+                    assert_eq!(*identity, node_execution());
                     Some((*close_epoch, decision.clone()))
                 }
                 _ => None,
@@ -3274,8 +3277,8 @@ mod sequences {
     }
     impl EstablishmentContract for HeaderDecision {
         type Shape = (
-            ParticipationState,
-            Result<OperationOutcome, novarocks_worker_decisions::participation::DomainRefusal>,
+            NodeExecutionState,
+            Result<OperationOutcome, novarocks_worker_decisions::node_execution::DomainRefusal>,
         );
         fn contract(self) -> Self::Shape {
             (self.state, self.outcome)
@@ -3296,8 +3299,8 @@ mod sequences {
         let step = original
             .handle(
                 at(0),
-                ParticipationInput::MaterializationFinished {
-                    result: Ok(ParticipationMaterialized {
+                NodeExecutionInput::MaterializationFinished {
+                    result: Ok(NodeExecutionMaterialized {
                         initial_credential_resource: 101,
                     }),
                 },
@@ -3307,7 +3310,7 @@ mod sequences {
         header_decision(&step).1
     }
     fn closed_header_decision(
-        state: ParticipationState,
+        state: NodeExecutionState,
         outcome: OperationOutcome,
     ) -> HeaderDecision {
         HeaderDecision {
@@ -3330,27 +3333,27 @@ mod sequences {
                     FailureClass::Data,
                     FailureReason::new(domain::EXECUTION, std::num::NonZeroU16::new(91).unwrap()),
                 ),
-                SafeDetail::truncating("participation shared facts materialization rejected"),
+                SafeDetail::truncating("node execution shared facts materialization rejected"),
             ),
         )
     }
 
-    fn release_while_materialization_is_outstanding(core: &mut ParticipationCore, port: &mut Port) {
+    fn release_while_materialization_is_outstanding(core: &mut NodeExecutionCore, port: &mut Port) {
         let releasing = core
             .apply_fixture(
                 at(0),
-                rpc(operation(71), ParticipationCommand::Release),
+                rpc(operation(71), NodeExecutionCommand::Release),
                 port,
             )
             .unwrap();
-        assert_eq!(core.state(), ParticipationState::Releasing);
+        assert_eq!(core.state(), NodeExecutionState::Releasing);
 
         assert_eq!(releasing.requests.len(), 1);
         assert!(
             !releasing
                 .effects
                 .iter()
-                .any(|e| matches!(e, ParticipationEffect::ReleaseHost { .. }))
+                .any(|e| matches!(e, NodeExecutionEffect::ReleaseHost { .. }))
         );
     }
     fn creation_and_routed_request_with_deadlines(first: u64, second: u64) -> ActiveControlFixture {
@@ -3379,12 +3382,12 @@ mod sequences {
     }
 
     fn terminal_typed_header_decision() -> HeaderDecision {
-        use novarocks_worker_decisions::participation::DomainRefusal;
+        use novarocks_worker_decisions::node_execution::DomainRefusal;
         let AdmissionRefusal::Domain(outcome, failure) = materialization_refusal() else {
             unreachable!()
         };
         HeaderDecision {
-            state: ParticipationState::TerminalRetained,
+            state: NodeExecutionState::TerminalRetained,
             outcome: Err(DomainRefusal { outcome, failure }),
             acknowledgement: None,
             decided_at: at(0),
@@ -3440,7 +3443,7 @@ mod sequences {
             let routed = f.request(2, 100, candidate);
             let (target, actual) = routed_header_request(&routed);
             assert_eq!(actual.semantics, expected_semantics);
-            assert_eq!(target, participation());
+            assert_eq!(target, node_execution());
             assert_eq!(actual.payload, PayloadId(2));
             let completed = finish_routed_header(
                 &mut f.control,
@@ -3451,7 +3454,7 @@ mod sequences {
                 Ok(if changed == 7 {
                     OperationOutcome::Idempotent
                 } else {
-                    OperationOutcome::ParticipationConflict
+                    OperationOutcome::NodeExecutionConflict
                 }),
             );
             assert_eq!(
@@ -3463,7 +3466,7 @@ mod sequences {
                 RequestResult::Outcome(if changed == 7 {
                     OperationOutcome::Idempotent
                 } else {
-                    OperationOutcome::ParticipationConflict
+                    OperationOutcome::NodeExecutionConflict
                 })
             );
             f.finish_original();
@@ -3473,9 +3476,9 @@ mod sequences {
     fn distinct_executions_with_the_same_operation_have_independent_claims() {
         use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
         let mut f = ActiveControlFixture::new(100);
-        let other = another_control_participation();
+        let other = another_control_node_execution();
         let request = ControlInput::CreationHeader {
-            participation: other,
+            node_execution: other,
             request: operation(2),
             payload: PayloadId(2),
             semantics: semantics(),
@@ -3483,14 +3486,14 @@ mod sequences {
         };
         let taken = f.request(2, 100, request);
         assert!(
-            matches!(taken.effects.as_slice(),[ControlEffect::Materialize{participation,..}] if *participation==other)
+            matches!(taken.effects.as_slice(),[ControlEffect::Materialize{node_execution,..}] if *node_execution==other)
         );
-        assert_eq!(f.control.route(other), ParticipationState::Establishing);
+        assert_eq!(f.control.route(other), NodeExecutionState::Establishing);
         assert_eq!(
             f.materialized().requests[0].result,
             RequestResult::Outcome(OperationOutcome::Accepted)
         );
-        assert_eq!(f.control.route(other), ParticipationState::Establishing);
+        assert_eq!(f.control.route(other), NodeExecutionState::Establishing);
         assert_eq!(f.port.calls.len(), 2);
     }
     #[test]
@@ -3508,7 +3511,7 @@ mod sequences {
             RequestResult::Outcome(OperationOutcome::Accepted)
         );
         for (route, token, outcome) in [
-            (third, 3, OperationOutcome::ParticipationConflict),
+            (third, 3, OperationOutcome::NodeExecutionConflict),
             (second, 2, OperationOutcome::Idempotent),
         ] {
             let completed =
@@ -3559,12 +3562,12 @@ mod sequences {
             &routed,
             0,
             0,
-            Ok(OperationOutcome::ParticipationConflict),
+            Ok(OperationOutcome::NodeExecutionConflict),
         );
         assert_eq!(completed.requests[0].request.operation, operation(3));
         assert_eq!(
             completed.requests[0].result,
-            RequestResult::Outcome(OperationOutcome::ParticipationConflict)
+            RequestResult::Outcome(OperationOutcome::NodeExecutionConflict)
         );
         f.finish_original();
     }
@@ -3601,7 +3604,7 @@ mod sequences {
             &route,
             0,
             0,
-            Ok(OperationOutcome::ParticipationConflict),
+            Ok(OperationOutcome::NodeExecutionConflict),
         );
         assert_eq!(conflict.requests.len(), 1);
         assert_eq!(
@@ -3610,7 +3613,7 @@ mod sequences {
         );
         assert_eq!(
             conflict.requests[0].result,
-            RequestResult::Outcome(OperationOutcome::ParticipationConflict)
+            RequestResult::Outcome(OperationOutcome::NodeExecutionConflict)
         );
         assert_eq!(
             first.requests[0].result,
@@ -3631,15 +3634,15 @@ mod sequences {
             RequestResult::TimeoutWhileAccepted
         );
         assert_eq!(
-            f.control.route(participation()),
-            ParticipationState::Establishing
+            f.control.route(node_execution()),
+            NodeExecutionState::Establishing
         );
         let completed = f
             .control
             .handle(
                 at(1),
                 ControlInput::HeaderDecided {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     decision: active_header_decision(),
                 },
                 &mut f.port,
@@ -3651,7 +3654,7 @@ mod sequences {
         );
     }
     #[test]
-    fn materialize_preserves_the_complete_original_establishment_for_the_participation_core() {
+    fn materialize_preserves_the_complete_original_establishment_for_the_node_execution_core() {
         use novarocks_execution_types::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
         use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
         let mut control = control();
@@ -3683,7 +3686,7 @@ mod sequences {
                 },
                 ControlInput::CreationHeader {
                     request: original.operation,
-                    participation: participation(),
+                    node_execution: node_execution(),
                     payload: original.payload,
                     semantics: original.semantics,
                     generation: NonZeroU64::new(1).unwrap(),
@@ -3697,35 +3700,35 @@ mod sequences {
             .iter()
             .filter_map(|effect| match effect {
                 ControlEffect::Materialize {
-                    participation,
+                    node_execution,
                     header,
                     generation,
                     ..
-                } => Some((*participation, *header, *generation)),
+                } => Some((*node_execution, *header, *generation)),
                 _ => None,
             })
             .collect();
         assert_eq!(
             materializations,
-            vec![(participation(), original, NonZeroU64::new(1).unwrap())]
+            vec![(node_execution(), original, NonZeroU64::new(1).unwrap())]
         );
         let (identity, header, generation) = materializations[0];
-        let mut participation_core = core_with_header(header);
-        assert_eq!(participation_core.identity(), identity);
-        assert_eq!(participation_core.generation(), generation);
-        assert_eq!(participation_core.header(), original);
-        assert_eq!(participation_core.next_deadline(), Some(at(32)));
+        let mut node_execution_core = core_with_header(header);
+        assert_eq!(node_execution_core.identity(), identity);
+        assert_eq!(node_execution_core.generation(), generation);
+        assert_eq!(node_execution_core.header(), original);
+        assert_eq!(node_execution_core.next_deadline(), Some(at(32)));
         assert_eq!(
-            participation_core
-                .handle(at(1), ParticipationInput::Tick, &mut port)
+            node_execution_core
+                .handle(at(1), NodeExecutionInput::Tick, &mut port)
                 .unwrap_err(),
-            novarocks_worker_decisions::participation::CoreError::TimeRegressed
+            novarocks_worker_decisions::node_execution::CoreError::TimeRegressed
         );
-        let _finished = participation_core
+        let _finished = node_execution_core
             .handle(
                 at(4),
-                ParticipationInput::MaterializationFinished {
-                    result: Ok(ParticipationMaterialized {
+                NodeExecutionInput::MaterializationFinished {
+                    result: Ok(NodeExecutionMaterialized {
                         initial_credential_resource: 101,
                     }),
                 },
@@ -3733,11 +3736,11 @@ mod sequences {
             )
             .unwrap();
 
-        assert_eq!(participation_core.state(), ParticipationState::Active);
-        assert_eq!(participation_core.header(), original);
+        assert_eq!(node_execution_core.state(), NodeExecutionState::Active);
+        assert_eq!(node_execution_core.header(), original);
     }
     #[test]
-    fn matching_participation_and_generation_do_not_replace_the_original_establish_header() {
+    fn matching_node_execution_and_generation_do_not_replace_the_original_establish_header() {
         use novarocks_execution_types::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
         let original = HeaderClaim {
             operation: operation(2),
@@ -3787,7 +3790,7 @@ mod sequences {
                 },
                 ControlInput::CreationHeader {
                     request: operation(2),
-                    participation: participation(),
+                    node_execution: node_execution(),
 
                     payload: PayloadId(1),
                     semantics: semantics(),
@@ -3808,17 +3811,17 @@ mod sequences {
         assert_eq!(header.elected_at, at(2));
         // The first observed driver input can be delayed; construction has no
         // independent clock or lease argument that could move the origin.
-        let mut participation_core = core_with_header(header);
-        let _delayed = participation_core
-            .handle(at(19), ParticipationInput::Tick, &mut port)
+        let mut node_execution_core = core_with_header(header);
+        let _delayed = node_execution_core
+            .handle(at(19), NodeExecutionInput::Tick, &mut port)
             .unwrap();
 
-        assert_eq!(participation_core.next_deadline(), Some(at(32)));
-        let established = participation_core
+        assert_eq!(node_execution_core.next_deadline(), Some(at(32)));
+        let established = node_execution_core
             .handle(
                 at(31),
-                ParticipationInput::MaterializationFinished {
-                    result: Ok(ParticipationMaterialized {
+                NodeExecutionInput::MaterializationFinished {
+                    result: Ok(NodeExecutionMaterialized {
                         initial_credential_resource: 101,
                     }),
                 },
@@ -3829,12 +3832,12 @@ mod sequences {
             header_decision(&established),
             (NonZeroU64::new(1).unwrap(), active_header_decision()),
         );
-        assert_eq!(participation_core.next_deadline(), Some(at(32)));
-        let duplicate = participation_core
+        assert_eq!(node_execution_core.next_deadline(), Some(at(32)));
+        let duplicate = node_execution_core
             .handle(
                 at(31),
-                ParticipationInput::MaterializationFinished {
-                    result: Ok(ParticipationMaterialized {
+                NodeExecutionInput::MaterializationFinished {
+                    result: Ok(NodeExecutionMaterialized {
                         initial_credential_resource: 101,
                     }),
                 },
@@ -3842,12 +3845,12 @@ mod sequences {
             )
             .unwrap();
         assert_eq!(header_decision(&duplicate), header_decision(&established));
-        assert_eq!(participation_core.next_deadline(), Some(at(32)));
-        let expired = participation_core
+        assert_eq!(node_execution_core.next_deadline(), Some(at(32)));
+        let expired = node_execution_core
             .handle(
                 at(32),
-                ParticipationInput::MaterializationFinished {
-                    result: Ok(ParticipationMaterialized {
+                NodeExecutionInput::MaterializationFinished {
+                    result: Ok(NodeExecutionMaterialized {
                         initial_credential_resource: 101,
                     }),
                 },
@@ -3859,23 +3862,23 @@ mod sequences {
             (
                 NonZeroU64::new(2).unwrap(),
                 closed_header_decision(
-                    ParticipationState::Aborting,
-                    OperationOutcome::ParticipationTerminalReceipt,
+                    NodeExecutionState::Aborting,
+                    OperationOutcome::NodeExecutionTerminalReceipt,
                 ),
             ),
         );
-        assert_eq!(participation_core.state(), ParticipationState::Aborting);
+        assert_eq!(node_execution_core.state(), NodeExecutionState::Aborting);
         assert!(
             expired
                 .effects
                 .iter()
-                .any(|effect| matches!(effect, ParticipationEffect::CloseExternalAdmission { .. }))
+                .any(|effect| matches!(effect, NodeExecutionEffect::CloseExternalAdmission { .. }))
         );
         assert!(!expired.effects.iter().any(|effect| matches!(
             effect,
-            ParticipationEffect::HeaderDecided {
+            NodeExecutionEffect::HeaderDecided {
                 decision: HeaderDecision {
-                    state: ParticipationState::Active,
+                    state: NodeExecutionState::Active,
                     ..
                 },
                 ..
@@ -3884,14 +3887,14 @@ mod sequences {
     }
     #[test]
     fn a_late_first_establishment_reports_expiry_and_cannot_reopen_on_repetition() {
-        let mut participation_core = core_at(at(2));
+        let mut node_execution_core = core_at(at(2));
         let mut port = Port::default();
         for now in [at(32), at(33)] {
-            let closed = participation_core
+            let closed = node_execution_core
                 .handle(
                     now,
-                    ParticipationInput::MaterializationFinished {
-                        result: Ok(ParticipationMaterialized {
+                    NodeExecutionInput::MaterializationFinished {
+                        result: Ok(NodeExecutionMaterialized {
                             initial_credential_resource: 101,
                         }),
                     },
@@ -3903,25 +3906,25 @@ mod sequences {
                 (
                     NonZeroU64::new(2).unwrap(),
                     closed_header_decision(
-                        ParticipationState::Aborting,
-                        OperationOutcome::ParticipationTerminalReceipt,
+                        NodeExecutionState::Aborting,
+                        OperationOutcome::NodeExecutionTerminalReceipt,
                     ),
                 ),
             );
-            assert_eq!(participation_core.state(), ParticipationState::Aborting);
+            assert_eq!(node_execution_core.state(), NodeExecutionState::Aborting);
         }
         assert!(port.calls.is_empty());
     }
     #[test]
     fn an_abort_before_establishment_keeps_its_original_closed_outcome() {
-        let mut participation_core = core();
+        let mut node_execution_core = core();
         let mut port = Port::default();
-        let _aborted = participation_core
+        let _aborted = node_execution_core
             .apply_fixture(
                 at(1),
                 rpc(
                     operation(2),
-                    ParticipationCommand::Abort {
+                    NodeExecutionCommand::Abort {
                         cause: AbortCause::QueryFailed,
                     },
                 ),
@@ -3930,11 +3933,11 @@ mod sequences {
             .unwrap();
 
         for now in [at(1), at(31)] {
-            let closed = participation_core
+            let closed = node_execution_core
                 .handle(
                     now,
-                    ParticipationInput::MaterializationFinished {
-                        result: Ok(ParticipationMaterialized {
+                    NodeExecutionInput::MaterializationFinished {
+                        result: Ok(NodeExecutionMaterialized {
                             initial_credential_resource: 101,
                         }),
                     },
@@ -3946,16 +3949,17 @@ mod sequences {
                 (
                     NonZeroU64::new(2).unwrap(),
                     closed_header_decision(
-                        ParticipationState::Aborting,
-                        OperationOutcome::ParticipationTerminalReceipt,
+                        NodeExecutionState::Aborting,
+                        OperationOutcome::NodeExecutionTerminalReceipt,
                     ),
                 ),
             );
-            assert_eq!(participation_core.state(), ParticipationState::Aborting);
+            assert_eq!(node_execution_core.state(), NodeExecutionState::Aborting);
         }
     }
     #[test]
-    fn establish_reply_expiry_does_not_undo_the_redeemed_ticket_or_participation_materialization() {
+    fn establish_reply_expiry_does_not_undo_the_redeemed_ticket_or_node_execution_materialization()
+    {
         use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
         let mut control = control();
         let mut port = Port::default();
@@ -3969,7 +3973,7 @@ mod sequences {
                 },
                 ControlInput::CreationHeader {
                     request: operation(2),
-                    participation: participation(),
+                    node_execution: node_execution(),
 
                     payload: PayloadId(1),
                     semantics: semantics(),
@@ -3986,8 +3990,8 @@ mod sequences {
             RequestResult::TimeoutWhileAccepted
         );
         assert_eq!(
-            control.route(participation()),
-            ParticipationState::Establishing
+            control.route(node_execution()),
+            NodeExecutionState::Establishing
         );
         assert!(
             !expired
@@ -3999,13 +4003,13 @@ mod sequences {
             .handle(
                 at(2),
                 ControlInput::HeaderDecided {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     decision: active_header_decision(),
                 },
                 &mut port,
             )
             .unwrap();
-        assert_eq!(control.route(participation()), ParticipationState::Active);
+        assert_eq!(control.route(node_execution()), NodeExecutionState::Active);
         assert!(materialized.requests.is_empty());
         assert_eq!(port.calls.len(), 1);
     }
@@ -4019,24 +4023,24 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::FenceCoordinator {
-                    coordinator: participation().coordinator_process_id(),
+                    coordinator: node_execution().coordinator_process_id(),
                 },
                 &mut f.port,
             )
             .unwrap();
         assert_eq!(
-            f.control.route(participation()),
-            ParticipationState::Aborting
+            f.control.route(node_execution()),
+            NodeExecutionState::Aborting
         );
         let late = f.materialized();
         assert_eq!(
-            f.control.route(participation()),
-            ParticipationState::Aborting
+            f.control.route(node_execution()),
+            NodeExecutionState::Aborting
         );
         assert!(late.effects.iter().all(|effect| !matches!(
             effect,
             ControlEffect::Route {
-                state: ParticipationState::Active,
+                state: NodeExecutionState::Active,
                 ..
             }
         )));
@@ -4060,7 +4064,7 @@ mod sequences {
         assert_eq!(f.port.calls.len(), 1);
     }
     #[test]
-    fn typed_participation_materialization_capacity_refusal_keeps_its_failure_projection() {
+    fn typed_node_execution_materialization_capacity_refusal_keeps_its_failure_projection() {
         use novarocks_worker_decisions::control::{ControlEffect, ControlInput};
         let refusal = typed_resource_refusal();
         let mut control = control();
@@ -4078,7 +4082,7 @@ mod sequences {
                 },
                 ControlInput::CreationHeader {
                     request: operation(2),
-                    participation: participation(),
+                    node_execution: node_execution(),
 
                     payload: PayloadId(1),
                     semantics: semantics(),
@@ -4098,7 +4102,7 @@ mod sequences {
             effect,
             ControlEffect::Materialize { .. } | ControlEffect::RetireReservation(_)
         )));
-        assert_eq!(control.route(participation()), ParticipationState::Absent);
+        assert_eq!(control.route(node_execution()), NodeExecutionState::Absent);
     }
     #[test]
     fn a_routed_deadline_cancels_only_that_route_without_a_reply_selector_loop() {
@@ -4122,8 +4126,8 @@ mod sequences {
                 .iter()
                 .filter(|effect| matches!(
                     effect,
-                    ControlEffect::CancelHeaderRoute { participation: target, request }
-                        if *target == participation() && *request == original
+                    ControlEffect::CancelHeaderRoute { node_execution: target, request }
+                        if *target == node_execution() && *request == original
                 ))
                 .count(),
             1
@@ -4144,12 +4148,12 @@ mod sequences {
         );
         assert!(late.requests.is_empty());
         assert_eq!(
-            f.control.route(participation()),
-            ParticipationState::Establishing
+            f.control.route(node_execution()),
+            NodeExecutionState::Establishing
         );
     }
     #[test]
-    fn a_routed_decision_uses_its_participation_time_instead_of_root_delivery_time() {
+    fn a_routed_decision_uses_its_node_execution_time_instead_of_root_delivery_time() {
         let mut f = ActiveControlFixture::new(1);
         let route = f.request(2, 1, active_header_input(2));
         let first = f.materialized();
@@ -4172,7 +4176,7 @@ mod sequences {
     fn typed_materialization_failure_is_original_and_does_not_decide_a_routed_request() {
         use novarocks_worker_decisions::{
             control::{ControlInput, ControlReplyBody},
-            participation::DomainRefusal,
+            node_execution::DomainRefusal,
         };
         let refusal = materialization_refusal();
         let AdmissionRefusal::Domain(outcome, failure) = refusal.clone() else {
@@ -4181,11 +4185,11 @@ mod sequences {
         let expected = DomainRefusal { outcome, failure };
         let mut f = ActiveControlFixture::new(1);
         let route = f.request(2, 1, active_header_input(2));
-        let mut participation_core = core();
-        let finished = participation_core
+        let mut node_execution_core = core();
+        let finished = node_execution_core
             .handle(
                 at(0),
-                ParticipationInput::MaterializationFinished {
+                NodeExecutionInput::MaterializationFinished {
                     result: Err(refusal),
                 },
                 &mut f.port,
@@ -4199,7 +4203,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::HeaderDecided {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     decision,
                 },
                 &mut f.port,
@@ -4213,7 +4217,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::HeaderDecided {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     decision: active_header_decision(),
                 },
                 &mut f.port,
@@ -4239,23 +4243,23 @@ mod sequences {
             RequestResult::Outcome(OperationOutcome::InvalidStateOrRequest)
         );
         assert_eq!(
-            f.control.route(participation()),
-            ParticipationState::Aborting
+            f.control.route(node_execution()),
+            NodeExecutionState::Aborting
         );
     }
     #[test]
     fn materialization_host_error_preserves_domain_facts_without_replacing_the_first_close_cause() {
         for expired in [false, true] {
-            let mut participation_core = core();
+            let mut node_execution_core = core();
             let mut port = Port::default();
             let now = if expired { 30 } else { 1 };
             if !expired {
-                participation_core
+                node_execution_core
                     .apply_fixture(
                         at(now),
                         rpc(
                             operation(2),
-                            ParticipationCommand::Abort {
+                            NodeExecutionCommand::Abort {
                                 cause: AbortCause::QueryFailed,
                             },
                         ),
@@ -4263,10 +4267,10 @@ mod sequences {
                     )
                     .unwrap();
             }
-            let error = participation_core
+            let error = node_execution_core
                 .handle(
                     at(now),
-                    ParticipationInput::MaterializationFinished {
+                    NodeExecutionInput::MaterializationFinished {
                         result: Err(materialization_refusal()),
                     },
                     &mut port,
@@ -4278,14 +4282,14 @@ mod sequences {
             };
             assert_eq!(
                 decision.outcome,
-                Err(novarocks_worker_decisions::participation::DomainRefusal { outcome, failure })
+                Err(novarocks_worker_decisions::node_execution::DomainRefusal { outcome, failure })
             );
-            assert_eq!(decision.state, ParticipationState::Aborting);
-            let later = participation_core
+            assert_eq!(decision.state, NodeExecutionState::Aborting);
+            let later = node_execution_core
                 .handle(
                     at(31),
-                    ParticipationInput::MaterializationFinished {
-                        result: Ok(ParticipationMaterialized {
+                    NodeExecutionInput::MaterializationFinished {
+                        result: Ok(NodeExecutionMaterialized {
                             initial_credential_resource: 101,
                         }),
                     },
@@ -4294,7 +4298,7 @@ mod sequences {
                 .unwrap();
             assert_eq!(
                 header_decision(&later).1.outcome,
-                Ok(OperationOutcome::ParticipationTerminalReceipt)
+                Ok(OperationOutcome::NodeExecutionTerminalReceipt)
             );
         }
     }
@@ -4303,36 +4307,36 @@ mod sequences {
         use novarocks_worker_decisions::control::{ControlInput, ControlReplyBody};
         for host_released in [false, true] {
             let mut f = ActiveControlFixture::new(100);
-            let mut participation_core = core();
-            release_while_materialization_is_outstanding(&mut participation_core, &mut f.port);
+            let mut node_execution_core = core();
+            release_while_materialization_is_outstanding(&mut node_execution_core, &mut f.port);
             if host_released {
-                participation_core
+                node_execution_core
                     .handle(
                         at(0),
-                        ParticipationInput::MaterializationWithdrawn,
+                        NodeExecutionInput::MaterializationWithdrawn,
                         &mut f.port,
                     )
                     .unwrap();
-                participation_core
+                node_execution_core
                     .handle(
                         at(0),
-                        ParticipationInput::RuntimeFiltersSealed {
-                            participation: participation(),
+                        NodeExecutionInput::RuntimeFiltersSealed {
+                            node_execution: node_execution(),
                         },
                         &mut f.port,
                     )
                     .unwrap();
                 // Logical host release is an environment fact. It does not assert
                 // that the separate materialization Work/report has retired.
-                participation_core
-                    .handle(at(0), ParticipationInput::HostReleased, &mut f.port)
+                node_execution_core
+                    .handle(at(0), NodeExecutionInput::HostReleased, &mut f.port)
                     .unwrap();
-                assert!(!participation_core.is_compact_retained());
+                assert!(!node_execution_core.is_compact_retained());
             }
-            let error = participation_core
+            let error = node_execution_core
                 .handle(
                     at(1),
-                    ParticipationInput::MaterializationFinished {
+                    NodeExecutionInput::MaterializationFinished {
                         result: Err(materialization_refusal()),
                     },
                     &mut f.port,
@@ -4340,29 +4344,29 @@ mod sequences {
                 .unwrap();
             let (_, decision) = header_decision(&error);
             let state = if host_released {
-                ParticipationState::TerminalRetained
+                NodeExecutionState::TerminalRetained
             } else {
-                ParticipationState::Releasing
+                NodeExecutionState::Releasing
             };
             assert_eq!(decision.state, state);
-            assert_eq!(participation_core.state(), state);
+            assert_eq!(node_execution_core.state(), state);
             assert!(!error.effects.iter().any(|effect| matches!(
                 effect,
-                ParticipationEffect::CloseExternalAdmission { .. }
-                    | ParticipationEffect::ReleaseHost { .. }
+                NodeExecutionEffect::CloseExternalAdmission { .. }
+                    | NodeExecutionEffect::ReleaseHost { .. }
             )));
             let result = f
                 .control
                 .handle(
                     at(1),
                     ControlInput::HeaderDecided {
-                        participation: participation(),
+                        node_execution: node_execution(),
                         decision,
                     },
                     &mut f.port,
                 )
                 .unwrap();
-            assert_eq!(f.control.route(participation()), state);
+            assert_eq!(f.control.route(node_execution()), state);
             assert_eq!(result.requests.len(), 1);
             assert!(matches!(
                 result.requests[0].body,
@@ -4371,17 +4375,17 @@ mod sequences {
         }
     }
     #[test]
-    fn original_participation_materialization_failure_keeps_its_reply_and_a_pending_route_is_independent()
+    fn original_node_execution_materialization_failure_keeps_its_reply_and_a_pending_route_is_independent()
      {
         use novarocks_worker_decisions::control::{ControlEffect, ControlInput, ControlReplyBody};
         let mut f = ActiveControlFixture::new(100);
         let route = f.request(2, 100, active_header_input(2));
         let calls = f.port.calls.len();
-        let mut participation_core = core();
-        let original_m = participation_core
+        let mut node_execution_core = core();
+        let original_m = node_execution_core
             .handle(
                 at(0),
-                ParticipationInput::MaterializationFinished {
+                NodeExecutionInput::MaterializationFinished {
                     result: Err(materialization_refusal()),
                 },
                 &mut f.port,
@@ -4393,7 +4397,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::HeaderDecided {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     decision: decision.clone(),
                 },
                 &mut f.port,
@@ -4407,7 +4411,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::HeaderDecided {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     decision,
                 },
                 &mut f.port,
@@ -4436,7 +4440,7 @@ mod sequences {
         assert!(!failure.effects.iter().any(|effect| matches!(
             effect,
             ControlEffect::Route {
-                state: ParticipationState::Active,
+                state: NodeExecutionState::Active,
                 ..
             }
         )));
@@ -4445,7 +4449,7 @@ mod sequences {
     fn a_routed_typed_decision_keeps_its_own_time_without_reusing_the_creation_body() {
         use novarocks_worker_decisions::{
             control::{ControlInput, ControlReplyBody},
-            participation::DomainRefusal,
+            node_execution::DomainRefusal,
         };
         let mut f = ActiveControlFixture::new(1);
         let route = f.request(2, 1, active_header_input(2));
@@ -4480,15 +4484,15 @@ mod sequences {
         );
     }
     #[test]
-    fn materialization_decisions_reject_impossible_shapes_and_unknown_participations() {
-        use novarocks_worker_decisions::{control::ControlInput, participation::CoreError};
+    fn materialization_decisions_reject_impossible_shapes_and_unknown_node_executions() {
+        use novarocks_worker_decisions::{control::ControlInput, node_execution::CoreError};
         let mut f = ActiveControlFixture::new(100);
         let unknown = f
             .control
             .handle(
                 at(0),
                 ControlInput::HeaderDecided {
-                    participation: another_control_participation(),
+                    node_execution: another_control_node_execution(),
                     decision: active_header_decision(),
                 },
                 &mut f.port,
@@ -4497,21 +4501,21 @@ mod sequences {
         assert_eq!(unknown, CoreError::WrongIdentity);
         for (state, outcome) in [
             (
-                ParticipationState::Establishing,
+                NodeExecutionState::Establishing,
                 Ok(OperationOutcome::Accepted),
             ),
             (
-                ParticipationState::Active,
-                Ok(OperationOutcome::ParticipationTerminalReceipt),
+                NodeExecutionState::Active,
+                Ok(OperationOutcome::NodeExecutionTerminalReceipt),
             ),
-            (ParticipationState::Aborting, Ok(OperationOutcome::Accepted)),
+            (NodeExecutionState::Aborting, Ok(OperationOutcome::Accepted)),
         ] {
             assert_eq!(
                 f.control
                     .handle(
                         at(0),
                         ControlInput::HeaderDecided {
-                            participation: participation(),
+                            node_execution: node_execution(),
                             decision: HeaderDecision {
                                 state,
                                 outcome,
@@ -4525,30 +4529,30 @@ mod sequences {
                 CoreError::IllegalFact
             );
             assert_eq!(
-                f.control.route(participation()),
-                ParticipationState::Establishing
+                f.control.route(node_execution()),
+                NodeExecutionState::Establishing
             );
         }
         f.finish_original();
     }
     #[test]
-    fn a_releasing_participation_does_not_accept_a_success_disguised_as_host_refusal() {
-        use novarocks_worker_decisions::participation::CoreError;
+    fn a_releasing_node_execution_does_not_accept_a_success_disguised_as_host_refusal() {
+        use novarocks_worker_decisions::node_execution::CoreError;
         for outcome in [OperationOutcome::Accepted, OperationOutcome::Idempotent] {
-            let mut participation_core = core();
+            let mut node_execution_core = core();
             let mut port = Port::default();
-            participation_core
+            node_execution_core
                 .apply_fixture(
                     at(1),
-                    rpc(operation(2), ParticipationCommand::Release),
+                    rpc(operation(2), NodeExecutionCommand::Release),
                     &mut port,
                 )
                 .unwrap();
             assert_eq!(
-                participation_core
+                node_execution_core
                     .handle(
                         at(2),
-                        ParticipationInput::MaterializationFinished {
+                        NodeExecutionInput::MaterializationFinished {
                             result: Err(AdmissionRefusal::Verdict(outcome)),
                         },
                         &mut port
@@ -4556,7 +4560,7 @@ mod sequences {
                     .unwrap_err(),
                 CoreError::IllegalFact
             );
-            assert_eq!(participation_core.state(), ParticipationState::Releasing);
+            assert_eq!(node_execution_core.state(), NodeExecutionState::Releasing);
             assert!(port.calls.is_empty());
         }
     }
@@ -4564,35 +4568,35 @@ mod sequences {
     fn original_execution_retirement_does_not_backdate_a_delayed_materialization_reply() {
         use novarocks_worker_decisions::control::ControlInput;
         let mut f = ActiveControlFixture::new(1);
-        let mut participation_core = core();
-        release_while_materialization_is_outstanding(&mut participation_core, &mut f.port);
-        let finished = participation_core
+        let mut node_execution_core = core();
+        release_while_materialization_is_outstanding(&mut node_execution_core, &mut f.port);
+        let finished = node_execution_core
             .handle(
                 at(2),
-                ParticipationInput::MaterializationFinished {
+                NodeExecutionInput::MaterializationFinished {
                     result: Err(materialization_refusal()),
                 },
                 &mut f.port,
             )
             .unwrap();
-        participation_core
+        node_execution_core
             .handle(
                 at(2),
-                ParticipationInput::RuntimeFiltersSealed {
-                    participation: participation(),
+                NodeExecutionInput::RuntimeFiltersSealed {
+                    node_execution: node_execution(),
                 },
                 &mut f.port,
             )
             .unwrap();
-        participation_core
-            .handle(at(2), ParticipationInput::HostReleased, &mut f.port)
+        node_execution_core
+            .handle(at(2), NodeExecutionInput::HostReleased, &mut f.port)
             .unwrap();
-        let close_epoch = participation_core.generation();
-        participation_core
+        let close_epoch = node_execution_core.generation();
+        node_execution_core
             .handle(
                 at(2),
-                ParticipationInput::ExecutionCustodyRetired {
-                    participation: participation(),
+                NodeExecutionInput::ExecutionCustodyRetired {
+                    node_execution: node_execution(),
                     close_epoch,
                 },
                 &mut f.port,
@@ -4603,7 +4607,7 @@ mod sequences {
             .handle(
                 at(2),
                 ControlInput::ExecutionRetired {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     retirement: close_epoch,
                 },
                 &mut f.port,
@@ -4615,7 +4619,7 @@ mod sequences {
             .handle(
                 at(3),
                 ControlInput::HeaderDecided {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     decision: header_decision(&finished).1,
                 },
                 &mut f.port,
@@ -4623,8 +4627,8 @@ mod sequences {
             .unwrap();
         assert_eq!(late.requests[0].result, RequestResult::TimeoutWhileAccepted);
         assert_eq!(
-            f.control.route(participation()),
-            ParticipationState::TerminalRetained
+            f.control.route(node_execution()),
+            NodeExecutionState::TerminalRetained
         );
     }
     #[test]
@@ -4637,7 +4641,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::HeaderDecided {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     decision: terminal_typed_header_decision(),
                 },
                 &mut f.port,
@@ -4653,7 +4657,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::ExecutionRetired {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
                 &mut f.port,
@@ -4663,8 +4667,8 @@ mod sequences {
             .control
             .handle(
                 at(120),
-                ControlInput::ParticipationExpired {
-                    participation: participation(),
+                ControlInput::NodeExecutionExpired {
+                    node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
                 &mut f.port,
@@ -4675,19 +4679,19 @@ mod sequences {
                 .iter()
                 .filter(|effect| matches!(
                     effect,
-                    ControlEffect::RemoveHost { participation: target }
-                        if *target == participation()
+                    ControlEffect::RemoveHost { node_execution: target }
+                        if *target == node_execution()
                 ))
                 .count(),
             1
         );
-        // A known original Participation expiry projects Gone immediately for new R,
+        // A known original NodeExecution expiry projects Gone immediately for new R,
         // while the independently routed original token keeps its frozen result.
         for (token, input) in [
             (
                 3,
-                ControlInput::CreateWithoutParticipationAddress {
-                    participation: participation(),
+                ControlInput::CreateWithoutNodeExecutionAddress {
+                    node_execution: node_execution(),
                     task: task(1),
                 },
             ),
@@ -4710,26 +4714,29 @@ mod sequences {
             );
             assert!(reply.effects.is_empty());
         }
-        // The model reports actual Participation physical removal only after its own
+        // The model reports actual NodeExecution physical removal only after its own
         // route leg exited; a Root backchannel may still be awaiting delivery.
         let gone = f
             .control
             .handle(
                 at(120),
                 ControlInput::HostRemoved {
-                    participation: participation(),
+                    node_execution: node_execution(),
                 },
                 &mut f.port,
             )
             .unwrap();
-        assert_eq!(f.control.route(participation()), ParticipationState::Absent);
+        assert_eq!(
+            f.control.route(node_execution()),
+            NodeExecutionState::Absent
+        );
         let second = finish_routed_header(
             &mut f.control,
             &mut f.port,
             &route,
             121,
             1,
-            Ok(OperationOutcome::ParticipationTerminalReceipt),
+            Ok(OperationOutcome::NodeExecutionTerminalReceipt),
         );
         assert_eq!(
             second.requests[0].request.token,
@@ -4737,7 +4744,7 @@ mod sequences {
         );
         assert_eq!(
             second.requests[0].result,
-            RequestResult::Outcome(OperationOutcome::ParticipationTerminalReceipt)
+            RequestResult::Outcome(OperationOutcome::NodeExecutionTerminalReceipt)
         );
         assert!(matches!(
             first.requests[0].body,
@@ -4756,7 +4763,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::HeaderDecided {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     decision: terminal_typed_header_decision(),
                 },
                 &mut f.port,
@@ -4791,7 +4798,7 @@ mod sequences {
             &route,
             2,
             0,
-            Ok(OperationOutcome::ParticipationTerminalReceipt),
+            Ok(OperationOutcome::NodeExecutionTerminalReceipt),
         );
         assert_eq!(
             original.requests[0].request.token,
@@ -4799,7 +4806,7 @@ mod sequences {
         );
         assert_eq!(
             original.requests[0].result,
-            RequestResult::Outcome(OperationOutcome::ParticipationTerminalReceipt)
+            RequestResult::Outcome(OperationOutcome::NodeExecutionTerminalReceipt)
         );
         assert!(matches!(
             first.requests[0].body,
@@ -4816,14 +4823,14 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::ExecutionRetired {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
                 &mut f.port,
             )
             .unwrap();
         // An unrelated timer wake-up cannot
-        // substitute for ParticipationCore's explicit expiry notification.
+        // substitute for NodeExecutionCore's explicit expiry notification.
         let tick = f
             .control
             .handle(at(120), ControlInput::Tick, &mut f.port)
@@ -4838,8 +4845,8 @@ mod sequences {
             .control
             .handle(
                 at(120),
-                ControlInput::ParticipationExpired {
-                    participation: participation(),
+                ControlInput::NodeExecutionExpired {
+                    node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
                 &mut f.port,
@@ -4855,7 +4862,7 @@ mod sequences {
             .handle(
                 at(121),
                 ControlInput::HeaderDecided {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     decision: terminal_typed_header_decision(),
                 },
                 &mut f.port,
@@ -4871,8 +4878,8 @@ mod sequences {
                 .iter()
                 .filter(|effect| matches!(
                     effect,
-                    ControlEffect::RemoveHost { participation: target }
-                        if *target == participation()
+                    ControlEffect::RemoveHost { node_execution: target }
+                        if *target == node_execution()
                 ))
                 .count(),
             1
@@ -4896,7 +4903,7 @@ mod sequences {
             f.control
                 .next_deadline()
                 .is_none_or(|deadline| deadline > at(241)),
-            "neither M nor routed timeout creates another Participation deadline"
+            "neither M nor routed timeout creates another NodeExecution deadline"
         );
         let idle = f
             .control
@@ -4909,7 +4916,7 @@ mod sequences {
             &route,
             121,
             120,
-            Ok(OperationOutcome::ParticipationTerminalReceipt),
+            Ok(OperationOutcome::NodeExecutionTerminalReceipt),
         );
         assert!(late.requests.is_empty());
     }
@@ -4922,7 +4929,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::ExecutionRetired {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
                 &mut f.port,
@@ -4951,7 +4958,7 @@ mod sequences {
             assert_eq!(result.result, RequestResult::TimeoutWhileAccepted);
         }
         // An unrelated timer wake-up cannot
-        // substitute for ParticipationCore's explicit expiry notification.
+        // substitute for NodeExecutionCore's explicit expiry notification.
         let tick = f
             .control
             .handle(at(120), ControlInput::Tick, &mut f.port)
@@ -4966,8 +4973,8 @@ mod sequences {
             .control
             .handle(
                 at(120),
-                ControlInput::ParticipationExpired {
-                    participation: participation(),
+                ControlInput::NodeExecutionExpired {
+                    node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
                 &mut f.port,
@@ -4977,7 +4984,7 @@ mod sequences {
             !due.effects
                 .iter()
                 .any(|effect| matches!(effect, ControlEffect::RemoveHost { .. })),
-            "timeout is not a Participation materialization completion"
+            "timeout is not a NodeExecution materialization completion"
         );
         for _ in 0..2 {
             let idle = f
@@ -4992,7 +4999,7 @@ mod sequences {
             .handle(
                 at(121),
                 ControlInput::HeaderDecided {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     decision: terminal_typed_header_decision(),
                 },
                 &mut f.port,
@@ -5002,7 +5009,7 @@ mod sequences {
             decided.requests.is_empty(),
             "both original RPC roles already timed out"
         );
-        assert_eq!(decided.effects.iter().filter(|effect| matches!(effect, ControlEffect::RemoveHost { participation: original } if *original == participation())).count(), 1);
+        assert_eq!(decided.effects.iter().filter(|effect| matches!(effect, ControlEffect::RemoveHost { node_execution: original } if *original == node_execution())).count(), 1);
         let idle = f
             .control
             .handle(at(121), ControlInput::Tick, &mut f.port)
@@ -5013,13 +5020,16 @@ mod sequences {
             .handle(
                 at(121),
                 ControlInput::HostRemoved {
-                    participation: participation(),
+                    node_execution: node_execution(),
                 },
                 &mut f.port,
             )
             .unwrap();
         assert!(gone.requests.is_empty());
-        assert_eq!(f.control.route(participation()), ParticipationState::Absent);
+        assert_eq!(
+            f.control.route(node_execution()),
+            NodeExecutionState::Absent
+        );
     }
     #[test]
     fn an_ingress_owner_failure_settles_only_its_original_token_without_business_admission() {
@@ -5030,7 +5040,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::FenceCoordinator {
-                    coordinator: participation().coordinator_process_id(),
+                    coordinator: node_execution().coordinator_process_id(),
                 },
                 &mut port,
             )
@@ -5063,13 +5073,13 @@ mod sequences {
             ControlReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::OwnerFailed))
         );
         assert!(port.calls.is_empty());
-        assert_eq!(control.route(participation()), ParticipationState::Absent);
+        assert_eq!(control.route(node_execution()), NodeExecutionState::Absent);
 
         // The failed ingress did not leave an operation shape or directory row.
-        // This other unfenced participation can use the same operation for a genuine
+        // This other unfenced node execution can use the same operation for a genuine
         // independently paid acquisition, rather than joining a phantom failure.
         port.reject = None;
-        let other = selector_participation(15001, 2);
+        let other = selector_node_execution(15001, 2);
         let accepted = control
             .handle_request(
                 at(5),
@@ -5079,7 +5089,7 @@ mod sequences {
                     deadline: at(100),
                 },
                 ControlInput::CreationHeader {
-                    participation: other,
+                    node_execution: other,
                     request: request.operation,
                     semantics: semantics(),
                     payload: PayloadId(1),
@@ -5105,7 +5115,7 @@ mod sequences {
                         .handle(
                             at(0),
                             ControlInput::HeaderDecided {
-                                participation: participation(),
+                                node_execution: node_execution(),
                                 decision: terminal_typed_header_decision(),
                             },
                             &mut f.port,
@@ -5143,15 +5153,15 @@ mod sequences {
             assert_eq!(f.port.calls.len(), calls);
             if phase == 0 {
                 assert_eq!(
-                    f.control.route(participation()),
-                    ParticipationState::Establishing
+                    f.control.route(node_execution()),
+                    NodeExecutionState::Establishing
                 );
                 first = Some(
                     f.control
                         .handle(
                             at(2),
                             ControlInput::HeaderDecided {
-                                participation: participation(),
+                                node_execution: node_execution(),
                                 decision: active_header_decision(),
                             },
                             &mut f.port,
@@ -5169,9 +5179,9 @@ mod sequences {
                 let AdmissionRefusal::Domain(outcome, failure) = materialization_refusal() else {
                     unreachable!()
                 };
-                Err(novarocks_worker_decisions::participation::DomainRefusal { outcome, failure })
+                Err(novarocks_worker_decisions::node_execution::DomainRefusal { outcome, failure })
             } else {
-                Ok(OperationOutcome::ParticipationTerminalReceipt)
+                Ok(OperationOutcome::NodeExecutionTerminalReceipt)
             };
             let second = finish_routed_header(
                 &mut f.control,
@@ -5203,7 +5213,7 @@ mod sequences {
     }
     #[test]
     fn an_ingress_failure_requires_a_valid_unique_rpc_token_and_monotonic_time() {
-        use novarocks_worker_decisions::{control::ControlInput, participation::CoreError};
+        use novarocks_worker_decisions::{control::ControlInput, node_execution::CoreError};
         let mut f = ActiveControlFixture::new(100);
         let calls = f.port.calls.len();
         assert_eq!(
@@ -5279,7 +5289,7 @@ mod sequences {
             .handle(
                 at(1),
                 ControlInput::HeaderDecided {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     decision: active_header_decision(),
                 },
                 &mut f.port,
@@ -5297,15 +5307,15 @@ mod sequences {
     }
     #[test]
     fn an_rpc_transport_wrapper_cannot_bypass_the_actual_request_envelope() {
-        use novarocks_worker_decisions::participation::CoreError;
+        use novarocks_worker_decisions::node_execution::CoreError;
         let mut core = core();
         let mut port = Port::default();
         activate(&mut core, &mut port);
-        let command = || ParticipationCommand::Create {
+        let command = || NodeExecutionCommand::Create {
             task: task(1),
             payload: PayloadId(1),
         };
-        let refused = core.handle(at(0), ParticipationInput::Request(command()), &mut port);
+        let refused = core.handle(at(0), NodeExecutionInput::Request(command()), &mut port);
         assert_eq!(refused.unwrap_err(), CoreError::WrongIdentity);
         assert!(port.calls.is_empty());
         assert!(core.task(task(1)).is_none());
@@ -5322,7 +5332,7 @@ mod sequences {
         let loaded = core
             .handle(
                 at(0),
-                ParticipationInput::Loaded {
+                NodeExecutionInput::Loaded {
                     task: task(1),
                     result: Ok(cost()),
                 },
@@ -5338,7 +5348,7 @@ mod sequences {
 
 mod claim_order {
     use super::*;
-    use novarocks_execution_types::{AbortCause, ParticipationState};
+    use novarocks_execution_types::{AbortCause, NodeExecutionState};
     use novarocks_worker_decisions::control::{ControlEffect, ControlReplyBody};
     #[test]
     fn early_abort_keeps_one_cause_without_a_host_or_a_second_horizon() {
@@ -5348,14 +5358,14 @@ mod claim_order {
             (
                 1,
                 ControlInput::Abort {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     cause: AbortCause::QueryFailed,
                 },
             ),
             (
                 3,
                 ControlInput::Abort {
-                    participation: participation(),
+                    node_execution: node_execution(),
                     cause: AbortCause::PeerTaskFailed,
                 },
             ),
@@ -5368,19 +5378,19 @@ mod claim_order {
             assert_eq!(receipt.requests.len(), 1);
             assert!(matches!(
                 &receipt.requests[0].body,
-                ControlReplyBody::Participation(ack)
+                ControlReplyBody::NodeExecution(ack)
                     if ack.termination_cause == Some(AbortCause::QueryFailed)
-                        && ack.receipt.state() == ParticipationState::TerminalRetained
+                        && ack.receipt.state() == NodeExecutionState::TerminalRetained
             ));
             assert_eq!(
-                root.route(participation()),
-                ParticipationState::TerminalRetained
+                root.route(node_execution()),
+                NodeExecutionState::TerminalRetained
             );
             assert_eq!(root.next_deadline(), Some(at(121)));
         }
         assert!(port.calls.is_empty());
         root.handle(at(121), ControlInput::Tick, &mut port).unwrap();
-        assert_eq!(root.route(participation()), ParticipationState::Absent);
+        assert_eq!(root.route(node_execution()), NodeExecutionState::Absent);
     }
     #[test]
     fn a_claim_precedes_abort_and_drain_rejects_the_next_claim() {
@@ -5412,7 +5422,7 @@ mod claim_order {
                     at(1),
                     tag,
                     ControlInput::Abort {
-                        participation: participation(),
+                        node_execution: node_execution(),
                         cause: AbortCause::QueryFailed,
                     },
                     &mut port,
@@ -5430,24 +5440,24 @@ mod claim_order {
         use novarocks_cluster_types::WorkerProcessId;
         let mut root = control();
         let mut port = Port::default();
-        let p = participation();
-        let foreign = ParticipationRef::new(
+        let p = node_execution();
+        let foreign = NodeExecutionRef::new(
             p.query_execution_id(),
             p.coordinator_process_id(),
             WorkerProcessId::try_from_bytes(bytes(3)).unwrap(),
         );
         let mut header = active_header_input(4);
-        if let ControlInput::CreationHeader { participation, .. } = &mut header {
-            *participation = foreign;
+        if let ControlInput::CreationHeader { node_execution, .. } = &mut header {
+            *node_execution = foreign;
         }
         for input in [
             header,
             ControlInput::Abort {
-                participation: foreign,
+                node_execution: foreign,
                 cause: AbortCause::QueryFailed,
             },
-            ControlInput::CreateWithoutParticipationAddress {
-                participation: foreign,
+            ControlInput::CreateWithoutNodeExecutionAddress {
+                node_execution: foreign,
                 task: task(1),
             },
         ] {
@@ -5460,7 +5470,7 @@ mod claim_order {
             );
             assert!(reply.effects.is_empty());
         }
-        assert_eq!(root.route(foreign), ParticipationState::Absent);
+        assert_eq!(root.route(foreign), NodeExecutionState::Absent);
         assert!(port.calls.is_empty());
     }
 }

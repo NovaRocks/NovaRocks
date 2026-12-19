@@ -272,7 +272,7 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
     use novarocks_coordination_types::{
         AttemptActionId, AttemptRequestToken, LogicalToAttempt, LogicalToAttemptBody,
     };
-    use novarocks_execution_types::ParticipationRef;
+    use novarocks_execution_types::NodeExecutionRef;
     use novarocks_logical_execution::{
         LogicalActionId,
         effect::{LogicalEffect, LogicalEffectBody},
@@ -307,10 +307,10 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
         fn retain(
             &self,
             required: ObservationMetadataLayout,
-            participants: usize,
+            node_execution_count: usize,
         ) -> Result<Box<dyn ObservationMetadataObligation>, ObservationError> {
             assert_eq!(required.total_positions, 3);
-            assert_eq!(participants, 1);
+            assert_eq!(node_execution_count, 1);
             Ok(Box::new(FixtureBacking {
                 capture: self.0.lock().unwrap().take(),
                 refused: false,
@@ -600,14 +600,19 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
                 .unwrap(),
         ));
     }
-    let participant = ParticipationRef::new(
+    let node_execution_ref = NodeExecutionRef::new(
         root.query_execution_id(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         root.worker_process_id(),
     );
-    let credits =
-        ObservationCredits::bind(budget, [participant], &observations, &mut positions, None)
-            .unwrap();
+    let credits = ObservationCredits::bind(
+        budget,
+        [node_execution_ref],
+        &observations,
+        &mut positions,
+        None,
+    )
+    .unwrap();
     let mut capture = positions.take_position(OwnedSlotKind::Capture).unwrap();
     capture.bind().unwrap();
     let reserve = |class, work| {
@@ -619,14 +624,14 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
     };
     let progress = ReadProgressInput::new(
         &registration,
-        participant,
+        node_execution_ref,
         reserve(InputClass::Ordinary, &observations),
     );
     let pool = BoundObservationSource::new(
         binding.clone(),
         requests.clone(),
         credits,
-        [(participant, progress.clone())].into(),
+        [(node_execution_ref, progress.clone())].into(),
         Arc::new(FixtureMetadata(Mutex::new(Some(capture)))),
     );
     let control_position = reserve(InputClass::Control, &control);
@@ -700,11 +705,11 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
     .unwrap_or_else(|error| panic!("same original paid root reader: {error:?}"));
     let ordered_host = OrderedObservationHost::new(ingress.clone());
     let key = StreamKey {
-        participation: participant,
+        node_execution: node_execution_ref,
         generation: NonZeroU64::MIN,
     };
     let foreign = StreamKey {
-        participation: ParticipationRef::new(
+        node_execution: NodeExecutionRef::new(
             root.query_execution_id(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             root.worker_process_id(),

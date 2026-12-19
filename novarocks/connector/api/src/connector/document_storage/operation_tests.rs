@@ -1,7 +1,7 @@
 use super::super::*;
 use super::*;
 use crate::connector::{
-    CatalogVersion, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderId,
+    CatalogVersion, ConnectorErrorKind, CatalogName, ConnectorName,
     ConnectorStopOwner,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -17,27 +17,27 @@ fn context() -> ConnectorRequestContext {
     )
     .unwrap()
 }
-fn descriptor() -> ConnectorInstanceDescriptor {
-    ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-        instance_id: ConnectorInstanceId::parse("catalog").unwrap(),
+fn descriptor() -> CatalogConnectorBinding {
+    CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("iceberg").unwrap(),
+        catalog_name: CatalogName::parse("catalog").unwrap(),
     }
 }
 fn catalog(version: u8) -> CatalogHandle {
     CatalogHandle::new(
-        descriptor().instance_id,
+        descriptor().catalog_name,
         CatalogVersion::from_bytes([version; 32]),
     )
 }
 fn request() -> KeyedDocumentObservationRequest {
     KeyedDocumentObservationRequest {
-        owner: ConnectorProviderBindingKey {
-            instance_id: descriptor().instance_id.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+        owner: LocalConnectorBindingKey {
+            catalog_name: descriptor().catalog_name.clone(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
         },
         catalog_handle: catalog(7),
         target: ConnectorTableIdentity {
-            instance_id: descriptor().instance_id,
+            catalog_name: descriptor().catalog_name,
             namespace: "ns".into(),
             table: "table".into(),
         },
@@ -50,15 +50,15 @@ fn metadata() -> crate::connector::ConnectorCommittedVersion {
         .unwrap()
 }
 struct Management {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     calls: Arc<AtomicUsize>,
 }
 impl ConnectorDocumentStorageManagement for Management {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
     fn admit_management(
@@ -71,15 +71,15 @@ impl ConnectorDocumentStorageManagement for Management {
 }
 struct Observation {
     calls: Arc<AtomicUsize>,
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     foreign_object: bool,
     foreign_token: bool,
 }
 impl ConnectorDocumentStorageObservation for Observation {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         request().owner.incarnation
     }
     fn observe_keyed_documents(
@@ -301,7 +301,7 @@ fn foreign_object_or_full_metadata_token_cannot_be_sealed() {
 fn mismatched_capability_generation_is_rejected_at_binding() {
     let management = Arc::new(Management {
         descriptor: descriptor(),
-        incarnation: ProviderBindingEpoch::from_bytes([2; 16]),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([2; 16]),
         calls: Default::default(),
     });
     assert!(
@@ -608,7 +608,7 @@ fn document_partition_replacement_is_bound_to_its_publication_operation() {
     );
 }
 
-// This gate represents only the provider's physical observation. The returned
+// This gate represents only the connector's physical observation. The returned
 // view still has to pass the ORIGINAL lease's exact validation after Ready.
 struct AsyncObservation {
     original: Observation,
@@ -616,10 +616,10 @@ struct AsyncObservation {
     async_calls: Arc<AtomicUsize>,
 }
 impl ConnectorDocumentStorageObservation for AsyncObservation {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.original.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         request().owner.incarnation
     }
     fn observe_keyed_documents(
@@ -707,7 +707,7 @@ async fn async_keyed_lease_waits_then_validates_the_same_owner_object_and_genera
     assert_eq!(drops.load(Ordering::SeqCst), 1);
 }
 #[tokio::test]
-async fn async_keyed_lease_rejects_foreign_request_before_provider_poll() {
+async fn async_keyed_lease_rejects_foreign_request_before_connector_poll() {
     let calls = Arc::new(AtomicUsize::new(0));
     let observation = Arc::new(AsyncObservation {
         original: Observation {
@@ -721,7 +721,7 @@ async fn async_keyed_lease_rejects_foreign_request_before_provider_poll() {
     });
     let lease = lease_with(Some(observation), None, Default::default());
     let mut foreign = request();
-    foreign.owner.incarnation = ProviderBindingEpoch::from_bytes([2; 16]);
+    foreign.owner.incarnation = LocalConnectorBindingEpoch::from_bytes([2; 16]);
     assert!(lease.observe_keyed_documents_async(foreign).await.is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

@@ -93,8 +93,11 @@ pub mod rpc_transport_admission;
 pub(crate) mod type_construction;
 pub(crate) mod type_decode;
 pub use rpc_server::RpcListener;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod connector_scan_test_support;
 pub mod established_query_options;
 pub mod query_options;
+pub mod runtime_filter_connector_scan;
 pub mod runtime_filter_feedback;
 pub mod runtime_filter_ingress;
 pub mod runtime_filter_install;
@@ -105,7 +108,6 @@ pub mod runtime_filter_terminal;
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod runtime_filter_test_support;
 pub mod runtime_filter_transport;
-pub mod runtime_filter_typed_scan;
 pub mod static_package_admission;
 pub mod task_execution_observation;
 pub mod task_protocol;
@@ -113,8 +115,6 @@ pub mod task_protocol;
 pub mod task_protocol_fault;
 pub mod task_result_diagnostics;
 pub mod task_shared_facts;
-#[cfg(any(test, novarocks_dev_controls))]
-pub mod typed_connector_test_support;
 pub mod worker_node_ingress;
 mod worker_node_observation;
 mod worker_node_projection;
@@ -266,9 +266,9 @@ impl WorkerDataRuntime {
     {
         let (obligation, panic, wake) = work.into_parts();
         let future = novarocks_control_runtime::exit_work::run_future(obligation, future, panic);
-        self.handle.spawn(ParticipationExitWakeFuture {
+        self.handle.spawn(NodeExecutionExitWakeFuture {
             future: Box::pin(future),
-            _wake: ParticipationExitWake(wake),
+            _wake: NodeExecutionExitWake(wake),
         })
     }
 
@@ -300,19 +300,19 @@ impl WorkerDataRuntime {
     }
 }
 
-struct ParticipationExitWake(novarocks_worker::ParticipationWorkWake);
-impl Drop for ParticipationExitWake {
+struct NodeExecutionExitWake(novarocks_worker::NodeExecutionWorkWake);
+impl Drop for NodeExecutionExitWake {
     fn drop(&mut self) {
         self.0.notify();
     }
 }
-struct ParticipationExitWakeFuture<F> {
+struct NodeExecutionExitWakeFuture<F> {
     // Rust destroys the actual obligated future before the wake, even when
     // that destruction unwinds and records a real Unresolved work.
     future: std::pin::Pin<Box<F>>,
-    _wake: ParticipationExitWake,
+    _wake: NodeExecutionExitWake,
 }
-impl<F: Future> Future for ParticipationExitWakeFuture<F> {
+impl<F: Future> Future for NodeExecutionExitWakeFuture<F> {
     type Output = F::Output;
     fn poll(
         self: std::pin::Pin<&mut Self>,

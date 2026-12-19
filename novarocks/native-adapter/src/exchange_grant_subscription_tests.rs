@@ -994,12 +994,12 @@ impl crate::task_protocol::TaskExecutionIngress for UnusedIngress {
     ) -> Result<wire::FetchTaskDynamicFiltersResponse, Status> {
         unreachable!()
     }
-    async fn get_final_participation_info(
+    async fn get_final_node_execution_info(
         &self,
-        _: wire::GetFinalParticipationInfoRequest,
+        _: wire::GetFinalNodeExecutionInfoRequest,
         _: crate::task_protocol::TaskIngressTiming,
         _: usize,
-    ) -> Result<wire::GetFinalParticipationInfoResponse, Status> {
+    ) -> Result<wire::GetFinalNodeExecutionInfoResponse, Status> {
         unreachable!()
     }
     async fn get_final_task_info(

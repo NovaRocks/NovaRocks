@@ -532,7 +532,7 @@ mod tests {
     }
 
     #[test]
-    fn sqlx2_resolution_iceberg_ref_input_is_provider_neutral() {
+    fn sqlx2_resolution_iceberg_ref_input_is_connector_neutral() {
         let metadata = metadata_with_ref("dev", IcebergRefKind::Branch);
         let version = version(QueryPeriodRangeType::Version, val_str("dev"));
         let binding = resolve_read_binding(&version, &metadata, "cat.ns.t")

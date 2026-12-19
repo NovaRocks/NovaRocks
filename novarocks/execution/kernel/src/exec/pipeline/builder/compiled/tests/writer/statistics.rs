@@ -16,7 +16,7 @@
 // under the License.
 
 //! Check the writer's partial and final statistics against the independent
-//! DataSketches wire oracle and the provider's original relation metadata.
+//! DataSketches wire oracle and the connector's original relation metadata.
 
 mod logical_finish;
 
@@ -171,7 +171,7 @@ fn statistics_state(function_set: Arc<SealedExecutionFunctionSet>) -> RuntimeSta
     RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime))
 }
 
-/// The provider field types the coordinator resolves each sketch over.
+/// The connector field types the coordinator resolves each sketch over.
 fn inputs() -> [FunctionValueType; 2] {
     [ty(DataType::Int64, false), ty(DataType::Utf8, true)]
 }
@@ -382,7 +382,7 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
             &fixture_sources,
         );
     let source = builder.reserve_node_id().unwrap();
-    // The source declaration comes from the same explicit provider-column
+    // The source declaration comes from the same explicit connector-column
     // vocabulary used by the original Theta request, independently of
     // whether this particular fixture batch happens to contain NULL.
     let types = inputs();
@@ -846,15 +846,15 @@ fn compiled_with_finish_package(
     .unwrap();
     let finish = packages.remove(&FragmentId::new(2)).unwrap();
     packages.insert(FragmentId::new(2), finish_package(finish));
-    let provider = adapter().binding().descriptor().provider_id.clone();
-    let providers = PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+    let connector = adapter().binding().connector_name().clone();
+    let connectors = PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             false,
             true,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             None,
             Some(Arc::new(KeepDraft)
                 as Arc<
@@ -865,9 +865,9 @@ fn compiled_with_finish_package(
     )
     .unwrap();
     let mut compile = |fragment: FragmentId, dop: usize, root_sink: bool| {
-        let validated = validate_fragment_providers(
+        let validated = validate_fragment_connectors(
             Arc::new(packages.remove(&fragment).unwrap()),
-            &providers,
+            &connectors,
             &FixtureControl,
         )
         .unwrap();
@@ -1241,7 +1241,7 @@ fn expected_writer_batches(target: u32, rows: &[(i64, Option<&str>)]) -> Vec<Rec
             .unwrap()
         };
     // Two small compact bodies fit one packed partial row. It precedes
-    // the separate row-count and the provider's one fixed staged fragment.
+    // the separate row-count and the connector's one fixed staged fragment.
     vec![
         batch(WriterRowKind::AggregatePartial, None, None, true),
         batch(
@@ -1812,7 +1812,7 @@ fn the_task_aggregate_guard_rejects_compiled_statistics_work() {
     assert!(error.to_string().contains("PartialUpdate"), "{error}");
     assert!(
         recorded.lock().unwrap().batches.is_empty(),
-        "no page reaches the provider writer"
+        "no page reaches the connector writer"
     );
 
     // Retire the failed Task's real writer before starting an independent
@@ -1915,10 +1915,10 @@ fn a_compiled_statistics_insert_runs_end_to_end_through_pipelines() {
 }
 #[test]
 fn compiled_partial_schema_creator_survives_operator_and_output_until_last_slot() {
-    use crate::exec::operators::compiled_writer_statistics::CompiledWriterPartialFactory;
+    use crate::exec::operators::compiled_writer_statistics::WriterPartialOperatorFactory;
     let compiled = compiled(0, &[], 1);
     let state = statistics_state(theta_function_set());
-    let partial = CompiledWriterPartialFactory::try_new(
+    let partial = WriterPartialOperatorFactory::try_new(
         &compiled.writer,
         compiled.writer.graph().root(),
         state.error_state(),

@@ -54,7 +54,7 @@ async fn covered_reconciliation_releases_an_unread_stream_permit() {
         }),
         Some(capture.clone()),
     );
-    let p = f.key.participation;
+    let p = f.key.node_execution;
     let task = f.input.root_binding().root();
     let status = TaskStatus::created(task);
     let mut peer = Loopback::start().await;
@@ -90,15 +90,15 @@ async fn covered_reconciliation_releases_an_unread_stream_permit() {
     let old = NonZeroU64::new(2).unwrap();
     let next = NonZeroU64::new(3).unwrap();
     let old_key = StreamKey {
-        participation: p,
+        node_execution: p,
         generation: old,
     };
     let new_key = StreamKey {
-        participation: p,
+        node_execution: p,
         generation: next,
     };
     let request = Arc::new(SubscriptionRequest {
-        participation: p,
+        node_execution: p,
         generation: old,
         resume: 0,
     });

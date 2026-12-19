@@ -32,11 +32,11 @@ use crate::{ProgramRootRef, StaticLayout};
 use novarocks_expression::CompiledExprSet;
 
 /// Output semantics survive local compilation independently of destination
-/// addresses and provider execution capabilities.
+/// addresses and connector execution capabilities.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProgramOutputRole {
     Relational,
-    ProviderRoute {
+    ConnectorRoute {
         target: novarocks_connector_types::WriteTargetOrdinal,
     },
     PositionContribution {
@@ -392,7 +392,7 @@ impl StaticStreamBranch {
     }
 }
 
-/// Frozen provider layout preference, independent of expression compilation.
+/// Frozen connector layout preference, independent of expression compilation.
 #[derive(Clone, Debug)]
 pub enum ProgramWriteLayoutPreference {
     None,
@@ -576,7 +576,7 @@ fn validate_router_core<E: From<StaticSinkError>>(
         let index = usize::try_from(route.branch).map_err(|_| StaticSinkError::InvalidRouter)?;
         let branch = branches.get(index).ok_or(StaticSinkError::InvalidRouter)?;
         let (target, group) = match branch.contract.role {
-            ProgramOutputRole::ProviderRoute { target } => (target, None),
+            ProgramOutputRole::ConnectorRoute { target } => (target, None),
             ProgramOutputRole::PositionContribution { group, target }
                 if group.to_bytes() != [0; 32] =>
             {

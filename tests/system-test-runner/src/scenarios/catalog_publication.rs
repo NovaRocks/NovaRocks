@@ -121,7 +121,7 @@ impl Scenario for PublicationScenario {
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
-            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::DuringExecution(
                 "Capture original SQL outcomes and exact proxy or JDBC request exits",
             ));
@@ -166,7 +166,7 @@ impl Scenario for PublicationScenario {
         }
         if matches!(self.property, Property::ExpiryConcurrency) {
             // Retain this FE's original file diagnostics with its scenario.
-            let diagnostics = root.join("provider-diagnostics");
+            let diagnostics = root.join("connector-diagnostics");
             fs::create_dir_all(&diagnostics)?;
             let path = diagnostics
                 .canonicalize()?
@@ -285,13 +285,17 @@ fn require_catalog_activity(context: &ScenarioContext) -> Result<()> {
         .iter()
         .find(|row| {
             row["catalog"] == CATALOG
-                && row["provider_id"] == "iceberg"
+                && row["connector_name"] == "iceberg"
                 && row["current"] == true
                 && row["observation"].is_object()
         })
         .with_context(|| {
-            format!("active publication catalog has no provider observation: {activity}")
+            format!("active publication catalog has no connector observation: {activity}")
         })?["observation"];
+    ensure!(
+        scope["connector_name"] == "iceberg" && scope["catalog"] == CATALOG,
+        "nested observation must identify the active Iceberg catalog: {scope}"
+    );
     let generations = scope["generations"]
         .as_array()
         .context("missing generations")?;
@@ -957,7 +961,7 @@ fn maintenance_race(
     if matches!(property, Property::ExpiryConcurrency) {
         // Freeze a requirement for this existing ref before the Java hold.
         // Moving it makes a handler retry fail that same requirement, so an
-        // HTTP conflict must reach the provider before it can reprepare.
+        // HTTP conflict must reach the connector before it can reprepare.
         set_ref(
             fixture,
             "orders",
@@ -1096,11 +1100,11 @@ fn maintenance_race(
                     .copied()
                     .unwrap_or_default()
                     + 1,
-            "existing ref move did not reach the provider as an actual REST 409"
+            "existing ref move did not reach the connector as an actual REST 409"
         );
         ensure!(
             forwarded == 2,
-            "existing ref conflict did not produce exactly two provider attempts"
+            "existing ref conflict did not produce exactly two connector attempts"
         );
     }
     let after = metadata(fixture)?;
@@ -1606,7 +1610,7 @@ fn expiry_properties(context: &mut ScenarioContext, fixture: &PublicationFixture
                 let diagnostic = loop {
                     let diagnostic_path = context
                         .scenario_root()
-                        .join("provider-diagnostics/publication-maintenance.log");
+                        .join("connector-diagnostics/publication-maintenance.log");
                     let log = fs::read_to_string(&diagnostic_path).with_context(|| {
                         format!("read original FE diagnostic {}", diagnostic_path.display())
                     })?;

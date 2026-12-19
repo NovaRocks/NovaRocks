@@ -31,12 +31,12 @@ use crate::exec::pipeline::{
 };
 use novarocks_functions::KernelEvaluationControl;
 
-pub(crate) struct CompiledJoinFinalizeSourceFactory {
+pub(crate) struct JoinFinalizeSourceOperatorFactory {
     name: String,
     frame: Arc<CompiledJoinFrame>,
     error: Arc<RuntimeErrorState>,
 }
-impl CompiledJoinFinalizeSourceFactory {
+impl JoinFinalizeSourceOperatorFactory {
     pub(crate) fn new(frame: Arc<CompiledJoinFrame>, error: Arc<RuntimeErrorState>) -> Self {
         Self {
             name: format!("COMPILED_JOIN_FINALIZE (node={})", frame.node().index()),
@@ -45,7 +45,7 @@ impl CompiledJoinFinalizeSourceFactory {
         }
     }
 }
-impl OperatorFactory for CompiledJoinFinalizeSourceFactory {
+impl OperatorFactory for JoinFinalizeSourceOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -66,7 +66,7 @@ impl OperatorFactory for CompiledJoinFinalizeSourceFactory {
                 .is_ok_and(|id| id < self.frame.participants.finalizers.get()))
             .then(|| build_contract("join finalizer driver has no installed F slot"))
         });
-        Box::new(Source::new(JoinFinalizeSource {
+        Box::new(Source::new(JoinFinalizeSourceOperator {
             name: self.name.clone(),
             declaration: Arc::clone(&self.frame),
             frame: None,
@@ -88,7 +88,7 @@ impl OperatorFactory for CompiledJoinFinalizeSourceFactory {
         }))
     }
 }
-struct JoinFinalizeSource {
+struct JoinFinalizeSourceOperator {
     #[cfg(novarocks_dev_controls)]
     test_control: Option<Arc<dyn crate::runtime::join_test_control::JoinBuildPublicationControl>>,
     name: String,
@@ -110,7 +110,7 @@ struct JoinFinalizeSource {
     reports_partitions: bool,
     partitions_recorded: bool,
 }
-impl JoinFinalizeSource {
+impl JoinFinalizeSourceOperator {
     fn record_key_work(&mut self) {
         if let (Some(worker), Some(counters)) = (&self.worker, &self.key_counters) {
             let (calls, progress) = worker.key_work_facts();
@@ -220,7 +220,7 @@ impl JoinFinalizeSource {
         }
     }
 }
-impl OperatorLifecycle for JoinFinalizeSource {
+impl OperatorLifecycle for JoinFinalizeSourceOperator {
     fn set_profiles(&mut self, profiles: crate::runtime::profile::OperatorProfiles) {
         self.key_counters = Some([
             profiles.unique.add_unit_counter("JoinKAdvanceCalls"),
@@ -363,7 +363,7 @@ impl OperatorLifecycle for JoinFinalizeSource {
         self.begin_exit()
     }
 }
-impl SourceKernel for JoinFinalizeSource {
+impl SourceKernel for JoinFinalizeSourceOperator {
     fn control_observable(&self) -> Option<Arc<crate::runtime::observable::Observable>> {
         self.frame
             .as_ref()

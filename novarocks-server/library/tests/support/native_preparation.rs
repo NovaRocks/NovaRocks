@@ -92,8 +92,8 @@ pub(super) fn observe_preparation(
         resource_preflight_v2::FragmentDecodeResourceModel,
     };
     let control = PlanControl;
-    let providers =
-        novarocks_connector_api::PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
+    let connectors =
+        novarocks_connector_api::PureConnectorProgramCatalog::<std::convert::Infallible>::try_new(
             &[],
             vec![],
             &control,
@@ -103,7 +103,7 @@ pub(super) fn observe_preparation(
         FragmentDecodeResourceModel::try_new(&control).unwrap(),
         decode_limits(),
         novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-        Arc::new(providers),
+        Arc::new(connectors),
     ));
     observe_original_native_preparation(binding, memory, runtime, compiler, package, topology)
 }

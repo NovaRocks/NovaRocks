@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned reconstruction of a DATA writer context from frozen handle facts.
+//! Connector-owned reconstruction of a DATA writer context from frozen handle facts.
 
 use std::sync::Arc;
 
@@ -118,7 +118,7 @@ impl SchemaWork<'_> {
     }
 }
 
-/// The complete-input pure provider path always uses the original control.
+/// The complete-input pure connector path always uses the original control.
 /// Existing writer bounds make opaque vendor/JSON calls finite;
 /// their internals and all temporary allocations remain host obligations.
 pub(crate) fn prepare_frozen_write_schema(
@@ -128,7 +128,7 @@ pub(crate) fn prepare_frozen_write_schema(
 ) -> Result<PreparedFrozenWriteSchema, FrozenWriteSchemaError> {
     let mut work = SchemaWork(Some(CompileCheckpoints::try_new(
         control,
-        CompilePhase::ProviderValidation,
+        CompilePhase::ConnectorValidation,
     )?));
     let result = (|| {
         preflight_schema_inputs(input_schema, facts, &mut work)?;
@@ -242,7 +242,7 @@ fn prepare_schema_core(
     })
 }
 
-/// Build the provider writer context exclusively from the sealed handle and
+/// Build the connector writer context exclusively from the sealed handle and
 /// local execution binding.  No FE plan, credentials, or Core runtime state is
 /// reconstructed here.
 pub fn staged_write_context_from_frozen_facts(
@@ -307,7 +307,7 @@ pub(crate) fn validate_writer_type(value: &Type) -> Result<(), String> {
 }
 
 /// Check the admitted input and complete private schema byte envelopes before
-/// opaque provider-library calls, retaining the original pure compile control.
+/// opaque connector-library calls, retaining the original pure compile control.
 fn preflight_schema_inputs(
     schema: &ArrowSchemaRef,
     facts: &FrozenDataWriteFacts,
@@ -523,7 +523,7 @@ fn retag_default_partition_spec_id(
         )
     })?;
     // The new-table builder reassigns schema and field IDs. Replace its entire
-    // temporary schema collection with the exact provider projection, retaining
+    // temporary schema collection with the exact connector projection, retaining
     // one real schema ID rather than retagging several synthetic histories.
     object.insert(
         "current-schema-id".into(),
@@ -650,7 +650,7 @@ mod pure_schema_tests {
     }
     impl PureCompileControl for Control {
         fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            assert_eq!(phase, CompilePhase::ProviderValidation);
+            assert_eq!(phase, CompilePhase::ConnectorValidation);
             assert!(units <= 256);
             let mut calls = self.trace.lock().unwrap();
             calls.push(units);
@@ -697,7 +697,7 @@ mod pure_schema_tests {
         }
     }
     #[test]
-    fn writer_projection_retains_provider_schema_id_fields_defaults_and_logical_domains() {
+    fn writer_projection_retains_connector_schema_id_fields_defaults_and_logical_domains() {
         let fields = serde_json::json!([
             field(1, "zoned", serde_json::json!("timestamptz"), true),
             field(2, "zoned_ns", serde_json::json!("timestamptz_ns"), false),

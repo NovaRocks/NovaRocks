@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-private declarations over Iceberg's scalar INT storage carrier.
+//! Connector-private declarations over Iceberg's scalar INT storage carrier.
 //! The field-ID property survives rename/drop; it is not an Arrow type override.
 
 use crate::iceberg::spec::{PrimitiveType, Schema, Type};

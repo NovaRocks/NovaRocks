@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned canonical staging, without SDK transaction state.
+//! Connector-owned canonical staging, without SDK transaction state.
 mod engine;
 mod initialization;
 mod manifests;

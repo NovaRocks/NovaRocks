@@ -201,12 +201,12 @@ impl PreparedEqualityDelete {
 
 #[cfg(novarocks_dev_controls)]
 fn require_iceberg_target(
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
 ) -> Result<(), crate::catalog_application::resolver::TargetResolutionError> {
-    if target.provider_id.as_str() != "iceberg" {
+    if target.connector_name.as_str() != "iceberg" {
         return Err((format!(
             "ADD EQUALITY DELETE only supports iceberg backends, got `{}`",
-            target.provider_id.as_str()
+            target.connector_name.as_str()
         ))
         .into());
     }
@@ -217,7 +217,7 @@ fn require_iceberg_target(
 pub(super) async fn prepare_equality_delete_statement_async(
     state: &DmlExecutionKernel,
     statement: &PreparedEqualityDelete,
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
     target_ref: &str,
     planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     execution: QueryExecutionContext,
@@ -253,7 +253,7 @@ pub(super) async fn prepare_equality_delete_statement_async(
 #[cfg(novarocks_dev_controls)]
 struct EqualityDeletePreparation<'a> {
     state: &'a DmlExecutionKernel,
-    target: &'a crate::catalog_application::resolver::TargetBackend,
+    target: &'a crate::catalog_application::resolver::ResolvedTableTarget,
     target_ref: &'a str,
     target_binding: crate::connector::write_target::ConnectorWriteTargetBinding,
     execution: QueryExecutionContext,
@@ -311,7 +311,7 @@ async fn prepare_equality_delete_rows<'a>(
         begin_receiving.as_ref(),
     )
     .await?;
-    // Provider admission deliberately precedes literal carrier checks. A
+    // Connector admission deliberately precedes literal carrier checks. A
     // rejection here leaves the accepted session in the original receiving.
     let delete_fields = input.validate(&rows)?;
     let delete_query = equality_delete_sink_query_ast(&delete_fields, row_expressions)?;
@@ -369,7 +369,7 @@ fn lower_literal(expression: &novarocks_sql_parser::ast::Expr) -> Result<Literal
 }
 
 fn bind_equality_delete_write(
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
     planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     write_session: &crate::query_execution::write_session::ConnectorWriteSession,
 ) -> Result<
@@ -494,7 +494,7 @@ fn equality_delete_literal_ast(value: &Expr, data_type: &DataType) -> Result<Exp
     Ok(value.clone())
 }
 
-/// Keep the admitted provider's complete binding beside the unchanged literal
+/// Keep the admitted connector's complete binding beside the unchanged literal
 /// validation projection; a Field never re-authors its semantic domain.
 fn equality_delete_input_fields(
     metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
@@ -519,9 +519,9 @@ fn equality_delete_input_fields(
                 .bindings()
                 .get(ordinal)
                 .ok_or_else(|| {
-                    "equality-delete key lacks its complete provider declaration".to_string()
+                    "equality-delete key lacks its complete connector declaration".to_string()
                 })?;
-            // Only an exact provider input can supply the canonical field.
+            // Only an exact connector input can supply the canonical field.
             // Retain the original equality domain when a data-writer override
             // changes that domain, as with a plain Fixed storage field.
             let (input, value) = metadata
@@ -551,11 +551,11 @@ fn equality_delete_input_fields(
 /// read off the batch was `num_rows() == 0`. What the array builder did
 /// contribute was literal validation, so that is all this keeps.
 ///
-/// The column set comes from `ConnectorTableMetadata` rather than the provider's
+/// The column set comes from `ConnectorTableMetadata` rather than the connector's
 /// Iceberg schema, the same substitution `insert_columns_from_connector_metadata`
 /// makes for INSERT: `schema` is the full physical Arrow schema with hidden
 /// columns marked rather than removed, and `write_input` is the
-/// provider-signed DML write type for the columns whose write encoding differs
+/// connector-signed DML write type for the columns whose write encoding differs
 /// from their read encoding (ADR-0055 decision 5).
 fn resolve_equality_delete_key_columns(
     table_metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
@@ -618,7 +618,7 @@ fn validate_equality_delete_columns(
 }
 
 /// The legacy local projection remains useful for isolated literal validation
-/// tests. Production first asks its exact provider generation for admission.
+/// tests. Production first asks its exact connector generation for admission.
 #[cfg(test)]
 fn equality_delete_key_columns(
     metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
@@ -630,8 +630,8 @@ fn equality_delete_key_columns(
     Ok(columns)
 }
 
-/// The same exact signed input is retained across Provider admission. UUID
-/// and Variant rejection belongs to the Provider before carrier validation.
+/// The same exact signed input is retained across Connector admission. UUID
+/// and Variant rejection belongs to the Connector before carrier validation.
 struct EqualityDeleteInput {
     columns: Vec<Field>,
     fields: Vec<ConnectorWriteFieldRequest>,
@@ -675,7 +675,7 @@ fn prepare_equality_delete_input<T>(
 /// The two rejections the Iceberg-typed predecessor produced here are kept:
 /// variant columns, which are never equality-delete keys, and every type the
 /// literal validator below has no rule for. `LargeBinary` is the write-target
-/// Arrow type the provider signs for an Iceberg variant column, the same
+/// Arrow type the connector signs for an Iceberg variant column, the same
 /// spelling `arrow_data_type_to_sql_type` maps to `SqlType::Variant`.
 fn ensure_supported_equality_key_type(
     data_type: &DataType,
@@ -950,7 +950,7 @@ pub(in crate::query_execution) mod tests {
     use bytes::Bytes;
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorTableMetadata};
     use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
+        CatalogName, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
         ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
         ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorTableIdentity,
         ConnectorTablePlanningFacts,
@@ -1029,9 +1029,9 @@ pub(in crate::query_execution) mod tests {
         .expect("request context")
     }
 
-    /// A neutral `ConnectorTableMetadata` shaped the way the Iceberg provider
+    /// A neutral `ConnectorTableMetadata` shaped the way the Iceberg connector
     /// reports one: the full physical Arrow schema plus per-column planning
-    /// facts, where `write_input` carries the provider-signed DML write
+    /// facts, where `write_input` carries the connector-signed DML write
     /// type for the columns whose write encoding differs from the read one.
     fn loaded_table(
         fields: Vec<(Field, Option<DataType>)>,
@@ -1054,7 +1054,7 @@ pub(in crate::query_execution) mod tests {
                 .unwrap()
             })
             .collect();
-        let instance_id = ConnectorInstanceId::parse("ice").expect("instance ID");
+        let catalog_name = CatalogName::parse("ice").expect("catalog name");
         let schema = Arc::new(ArrowSchema::new(
             fields
                 .iter()
@@ -1092,7 +1092,7 @@ pub(in crate::query_execution) mod tests {
         crate::connector::schema_creation::declared_test_metadata(
             novarocks_connector_api::connector::ConnectorTableMetadataHeader {
                 identity: ConnectorTableIdentity {
-                    instance_id: instance_id.clone(),
+                    catalog_name: catalog_name.clone(),
                     namespace: Arc::from("db"),
                     table: Arc::from("t"),
                 },
@@ -1100,7 +1100,7 @@ pub(in crate::query_execution) mod tests {
                 definition_facts: ConnectorTableDefinitionFacts::empty(),
                 version: None,
                 statistics_data_version: None,
-                table: ConnectorTableHandle::try_new(instance_id, Bytes::from_static(b"table"))
+                table: ConnectorTableHandle::try_new(catalog_name, Bytes::from_static(b"table"))
                     .expect("table handle"),
             },
             schema,
@@ -1155,7 +1155,7 @@ pub(in crate::query_execution) mod tests {
 
         // Name, Arrow write type and nullability, in declaration order. The
         // Iceberg field ID the predecessor also returned had no production
-        // reader: the writer's own columns are rebuilt inside the provider from
+        // reader: the writer's own columns are rebuilt inside the connector from
         // the signed field bindings and the frozen schema.
         assert_eq!(
             delete_columns,
@@ -1204,7 +1204,7 @@ pub(in crate::query_execution) mod tests {
     #[test]
     fn equality_delete_key_columns_reject_a_variant_key_column() {
         // The formal read declaration is Variant; external shredding and the
-        // writer's storage representation are separate provider facts.
+        // writer's storage representation are separate connector facts.
         let table = loaded_table(
             vec![
                 (Field::new("id", DataType::Int32, false), None),
@@ -1632,7 +1632,7 @@ pub(in crate::query_execution) mod tests {
                 .unwrap();
             let rows = [vec![literal]];
             let input = super::resolve_equality_delete_input(&metadata, &["key".into()], &rows)
-                .expect("original provider field and complete equality domain");
+                .expect("original connector field and complete equality domain");
             assert_eq!(input.columns.as_slice(), std::slice::from_ref(&field));
             assert_eq!(
                 input.fields[0].field(),
@@ -1651,13 +1651,13 @@ pub(in crate::query_execution) mod tests {
     }
 
     /// Both production routes use these two stages. Resolving the complete
-    /// provider input must not steal the later literal-admission decision.
+    /// connector input must not steal the later literal-admission decision.
     #[test]
     fn resolved_equality_input_defers_required_null_until_after_session_admission() {
         let metadata = plain_table();
         let rows = vec![vec![Literal::Null]];
         let input = super::resolve_equality_delete_input(&metadata, &["id".to_owned()], &rows)
-            .expect("complete provider input precedes literal checks");
+            .expect("complete connector input precedes literal checks");
         assert_eq!(input.fields.len(), 1);
         assert_eq!(input.fields[0].field().name(), "id");
         assert_eq!(
@@ -1767,7 +1767,7 @@ pub(in crate::query_execution) mod tests {
                 Ok(Session(Arc::clone(&released)))
             },
         );
-        // The provider accepted ordinary fixed data. Its existing coordinator
+        // The connector accepted ordinary fixed data. Its existing coordinator
         // literal-carrier restriction still applies after session admission.
         assert!(result.err().unwrap().contains("FixedSizeBinary(16)"));
         assert_eq!(released.load(Ordering::SeqCst), 1);

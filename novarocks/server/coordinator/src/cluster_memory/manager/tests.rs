@@ -259,7 +259,7 @@ async fn cluster_memory_stop_releases_inflight_dial_and_joins_the_original_runne
     use novarocks_cluster_types::{InstallationNodeId, NodeVersion};
     use novarocks_execution_types::WorkerProcessDescriptor;
     use novarocks_query::coordination::LogicalExecutionRuntimeRegistry;
-    let topology = Arc::new(ClusterWorkerService::new_transient_for_test(1));
+    let topology = Arc::new(CoordinatorNodeManager::new_transient_for_test(1));
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let metrics = crate::cluster_memory::Metrics::new(registry.handle()).unwrap();
@@ -327,7 +327,7 @@ async fn cluster_memory_pending_shutdown_retains_the_same_join() {
         done.await.unwrap();
     });
     let original = worker.id();
-    let topology = Arc::new(ClusterWorkerService::new_transient_for_test(1));
+    let topology = Arc::new(CoordinatorNodeManager::new_transient_for_test(1));
     let mut manager = Manager {
         worker: Some(worker),
         exit: Ok(()),

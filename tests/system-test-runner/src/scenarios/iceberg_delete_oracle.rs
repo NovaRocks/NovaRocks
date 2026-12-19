@@ -18,7 +18,7 @@
 //! Independent comparison against frozen Java planFiles receipts.
 //!
 //! The oracle reads immutable fixture objects and never changes them. Its
-//! interval/null/NaN proof is separate from the provider's selection predicate.
+//! interval/null/NaN proof is separate from the connector's selection predicate.
 //! The receipt's legacy partition spelling is accepted only for the named
 //! empty/one-integer-p or partition_key fixture shapes; it is not a general partition codec.
 

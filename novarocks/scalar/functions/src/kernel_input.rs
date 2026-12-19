@@ -33,7 +33,7 @@ mod constant_tests;
 #[cfg(test)]
 mod selected_null_tests;
 
-/// Bounded runtime observation shared by builtins and external pure providers.
+/// Bounded runtime observation shared by builtins and external pure connectors.
 /// The first refusal is latched through all subsequent operations. This scope
 /// observes owned work; it neither grants memory nor observes library internals.
 pub struct EvaluationCheckpoints<'a> {

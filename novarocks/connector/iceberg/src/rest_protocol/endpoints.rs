@@ -477,7 +477,7 @@ impl RestEndpoints {
     }
 
     /// One governed listing page's original bytes. Parsing/collector work is
-    /// borrowed only by the same Provider's closed metadata CPU author.
+    /// borrowed only by the same Connector's closed metadata CPU author.
     pub(crate) async fn list_views_page_bytes_in(
         &self,
         namespace: &NamespaceIdent,
@@ -1503,7 +1503,7 @@ fn retryable(error: ConnectorError) -> ConnectorError {
 #[cfg(test)]
 mod tests {
     //! NovaRocks read endpoints against a scripted server, through the real
-    //! provider-owned session: request split (L27), one session per generation (L2,
+    //! connector-owned session: request split (L27), one session per generation (L2,
     //! L28), the delegation header per call site (L23) and read error classes
     //! (L17). Each test owns its loopback server; Drop joins it.
     use std::collections::HashMap;

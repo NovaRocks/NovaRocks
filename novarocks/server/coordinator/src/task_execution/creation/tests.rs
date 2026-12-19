@@ -28,7 +28,7 @@ use novarocks_execution::exec::fragment::program::FragmentNodeId;
 use novarocks_execution::exec::fragment::sink::DataStreamPartitionType;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::{
-    ExchangeEdgeId, OperationEnvelope, OperationKind, ParticipationRef, TaskIdentity,
+    ExchangeEdgeId, NodeExecutionRef, OperationEnvelope, OperationKind, TaskIdentity,
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_physical_plan::PipelineDopDomain;
@@ -229,7 +229,7 @@ fn position_shard_creation_freezes_the_exact_priced_inbound_roster() {
             Arc::from([]),
             TaskCreationFacts {
                 identity,
-                participation: ParticipationRef::new(
+                node_execution: NodeExecutionRef::new(
                     execution(),
                     fixture.coordinator,
                     fixture.backend,
@@ -314,7 +314,11 @@ fn seed(fixture: &Fixture, producer: usize) -> TaskCreationSeed {
         Arc::from(vec![ExchangeEdgeId::new(1).expect("nonzero edge")]),
         TaskCreationFacts {
             identity,
-            participation: ParticipationRef::new(execution(), fixture.coordinator, fixture.backend),
+            node_execution: NodeExecutionRef::new(
+                execution(),
+                fixture.coordinator,
+                fixture.backend,
+            ),
             task_key: UniqueId::new(1, producer as i64),
             pipeline_dop: NonZeroUsize::new(2).expect("nonzero"),
             split_plan_nodes: Vec::new(),

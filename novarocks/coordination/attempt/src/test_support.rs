@@ -25,14 +25,14 @@ pub(crate) fn remote_with_scans(
     use crate::start::{FrozenCreation, FrozenTask, FrozenTaskGraph, PayloadRef};
     use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-    use novarocks_execution_types::{ParticipationRef, TaskIdentity};
+    use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
     use std::{collections::BTreeMap, num::NonZeroU64};
     let execution =
         QueryExecutionId::new(QueryId::new(71, 72), AttemptId::new(1).unwrap()).unwrap();
     let stage = StageId::new(1).unwrap();
     let id = TaskId::new(value).unwrap();
     let identity = TaskIdentity::new(execution, stage, id, backend(u64::from(value)));
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         execution,
         CoordinatorProcessId::try_from_bytes(backend(700).to_bytes()).unwrap(),
         identity.worker_process_id(),
@@ -51,7 +51,7 @@ pub(crate) fn remote_with_scans(
             FrozenTask {
                 initial_splits,
                 identity,
-                participation,
+                node_execution,
                 task_key: UniqueId::new(i64::from(value), 1),
                 fragment_id: 1,
                 split_plan_nodes,
@@ -80,7 +80,7 @@ use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::descriptor::FragmentNodeId;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
-    ExchangeDeliveryRequirement, ExchangeEdgeId, ParticipationRef, TaskIdentity,
+    ExchangeDeliveryRequirement, ExchangeEdgeId, NodeExecutionRef, TaskIdentity,
 };
 use std::{collections::BTreeMap, num::NonZeroU64};
 pub(crate) fn graph_with_strict_input(
@@ -111,7 +111,7 @@ pub(crate) fn frozen_graph_with_strict_input(
             FrozenTask {
                 initial_splits: Box::new([]),
                 identity,
-                participation: ParticipationRef::new(execution, coordinator, backend),
+                node_execution: NodeExecutionRef::new(execution, coordinator, backend),
                 task_key: UniqueId::new(i64::from(index), 1),
                 fragment_id: index,
                 split_plan_nodes: Box::new([]),

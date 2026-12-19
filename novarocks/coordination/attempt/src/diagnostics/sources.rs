@@ -16,7 +16,7 @@
 // under the License.
 
 //! Constant-time Source selection at the diagnostic boundary. Each original
-//! Participation installs at most one immutable RF reference. Later release
+//! NodeExecution installs at most one immutable RF reference. Later release
 //! facts cannot enter an earlier frontier while its output is assembled.
 use crate::{
     error::TaskExecutionError,
@@ -24,7 +24,7 @@ use crate::{
     start::PayloadRef,
 };
 use novarocks_coordination_types::MonotonicInstant;
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use std::{
     collections::BTreeMap,
     num::NonZeroU64,
@@ -45,7 +45,7 @@ pub(crate) struct DiagnosticSourceFrontier {
 }
 #[derive(Debug)]
 pub(crate) struct DiagnosticSourcesState {
-    participations: BTreeMap<ParticipationRef, InfoObservation>,
+    node_executions: BTreeMap<NodeExecutionRef, InfoObservation>,
     resolved: usize,
     unavailable: usize,
     contributions: usize,
@@ -54,11 +54,11 @@ pub(crate) struct DiagnosticSourcesState {
 }
 impl DiagnosticSourcesState {
     pub(crate) fn new(
-        participations: impl IntoIterator<Item = ParticipationRef>,
+        node_executions: impl IntoIterator<Item = NodeExecutionRef>,
         split_source: Option<PayloadRef>,
     ) -> Self {
         Self {
-            participations: participations
+            node_executions: node_executions
                 .into_iter()
                 .map(|p| (p, InfoObservation::default()))
                 .collect(),
@@ -75,13 +75,13 @@ impl DiagnosticSourcesState {
     }
     pub(crate) fn observe_info(
         &mut self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         resolved: bool,
         contribution: Option<PayloadRef>,
     ) -> Result<(), TaskExecutionError> {
         let row = self
-            .participations
-            .get_mut(&participation)
+            .node_executions
+            .get_mut(&node_execution)
             .ok_or(TaskExecutionError::UnknownOperation)?;
         if (row.resolved && !resolved)
             || (!resolved && contribution.is_some())
@@ -89,7 +89,7 @@ impl DiagnosticSourcesState {
                 .contribution
                 .is_some_and(|(_, held)| contribution != Some(held))
         {
-            return Err(TaskExecutionError::DomainReceipt("immutable participation diagnostic observation regressed or changed its original reference".into()));
+            return Err(TaskExecutionError::DomainReceipt("immutable node execution diagnostic observation regressed or changed its original reference".into()));
         }
         if resolved && !row.resolved {
             row.resolved = true;
@@ -105,11 +105,11 @@ impl DiagnosticSourcesState {
     }
     pub(crate) fn unavailable(
         &mut self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Result<(), TaskExecutionError> {
         let row = self
-            .participations
-            .get_mut(&participation)
+            .node_executions
+            .get_mut(&node_execution)
             .ok_or(TaskExecutionError::UnknownOperation)?;
         if !row.resolved {
             row.resolved = true;
@@ -151,7 +151,7 @@ impl DiagnosticSourcesState {
         Ok(())
     }
     pub(crate) fn info_resolved(&self) -> bool {
-        self.resolved == self.participations.len()
+        self.resolved == self.node_executions.len()
     }
     pub(crate) fn split_pending(&self) -> bool {
         self.split == SplitDiagnosticObservation::Pending
@@ -168,7 +168,7 @@ impl DiagnosticSourcesState {
 #[derive(Debug)]
 pub(crate) struct DiagnosticSourceAssembly {
     frontier: DiagnosticSourceFrontier,
-    after: Option<ParticipationRef>,
+    after: Option<NodeExecutionRef>,
     output: Vec<(novarocks_cluster_types::WorkerProcessId, NonZeroU64)>,
     done: bool,
 }
@@ -190,21 +190,21 @@ impl DiagnosticSourceAssembly {
         }
         let next = match self.after {
             Some(after) => state
-                .participations
+                .node_executions
                 .range((Excluded(after), Unbounded))
                 .next(),
-            None => state.participations.first_key_value(),
+            None => state.node_executions.first_key_value(),
         };
-        let Some((&participation, row)) = next else {
+        let Some((&node_execution, row)) = next else {
             self.done = true;
             return true;
         };
-        self.after = Some(participation);
+        self.after = Some(node_execution);
         if let Some((ordinal, reference)) = row.contribution
             && ordinal <= self.frontier.contributions
         {
             self.output
-                .push((participation.worker_process_id(), reference.0));
+                .push((node_execution.worker_process_id(), reference.0));
         }
         true
     }

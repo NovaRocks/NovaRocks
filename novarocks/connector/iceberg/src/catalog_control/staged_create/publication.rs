@@ -36,7 +36,7 @@ use crate::iceberg::{Error, ErrorKind};
 use async_trait::async_trait;
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_connector_api::connector::ExternalMutationOutcome;
-use novarocks_connector_types::ProviderBindingEpoch;
+use novarocks_connector_types::LocalConnectorBindingEpoch;
 
 fn iceberg_error(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::DataInvalid, message)
@@ -279,7 +279,7 @@ impl PublicationPreparer for CreatePublisher {
         self: Arc<Self>,
         request: FrozenRequest,
         descriptor: PublicationDescriptor,
-        generation: ProviderBindingEpoch,
+        generation: LocalConnectorBindingEpoch,
         preparation: ConnectorRequestContext,
     ) -> PreparationResult<PreparedPublication> {
         preparation.check_active()?;
@@ -495,7 +495,7 @@ mod tests {
     use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_connector_types::CreatePolicy;
     use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId,
+        CatalogName, ConnectorMutationOperationId, ConnectorName,
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
     use std::time::Duration;
@@ -564,11 +564,11 @@ mod tests {
                 .unwrap(),
             );
             let adapter = IcebergStagedCreateAdapter::try_new(Arc::new(IcebergMetadata::new(
-                ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                    instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+                CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("iceberg").unwrap(),
+                    catalog_name: CatalogName::parse("ice").unwrap(),
                 },
-                novarocks_connector_types::testkit::provider_binding_epoch(),
+                novarocks_connector_types::testkit::local_connector_binding_epoch(),
                 runtime.clone(),
             )))
             .unwrap();
@@ -899,10 +899,10 @@ mod tests {
             Mutex<Option<std::sync::Weak<super::super::scoped_publication::PublicationOriginal>>>,
     }
     impl ConnectorStagedCreate for OriginalFixtureCapability {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.adapter.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.adapter.incarnation
         }
         fn prepare(
@@ -1082,7 +1082,7 @@ mod tests {
             );
             assert_eq!(failure.message(), "Table db.t already exists");
             std::future::poll_fn(|cx| execution.poll_closed(cx)).await;
-            assert!(receiving.observation().provider_exited());
+            assert!(receiving.observation().connector_call_exited());
             let posts = server.requests_to("POST", "/v1/namespaces/db/tables/t");
             let [post] = posts.as_slice() else {
                 panic!("one create publication attempt per loser");
@@ -1160,7 +1160,7 @@ mod tests {
                 .get(&operation),
             Some(OperationState::Publishing { .. })
         ));
-        assert!(!receiving.observation().provider_exited());
+        assert!(!receiving.observation().connector_call_exited());
         assert!(data.exists());
         drop(source);
         drop(execution);
@@ -1237,7 +1237,7 @@ mod tests {
         .unwrap_err();
         assert!(cause.is::<OriginalDropPanic>());
         assert!(receiving.observation().foreign_exit_unproven());
-        assert!(!receiving.observation().provider_exited());
+        assert!(!receiving.observation().connector_call_exited());
         assert_eq!(source.body_for_test(), (true, true));
         assert!(execution.poll_closed(&mut cx).is_pending());
         assert_eq!(

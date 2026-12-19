@@ -20,8 +20,8 @@
 use super::*;
 use crate::control_runtime::{
     establish_ingress::EstablishMaterializationLoan,
-    participation_host::failure::ScopePublicationsDrained,
-    participation_host_jobs::ParticipationDomainInstance,
+    node_execution_host::failure::ScopePublicationsDrained,
+    node_execution_host_jobs::NodeExecutionDomainInstance,
     preparation::{HostFairnessGroup, QueuedPreparation},
 };
 use std::{
@@ -33,7 +33,7 @@ use std::{
 pub(super) struct Capture {
     authority: Option<ExitObligation>,
     source: Option<EstablishMaterializationLoan>,
-    instance: Option<ParticipationDomainInstance>,
+    instance: Option<NodeExecutionDomainInstance>,
 }
 pub(super) enum ComparisonState {
     Idle,
@@ -64,7 +64,7 @@ impl QueuedPreparation for EstablishComparisonJob {
         &self,
         _: novarocks_control_runtime_core::identity::ScopeId,
     ) -> HostFairnessGroup {
-        HostFairnessGroup::Participation(self.route.participation)
+        HostFairnessGroup::NodeExecution(self.route.node_execution)
     }
 }
 impl EstablishComparisonJob {
@@ -83,7 +83,7 @@ impl EstablishComparisonJob {
             let cancelled = {
                 let leg = self
                     .route
-                    .participation_leg
+                    .node_execution_leg
                     .lock()
                     .expect("original comparison start");
                 leg.cancelled || self.route.runtime.snapshot(self.route.actor)?.failed
@@ -96,7 +96,7 @@ impl EstablishComparisonJob {
                     original
                         .instance
                         .as_mut()
-                        .expect("original Participation instance")
+                        .expect("original NodeExecution instance")
                         .compare_establish_on_host(
                             original
                                 .source
@@ -113,7 +113,7 @@ impl EstablishComparisonJob {
             capture
                 .instance
                 .as_mut()
-                .expect("original Participation instance")
+                .expect("original NodeExecution instance")
                 .finish_on_host();
             drop(capture.instance.take());
             drop(capture.source.take());
@@ -127,7 +127,7 @@ impl EstablishComparisonJob {
                     .expect("same original route authority");
                 let mut leg = self
                     .route
-                    .participation_leg
+                    .node_execution_leg
                     .lock()
                     .expect("original comparison return");
                 assert!(matches!(leg.comparison, ComparisonState::InFlight));
@@ -158,7 +158,7 @@ impl EstablishComparisonJob {
         drop(capture.authority.take());
         let mut leg = self
             .route
-            .participation_leg
+            .node_execution_leg
             .lock()
             .expect("original unresolved comparison");
         assert!(matches!(leg.comparison, ComparisonState::InFlight));
@@ -179,44 +179,44 @@ impl Drop for EstablishComparisonJob {
 impl EstablishRouteCustody {
     pub(crate) fn bind_host_jobs(
         &self,
-        jobs: Option<ParticipationHostJobs>,
+        jobs: Option<NodeExecutionHostJobs>,
         execution_scope: &ScopeHandle,
-        participation_notice: ParticipationReadyNotice,
+        node_execution_notice: NodeExecutionReadyNotice,
     ) -> Result<(), EstablishRouteError> {
         let mut leg = self
-            .participation_leg
+            .node_execution_leg
             .lock()
-            .expect("original route Participation binding");
+            .expect("original route NodeExecution binding");
         if !matches!(leg.phase, ProbePhase::Constructing) || leg.scope.is_none() || leg.bound {
             return Err(EstablishRouteError::WrongPhase);
         }
         if let Some(jobs) = &jobs
-            && !jobs.belongs_to_participation(
+            && !jobs.belongs_to_node_execution(
                 &self.runtime,
                 self.actor,
-                self.participation,
+                self.node_execution,
                 execution_scope,
             )
         {
             return Err(EstablishRouteError::WrongOwner);
         }
-        if !participation_notice.matches_registration(&self.runtime, &self.registration)
-            || participation_notice.participation() != self.participation
+        if !node_execution_notice.matches_registration(&self.runtime, &self.registration)
+            || node_execution_notice.node_execution() != self.node_execution
         {
             return Err(EstablishRouteError::WrongOwner);
         }
         leg.jobs = jobs;
-        leg.participation_notice = Some(participation_notice);
+        leg.node_execution_notice = Some(node_execution_notice);
         leg.bound = true;
         Ok(())
     }
     pub(crate) fn notify_progress(&self) {
         self.notice.notify();
         let notice = self
-            .participation_leg
+            .node_execution_leg
             .lock()
             .expect("original route progress notice")
-            .participation_notice
+            .node_execution_notice
             .clone();
         if let Some(notice) = notice {
             // A host claim alone cannot reopen a completed finite route
@@ -224,7 +224,7 @@ impl EstablishRouteCustody {
             notice.notify();
             return;
         }
-        // A never-bound route has no Participation inventory row or revision.
+        // A never-bound route has no NodeExecution inventory row or revision.
         match self.runtime.notify_host_actor(&self.registration) {
             Ok(())
             | Err(ActorTurnError::UnknownActor | ActorTurnError::EffectTicketOriginMismatch) => {}
@@ -232,12 +232,12 @@ impl EstablishRouteCustody {
         }
     }
     /// Only a real Core comparison request can move this route's one authority.
-    /// No Work, report, reply, raw input or Participation instance is recreated.
+    /// No Work, report, reply, raw input or NodeExecution instance is recreated.
     pub(crate) fn take_comparison_job(
         self: &Arc<Self>,
     ) -> Result<Option<EstablishComparisonJob>, EstablishRouteError> {
         let mut leg = self
-            .participation_leg
+            .node_execution_leg
             .lock()
             .expect("original routed comparison");
         if leg.cancelled
@@ -290,10 +290,10 @@ impl EstablishRouteCustody {
             }))),
         }))
     }
-    /// The Participation lane retries only an actual M decision or physical return.
+    /// The NodeExecution lane retries only an actual M decision or physical return.
     pub(crate) fn advance_replay(&self) -> Result<(), EstablishRouteError> {
         let mut leg = self
-            .participation_leg
+            .node_execution_leg
             .lock()
             .expect("original replay continuation");
         if leg.cancelled || self.runtime.snapshot(self.actor)?.failed {
@@ -311,13 +311,13 @@ impl EstablishRouteCustody {
                 ) && leg
                     .jobs
                     .as_ref()
-                    .is_some_and(ParticipationHostJobs::actual_establishment_decided) =>
+                    .is_some_and(NodeExecutionHostJobs::actual_establishment_decided) =>
             {
                 None
             }
             _ => return Ok(()),
         };
-        if !self.retire_participation_input(&mut leg)? {
+        if !self.retire_node_execution_input(&mut leg)? {
             return Ok(());
         }
         leg.comparison = ComparisonState::Idle;
@@ -325,7 +325,7 @@ impl EstablishRouteCustody {
     }
     pub(crate) fn return_comparison_failure(&self) -> Result<(), EstablishRouteError> {
         let mut leg = self
-            .participation_leg
+            .node_execution_leg
             .lock()
             .expect("original comparison failure verdict");
         if !matches!(leg.comparison, ComparisonState::Unresolved { .. })
@@ -337,7 +337,7 @@ impl EstablishRouteCustody {
         }
         self.fill_owner_failed(&mut leg)
     }
-    fn fill_owner_failed(&self, leg: &mut ParticipationLeg) -> Result<(), EstablishRouteError> {
+    fn fill_owner_failed(&self, leg: &mut NodeExecutionLeg) -> Result<(), EstablishRouteError> {
         let root = self
             .root_leg
             .lock()
@@ -351,7 +351,7 @@ impl EstablishRouteCustody {
                     work: self.root_author.work(),
                     request: None,
                     command: ControlInput::RoutedHeaderOwnerFailed {
-                        participation: self.participation,
+                        node_execution: self.node_execution,
                         request: self.request.request,
                     },
                 }),
@@ -366,9 +366,9 @@ impl EstablishRouteCustody {
         stage: &ScopePublicationsDrained<'_>,
     ) -> Result<(), EstablishRouteError> {
         let mut leg = self
-            .participation_leg
+            .node_execution_leg
             .lock()
-            .expect("original failed Participation route");
+            .expect("original failed NodeExecution route");
         stage
             .validate(&self.runtime, self.actor)
             .map_err(EstablishRouteError::ActorTurn)?;

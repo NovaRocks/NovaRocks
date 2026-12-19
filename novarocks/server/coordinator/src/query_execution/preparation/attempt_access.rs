@@ -78,7 +78,7 @@ impl PreparedAttemptAccess {
                 };
                 if reads.get(*occurrence).is_none() {
                     return Err(format!(
-                        "completed plan scans provider read occurrence {} with no frozen read",
+                        "completed plan scans connector read occurrence {} with no frozen read",
                         occurrence.get(),
                     ));
                 }
@@ -104,7 +104,7 @@ impl PreparedAttemptAccess {
         self,
         plan: &novarocks_physical_plan::PhysicalPlan,
         mut reads: BTreeMap<
-            novarocks_physical_plan::ProviderReadOccurrenceId,
+            novarocks_physical_plan::ConnectorReadOccurrenceId,
             FrozenReadCapability,
         >,
     ) -> ConnectorAttemptAccessPlan {
@@ -149,7 +149,7 @@ impl PreparedAttemptAccess {
 
 pub(crate) fn attempt_access_for_completed_plan(
     plan: &novarocks_physical_plan::PhysicalPlan,
-    mut reads: BTreeMap<novarocks_physical_plan::ProviderReadOccurrenceId, FrozenReadCapability>,
+    mut reads: BTreeMap<novarocks_physical_plan::ConnectorReadOccurrenceId, FrozenReadCapability>,
 ) -> Result<ConnectorAttemptAccessPlan, String> {
     // A capability cannot be copied, so each is taken out as its scan claims
     // it. Two scans claiming one occurrence would leave the second with
@@ -170,7 +170,7 @@ pub(crate) fn attempt_access_for_completed_plan(
                 scan_table,
             } = reads.remove(occurrence).ok_or_else(|| {
                 format!(
-                    "completed plan scans provider read occurrence {} with no frozen read",
+                    "completed plan scans connector read occurrence {} with no frozen read",
                     occurrence.get()
                 )
             })?;
@@ -256,7 +256,7 @@ impl ConnectorAttemptAccessEntry {
             catalog_properties.handle()
         );
         assert_eq!(
-            access.frozen().binding().descriptor(),
+            &access.frozen().binding().catalog_binding(),
             planning_pin.binding().descriptor()
         );
         Arc::new(Self {

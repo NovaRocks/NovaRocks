@@ -136,7 +136,7 @@ pub(crate) fn theta_type_description(value: &DataType) -> novarocks_failure_type
 impl novarocks_failure_types::FailureProjection for IcebergThetaError {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
-        // These are the provider's existing outer operational/refusal channels.
+        // These are the connector's existing outer operational/refusal channels.
         // No per-row data is promoted through this internal statistics aggregate.
         let (class, code) = match self {
             Self::UnsupportedInputType(_) => (FailureClass::Invariant, 200),

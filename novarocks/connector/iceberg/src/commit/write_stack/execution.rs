@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Backend-local Iceberg writers for the provider-neutral write stack.
+//! Backend-local Iceberg writers for the connector-neutral write stack.
 //!
-//! One pipeline driver owns one writer for its whole lifetime. A writer stages
+//! One driver owns one writer for its whole lifetime. A writer stages
 //! artifacts and describes each one as an independent commit fragment; it has
 //! no catalog client and no commit capability at all.
 //!
@@ -43,7 +43,6 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{
     CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceDescriptor,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -98,7 +97,7 @@ impl ConnectorWriteExecution for IcebergWriteStackExecution {
         &self,
         request: ConnectorOpenWriterRequest,
     ) -> Result<Box<dyn ConnectorBatchWriter>, ConnectorError> {
-        // The adapter is the only door back to the provider domain, and it is
+        // The adapter is the only door back to the connector domain, and it is
         // bound to this exact generation, so a handle minted by any other
         // generation cannot open a writer here.
         #[cfg(novarocks_dev_controls)]
@@ -135,16 +134,12 @@ impl ConnectorWriteExecution for IcebergWriteStackExecution {
 /// generation.
 #[derive(Clone)]
 pub struct IcebergWriteStackExecutionFactory {
-    descriptor: ConnectorInstanceDescriptor,
     binding: IcebergReadBinding,
 }
 
 impl IcebergWriteStackExecutionFactory {
-    pub fn new(descriptor: ConnectorInstanceDescriptor, binding: IcebergReadBinding) -> Self {
-        Self {
-            descriptor,
-            binding,
-        }
+    pub fn new(binding: IcebergReadBinding) -> Self {
+        Self { binding }
     }
 }
 
@@ -154,16 +149,12 @@ impl ConnectorWriteExecutionFactory for IcebergWriteStackExecutionFactory {
         properties: &CatalogProperties,
     ) -> Result<Arc<dyn ConnectorWriteExecution>, ConnectorError> {
         let catalog_handle = properties.handle().clone();
-        if self.descriptor.instance_id != *catalog_handle.catalog_name() {
-            return Err(error(
-                ConnectorErrorKind::InvalidRequest,
-                "Iceberg write execution factory does not own this catalog",
-            ));
-        }
         let binding = self.binding.bind_catalog(properties)?;
         let adapter = crate::commit::write_stack::runtime::build_write_adapter(
-            self.descriptor.clone(),
-            catalog_handle.clone(),
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                catalog_handle.clone(),
+                properties.connector_name().clone(),
+            ),
         );
         Ok(Arc::new(IcebergWriteStackExecution::new(
             catalog_handle,
@@ -559,7 +550,7 @@ impl ConnectorBatchWriter for IcebergDataStackWriter {
         self.lifecycle = WriterLifecycle::Aborting;
         self.writer.close_for_abort();
         drop(self.buffer_charge.take());
-        // The same unsealed journal activates the Provider's existing cleanup
+        // The same unsealed journal activates the Connector's existing cleanup
         // phase once; Task stop still forbids append/finish work.
         self.cleanup.run(&self.staged_paths).await?;
         self.writer.complete_abort();

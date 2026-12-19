@@ -20,7 +20,7 @@
 use crate::mv::domain::iceberg_refresh::async_preparation::private_aggregate_refresh::{
     AggregateScopedRepairKind, AppendOnlyAggregateKind, PreparedAggregateRepairToSlice,
 };
-use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_types::LocalConnectorBindingKey;
 use novarocks_mv::product::MvRefreshAttemptIdentity;
 use std::sync::Arc;
 
@@ -199,15 +199,15 @@ impl PreparedMvRefreshWrite {
         }
     }
 
-    /// Borrow the caller-owned artifact and receiving Source for Provider begin.
+    /// Borrow the caller-owned artifact and receiving Source for Connector begin.
     /// The exact target binding is retained by that same caller; incremental
-    /// input fields are projected from it without another Provider observation.
+    /// input fields are projected from it without another Connector observation.
     pub(crate) async fn begin_session_in(
         &self,
         context: novarocks_connector_api::connector::ConnectorRequestContext,
         exact_lease: &novarocks_connector_api::connector::ConnectorWrite,
         planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
-        typed_connector_control: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
+        connector_control_host: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
         target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
         receiving: &crate::query_execution::write_session::WriteBeginReceiving,
     ) -> Result<
@@ -221,7 +221,7 @@ impl PreparedMvRefreshWrite {
                     context,
                     exact_lease,
                     planning_pin,
-                    typed_connector_control,
+                    connector_control_host,
                     receiving,
                 )
                 .await
@@ -234,7 +234,7 @@ impl PreparedMvRefreshWrite {
                     context,
                     exact_lease,
                     planning_pin,
-                    typed_connector_control,
+                    connector_control_host,
                     target,
                     receiving,
                 )
@@ -248,7 +248,7 @@ impl PreparedMvRefreshWrite {
                     context,
                     exact_lease,
                     planning_pin,
-                    typed_connector_control,
+                    connector_control_host,
                     target,
                     receiving,
                 )
@@ -275,14 +275,14 @@ async fn begin_incremental(
     context: novarocks_connector_api::connector::ConnectorRequestContext,
     exact_lease: &novarocks_connector_api::connector::ConnectorWrite,
     planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
-    typed_connector_control: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
+    connector_control_host: &std::sync::Arc<novarocks_catalog::ConnectorControlHost>,
     target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
     receiving: &crate::query_execution::write_session::WriteBeginReceiving,
 ) -> Result<
     std::sync::Arc<crate::query_execution::write_session::ConnectorWriteSession>,
     novarocks_connector_types::ConnectorError,
 > {
-    if !exact_lease.matches_provider_binding_key(&request.observed_binding)
+    if !exact_lease.matches_local_connector_binding_key(&request.observed_binding)
         || exact_lease.control_runtime_id() != planning_pin.control_runtime_id()
         || !std::sync::Arc::ptr_eq(target.planning_pin().binding(), planning_pin.binding())
         || target.handle() != request.target_table()
@@ -307,7 +307,7 @@ async fn begin_incremental(
         context,
         exact_lease,
         planning_pin,
-        typed_connector_control,
+        connector_control_host,
         receiving,
     )
     .await
@@ -316,7 +316,7 @@ async fn begin_incremental(
 /// Coordinator lifecycle artifact assembled from SQL facts and a reserved attempt.
 pub struct PreparedMvRefresh {
     pub attempt: MvRefreshAttemptIdentity,
-    pub observed_binding: ConnectorProviderBindingKey,
+    pub observed_binding: LocalConnectorBindingKey,
     pub finalize: MvRefreshFinalizeFacts,
     pub work: PreparedMvRefreshWork,
 }

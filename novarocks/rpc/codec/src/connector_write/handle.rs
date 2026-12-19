@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Validation of the provider-neutral writer-handle carrier.
+//! Validation of the connector-neutral writer-handle carrier.
 
 use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload};
 use novarocks_proto::connector_write as dto;
@@ -26,12 +26,12 @@ use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 
 /// A writer handle whose public envelope is structurally valid and bounded.
 ///
-/// The public codec deliberately retains only the provider-neutral envelope.
-/// The installed provider binding validates provider, catalog generation and
+/// The public codec deliberately retains only the connector-neutral envelope.
+/// The installed connector binding validates connector, catalog generation and
 /// payload category before interpreting the private bytes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidatedWriterHandle {
-    provider_payload: ConnectorEncodedPayload,
+    connector_payload: ConnectorEncodedPayload,
 }
 
 impl ValidatedWriterHandle {
@@ -46,36 +46,36 @@ impl ValidatedWriterHandle {
                 ),
             ));
         }
-        let provider_payload = crate::connector_common::decode_embedded_connector_payload(
-            raw.provider_payload.as_ref(),
+        let connector_payload = crate::connector_common::decode_embedded_connector_payload(
+            raw.connector_payload.as_ref(),
             ConnectorCodecCategory::WriteHandle,
             MAX_WRITER_HANDLE_ENCODED_BYTES,
-            path.field("provider_payload"),
+            path.field("connector_payload"),
         )?;
-        Ok(Self { provider_payload })
+        Ok(Self { connector_payload })
     }
 
-    pub const fn provider_payload(&self) -> &ConnectorEncodedPayload {
-        &self.provider_payload
+    pub const fn connector_payload(&self) -> &ConnectorEncodedPayload {
+        &self.connector_payload
     }
 
-    pub fn into_provider_payload(self) -> ConnectorEncodedPayload {
-        self.provider_payload
+    pub fn into_connector_payload(self) -> ConnectorEncodedPayload {
+        self.connector_payload
     }
 
     /// Rebuild the canonical public protobuf without retaining a second copy.
     pub fn as_proto(&self) -> dto::ConnectorWriterHandle {
         dto::ConnectorWriterHandle {
-            provider_payload: Some(crate::connector_common::encode_connector_payload_message(
-                &self.provider_payload,
+            connector_payload: Some(crate::connector_common::encode_connector_payload_message(
+                &self.connector_payload,
             )),
         }
     }
 
     pub fn into_proto(self) -> dto::ConnectorWriterHandle {
         dto::ConnectorWriterHandle {
-            provider_payload: Some(crate::connector_common::encode_connector_payload_message(
-                &self.provider_payload,
+            connector_payload: Some(crate::connector_common::encode_connector_payload_message(
+                &self.connector_payload,
             )),
         }
     }
@@ -85,35 +85,34 @@ impl ValidatedWriterHandle {
 mod tests {
     use bytes::Bytes;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId,
-        ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader, ConnectorName,
     };
 
     use super::*;
 
     fn raw(category: ConnectorCodecCategory) -> dto::ConnectorWriterHandle {
-        let catalog = ConnectorInstanceId::try_from_canonical("lake").unwrap();
+        let catalog = CatalogName::try_from_canonical("lake").unwrap();
         let payload = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                ConnectorProviderId::parse("test").unwrap(),
+                ConnectorName::parse("test").unwrap(),
                 CatalogHandle::new(catalog, CatalogVersion::from_bytes([7; 32])),
                 category,
             ),
             Bytes::from_static(b"private"),
         );
         dto::ConnectorWriterHandle {
-            provider_payload: Some(crate::connector_common::encode_connector_payload_message(
+            connector_payload: Some(crate::connector_common::encode_connector_payload_message(
                 &payload,
             )),
         }
     }
 
     #[test]
-    fn retains_only_the_validated_provider_payload() {
+    fn retains_only_the_validated_connector_payload() {
         let raw = raw(ConnectorCodecCategory::WriteHandle);
         let validated =
             ValidatedWriterHandle::parse(raw.clone(), FieldPath::root("writer_handle")).unwrap();
-        assert_eq!(validated.provider_payload().payload().as_ref(), b"private");
+        assert_eq!(validated.connector_payload().payload().as_ref(), b"private");
         assert_eq!(validated.as_proto(), raw);
     }
 
@@ -121,12 +120,12 @@ mod tests {
     fn rejects_a_missing_payload() {
         let error = ValidatedWriterHandle::parse(
             dto::ConnectorWriterHandle {
-                provider_payload: None,
+                connector_payload: None,
             },
             FieldPath::root("writer_handle"),
         )
         .unwrap_err();
-        assert_eq!(error.path().to_string(), "writer_handle.provider_payload");
+        assert_eq!(error.path().to_string(), "writer_handle.connector_payload");
     }
 
     #[test]
@@ -138,7 +137,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error.path().to_string(),
-            "writer_handle.provider_payload.header"
+            "writer_handle.connector_payload.header"
         );
     }
 }

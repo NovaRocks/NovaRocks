@@ -27,7 +27,7 @@ use novarocks_connector_api::connector::{
 mod summary;
 
 pub(super) struct ReadBody {
-    provider: Option<IcebergMetadata>,
+    connector: Option<IcebergMetadata>,
     request: Option<ConnectorTableRequest>,
     facts: Option<crate::metadata::IcebergPreparedTableFacts>,
     metadata: Option<ConnectorTableMetadata>,
@@ -65,7 +65,7 @@ impl novarocks_failure_types::FailureProjection for ReadQuotaFailure {
 pub(super) fn checked_read(error: ReadFailure) -> ConnectorError {
     use novarocks_connector_api::connector::ConnectorScopedBeginCause;
     match error.into_cause() {
-        ConnectorScopedBeginCause::Provider(error) => error,
+        ConnectorScopedBeginCause::Connector(error) => error,
         ConnectorScopedBeginCause::OriginalResult(error) => {
             let kind = match error.class() {
                 OriginalResultCheckClass::Control => ConnectorErrorKind::Interrupted,
@@ -113,14 +113,14 @@ impl ReadBody {
         scope.active().map_err(checked_read)?;
         let facts = self.facts.as_ref().expect("original prepared read facts");
         self.metadata = Some(
-            self.provider
+            self.connector
                 .as_ref()
                 .unwrap()
                 .statistics_read_metadata(facts)?,
         );
         let metadata = self.metadata.as_ref().expect("original metadata receiver");
         self.payload = Some(
-            self.provider
+            self.connector
                 .as_ref()
                 .unwrap()
                 .table_payload(&metadata.table)?,
@@ -144,9 +144,9 @@ impl ReadBody {
                 scope,
             )?;
             let binding = self
-                .provider
+                .connector
                 .as_ref()
-                .expect("original summary provider")
+                .expect("original summary connector")
                 .table_object_binding_from_metadata(
                     self.metadata.take().expect("original summary metadata"),
                 )?;
@@ -158,15 +158,15 @@ impl ReadBody {
 
 impl IcebergMetadataCpuOriginal {
     pub(crate) fn summary_read_source(
-        provider: IcebergMetadata,
+        connector: IcebergMetadata,
         request: ConnectorTableRequest,
         original: ConnectorOriginalResultScope,
     ) -> Arc<Self> {
         Self::new(
-            provider.descriptor().clone(),
-            provider.incarnation(),
+            connector.descriptor().clone(),
+            connector.incarnation(),
             CpuBody::Read(Box::new(ReadBody {
-                provider: Some(provider),
+                connector: Some(connector),
                 request: Some(request),
                 original,
                 facts: None,
@@ -185,7 +185,7 @@ impl IcebergMetadataCpuOriginal {
     async fn read_original(
         self: Arc<Self>,
         cpu: Arc<dyn StatisticsCpuPort>,
-        metadata: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        metadata: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> Result<(), ConnectorError> {
         let result = self.drive_read(&cpu, &metadata).await;
         // Ordinary result is received into the original body before this F
@@ -204,7 +204,7 @@ impl IcebergMetadataCpuOriginal {
     async fn drive_read(
         self: &Arc<Self>,
         cpu: &Arc<dyn StatisticsCpuPort>,
-        metadata: &Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        metadata: &Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> Result<(), ConnectorError> {
         {
             let mut loan = BodyLoan::take(self);
@@ -214,19 +214,19 @@ impl IcebergMetadataCpuOriginal {
             let capture = CaptureScope::new(&body.original).map_err(checked_read)?;
             capture.active().map_err(checked_read)?;
             let preparation = body
-                .provider
+                .connector
                 .as_ref()
                 .unwrap()
                 .prepare_statistics_summary_table(body.request.as_ref().unwrap().clone())
                 .await?;
             body.facts = Some(
                 preparation.into_facts::<crate::metadata::IcebergPreparedTableFacts>(
-                    &body.provider.as_ref().unwrap().descriptor().instance_id,
+                    &body.connector.as_ref().unwrap().descriptor().catalog_name,
                 )?,
             );
         }
         let mut input =
-            Some(novarocks_connector_api::connector::ProviderMetadataCpuInput(self.clone()));
+            Some(novarocks_connector_api::connector::ConnectorMetadataCpuInput(self.clone()));
         metadata.submit_metadata_in(&mut input)?;
         std::future::poll_fn(|cx| metadata.poll_finished(cx)).await?;
         let empty_summary = {
@@ -263,7 +263,7 @@ impl IcebergMetadataCpuOriginal {
             })?;
             let table = IcebergMetadata::statistics_read_physical(body.facts.as_ref().unwrap());
             body.snapshot = Some(IcebergMetadataCpuOriginal::read_snapshot_source(
-                body.provider.as_ref().unwrap().clone(),
+                body.connector.as_ref().unwrap().clone(),
                 table.clone(),
                 snapshot,
                 body.request.as_ref().unwrap().context.clone(),
@@ -310,16 +310,16 @@ async fn run_read(
     futures::future::poll_fn(|cx| cpu.poll_finished(cx)).await
 }
 impl StatisticsSummaryReadOriginal for IcebergMetadataCpuOriginal {
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
         self.incarnation
     }
     fn read(
         self: Arc<Self>,
         cpu: Arc<dyn StatisticsCpuPort>,
-        metadata: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        metadata: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> StatisticsSessionFuture<'static, ()> {
         Box::pin(Self::read_original(self, cpu, metadata))
     }
@@ -342,7 +342,7 @@ impl StatisticsSummaryReadOriginal for IcebergMetadataCpuOriginal {
             body.payload.take(),
             body.facts.take(),
             body.request.take(),
-            body.provider.take(),
+            body.connector.take(),
         );
         drop(inputs); // foreign Drop is outside the mutex, original paid scope stays in body
         body.closed = true;
@@ -444,7 +444,7 @@ mod failure_geometry_tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
     #[test]
-    fn provider_error_is_moved_without_another_cause_or_diagnostic_carrier() {
+    fn connector_error_is_moved_without_another_cause_or_diagnostic_carrier() {
         let input = super::super::scoped_snapshot::raw_read_failure(crate::iceberg::Error::new(
             crate::iceberg::ErrorKind::TableNotFound,
             "private original table",

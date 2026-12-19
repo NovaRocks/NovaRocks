@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Resolve provider-owned snapshot summary declarations.
+//! Resolve connector-owned snapshot summary declarations.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -23,14 +23,14 @@ pub(super) fn merge_snapshot_summary_properties(
     mut built_in: HashMap<String, String>,
     snapshot_properties: &BTreeMap<String, String>,
 ) -> Result<HashMap<String, String>, String> {
-    let provider_properties = snapshot_properties.clone();
-    for key in provider_properties.keys() {
+    let connector_properties = snapshot_properties.clone();
+    for key in connector_properties.keys() {
         if built_in.contains_key(key) {
             return Err(format!(
                 "snapshot property {key} conflicts with built-in summary field"
             ));
         }
     }
-    built_in.extend(provider_properties);
+    built_in.extend(connector_properties);
     Ok(built_in)
 }

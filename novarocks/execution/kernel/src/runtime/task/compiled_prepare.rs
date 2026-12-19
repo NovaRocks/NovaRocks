@@ -35,7 +35,7 @@ use crate::exec::fragment::error::{
 use crate::exec::fragment::program::FragmentSinkKind;
 use crate::exec::node::table_finish::TableFinishRuntimeBinding;
 use crate::exec::node::table_writer::TableWriterRuntimeBinding;
-use crate::exec::operators::ResultBufferSinkFactory;
+use crate::exec::operators::ResultBufferSinkOperatorFactory;
 use crate::exec::pipeline::executor::prepare_compiled_program_with_sink_materializer;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::task::exchange::materialize_compiled_exchange_receivers;
@@ -198,7 +198,7 @@ impl CompiledWriterBindings {
     }
 
     /// The bindings cover exactly the program's writer family: one writer
-    /// capability per TableWriter, which is exactly a node with a provider
+    /// capability per TableWriter, which is exactly a node with a connector
     /// recipe, bound for the recipe's own write binding; one validation
     /// authority per TableFinish; nothing else.
     pub fn validate(&self, program: &LocalProgram) -> crate::runtime::task::ExecutionResult<()> {
@@ -656,14 +656,16 @@ fn prepare_compiled_task_in(
                     )
                 })?;
                 Some(
-                    crate::exec::operators::RootResultSinkFactory::try_new_boxed(session, dop)
-                        .map_err(|error| {
-                            LocalTaskLaunchError::from_failure(
-                                LocalTaskLaunchStage::Materialize,
-                                LocalTaskLaunchErrorKind::Materialization,
-                                error.into(),
-                            )
-                        })? as Box<dyn OperatorFactory>,
+                    crate::exec::operators::RootResultSinkOperatorFactory::try_new_boxed(
+                        session, dop,
+                    )
+                    .map_err(|error| {
+                        LocalTaskLaunchError::from_failure(
+                            LocalTaskLaunchStage::Materialize,
+                            LocalTaskLaunchErrorKind::Materialization,
+                            error.into(),
+                        )
+                    })? as Box<dyn OperatorFactory>,
                 )
             }
             Some(StaticSinkProgram::Result) => {
@@ -679,8 +681,10 @@ fn prepare_compiled_task_in(
                         .into(),
                     )
                 })?;
-                Some(Box::new(ResultBufferSinkFactory::new(session, None))
-                    as Box<dyn OperatorFactory>)
+                Some(
+                    Box::new(ResultBufferSinkOperatorFactory::new(session, None))
+                        as Box<dyn OperatorFactory>,
+                )
             }
             _ => None,
         };

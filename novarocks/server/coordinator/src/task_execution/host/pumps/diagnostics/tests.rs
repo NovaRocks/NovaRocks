@@ -41,7 +41,7 @@ use novarocks_execution_types::{
     FinalTaskInfoKey, TaskExecutionCounters, TaskFinalCounters, TaskStopVersion,
 };
 use novarocks_execution_types::{
-    OperatorCounter, OperatorStatistics, SafeDetail, TaskOutputFacts, TaskState, TaskStatus,
+    OperatorCounter, OperatorStats, SafeDetail, TaskOutputFacts, TaskState, TaskStatus,
     TaskStatusVersion,
 };
 use std::{
@@ -54,13 +54,13 @@ struct OriginalTransport {
     reads: Mutex<VecDeque<(TaskIdentity, Arc<FinalTaskInfo>)>>,
 }
 impl TaskResultTransport for OriginalTransport {
-    fn final_participation_info(
+    fn final_node_execution_info(
         &self,
-        _: novarocks_execution_types::ParticipationRef,
+        _: novarocks_execution_types::NodeExecutionRef,
         _: tokio::time::Instant,
     ) -> futures::future::BoxFuture<
         '_,
-        Result<crate::rpc::task_result_transport::FinalParticipationInfoRead, String>,
+        Result<crate::rpc::task_result_transport::FinalNodeExecutionInfoRead, String>,
     > {
         panic!("this task-only fixture has no runtime filter contribution")
     }
@@ -138,17 +138,13 @@ fn info(task: TaskIdentity) -> Arc<FinalTaskInfo> {
 fn large_information(task: TaskIdentity) -> Arc<FinalTaskInfo> {
     let operators = (0..4096)
         .map(|operator| {
-            OperatorStatistics::new(operator, SafeDetail::new("original-scan").unwrap())
-                .with_counters(
-                    (0..64)
-                        .map(|counter| {
-                            OperatorCounter::new(
-                                SafeDetail::new("original-counter").unwrap(),
-                                counter,
-                            )
-                        })
-                        .collect(),
-                )
+            OperatorStats::new(operator, SafeDetail::new("original-scan").unwrap()).with_counters(
+                (0..64)
+                    .map(|counter| {
+                        OperatorCounter::new(SafeDetail::new("original-counter").unwrap(), counter)
+                    })
+                    .collect(),
+            )
         })
         .collect();
     Arc::new(FinalTaskInfo::try_new(key(task), operators, false).unwrap())
@@ -327,8 +323,8 @@ impl Fixture {
 async fn original_information_survives_physical_retirement_and_does_not_occupy_read_slot() {
     let first = large_information(task(1));
     let first_pointer = first.as_ref() as *const FinalTaskInfo as usize;
-    let operators_pointer = first.operator_statistics().as_ptr() as usize;
-    let counters_pointer = first.operator_statistics()[0].counters().as_ptr() as usize;
+    let operators_pointer = first.operator_stats().as_ptr() as usize;
+    let counters_pointer = first.operator_stats()[0].counters().as_ptr() as usize;
     let second = info(task(1));
     let second_pointer = second.as_ref() as *const FinalTaskInfo as usize;
     let mut f = Fixture::new(vec![(task(1), first), (task(1), second)]);
@@ -341,12 +337,12 @@ async fn original_information_survives_physical_retirement_and_does_not_occupy_r
     let taken_two = f.records.take_information(two.reference).unwrap();
     let same_one = taken_one.as_ref() as *const FinalTaskInfo as usize == first_pointer;
     let same_two = taken_two.as_ref() as *const FinalTaskInfo as usize == second_pointer;
-    let same_operators = taken_one.operator_statistics().as_ptr() as usize == operators_pointer;
+    let same_operators = taken_one.operator_stats().as_ptr() as usize == operators_pointer;
     let same_counters =
-        taken_one.operator_statistics()[0].counters().as_ptr() as usize == counters_pointer;
-    let operator_count = taken_one.operator_statistics().len();
+        taken_one.operator_stats()[0].counters().as_ptr() as usize == counters_pointer;
+    let operator_count = taken_one.operator_stats().len();
     let counters_per_operator = taken_one
-        .operator_statistics()
+        .operator_stats()
         .iter()
         .map(|v| v.counters().len())
         .collect::<Vec<_>>();
@@ -455,13 +451,13 @@ async fn pending_summary_at_original_read_exit(failed: bool) {
         polled: Arc<tokio::sync::Notify>,
     }
     impl TaskResultTransport for GatedRead {
-        fn final_participation_info(
+        fn final_node_execution_info(
             &self,
-            _: novarocks_execution_types::ParticipationRef,
+            _: novarocks_execution_types::NodeExecutionRef,
             _: tokio::time::Instant,
         ) -> futures::future::BoxFuture<
             '_,
-            Result<crate::rpc::task_result_transport::FinalParticipationInfoRead, String>,
+            Result<crate::rpc::task_result_transport::FinalNodeExecutionInfoRead, String>,
         > {
             panic!("this task-only fixture has no runtime filter contribution")
         }
@@ -636,7 +632,7 @@ async fn pending_summary_at_original_read_exit(failed: bool) {
 }
 
 #[tokio::test]
-async fn three_participations_start_short_reads_before_any_original_reply() {
+async fn three_node_executions_start_short_reads_before_any_original_reply() {
     use crate::{
         control_runtime::transport_withdrawal::AttemptEffectEnvelope,
         task_execution::host::{
@@ -652,14 +648,14 @@ async fn three_participations_start_short_reads_before_any_original_reply() {
     use novarocks_execution_types::OperationOutcome;
     struct Concurrent(Arc<tokio::sync::Barrier>);
     impl TaskResultTransport for Concurrent {
-        fn final_participation_info(
+        fn final_node_execution_info(
             &self,
-            _: ParticipationRef,
+            _: NodeExecutionRef,
             _: tokio::time::Instant,
-        ) -> futures::future::BoxFuture<'_, Result<FinalParticipationInfoRead, String>> {
+        ) -> futures::future::BoxFuture<'_, Result<FinalNodeExecutionInfoRead, String>> {
             Box::pin(async move {
                 self.0.wait().await;
-                Ok(FinalParticipationInfoRead::Unavailable(
+                Ok(FinalNodeExecutionInfoRead::Unavailable(
                     OperationOutcome::Gone,
                 ))
             })
@@ -680,7 +676,7 @@ async fn three_participations_start_short_reads_before_any_original_reply() {
     let mut commands = Vec::new();
     let deadline = MonotonicInstant::from_origin(Duration::from_secs(10));
     for i in 1..=3u64 {
-        let p = ParticipationRef::new(
+        let p = NodeExecutionRef::new(
             part.query_execution_id(),
             part.coordinator_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -694,9 +690,9 @@ async fn three_participations_start_short_reads_before_any_original_reply() {
         commands.push(AttemptEffectEnvelope::new(AttemptEffect {
             id: action,
             class: EffectClass::Settlement,
-            body: EffectBody::CollectParticipationInfo {
+            body: EffectBody::CollectNodeExecutionInfo {
                 request: request(i),
-                participation: p,
+                node_execution: p,
                 deadline,
             },
         }));
@@ -752,7 +748,7 @@ async fn three_participations_start_short_reads_before_any_original_reply() {
         let position = source
             .prepay(&effect)
             .unwrap()
-            .expect("the original participation owns its read position");
+            .expect("the original node execution owns its read position");
         let ticket = inbox.command(&parent, effect.protocol.id);
         let command = ticket.input;
         let mut original = source.bind_job(&ticket, position);
@@ -799,12 +795,12 @@ async fn three_participations_start_short_reads_before_any_original_reply() {
             drive(&inbox, &mut source, &mut retirement, false);
             while let Some((input, fact)) = inbox.try_commit_next() {
                 match fact {
-                    ExecutorFact::ParticipationInfoFinished {
-                        participation,
+                    ExecutorFact::NodeExecutionInfoFinished {
+                        node_execution,
                         request,
                         result: Err(DiagnosticReadFailure::Unavailable(OperationOutcome::Gone)),
                     } => {
-                        assert_eq!(expected.remove(&participation).unwrap().0, request);
+                        assert_eq!(expected.remove(&node_execution).unwrap().0, request);
                     }
                     ExecutorFact::ActualExit { effect } => assert!(exits.remove(&effect)),
                     other => panic!("foreign short-read effect: {other:?}"),
@@ -943,13 +939,13 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         exited: Arc<AtomicUsize>,
     }
     impl TaskResultTransport for HeldRead {
-        fn final_participation_info(
+        fn final_node_execution_info(
             &self,
-            _: novarocks_execution_types::ParticipationRef,
+            _: novarocks_execution_types::NodeExecutionRef,
             _: tokio::time::Instant,
         ) -> futures::future::BoxFuture<
             '_,
-            Result<crate::rpc::task_result_transport::FinalParticipationInfoRead, String>,
+            Result<crate::rpc::task_result_transport::FinalNodeExecutionInfoRead, String>,
         > {
             panic!("this task-only fixture has no runtime filter contribution")
         }
@@ -1071,9 +1067,9 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         .next()
         .expect("sibling with an actual-stop receipt");
     let status_only_sibling = siblings.next().expect("sibling with terminal status only");
-    let participants = graph.participations.clone();
+    let participants = graph.node_executions.clone();
     assert_eq!(participants.len(), 1);
-    let participation = participants[0];
+    let node_execution = participants[0];
     let expected_fragments = graph
         .tasks
         .iter()
@@ -1157,7 +1153,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                     FrozenTask {
                         initial_splits: Box::new([]),
                         identity: task.identity(),
-                        participation: task.participation(),
+                        node_execution: task.node_execution(),
                         task_key: task.task_key(),
                         fragment_id: task.fragment_id(),
                         split_plan_nodes: task.split_plan_nodes().into(),
@@ -1214,7 +1210,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
             .collect(),
     };
     start.plan.headers = [(
-        participation,
+        node_execution,
         FrozenHeader {
             has_runtime_filter: true,
             material: PayloadRef(NonZeroU64::new(100).unwrap()),
@@ -1242,7 +1238,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     records.bind(
         clock.clone(),
         diagnostics.clone(),
-        [(participation, start.plan.headers[&participation].material)].into(),
+        [(node_execution, start.plan.headers[&node_execution].material)].into(),
     );
     let sources = start.sources;
     let mut core = <Core as AttemptCore>::new(start).unwrap();
@@ -1253,7 +1249,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         sources,
         original_cut,
         Some(&mut record),
-    )[&participation];
+    )[&node_execution];
     let publication = AttemptPublicationOwner::new(record, Some(diagnostics));
     // Bind only passive metadata here; the real Source/HostExit composition is
     // tested separately. Deliberately never poll Backend RecordReady before the
@@ -1319,7 +1315,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                         ))
                     }))
                     .map(|fact| ReceivedObservation {
-                        participation,
+                        node_execution,
                         generation: covered_generation,
                         received_at: original_cut,
                         opening: ObservationOpening {
@@ -1469,7 +1465,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         body:
             EffectBody::ObserveProcess {
                 request: process_request,
-                participation: process_participation,
+                node_execution: process_node_execution,
             },
         ..
     }) = convergence
@@ -1479,7 +1475,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     else {
         panic!("the issued header requires original remote evidence");
     };
-    assert_eq!(process_participation, participation);
+    assert_eq!(process_node_execution, node_execution);
     assert_eq!(core.next_deadline(), Some(ready.diagnostic_deadline()));
 
     let ledger = RuntimeLedger::new(ResourceVector::default());
@@ -1654,7 +1650,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         sources.process,
         AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
             request: process_request,
-            participation,
+            node_execution,
             sampled_at: clock.now(),
             observation: MembershipObservation::ExactReplacement(
                 novarocks_cluster_types::testkit::worker_process_id(),
@@ -1676,7 +1672,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
             {
                 assert_eq!(
                     unavailable.worker_process_id(),
-                    participation.worker_process_id()
+                    node_execution.worker_process_id()
                 );
                 continue;
             }
@@ -1860,17 +1856,17 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
     assert!(process.original_registries_empty_for_fixture());
 }
 
-struct ParticipationTransport {
-    original: ParticipationRef,
-    read: Mutex<Option<FinalParticipationInfoRead>>,
+struct NodeExecutionTransport {
+    original: NodeExecutionRef,
+    read: Mutex<Option<FinalNodeExecutionInfoRead>>,
     requested: std::sync::atomic::AtomicUsize,
 }
-impl TaskResultTransport for ParticipationTransport {
-    fn final_participation_info(
+impl TaskResultTransport for NodeExecutionTransport {
+    fn final_node_execution_info(
         &self,
-        original: ParticipationRef,
+        original: NodeExecutionRef,
         _: tokio::time::Instant,
-    ) -> futures::future::BoxFuture<'_, Result<FinalParticipationInfoRead, String>> {
+    ) -> futures::future::BoxFuture<'_, Result<FinalNodeExecutionInfoRead, String>> {
         assert_eq!(original, self.original);
         self.requested
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1886,12 +1882,12 @@ impl TaskResultTransport for ParticipationTransport {
         &self,
         _: FinalTaskInfoKey,
     ) -> futures::future::BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
-        panic!("a participation read must not use a Task address")
+        panic!("a node execution read must not use a Task address")
     }
 }
 
 #[tokio::test]
-async fn original_participation_read_shares_only_the_exact_diagnostic_alias_after_stream_exit() {
+async fn original_node_execution_read_shares_only_the_exact_diagnostic_alias_after_stream_exit() {
     use crate::query_execution::lifecycle_diagnostics::RuntimeFilterTerminalRollupSnapshot;
     use crate::task_execution::host::{
         adapter::tests::start,
@@ -1933,7 +1929,7 @@ async fn original_participation_read_shares_only_the_exact_diagnostic_alias_afte
     let binding = sources.binding();
     assert_eq!(binding.activation, start.activation.identity);
     assert_eq!(binding.root, start.plan.graph.root);
-    assert_eq!(binding.participations, &[part]);
+    assert_eq!(binding.node_executions, &[part]);
     assert_eq!(
         binding.fragments,
         &[(
@@ -1972,15 +1968,15 @@ async fn original_participation_read_shares_only_the_exact_diagnostic_alias_afte
     assert!(sources.payload(lookup(earlier_ref)).is_none());
     assert!(
         lifecycle
-            .participation_report(part, later_ref)
+            .node_execution_report(part, later_ref)
             .unwrap()
             .record(&telemetry)
     );
     assert!(lifecycle.payload(lookup(later_ref)).is_none());
-    assert!(lifecycle.take_participation_records().is_none());
-    let transport = Arc::new(ParticipationTransport {
+    assert!(lifecycle.take_node_execution_records().is_none());
+    let transport = Arc::new(NodeExecutionTransport {
         original: part,
-        read: Mutex::new(Some(FinalParticipationInfoRead::Available(telemetry))),
+        read: Mutex::new(Some(FinalNodeExecutionInfoRead::Available(telemetry))),
         requested: Default::default(),
     });
     let records = DiagnosticRecords::new(transport.clone());
@@ -1990,7 +1986,7 @@ async fn original_participation_read_shares_only_the_exact_diagnostic_alias_afte
         [(part, later_ref)].into(),
     );
     let fact = records
-        .run_participation_read(
+        .run_node_execution_read(
             request(17),
             part,
             MonotonicInstant::from_origin(Duration::from_secs(1)),
@@ -1999,7 +1995,7 @@ async fn original_participation_read_shares_only_the_exact_diagnostic_alias_afte
         .await
         .unwrap();
     assert!(
-        matches!(fact,ExecutorFact::ParticipationInfoFinished{participation,request:r,result:Ok(value)} if participation==part&&r==request(17)&&value==later_ref)
+        matches!(fact,ExecutorFact::NodeExecutionInfoFinished{node_execution,request:r,result:Ok(value)} if node_execution==part&&r==request(17)&&value==later_ref)
     );
     assert_eq!(
         transport
@@ -2018,7 +2014,7 @@ async fn original_participation_read_shares_only_the_exact_diagnostic_alias_afte
     assert!(sources.payload(lookup(earlier_ref)).is_none());
     assert!(
         !sources
-            .participation_report(part, earlier_ref)
+            .node_execution_report(part, earlier_ref)
             .unwrap()
             .record(&retained)
     );
@@ -2049,7 +2045,7 @@ async fn original_participation_read_shares_only_the_exact_diagnostic_alias_afte
     assert!(sources.take_lifecycle_rollup(Some(&selection)).is_none());
 }
 #[tokio::test]
-async fn participation_short_read_observes_its_own_deadline_failure_and_unavailable_outcome() {
+async fn node_execution_short_read_observes_its_own_deadline_failure_and_unavailable_outcome() {
     use novarocks_execution_types::OperationOutcome;
     use std::time::Duration;
     let mut start = crate::task_execution::host::adapter::tests::start();
@@ -2057,9 +2053,9 @@ async fn participation_short_read_observes_its_own_deadline_failure_and_unavaila
     let part = *start.plan.headers.keys().next().unwrap();
     let original = start.plan.headers[&part].material;
     let sources = AttemptDiagnosticSources::new(&start, None);
-    let transport = Arc::new(ParticipationTransport {
+    let transport = Arc::new(NodeExecutionTransport {
         original: part,
-        read: Mutex::new(Some(FinalParticipationInfoRead::Unavailable(
+        read: Mutex::new(Some(FinalNodeExecutionInfoRead::Unavailable(
             OperationOutcome::Gone,
         ))),
         requested: Default::default(),
@@ -2073,11 +2069,11 @@ async fn participation_short_read_observes_its_own_deadline_failure_and_unavaila
     let deadline = MonotonicInstant::from_origin(Duration::from_secs(1));
     let failure = HostFailureRef(NonZeroU64::new(37).unwrap());
     let expired = records
-        .run_participation_read(request(1), part, MonotonicInstant::ORIGIN, failure)
+        .run_node_execution_read(request(1), part, MonotonicInstant::ORIGIN, failure)
         .await
         .unwrap();
     assert!(
-        matches!(expired,ExecutorFact::ParticipationInfoFinished{result:Err(DiagnosticReadFailure::Failed(exact)),..} if exact==failure)
+        matches!(expired,ExecutorFact::NodeExecutionInfoFinished{result:Err(DiagnosticReadFailure::Failed(exact)),..} if exact==failure)
     );
     assert_eq!(
         transport
@@ -2086,17 +2082,18 @@ async fn participation_short_read_observes_its_own_deadline_failure_and_unavaila
         0
     );
     let unavailable = records
-        .run_participation_read(request(2), part, deadline, failure)
+        .run_node_execution_read(request(2), part, deadline, failure)
         .await
         .unwrap();
     assert!(matches!(
         unavailable,
-        ExecutorFact::ParticipationInfoFinished {
+        ExecutorFact::NodeExecutionInfoFinished {
             result: Err(DiagnosticReadFailure::Unavailable(OperationOutcome::Gone)),
             ..
         }
     ));
-    let mut pending = Box::pin(records.run_participation_read(request(3), part, deadline, failure));
+    let mut pending =
+        Box::pin(records.run_node_execution_read(request(3), part, deadline, failure));
     assert!(futures::poll!(pending.as_mut()).is_pending());
     drop(pending);
     assert_eq!(

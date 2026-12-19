@@ -171,7 +171,7 @@ async fn stale_lease_drop_cannot_abort_recycled_original_position() {
     let parent = c.root.as_ref().unwrap().owner.scope();
     c.source = Some(
         SubscriptionSource::from_parent(
-            c.f.as_ref().unwrap().key.participation,
+            c.f.as_ref().unwrap().key.node_execution,
             &parent,
             c.f.as_ref().unwrap().input.clone(),
         )
@@ -272,7 +272,7 @@ async fn abandoned_owner_closes_projection_and_aborts_without_minting_join_succe
     let parent = c.root.as_ref().unwrap().owner.scope();
     c.source = Some(
         SubscriptionSource::from_parent(
-            c.f.as_ref().unwrap().key.participation,
+            c.f.as_ref().unwrap().key.node_execution,
             &parent,
             c.f.as_ref().unwrap().input.clone(),
         )
@@ -286,7 +286,7 @@ async fn abandoned_owner_closes_projection_and_aborts_without_minting_join_succe
     c.source.as_ref().unwrap().close_admission();
     let phase = c.f.as_ref().unwrap().phase(3);
     let refused = Arc::new(SubscriptionRequest {
-        participation: c.f.as_ref().unwrap().key.participation,
+        node_execution: c.f.as_ref().unwrap().key.node_execution,
         generation: NonZeroU64::new(3).unwrap(),
         resume: 0,
     });

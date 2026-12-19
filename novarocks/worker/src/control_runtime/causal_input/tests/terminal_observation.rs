@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Real original Work/cut/author custody joined to the pure Participation actor.
+//! Real original Work/cut/author custody joined to the pure NodeExecution actor.
 //! These symbolic terminal facts do not attest to runtime physical exit.
 
 use super::*;
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::task::{LocalTaskOutcome, LocalTaskTerminalFact};
-use novarocks_execution_types::{OperatorStatistics, SafeDetail, TaskOutputFacts, TaskState};
-use novarocks_worker_decisions::participation::ParticipationCommand;
+use novarocks_execution_types::{OperatorStats, SafeDetail, TaskOutputFacts, TaskState};
+use novarocks_worker_decisions::node_execution::NodeExecutionCommand;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn observation() -> crate::TaskTerminalObservation {
@@ -36,7 +36,7 @@ fn observation() -> crate::TaskTerminalObservation {
         final_split_progress: Default::default(),
         final_statistics: Some(crate::TaskTerminalStatistics {
             statistics: vec![
-                OperatorStatistics::new(1, SafeDetail::truncating("scan")).with_output_rows(7),
+                OperatorStats::new(1, SafeDetail::truncating("scan")).with_output_rows(7),
             ],
             truncated: true,
         }),
@@ -90,19 +90,19 @@ fn a_bound_terminal_action_hands_off_one_observation_after_its_cancel_prefix() {
     }
     effects.extend(f.runtime.drain(delivery.event));
     let terminal = effects.iter().position(|effect| matches!(effect,
-        WorkerAction::Participation(ParticipationEffect::PublishTask {state: TaskState::Canceled, convergence, ..})
+        WorkerAction::NodeExecution(NodeExecutionEffect::PublishTask {state: TaskState::Canceled, convergence, ..})
             if !convergence.actual_stopped())).expect("the original cancel finishes without a physical-exit claim");
     let output = effects
         .iter()
         .position(|effect| {
             matches!(effect,
-        WorkerAction::Participation(ParticipationEffect::LocalTaskProgress {snapshot, ..})
+        WorkerAction::NodeExecution(NodeExecutionEffect::LocalTaskProgress {snapshot, ..})
             if snapshot.output_released() && !snapshot.actual_stopped())
         })
         .expect("the independent positive output fact follows");
     assert!(terminal < output);
     let final_effects = f.runtime.run(
-        ParticipationInput::Request(ParticipationCommand::GetFinalInfo {
+        NodeExecutionInput::Request(NodeExecutionCommand::GetFinalInfo {
             task,
             stop_version: novarocks_execution_types::TaskStopVersion::FIRST,
         }),
@@ -113,7 +113,7 @@ fn a_bound_terminal_action_hands_off_one_observation_after_its_cancel_prefix() {
         WorkerAction::Reply(reply)
             if matches!(
                 reply.result,
-                novarocks_worker_decisions::participation::RequestResult::Outcome(
+                novarocks_worker_decisions::node_execution::RequestResult::Outcome(
                     novarocks_execution_types::OperationOutcome::InvalidStateOrRequest
                 )
             )
@@ -209,7 +209,7 @@ fn an_unbound_terminal_handoff_retains_the_exact_observation_as_unknown() {
     let expected = observation();
     assert!(permit.handoff(expected.clone()).is_err());
     assert!(
-        matches!(f.custody.take_rejected(), Some(ParticipationInput::TerminalObservation {task: original, observation}) if original == task && observation == expected)
+        matches!(f.custody.take_rejected(), Some(NodeExecutionInput::TerminalObservation {task: original, observation}) if original == task && observation == expected)
     );
     assert!(f.custody.take_rejected().is_none());
     assert_unknown(&f);

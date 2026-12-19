@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-authored complete public read facts, retaining exact creators.
+//! Connector-authored complete public read facts, retaining exact creators.
 
 use super::*;
 use crate::iceberg::spec::{PrimitiveType, Type};
@@ -30,7 +30,7 @@ use std::{alloc::Layout, collections::HashMap};
 
 use crate::typed_read::schema_binding::mutation_partition;
 
-type CreationFailure = PureProviderCompileError<ConnectorError>;
+type CreationFailure = PureConnectorCompileError<ConnectorError>;
 fn invalid_creation(message: &'static str) -> CreationFailure {
     ConnectorError::new(ConnectorErrorKind::InvalidRequest, message).into()
 }

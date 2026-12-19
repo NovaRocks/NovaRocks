@@ -48,7 +48,7 @@ fn contract_decoration_projection_preserves_all_declared_root_domains() {
 #[test]
 fn contract_full_source_type_keeps_nested_names_metadata_and_lambda_domains() {
     let source_shape = DataType::List(Arc::new(
-        Field::new("provider_item", DataType::LargeBinary, true).with_metadata(
+        Field::new("connector_item", DataType::LargeBinary, true).with_metadata(
             std::collections::HashMap::<String, String>::from([
                 (NR_LOGICAL_TYPE_KEY.to_string(), "json".to_string()),
                 ("iceberg.field.id".to_string(), "19".to_string()),

@@ -20,7 +20,7 @@ name = "novarocks-paimon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-# SDK integration tests remain suspended until the provider supports Arrow 60 and zstd 0.14.
+# SDK integration tests remain suspended until the connector supports Arrow 60 and zstd 0.14.
 autotests = false
 
 [lints]

@@ -18,7 +18,7 @@
 //! Complete ValueDef namespace through the original type/payload authors.
 //! The payload token supplies the original control; TypeTable supplies type
 //! authority and currently does not retain a control. Fragment reference,
-//! provenance, provider purpose, and installed-owner checks remain mandatory.
+//! provenance, connector purpose, and installed-owner checks remain mandatory.
 //! Source invoices are caller-owned full backing facts; floors below are only
 //! necessary lower bounds, never a host allocation grant or RSS measurement.
 
@@ -444,7 +444,7 @@ fn individual_floor(
     w: &mut CompileCheckpoints<'_>,
 ) -> Result<usize, Error> {
     let mut known = add(size_of::<p::ValueDef>(), dictionary_bytes)?;
-    if let p::ValueOrigin::ProviderField { field, .. } = &value.origin {
+    if let p::ValueOrigin::ConnectorField { field, .. } = &value.origin {
         let header = field.column_payload.header();
         // Original buffer length is only a known floor. Its opaque capacity,
         // Field/metadata backing and all aliases remain in the host invoice.
@@ -453,7 +453,7 @@ fn individual_floor(
             add(
                 field.column_payload.payload().len(),
                 add(
-                    arc_str_bytes(header.provider_id().as_str().len())?,
+                    arc_str_bytes(header.connector_name().as_str().len())?,
                     arc_str_bytes(header.catalog().catalog_name().as_str().len())?,
                 )?,
             )?,

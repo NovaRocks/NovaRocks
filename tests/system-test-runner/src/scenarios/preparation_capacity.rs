@@ -329,13 +329,13 @@ fn same_batch(
     gate: &mut PreparationRendezvous,
     intent: &DirectIntent,
 ) -> Result<()> {
-    // Worker intentionally serializes preparation within one Participation. Two
+    // Worker intentionally serializes preparation within one NodeExecution. Two
     // Contexts on the same BE allow its two workers to progress independently.
     let slow = connect_declared(context, intent, 0, 0)?;
     let fast = connect_declared(context, intent, 1, 0)?;
     let slow_create = receiver(&slow, 1);
     let fast_create = receiver(&fast, 2);
-    // One data batch spans two different participations. Each needs its
+    // One data batch spans two different node executions. Each needs its
     // own accepted header before that mixed batch can legally be sent.
     for session in [&slow, &fast] {
         let header = session
@@ -515,7 +515,7 @@ fn fifo_capacity(
     }
     finish(context, &a, &[a1, a2, a3])?;
     finish(context, &b, &[b1, b2])?;
-    context.action("One physical worker accepted five jobs across two Participations and installed A1, A2, B1, A3, B2 in order. Input bytes decreased at each real exit.");
+    context.action("One physical worker accepted five jobs across two NodeExecutions and installed A1, A2, B1, A3, B2 in order. Input bytes decreased at each real exit.");
 
     let canceled = connect_declared(context, intent, 2, 0)?;
     let first = receiver(&canceled, 1);
@@ -527,7 +527,7 @@ fn fifo_capacity(
     let closure = release_session(&canceled)?;
     let identities = vec![raw_create_identity(&first), raw_create_identity(&queued)];
     ensure!(
-        closure.outcome == proto::ReleaseParticipationOutcome::Released as i32,
+        closure.outcome == proto::ReleaseNodeExecutionOutcome::Released as i32,
         "Release failed to seal a running and queued preparation"
     );
     let after_release = await_snapshot(context, 2, 1, 1)?;
@@ -539,7 +539,7 @@ fn fifo_capacity(
         outcome(&canceled.apply(
             receiver(&canceled, 3).operation(),
             "Create after held Release"
-        )?)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt,
+        )?)? == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt,
         "Release reopened preparation admission"
     );
     gate.release()?;
@@ -573,7 +573,7 @@ fn byte_capacity(
     let closure = release_session(&session)?;
     let identities = accepted.iter().map(raw_create_identity).collect::<Vec<_>>();
     ensure!(
-        closure.outcome == proto::ReleaseParticipationOutcome::Released as i32,
+        closure.outcome == proto::ReleaseNodeExecutionOutcome::Released as i32,
         "Release failed to seal accepted identities"
     );
     let canceled = await_snapshot(context, accepted.len(), accepted.len() - 1, 1)?;
@@ -597,7 +597,7 @@ fn finish(
     let closure = release_session(session)?;
     let identities = creates.iter().map(raw_create_identity).collect::<Vec<_>>();
     ensure!(
-        closure.outcome == proto::ReleaseParticipationOutcome::Released as i32,
+        closure.outcome == proto::ReleaseNodeExecutionOutcome::Released as i32,
         "receiver was not closed"
     );
     observe_all_canceled_and_stopped(context, session, &identities)?;
@@ -699,7 +699,7 @@ pub(super) fn await_snapshot_at(
             if positions == 0 {
                 ensure!(
                     snapshot.bytes == 0 && snapshot.waiting == 0,
-                    "exited jobs leaked temporary byte/Participation charges: {snapshot:?}"
+                    "exited jobs leaked temporary byte/NodeExecution charges: {snapshot:?}"
                 );
             }
             return Ok(snapshot);

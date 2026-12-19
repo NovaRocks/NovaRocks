@@ -21,7 +21,7 @@ use super::*;
 use crate::test_units::{PureUnitFixture, compiled_root, input_ordinal};
 use arrow_array::{Array, ListArray};
 use arrow_schema::{DataType, Field};
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::RootScope;
 use novarocks_functions::{ConstantPool, PureEngineFunctionCatalog};
 use novarocks_local_program::{KernelAbiVersion, ProgramNodeId, ProgramNodeKind};
@@ -403,10 +403,10 @@ fn compile(
     source: &Fixture,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let checked =
-        validate_fragment_providers(source.package.clone(), &providers, &Control).unwrap();
+        validate_fragment_connectors(source.package.clone(), &connectors, &Control).unwrap();
     compile_fragment(checked, &functions(), options(), control)
 }
 struct Trace {
@@ -519,11 +519,12 @@ fn change_events_preserve_parallel_driver_width_and_every_compile_callback_prefi
     for parallel in [false, true] {
         let source = fixture(3, false);
         let invoke = |control: &dyn PureCompileControl| {
-            let providers =
-                PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control)
+            let connectors =
+                PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control)
                     .unwrap();
             let checked =
-                validate_fragment_providers(source.package.clone(), &providers, &Control).unwrap();
+                validate_fragment_connectors(source.package.clone(), &connectors, &Control)
+                    .unwrap();
             let mut selected_options = options();
             if parallel {
                 selected_options.root_sink_dop = None;

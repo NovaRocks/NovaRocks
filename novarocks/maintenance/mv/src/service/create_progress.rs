@@ -21,7 +21,7 @@ use super::*;
 use crate::ports::MvCreateProgressPort;
 use crate::product::{MvCreatePublicationOutcome, MvCreatedTarget};
 
-/// Stable product state installed before the first Provider phase is polled.
+/// Stable product state installed before the first Connector phase is polled.
 /// The original outer Source retains its prepared handles and exact publication
 /// journal; this state contains only product identities, order and outcomes.
 pub struct MvCreateTransition {
@@ -30,7 +30,7 @@ pub struct MvCreateTransition {
     staged: Option<MvStagedTarget>,
     created: Option<MvCreatedTarget>,
     primary: Option<MvProductError>,
-    abort: Option<Result<(), MvProviderFailure>>,
+    abort: Option<Result<(), MvConnectorFailure>>,
     phase: Phase,
     result: Option<Result<MvProductResult, MvProductError>>,
 }
@@ -99,7 +99,7 @@ impl MvProductOperations {
                             if &transition.staged.as_ref().unwrap().target != transition.target() {
                                 transition.finish(Err(MvProductError::new(
                                 MvProductErrorKind::InvalidRequest,
-                                "MV CREATE provider staged a different target than the command named",
+                                "MV CREATE connector staged a different target than the command named",
                             )));
                             } else {
                                 transition.phase = Phase::Publish;
@@ -203,7 +203,7 @@ impl MvProductOperations {
 /// Compatibility with existing synchronous callers during their migration.
 /// There is no second CREATE algorithm: all ordering above is shared.
 struct ImmediateCreate<'a> {
-    provider: &'a dyn MvCreateProviderPort,
+    connector: &'a dyn MvCreateConnectorPort,
     registration: &'a dyn MvCreateCatalogRegistrationPort,
 }
 impl MvCreateProgressPort for ImmediateCreate<'_> {
@@ -212,17 +212,17 @@ impl MvCreateProgressPort for ImmediateCreate<'_> {
         _: &mut Context<'_>,
         operation: MvOperationContext,
         command: &MvCommand,
-    ) -> Poll<Result<MvStagedTarget, MvProviderFailure>> {
-        Poll::Ready(self.provider.stage_target(operation, command))
+    ) -> Poll<Result<MvStagedTarget, MvConnectorFailure>> {
+        Poll::Ready(self.connector.stage_target(operation, command))
     }
     fn poll_publish_staged_target(
         &mut self,
         _: &mut Context<'_>,
         operation: MvOperationContext,
         staged: &MvStagedTarget,
-    ) -> Poll<Result<MvCreatePublicationOutcome, MvProviderFailure>> {
+    ) -> Poll<Result<MvCreatePublicationOutcome, MvConnectorFailure>> {
         Poll::Ready(
-            self.provider
+            self.connector
                 .publish_staged_target(operation, staged)
                 .map(MvCreatePublicationOutcome::Applied),
         )
@@ -232,15 +232,15 @@ impl MvCreateProgressPort for ImmediateCreate<'_> {
         _: &mut Context<'_>,
         operation: MvOperationContext,
         staged: &MvStagedTarget,
-    ) -> Poll<Result<(), MvProviderFailure>> {
-        Poll::Ready(self.provider.abort_staged_target(operation, staged))
+    ) -> Poll<Result<(), MvConnectorFailure>> {
+        Poll::Ready(self.connector.abort_staged_target(operation, staged))
     }
     fn poll_register_target(
         &mut self,
         _: &mut Context<'_>,
         operation: MvOperationContext,
         target: &MvCreatedTarget,
-    ) -> Poll<Result<(), MvProviderFailure>> {
+    ) -> Poll<Result<(), MvConnectorFailure>> {
         Poll::Ready(self.registration.register_target(operation, target))
     }
 }
@@ -248,12 +248,12 @@ pub(super) fn create_immediate(
     service: &MvProductOperations,
     operation: MvOperationContext,
     create: MvCreateCommand,
-    provider: &dyn MvCreateProviderPort,
+    connector: &dyn MvCreateConnectorPort,
     registration: &dyn MvCreateCatalogRegistrationPort,
 ) -> Result<MvProductResult, MvProductError> {
     let mut transition = MvCreateTransition::new(operation, create);
     let mut execution = ImmediateCreate {
-        provider,
+        connector,
         registration,
     };
     let mut cx = Context::from_waker(std::task::Waker::noop());
@@ -261,7 +261,7 @@ pub(super) fn create_immediate(
         service
             .poll_create(&mut cx, &mut transition, &mut execution)
             .is_ready(),
-        "immediate Provider effects cannot suspend"
+        "immediate Connector effects cannot suspend"
     );
     transition
         .result

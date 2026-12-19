@@ -20,7 +20,7 @@
 //! These values deliberately describe catalog content, not a Coordinator process
 //! generation, query attempt, or operation owner.  FE derives a version from
 //! durable desired state; BE compares the validated value exactly and never
-//! recomputes it from provider configuration.
+//! recomputes it from connector configuration.
 
 use std::sync::Arc;
 
@@ -32,7 +32,7 @@ use crate::{CATALOG_VERSION_BYTES, CatalogVersion};
 
 use super::{
     CatalogCredentialBinding, CatalogCredentialPurpose, ConnectorError, ConnectorErrorKind,
-    ConnectorProviderId, canonicalize_catalog_credential_bindings,
+    ConnectorName, canonicalize_catalog_credential_bindings,
 };
 pub const MAX_CATALOGS_PER_QUERY: usize = 256;
 pub const MAX_CATALOG_SET_BYTES: usize = 1024 * 1024;
@@ -79,7 +79,7 @@ impl CatalogProperty {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogProperties {
     handle: CatalogHandle,
-    provider_id: ConnectorProviderId,
+    connector_name: ConnectorName,
     config_format_version: u32,
     execution_properties: Vec<CatalogProperty>,
     credential_bindings: Vec<CatalogCredentialBinding>,
@@ -88,7 +88,7 @@ pub struct CatalogProperties {
 impl CatalogProperties {
     pub fn new(
         handle: CatalogHandle,
-        provider_id: ConnectorProviderId,
+        connector_name: ConnectorName,
         config_format_version: u32,
         mut execution_properties: Vec<CatalogProperty>,
         credential_bindings: Vec<CatalogCredentialBinding>,
@@ -112,7 +112,7 @@ impl CatalogProperties {
         let credential_bindings = canonicalize_catalog_credential_bindings(credential_bindings)?;
         Ok(Self {
             handle,
-            provider_id,
+            connector_name,
             config_format_version,
             execution_properties,
             credential_bindings,
@@ -123,8 +123,8 @@ impl CatalogProperties {
         &self.handle
     }
 
-    pub const fn provider_id(&self) -> &ConnectorProviderId {
-        &self.provider_id
+    pub const fn connector_name(&self) -> &ConnectorName {
+        &self.connector_name
     }
 
     pub const fn config_format_version(&self) -> u32 {
@@ -165,7 +165,7 @@ impl CatalogProperties {
             .collect();
         Self::new(
             self.handle.clone(),
-            self.provider_id.clone(),
+            self.connector_name.clone(),
             self.config_format_version,
             self.execution_properties.clone(),
             credential_bindings,
@@ -234,7 +234,7 @@ mod tests {
         .unwrap();
         let catalog = CatalogProperties::new(
             handle(1),
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             3,
             vec![],
             vec![data.clone(), metadata],
@@ -246,13 +246,12 @@ mod tests {
     }
 
     use crate::{
-        CatalogCredentialMode, ConnectorInstanceId, CredentialConsumerRole,
-        StaticCredentialReference,
+        CatalogCredentialMode, CatalogName, CredentialConsumerRole, StaticCredentialReference,
     };
 
     fn handle(version: u8) -> CatalogHandle {
         CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("catalog").unwrap(),
+            CatalogName::try_from_canonical("catalog").unwrap(),
             CatalogVersion::from_bytes([version; CATALOG_VERSION_BYTES]),
         )
     }
@@ -268,7 +267,7 @@ mod tests {
     fn properties_sort_and_reject_duplicate_or_secret_keys() {
         let properties = CatalogProperties::new(
             handle(1),
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             1,
             vec![
                 CatalogProperty::new("warehouse", "s3://warehouse").unwrap(),
@@ -282,7 +281,7 @@ mod tests {
         assert!(
             CatalogProperties::new(
                 handle(1),
-                ConnectorProviderId::parse("iceberg").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
                 1,
                 vec![
                     CatalogProperty::new("warehouse", "one").unwrap(),
@@ -308,7 +307,7 @@ mod tests {
         };
         let properties = CatalogProperties::new(
             handle(9),
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             3,
             vec![CatalogProperty::new("warehouse", "s3://warehouse").unwrap()],
             vec![
@@ -338,7 +337,7 @@ mod tests {
 
         let projection = properties.backend_execution_projection().unwrap();
         assert_eq!(projection.handle(), properties.handle());
-        assert_eq!(projection.provider_id(), properties.provider_id());
+        assert_eq!(projection.connector_name(), properties.connector_name());
         assert_eq!(
             projection.config_format_version(),
             properties.config_format_version()

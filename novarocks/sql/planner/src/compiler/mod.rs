@@ -116,7 +116,7 @@ pub trait SqlCancellationObservation: Send + Sync {
 /// A narrow catalog capability available to one compiler request.
 ///
 /// Concrete connector clients and registry mutation APIs are intentionally not
-/// part of this contract. The provider is a query-scoped snapshot and owns the
+/// part of this contract. The connector is a query-scoped snapshot and owns the
 /// one binding store shared by analysis, statistics, and scan preparation.
 pub trait SqlCatalogSnapshot {
     fn planner_table_provider(&self) -> &dyn crate::catalog::PlannerTableProvider;
@@ -127,23 +127,23 @@ pub trait SqlCatalogSnapshot {
 /// It exposes only the catalog vocabulary required by `SqlAnalyzeRequest` and
 /// cannot construct or mutate planner tables itself.
 pub struct SqlPlannerTableSnapshot<'a> {
-    provider: &'a dyn crate::catalog::PlannerTableProvider,
+    connector: &'a dyn crate::catalog::PlannerTableProvider,
 }
 
 impl<'a> SqlPlannerTableSnapshot<'a> {
-    pub fn new(provider: &'a dyn crate::catalog::PlannerTableProvider) -> Self {
-        Self { provider }
+    pub fn new(connector: &'a dyn crate::catalog::PlannerTableProvider) -> Self {
+        Self { connector }
     }
 }
 
 impl SqlCatalogSnapshot for SqlPlannerTableSnapshot<'_> {
     fn planner_table_provider(&self) -> &dyn crate::catalog::PlannerTableProvider {
-        self.provider
+        self.connector
     }
 }
 
 /// Query statistics facts collected during one compilation.  This is a SQL
-/// value: it contains no provider, control host, or mutable cache handle.
+/// value: it contains no connector, control host, or mutable cache handle.
 pub(crate) struct SqlStatisticsPlan {
     pub(crate) snapshot: crate::optimizer::stats_input::QueryStatsSnapshot,
     next_stats_ref: u32,
@@ -1040,7 +1040,7 @@ impl SqlStatementInput {
         &self,
         session: &SqlSessionContext,
         control: &SqlCompileControl,
-    ) -> Result<Vec<novarocks_connector_types::ConnectorInstanceId>, SqlCompileError> {
+    ) -> Result<Vec<novarocks_connector_types::CatalogName>, SqlCompileError> {
         match &self.kind {
             SqlStatementInputKind::ParsedQuery(query)
             | SqlStatementInputKind::AdmittedSessionQuery(query)
@@ -2245,12 +2245,12 @@ pub(crate) use catalog_qualification::{
 pub use completion_catalog::{quoted_metadata_catalogs, quoted_metadata_catalogs_for_view};
 pub use completion_driver::SqlFinalPlanCompileRequest;
 pub(crate) use completion_driver::{
-    FinalizedProviderRead, FinalizedProviderReadSet, collect_provider_inputs,
-    collect_provider_needs,
+    FinalizedConnectorRead, FinalizedConnectorReadSet, collect_connector_inputs,
+    collect_connector_needs,
 };
 use completion_driver::{
-    SqlCatalogCompletionState, SqlMaterializedViewCompletionState, SqlProviderReadCompletionState,
-    SqlStatisticsCompletionState, resume_catalog, resume_materialized_view, resume_provider_read,
+    SqlCatalogCompletionState, SqlConnectorReadCompletionState, SqlMaterializedViewCompletionState,
+    SqlStatisticsCompletionState, resume_catalog, resume_connector_read, resume_materialized_view,
     resume_statistics,
 };
 pub(crate) use system_table_completion::install as install_system_table_snapshots;

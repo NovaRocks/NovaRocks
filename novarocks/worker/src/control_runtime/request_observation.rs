@@ -30,7 +30,7 @@ use std::{
 pub(crate) const REQUEST_OBSERVATION_CAPTURES: usize = 1;
 
 #[derive(Clone, Copy, Default)]
-pub(super) enum ParticipationObservationKind {
+pub(super) enum NodeExecutionObservationKind {
     #[default]
     Other,
     Abort,
@@ -166,26 +166,26 @@ pub(super) fn establish_event(
     operation: novarocks_execution_types::TaskOperationId,
     body: &novarocks_worker_decisions::control::ControlReplyBody,
 ) -> Option<TaskProtocolEvent> {
-    let novarocks_worker_decisions::control::ControlReplyBody::Participation(ack) = body else {
+    let novarocks_worker_decisions::control::ControlReplyBody::NodeExecution(ack) = body else {
         return None;
     };
-    let receipt = crate::ParticipationOutcome::acknowledged(
+    let receipt = crate::NodeExecutionOutcome::acknowledged(
         operation,
         ack.outcome,
         ack.receipt.as_ref().clone(),
     );
-    TaskProtocolEvent::establish_participation(ack.receipt.participation(), &receipt)
+    TaskProtocolEvent::establish_node_execution(ack.receipt.node_execution(), &receipt)
 }
 
-pub(super) fn participation_event(
+pub(super) fn node_execution_event(
     operation: novarocks_execution_types::TaskOperationId,
-    kind: ParticipationObservationKind,
-    body: &novarocks_worker_decisions::participation::ParticipationReplyBody,
-    result: novarocks_worker_decisions::participation::RequestResult,
+    kind: NodeExecutionObservationKind,
+    body: &novarocks_worker_decisions::node_execution::NodeExecutionReplyBody,
+    result: novarocks_worker_decisions::node_execution::RequestResult,
 ) -> Option<TaskProtocolEvent> {
-    use novarocks_worker_decisions::participation::ParticipationReplyBody;
+    use novarocks_worker_decisions::node_execution::NodeExecutionReplyBody;
     match body {
-        ParticipationReplyBody::Create { outcome, receipt } => {
+        NodeExecutionReplyBody::Create { outcome, receipt } => {
             let original = crate::CreateTaskOutcome::acknowledged(
                 operation,
                 *outcome,
@@ -193,40 +193,41 @@ pub(super) fn participation_event(
             );
             TaskProtocolEvent::create_task(receipt.identity(), &original)
         }
-        ParticipationReplyBody::Participation(ack) => {
-            let original = crate::ParticipationOutcome::acknowledged(
+        NodeExecutionReplyBody::NodeExecution(ack) => {
+            let original = crate::NodeExecutionOutcome::acknowledged(
                 operation,
                 ack.outcome,
                 ack.receipt.as_ref().clone(),
             );
             match kind {
-                ParticipationObservationKind::Abort => {
-                    TaskProtocolEvent::abort_participation(ack.receipt.participation(), &original)
+                NodeExecutionObservationKind::Abort => {
+                    TaskProtocolEvent::abort_node_execution(ack.receipt.node_execution(), &original)
                 }
-                ParticipationObservationKind::Other => None,
+                NodeExecutionObservationKind::Other => None,
             }
         }
-        ParticipationReplyBody::Release {
-            participation,
+        NodeExecutionReplyBody::Release {
+            node_execution,
             release,
             state,
             termination_cause,
         } => {
-            let novarocks_worker_decisions::participation::RequestResult::Outcome(outcome) = result
+            let novarocks_worker_decisions::node_execution::RequestResult::Outcome(outcome) =
+                result
             else {
                 return None;
             };
-            let original = crate::ReleaseParticipationOutcome::acknowledged(
+            let original = crate::ReleaseNodeExecutionOutcome::acknowledged(
                 operation,
                 outcome,
                 crate::ReleaseAcknowledgement::new(
-                    *participation,
+                    *node_execution,
                     *release,
                     *state,
                     *termination_cause,
                 ),
             );
-            TaskProtocolEvent::release_participation(*participation, &original)
+            TaskProtocolEvent::release_node_execution(*node_execution, &original)
         }
         _ => None,
     }

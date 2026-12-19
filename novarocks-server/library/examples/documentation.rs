@@ -17,15 +17,15 @@
 
 use anyhow::Result;
 use novarocks_connector_types::{
-    ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorProviderBindingKey,
-    ConnectorProviderId, ProviderBindingEpoch,
+    CatalogName, ConnectorControlRuntimeId, ConnectorName, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey,
 };
 use novarocks_iceberg::catalog_config::parse_catalog_configuration;
 use novarocks_query::sql::session::registry::{
     CatalogPropertyIdentity, PropertyDeclaration, SessionPropertyBaseline,
     SessionPropertyDefaultSource as Source, SessionPropertySupport as Support,
 };
-use novarocks_server_application::provider_manifest::ServerProviderManifest;
+use novarocks_server_application::connector_manifest::ConnectorManifest;
 use std::fmt::Write;
 
 fn cell(text: &str) -> String {
@@ -80,19 +80,19 @@ fn properties<'a>(
 }
 
 fn session() -> Result<String> {
-    let registry = ServerProviderManifest::seal()?
+    let registry = ConnectorManifest::seal()?
         .compose_configured_session_property_registry(SessionPropertyBaseline::trino_defaults()?)?;
     // Bind a synthetic catalog locally. The configuration parser performs no network I/O.
-    let instance_id = ConnectorInstanceId::parse("lake")?;
+    let catalog_name = CatalogName::parse("lake")?;
     let identity = CatalogPropertyIdentity {
         source_entry_id: "00000000-0000-0000-0000-000000000001".parse()?,
         control_runtime_id: ConnectorControlRuntimeId::from_bytes([1; 16]),
-        binding_key: ConnectorProviderBindingKey {
-            instance_id: instance_id.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+        binding_key: LocalConnectorBindingKey {
+            catalog_name: catalog_name.clone(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
         },
-        instance_id,
-        provider_id: ConnectorProviderId::parse(novarocks_iceberg::PROVIDER_ID)?,
+        catalog_name,
+        connector_name: ConnectorName::parse(novarocks_iceberg::CONNECTOR_NAME)?,
         generation: 1,
     };
     let defaults = parse_catalog_configuration(
@@ -122,7 +122,7 @@ fn functions() -> Result<String> {
     };
 
     let installed = compose_process_function_set()?;
-    let plan = ServerStaticPlan::compose(&installed, &ServerProviderManifest::seal()?)?;
+    let plan = ServerStaticPlan::compose(&installed, &ConnectorManifest::seal()?)?;
     let catalog = plan
         .coordinator_required_constant_interpreter()
         .sealed_functions();

@@ -220,7 +220,7 @@ async fn cancelled_root_keeps_original_work_cause_through_final_plan_completion(
     };
     let fact_calls = source.calls.load(Ordering::Relaxed);
     // Retire the actual cancelled Root before asserting the completion
-    // contract. Its entry check must not launch CPU work or provider IO.
+    // contract. Its entry check must not launch CPU work or connector IO.
     drop((driver, source, cancellation, scope));
     // Both calls consume their Root fields, including the owner pin.
     root.owner.complete_after_terminal_cancel_settled();
@@ -252,7 +252,7 @@ async fn values_completion_publishes_a_valid_candidate_without_fact_io() {
         .complete_for_test(values_request(), &scope)
         .await
         .expect("VALUES final plan completion");
-    // A statement that scans no provider publishes an empty sidecar, not
+    // A statement that scans no connector publishes an empty sidecar, not
     // an absent one.
     assert!(completed.access().is_empty());
     let candidate = completed.candidate();
@@ -424,7 +424,7 @@ impl SqlCompletionFactSource for ScanFacts {
         use novarocks_connector_api::connector::read_stack::negotiation::ReadPushdownDisposition;
         use novarocks_connector_types::{ConnectorReadSelector, ConnectorTablePlanningFacts};
         use novarocks_sql::compiler::{
-            CatalogRelationFact, MaterializedViewFact, ProviderReadFact, StatisticsFact,
+            CatalogRelationFact, ConnectorReadFact, MaterializedViewFact, StatisticsFact,
         };
         use novarocks_sql::planning::catalog::{
             ConnectorReadTableFacts, materialize_connector_read_table,
@@ -493,7 +493,7 @@ impl SqlCompletionFactSource for ScanFacts {
                     })
                     .collect(),
             ),
-            SqlNeedBatch::ProviderReads(needs) => SqlFactBatch::ProviderReads(
+            SqlNeedBatch::ConnectorReads(needs) => SqlFactBatch::ConnectorReads(
                 needs
                     .iter()
                     .map(|need| {
@@ -506,9 +506,9 @@ impl SqlCompletionFactSource for ScanFacts {
                                 },
                             )
                             .unwrap();
-                        ProviderReadFact::negotiated_with_filter_disposition(
+                        ConnectorReadFact::negotiated_with_filter_disposition(
                             need,
-                            novarocks_sql_testkit::provider_contract(need),
+                            novarocks_sql_testkit::connector_contract(need),
                             Some(ReadPushdownDisposition::Exact),
                         )
                         .unwrap()
@@ -521,7 +521,7 @@ impl SqlCompletionFactSource for ScanFacts {
 }
 
 /// A completed plan renders its own EXPLAIN. Nothing is asked of a
-/// catalog, a provider or a backend to produce the text - the plan is
+/// catalog, a connector or a backend to produce the text - the plan is
 /// already the answer.
 #[tokio::test]
 async fn a_completed_explain_renders_from_the_candidate_alone() {
@@ -613,7 +613,7 @@ async fn root_purpose_freeze_preserves_plan_version_display_and_access() {
         if with_scan {
             let text = expected_lines.join("\n");
             assert!(
-                text.contains("provider-filter scan=pr0 disposition=exact"),
+                text.contains("connector-filter scan=cr0 disposition=exact"),
                 "{text}"
             );
             assert!(

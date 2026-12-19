@@ -240,7 +240,7 @@ fn compare_types_with_profile<E: From<crate::ValueTypeError>>(
 }
 
 /// Callback-only comparison for the private, already validated immutable value
-/// vocabulary. Keep this crate-private: raw provider or wire types must pass
+/// vocabulary. Keep this crate-private: raw connector or wire types must pass
 /// their original admission checks before they enter a typed holder.
 pub(crate) fn arrow_validated_data_types_exact_observed<E>(
     left: &DataType,
@@ -837,7 +837,7 @@ mod tests {
                 work: Mutex::default(),
             };
             let mut work =
-                CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+                CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
             assert_eq!(
                 arrow_fields_exact_observed::<Failure>(&field, &field, || work
                     .step()

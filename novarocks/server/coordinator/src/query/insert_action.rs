@@ -55,11 +55,11 @@ impl WriteStatementFamily for InsertFamily {
             input.planning_pin.binding().metadata().as_ref(),
             ConnectorTableRequest {
                 table: ConnectorTableIdentity {
-                    instance_id: input
+                    catalog_name: input
                         .planning_pin
                         .binding()
                         .descriptor()
-                        .instance_id
+                        .catalog_name
                         .clone(),
                     namespace: Arc::from(input.target.namespace.as_str()),
                     table: Arc::from(input.target.table.as_str()),
@@ -147,7 +147,7 @@ pub(crate) async fn describe(
         pin.binding().metadata().as_ref(),
         ConnectorTableRequest {
             table: ConnectorTableIdentity {
-                instance_id: pin.binding().descriptor().instance_id.clone(),
+                catalog_name: pin.binding().descriptor().catalog_name.clone(),
                 namespace: Arc::from(target.namespace.as_str()),
                 table: Arc::from(target.table.as_str()),
             },
@@ -247,7 +247,7 @@ pub(crate) async fn describe(
 struct PreparationInput {
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
     command: crate::dml::insert::command::InsertCommand,
-    target: crate::catalog_application::resolver::TargetBackend,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
     reference: String,
     context: ConnectorRequestContext,
     execution: novarocks_query::admitted_query_context::QueryExecutionContext,
@@ -284,12 +284,12 @@ pub(crate) fn prepare(
         &target.catalog,
     )?;
     let stack = kernel
-        .typed_connector_control()
+        .connector_control_host()
         .acquire_exact_write_stack(planning_pin.control_runtime_id())
         .map_err(|e| e.to_string())?;
     let profile = stack.session().io_profile().map_err(|e| e.to_string())?;
     drop(stack);
-    // Use the existing Provider profile for this source metadata backing.
+    // Use the existing Connector profile for this source metadata backing.
     // Retained payload and Root admission keep their original owners.
     let source_bytes = profile.geometry().metadata_bytes().get();
     let io =

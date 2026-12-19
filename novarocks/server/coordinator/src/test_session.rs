@@ -36,32 +36,32 @@ pub type StatementInputHook =
 pub type StatementNominationHook = Arc<
     dyn Fn(&StatementInputNomination, &StatementWorkNomination) -> Result<(), String> + Send + Sync,
 >;
-pub type ProviderCloseHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
-type CoordinatorProviderBindHook =
-    Arc<dyn Fn(&SessionScope) -> Result<CoordinatorProviderTestBindings, String> + Send + Sync>;
+pub type ConnectorCloseHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+type CoordinatorConnectorBindHook =
+    Arc<dyn Fn(&SessionScope) -> Result<CoordinatorConnectorTestBindings, String> + Send + Sync>;
 
 /// These callbacks are fixed Server composition, never declaration-supplied code.
 #[derive(Default)]
-pub struct CoordinatorProviderTestBindings {
+pub struct CoordinatorConnectorTestBindings {
     pub pin_writer_input: Option<StatementInputHook>,
     pub nominate_writer: Option<StatementNominationHook>,
-    pub close: Option<ProviderCloseHook>,
+    pub close: Option<ConnectorCloseHook>,
 }
 
 #[derive(Clone)]
 pub struct CoordinatorTestSessionConfig {
     prepared: PreparedRoleSession,
-    provider_bind: Option<CoordinatorProviderBindHook>,
+    connector_bind: Option<CoordinatorConnectorBindHook>,
 }
 impl CoordinatorTestSessionConfig {
     pub fn new(prepared: PreparedRoleSession) -> Self {
         Self {
             prepared,
-            provider_bind: None,
+            connector_bind: None,
         }
     }
-    pub fn with_provider_bind(mut self, bind: CoordinatorProviderBindHook) -> Self {
-        self.provider_bind = Some(bind);
+    pub fn with_connector_bind(mut self, bind: CoordinatorConnectorBindHook) -> Self {
+        self.connector_bind = Some(bind);
         self
     }
     pub(crate) fn bind(
@@ -146,13 +146,13 @@ impl CoordinatorTestSessionConfig {
             return Err("result handoff control requires exact statement nomination".into());
         }
 
-        let provider = match &self.provider_bind {
+        let connector = match &self.connector_bind {
             Some(bind) => bind(scope)?,
             None => {
                 if !scope.grants_for("iceberg-observation").is_empty() {
-                    return Err("provider test capabilities require the Server binding".into());
+                    return Err("connector test capabilities require the Server binding".into());
                 }
-                CoordinatorProviderTestBindings::default()
+                CoordinatorConnectorTestBindings::default()
             }
         };
 
@@ -168,7 +168,7 @@ impl CoordinatorTestSessionConfig {
             split_open,
             control_rpc,
 
-            provider,
+            connector,
 
             cleanup: None,
             failures: Vec::new(),
@@ -177,13 +177,13 @@ impl CoordinatorTestSessionConfig {
             let mv = session.mv.clone();
             let rpc_controls = session.rpc_controls.clone();
             let observation = session.observation.clone();
-            let writer = session.provider.nominate_writer.clone();
+            let writer = session.connector.nominate_writer.clone();
             let maintenance = session.maintenance.clone();
             let input_mv = mv.clone();
             let input_maintenance = maintenance.clone();
             let rpc_input = rpc_controls.clone();
             let input_observation = observation.clone();
-            let input_writer = session.provider.pin_writer_input.clone();
+            let input_writer = session.connector.pin_writer_input.clone();
             let installed = owner
                 .install_input_freezer(Arc::new(move |input| {
                     if let Some(mv) = &input_mv {
@@ -244,7 +244,7 @@ pub(crate) struct CoordinatorTestSession {
     pub(crate) control_rpc: Option<Arc<control_rpc::ControlRpc>>,
     pub(crate) split_open: Option<Arc<split_open::SplitOpenControl>>,
 
-    provider: CoordinatorProviderTestBindings,
+    connector: CoordinatorConnectorTestBindings,
 
     cleanup: Option<std::thread::JoinHandle<Result<(), String>>>,
     failures: Vec<String>,
@@ -263,11 +263,11 @@ impl CoordinatorTestSession {
         let scope = self.role.scope().clone();
         let statement = self.statement.clone();
         let control_rpc = self.control_rpc.clone();
-        let close = self.provider.close.clone();
+        let close = self.connector.close.clone();
         let maintenance = self.maintenance.clone();
         self.cleanup = Some(
             std::thread::Builder::new()
-                .name("coordinator-test-provider-cleanup".into())
+                .name("coordinator-test-connector-cleanup".into())
                 .spawn(move || {
                     if let Some(control) = control_rpc {
                         control.drive_probe(&scope);
@@ -281,13 +281,13 @@ impl CoordinatorTestSession {
                     }
                     let maintenance_result =
                         maintenance.as_ref().map_or(Ok(()), |owner| owner.close());
-                    let provider_result = close.as_ref().map_or(Ok(()), |close| close());
-                    match (maintenance_result, provider_result) {
+                    let connector_result = close.as_ref().map_or(Ok(()), |close| close());
+                    match (maintenance_result, connector_result) {
                         (Ok(()), Ok(())) => (),
                         (Err(error), Ok(())) | (Ok(()), Err(error)) => return Err(error),
-                        (Err(maintenance), Err(provider)) => {
+                        (Err(maintenance), Err(connector)) => {
                             return Err(format!(
-                                "maintenance close: {maintenance}; provider close: {provider}"
+                                "maintenance close: {maintenance}; connector close: {connector}"
                             ));
                         }
                     }
@@ -305,7 +305,7 @@ impl CoordinatorTestSession {
         let cleanup = match self.cleanup.take() {
             Some(worker) => worker
                 .join()
-                .map_err(|_| "coordinator test provider cleanup panicked".to_owned())
+                .map_err(|_| "coordinator test connector cleanup panicked".to_owned())
                 .and_then(|result| result),
             None => {
                 if let Some(statement) = &self.statement {
@@ -315,12 +315,16 @@ impl CoordinatorTestSession {
                     .maintenance
                     .as_ref()
                     .map_or(Ok(()), |owner| owner.close());
-                let provider = self.provider.close.as_ref().map_or(Ok(()), |close| close());
-                match (maintenance, provider) {
+                let connector = self
+                    .connector
+                    .close
+                    .as_ref()
+                    .map_or(Ok(()), |close| close());
+                match (maintenance, connector) {
                     (Ok(()), Ok(())) => Ok(()),
                     (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-                    (Err(maintenance), Err(provider)) => Err(format!(
-                        "maintenance close: {maintenance}; provider close: {provider}"
+                    (Err(maintenance), Err(connector)) => Err(format!(
+                        "maintenance close: {maintenance}; connector close: {connector}"
                     )),
                 }
             }

@@ -48,7 +48,7 @@ use crate::{
     },
 };
 
-pub(crate) struct PersistentGroupingHashFactory {
+pub(crate) struct PersistentGroupingHashOperatorFactory {
     layout: StaticLayout,
     key_ordinals: Arc<[usize]>,
     key_types: Arc<[FunctionValueType]>,
@@ -56,7 +56,7 @@ pub(crate) struct PersistentGroupingHashFactory {
     error: Arc<RuntimeErrorState>,
 }
 
-impl PersistentGroupingHashFactory {
+impl PersistentGroupingHashOperatorFactory {
     pub(crate) fn new(
         layout: StaticLayout,
         keys: Vec<(usize, FunctionValueType)>,
@@ -74,13 +74,13 @@ impl PersistentGroupingHashFactory {
     }
 }
 
-impl OperatorFactory for PersistentGroupingHashFactory {
+impl OperatorFactory for PersistentGroupingHashOperatorFactory {
     fn name(&self) -> &str {
         "PERSISTENT GROUPING HASH"
     }
 
     fn create(&self, _: i32, _: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(PersistentGroupingHash {
+        Box::new(Transform::hydrating(PersistentGroupingHashOperator {
             layout: self.layout.clone(),
             key_ordinals: Arc::clone(&self.key_ordinals),
             key_types: Arc::clone(&self.key_types),
@@ -92,7 +92,7 @@ impl OperatorFactory for PersistentGroupingHashFactory {
     }
 }
 
-struct PersistentGroupingHash {
+struct PersistentGroupingHashOperator {
     layout: StaticLayout,
     key_ordinals: Arc<[usize]>,
     key_types: Arc<[FunctionValueType]>,
@@ -102,7 +102,7 @@ struct PersistentGroupingHash {
     output: Option<ChunkSchemaRef>,
 }
 
-impl OperatorLifecycle for PersistentGroupingHash {
+impl OperatorLifecycle for PersistentGroupingHashOperator {
     fn name(&self) -> &str {
         "PERSISTENT GROUPING HASH"
     }
@@ -131,9 +131,9 @@ impl OperatorLifecycle for PersistentGroupingHash {
     }
 }
 
-impl InputEncodingPolicy for PersistentGroupingHash {}
+impl InputEncodingPolicy for PersistentGroupingHashOperator {}
 
-impl TransformKernel for PersistentGroupingHash {
+impl TransformKernel for PersistentGroupingHashOperator {
     fn apply(
         &mut self,
         _: &mut DriverStep<'_>,

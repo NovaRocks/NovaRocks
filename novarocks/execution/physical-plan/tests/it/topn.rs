@@ -25,13 +25,10 @@ const PARTIAL: NodeId = NodeId::new(11);
 const FINAL: NodeId = NodeId::new(21);
 const SEQUENCE: TopNSequenceId = TopNSequenceId::new(4);
 fn binding() -> ConnectorReadBinding {
-    let instance = ConnectorInstanceId::parse("lake").unwrap();
+    let selected_catalog_name = CatalogName::parse("lake").unwrap();
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("alpha").unwrap(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("alpha").unwrap(),
     )
 }
 fn payload(
@@ -41,7 +38,7 @@ fn payload(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -64,15 +61,15 @@ fn a_partial_budget_short_of_the_final_window_never_reaches_the_compiler() {
         payload(&binding, ConnectorCodecCategory::ReadTable, b"table"),
         payload(&binding, ConnectorCodecCategory::ReadView, b"view"),
     );
-    let columns = [b"c0" as &'static [u8], b"c1"].map(|bytes| ProviderColumnReference {
+    let columns = [b"c0" as &'static [u8], b"c1"].map(|bytes| ConnectorColumnReference {
         column_payload: payload(&binding, ConnectorCodecCategory::ReadColumn, bytes),
     });
     let mut producer = FragmentBuilder::new(PRODUCER);
-    let provider = columns.each_ref().map(|column| {
+    let connector = columns.each_ref().map(|column| {
         producer
             .add_value(
                 int64(),
-                ValueOrigin::ProviderField {
+                ValueOrigin::ConnectorField {
                     scan_node: SCAN,
                     field: column.clone(),
                 },
@@ -90,9 +87,9 @@ fn a_partial_budget_short_of_the_final_window_never_reaches_the_compiler() {
         .add_scan(
             SCAN,
             NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(Relation::Data(DataRelation {
-                    read: ProviderReadReference {
+                    read: ConnectorReadReference {
                         binding,
                         input_version: ExactInputVersion::try_new([9]).unwrap(),
                         relation,
@@ -108,14 +105,14 @@ fn a_partial_budget_short_of_the_final_window_never_reaches_the_compiler() {
                         ordering: Box::default(),
                     },
                 })),
-                provider_outputs: columns
+                connector_outputs: columns
                     .iter()
                     .cloned()
-                    .zip(provider.iter().copied())
+                    .zip(connector.iter().copied())
                     .collect(),
                 residuals: Box::default(),
             },
-            Box::from(provider),
+            Box::from(connector),
         )
         .unwrap();
 
@@ -123,7 +120,7 @@ fn a_partial_budget_short_of_the_final_window_never_reaches_the_compiler() {
         &mut producer,
         PARTIAL,
         int64(),
-        ExprKind::input(provider[0]),
+        ExprKind::input(connector[0]),
     );
     producer
         .add_top_n(
@@ -139,7 +136,7 @@ fn a_partial_budget_short_of_the_final_window_never_reaches_the_compiler() {
     let plan = gather(
         producer,
         PARTIAL,
-        provider,
+        connector,
         ConstantPools::empty(),
         [("v0", None), ("v1", None)],
         |consumer, received| {

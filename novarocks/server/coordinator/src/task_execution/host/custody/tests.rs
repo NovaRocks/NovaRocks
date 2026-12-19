@@ -1216,7 +1216,7 @@ async fn read_confirmation_host_holds_the_exact_stream_through_executor_capture_
         AttemptActivationIdentity, AttemptRequestToken, MonotonicInstant,
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-    use novarocks_execution_types::{ParticipationRef, TaskIdentity};
+    use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
     use std::{num::NonZeroU64, time::Duration};
 
     let fixture = Fixture::new();
@@ -1256,13 +1256,13 @@ async fn read_confirmation_host_holds_the_exact_stream_through_executor_capture_
         .collect();
     let execution = QueryExecutionId::new(QueryId::new(11, 1), AttemptId::new(1).unwrap()).unwrap();
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         execution,
         novarocks_cluster_types::testkit::coordinator_process_id(),
         backend,
     );
     let key = StreamKey {
-        participation,
+        node_execution,
         generation: NonZeroU64::MIN,
     };
     let token = AttemptRequestToken::new(NonZeroU64::MIN);
@@ -1272,7 +1272,7 @@ async fn read_confirmation_host_holds_the_exact_stream_through_executor_capture_
         class: EffectClass::Settlement,
         body: EffectBody::ConfirmReadState {
             token,
-            participation,
+            node_execution,
             generation: key.generation,
             requested_at: now,
         },
@@ -1384,11 +1384,11 @@ async fn read_confirmation_host_holds_the_exact_stream_through_executor_capture_
     };
     assert_eq!(
         (
-            snapshot.participation,
+            snapshot.node_execution,
             snapshot.generation,
             snapshot.request
         ),
-        (participation, key.generation, token)
+        (node_execution, key.generation, token)
     );
     assert_eq!(snapshot.snapshot_at, now);
     assert_eq!(
@@ -1443,11 +1443,11 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
     use novarocks_control_runtime::actor_turn::{Clock, ProcessClock};
     use novarocks_coordination_types::{
         AttemptActionId, AttemptConvergenceClosure, AttemptIssueSettlement,
-        AttemptParticipationConvergence, AttemptRequestToken, MonotonicInstant,
+        AttemptNodeExecutionConvergence, AttemptRequestToken, MonotonicInstant,
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_execution_types::{
-        OperationKind, OperationOutcome, ParticipationRef, RuntimeEndpoint,
+        NodeExecutionRef, OperationKind, OperationOutcome, RuntimeEndpoint,
     };
     use std::{num::NonZeroU64, time::Duration};
 
@@ -1456,7 +1456,7 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
     };
 
     struct FrozenProcess {
-        original: ParticipationRef,
+        original: NodeExecutionRef,
         endpoint: RuntimeEndpoint,
         replacement: WorkerProcessId,
     }
@@ -1770,7 +1770,7 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
         .unwrap()
         .bind(WorkKind::Cleanup)
         .unwrap();
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(9, 11), AttemptId::new(1).unwrap()).unwrap(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
@@ -1779,7 +1779,7 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
 
     let activation = novarocks_coordination_types::AttemptActivationIdentity::from_parts(
         1,
-        participation.query_execution_id(),
+        node_execution.query_execution_id(),
         1,
     );
     let id = |number| NonZeroU64::new(number).unwrap();
@@ -1796,7 +1796,7 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
             body: EffectBody::Port(port(
                 number,
                 AttemptToLogicalBody::HeaderDispatch {
-                    participation,
+                    node_execution,
                     operation_id,
                     send: AttemptActionId::new(id(5)),
                     settlement,
@@ -1809,7 +1809,7 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
     let refusal = novarocks_attempt::failure::AttemptFailure::TaskProtocol(Box::new(
         novarocks_attempt::error::TaskExecutionError::PreReadyHeaderRejected {
             prior_unknown: false,
-            participation,
+            node_execution,
             operation_id,
             rejection: novarocks_execution_types::operation::OperationResult::Verdict {
                 outcome: OperationOutcome::IdentityMismatch,
@@ -1823,7 +1823,7 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
         class: EffectClass::Settlement,
         body: EffectBody::ObserveProcess {
             request: token(6),
-            participation,
+            node_execution,
         },
     });
     let terminal = AttemptEffectEnvelope::new(AttemptEffect {
@@ -1835,8 +1835,8 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
         )),
     });
     let closure = Arc::new(AttemptConvergenceClosure::Evidence(vec![(
-        participation,
-        AttemptParticipationConvergence::NeverEstablished,
+        node_execution,
+        AttemptNodeExecutionConvergence::NeverEstablished,
     )]));
     let progress = |id, local_exited, closure, lifecycle_runtime_filters| {
         AttemptEffectEnvelope::new(AttemptEffect {
@@ -1937,12 +1937,12 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
     let endpoint = RuntimeEndpoint::new("127.0.0.1", 1701).unwrap();
     let replacement = novarocks_cluster_types::testkit::worker_process_id();
     let processes = Arc::new(FrozenProcess {
-        original: participation,
+        original: node_execution,
         endpoint: endpoint.clone(),
         replacement,
     });
     let members: Arc<[FrozenMember]> = Arc::from([FrozenMember {
-        participation,
+        node_execution,
         endpoint,
         observation: None,
     }]);
@@ -2100,7 +2100,7 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
         (second, AttemptIssueSettlement::DefinitelyUnsent),
     ] {
         assert!(
-            matches!(message.body,CanonicalBody::HeaderDispatch {participation:p,operation_id:o,send,settlement} if p==participation&&o==operation_id&&send.get()==5&&settlement==expected)
+            matches!(message.body,CanonicalBody::HeaderDispatch {node_execution:p,operation_id:o,send,settlement} if p==node_execution&&o==operation_id&&send.get()==5&&settlement==expected)
         );
     }
     assert_eq!(
@@ -2120,9 +2120,9 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
     await_reply(3).await;
     assert!(matches!(inbox.try_commit_attempt_from(process_source),
         Some((_, AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
-            request, participation: exact, sampled_at,
+            request, node_execution: exact, sampled_at,
             observation: novarocks_attempt::input::MembershipObservation::ExactReplacement(observed),
-        }))) if request == token(6) && exact == participation && observed == replacement
+        }))) if request == token(6) && exact == node_execution && observed == replacement
             && sampled_at == MonotonicInstant::from_origin(Duration::from_nanos(1))));
     inbox
         .runtime
@@ -2142,7 +2142,7 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
     assert_eq!(
         failure.input().site(),
         novarocks_query::execution_error::ExecutionFailureSite::Operation {
-            participation,
+            node_execution,
             operation_id,
             kind: OperationKind::CreationHeader
         }

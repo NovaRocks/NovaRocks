@@ -21,5 +21,5 @@ mod fixtures;
 mod observation;
 mod preparation;
 
-mod participation_liveness;
+mod node_execution_liveness;
 mod task_statistics;

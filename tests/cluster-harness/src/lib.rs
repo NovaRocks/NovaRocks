@@ -317,7 +317,7 @@ struct LifecycleConvergenceWireSnapshot {
     #[serde(default)]
     failure_site: Option<serde_json::Value>,
     #[serde(default)]
-    worker_participations_converged: bool,
+    worker_node_executions_converged: bool,
     runtime_filter: RuntimeFilterTerminalRollupWire,
 }
 
@@ -549,7 +549,7 @@ fn decode_query_lifecycle_structured_snapshot(
             .failure_site
             .map(decode_observed_failure_site)
             .transpose()?,
-        worker_participations_converged: wire.worker_participations_converged,
+        worker_node_executions_converged: wire.worker_node_executions_converged,
         runtime_filter: decode_runtime_filter_terminal_rollup(wire.runtime_filter)?,
     }))
 }
@@ -1286,7 +1286,7 @@ pub struct QueryLifecycleStructuredSnapshot {
     pub failure_fact: Option<novarocks_execution_types::failure::FailureFact>,
     pub failure_detail: Option<String>,
     pub failure_site: Option<QueryLifecycleFailureSite>,
-    pub worker_participations_converged: bool,
+    pub worker_node_executions_converged: bool,
     /// The FE-normalized Runtime Filter terminal read model. This is a
     /// query-scoped immutable projection, never a process counter or log
     /// rendering.
@@ -1305,7 +1305,7 @@ pub enum QueryLifecycleFailureSite {
         identity: novarocks_execution_types::TaskIdentity,
     },
     Operation {
-        participation: novarocks_execution_types::ParticipationRef,
+        node_execution: novarocks_execution_types::NodeExecutionRef,
         operation_id: novarocks_execution_types::TaskOperationId,
         kind: String,
     },
@@ -1340,7 +1340,7 @@ fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecyc
     use novarocks_execution_types::TaskFailurePhase;
     use novarocks_proto::novarocks as pb;
     use novarocks_rpc_codec::FieldPath;
-    use novarocks_rpc_codec::identity::{decode_participation_ref, decode_task_identity};
+    use novarocks_rpc_codec::identity::{decode_node_execution_ref, decode_task_identity};
     use prost::Message;
     let path = FieldPath::root("observed_failure_site");
     let bytes = |field: &str| -> Result<Vec<u8>> {
@@ -1380,8 +1380,8 @@ fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecyc
                 identity: task("identity")?,
             },
             "operation" => {
-                let participation = decode_participation_ref(
-                    &pb::ParticipationRef::decode(bytes("participation")?.as_slice())?,
+                let node_execution = decode_node_execution_ref(
+                    &pb::NodeExecutionRef::decode(bytes("node_execution")?.as_slice())?,
                     path,
                 )?;
                 let operation_id = novarocks_execution_types::TaskOperationId::try_from_bytes(
@@ -1399,20 +1399,20 @@ fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecyc
                         K::CreationHeader,
                         K::CreateTask,
                         K::UpdateTask,
-                        K::UpdateParticipation,
+                        K::UpdateNodeExecution,
                         K::CancelTask,
-                        K::AbortParticipation,
-                        K::ReleaseParticipation,
+                        K::AbortNodeExecution,
+                        K::ReleaseNodeExecution,
                         K::FetchTaskDynamicFilters,
                         K::GetFinalTaskInfo,
-                        K::GetFinalParticipationInfo,
+                        K::GetFinalNodeExecutionInfo,
                     ]
                     .iter()
                     .any(|k| k.as_str() == kind),
                     "unknown observed operation kind"
                 );
                 QueryLifecycleFailureSite::Operation {
-                    participation,
+                    node_execution,
                     operation_id,
                     kind: kind.to_owned(),
                 }
@@ -3234,6 +3234,10 @@ pub trait TestClusterOwner: Send {
     fn be_stdout_contents(&self, index: usize, _max_bytes: usize) -> Result<String> {
         bail!("bounded BE stdout reading is unsupported by this server mode (index={index})")
     }
+    /// Read the current backend stderr with its own cursor, independent of stdout.
+    fn be_stderr_contents(&self, index: usize, _max_bytes: usize) -> Result<String> {
+        bail!("bounded BE stderr reading is unsupported by this server mode (index={index})")
+    }
     fn be_current_log_contents(&self, index: usize) -> Result<String> {
         self.be_log_contents(index)
     }
@@ -4201,7 +4205,7 @@ impl CrossProcessCluster {
             .publish_i4_probe_selector(index, run_token, probe)
     }
 
-    pub fn i4_participation_records(
+    pub fn i4_node_execution_records(
         &self,
         index: usize,
         run_token: &str,
@@ -4210,8 +4214,8 @@ impl CrossProcessCluster {
         self.ensure_be_index(index)?;
         self.test_sessions
             .as_ref()
-            .context("participation observation has no original role session")?
-            .i4_participation_records(index, run_token, attempt)
+            .context("node execution observation has no original role session")?
+            .i4_node_execution_records(index, run_token, attempt)
     }
 
     /// Operating-system identities for the currently launched FE and BEs, in
@@ -5044,6 +5048,14 @@ impl CrossProcessCluster {
     }
 }
 
+fn read_backend_stream(source: ManagedProcessLogSource, max_bytes: usize) -> Result<String> {
+    source.with_bounded_snapshot_reader(max_bytes as u64, |reader, _| {
+        let mut text = String::new();
+        reader.read_to_string(&mut text)?;
+        Ok(text)
+    })
+}
+
 impl TestClusterOwner for CrossProcessCluster {
     fn observe_detached_work(&mut self) -> Result<Option<DetachedWorkSnapshot>> {
         self.work_history.get_or_insert_with(Default::default);
@@ -5623,13 +5635,12 @@ impl TestClusterOwner for CrossProcessCluster {
 
     fn be_stdout_contents(&self, index: usize, max_bytes: usize) -> Result<String> {
         self.ensure_be_index(index)?;
-        self.be_processes[index]
-            .stdout_log_source()
-            .with_bounded_snapshot_reader(max_bytes as u64, |reader, _| {
-                let mut text = String::new();
-                reader.read_to_string(&mut text)?;
-                Ok(text)
-            })
+        read_backend_stream(self.be_processes[index].stdout_log_source(), max_bytes)
+    }
+
+    fn be_stderr_contents(&self, index: usize, max_bytes: usize) -> Result<String> {
+        self.ensure_be_index(index)?;
+        read_backend_stream(self.be_processes[index].stderr_log_source(), max_bytes)
     }
 
     fn be_current_log_contents(&self, index: usize) -> Result<String> {
@@ -7135,7 +7146,7 @@ mod tests {
         );
         value["failure_detail"] = serde_json::json!("original bounded author detail");
         value["failure_site"] = serde_json::json!({"kind":"coordinator"});
-        value["worker_participations_converged"] = serde_json::json!(true);
+        value["worker_node_executions_converged"] = serde_json::json!(true);
         let observed = decode_lifecycle_debug_json(value.clone());
         assert_eq!(observed.failure_fact, Some(fact));
         assert_eq!(
@@ -7146,7 +7157,7 @@ mod tests {
             observed.failure_detail.as_deref(),
             Some("original bounded author detail")
         );
-        assert!(observed.worker_participations_converged);
+        assert!(observed.worker_node_executions_converged);
         for field in ["failure_fact", "failure_detail", "failure_site"] {
             let mut missing = value.clone();
             missing.as_object_mut().unwrap().remove(field);

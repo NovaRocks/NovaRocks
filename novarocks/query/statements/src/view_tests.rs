@@ -333,7 +333,7 @@ fn external_view_mutations_author_kind_specific_sql_errors_at_the_statement() {
         ),
     ] {
         let cause = SharedFailureCause::new(ViewMutationRefusal(
-            ConnectorMutationFailure::new(failure, "the provider's original failure")
+            ConnectorMutationFailure::new(failure, "the connector's original failure")
                 .with_existing_object(kind),
         ));
         let disposition = Some(StatementExternalEffectDisposition::KnownUncommitted);

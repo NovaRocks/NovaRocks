@@ -101,7 +101,7 @@ fn frozen_tail_preserves_suffix_verdict_and_first_error_before_qa_settlement() {
     let p = core
         .execution
         .graph()
-        .participation_on_backend(batch.backend)
+        .node_execution_on_backend(batch.backend)
         .unwrap();
     let mut source = claim(core.sources.backend_source);
     source.backend_cut = Some(AttemptSourceCut {
@@ -120,7 +120,12 @@ fn frozen_tail_preserves_suffix_verdict_and_first_error_before_qa_settlement() {
         )
         .unwrap();
     assert_eq!(result.selection, InputSelection::Only(source.source));
-    assert!(core.execution.owner(p).unwrap().acknowledged());
+    assert!(
+        core.execution
+            .remote_node_execution(p)
+            .unwrap()
+            .acknowledged()
+    );
     assert_eq!(batches(&result).count(), 0);
     source.input = AttemptInputId(id(2));
     let reply = worker(
@@ -170,7 +175,7 @@ fn missing_item_records_unknown_and_does_not_issue_any_later_create() {
     let p = core
         .execution
         .graph()
-        .participation_on_backend(batch.backend)
+        .node_execution_on_backend(batch.backend)
         .unwrap();
     let result = core
         .handle(
@@ -183,7 +188,12 @@ fn missing_item_records_unknown_and_does_not_issue_any_later_create() {
             })),
         )
         .unwrap();
-    assert!(core.execution.owner(p).unwrap().acknowledged());
+    assert!(
+        core.execution
+            .remote_node_execution(p)
+            .unwrap()
+            .acknowledged()
+    );
     assert!(result.stop_producing);
     assert_eq!(batches(&result).count(), 0);
     assert!(result.round_result.unwrap().is_err());
@@ -221,7 +231,7 @@ fn current_unsent_retracts_a_contributor_only_without_prior_unknown() {
 
 #[test]
 fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
-    use novarocks_execution_types::{ParticipationReceipt, ParticipationState, ReleaseOutcome};
+    use novarocks_execution_types::{NodeExecutionReceipt, NodeExecutionState, ReleaseOutcome};
     let (mut core, initial) = boot(start());
     for (send, batch) in batches(&initial) {
         submit(&mut core, send, confirmed(batch.header().unwrap()));
@@ -230,7 +240,7 @@ fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
     let p = core
         .execution
         .graph()
-        .participation_on_backend(batch.backend)
+        .node_execution_on_backend(batch.backend)
         .unwrap();
     let item = &batch.items()[0];
     let OperationIntent::CreateTask { identity: task, .. } = *item else {
@@ -243,7 +253,7 @@ fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
             .effects
             .iter()
             .any(|e| matches!(&e.body,EffectBody::SendBatch{batch}
-        if batch.items().iter().any(|op|op.kind()==Kind::ReleaseParticipation)))
+        if batch.items().iter().any(|op|op.kind()==Kind::ReleaseNodeExecution)))
     );
     core.allow_normal_release();
     let (release, op) = core
@@ -252,7 +262,7 @@ fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
         .find_map(|e| match &e.body {
             EffectBody::SendBatch { batch }
                 if batch.backend == p.worker_process_id()
-                    && batch.items()[0].kind() == Kind::ReleaseParticipation =>
+                    && batch.items()[0].kind() == Kind::ReleaseNodeExecution =>
             {
                 Some((e.id, batch.items()[0].clone()))
             }
@@ -264,17 +274,23 @@ fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
         &op,
         OperationOutcome::Accepted,
         AckPayload::Release {
-            receipt: ParticipationReceipt::new(p, ParticipationState::Releasing),
+            receipt: NodeExecutionReceipt::new(p, NodeExecutionState::Releasing),
             outcome: ReleaseOutcome::Released,
         },
     );
     core.receive(release, op.operation_id(), Some(reply))
         .unwrap();
-    assert!(core.execution.owner(p).unwrap().closed());
+    assert!(core.execution.remote_node_execution(p).unwrap().closed());
     core.receive(send, item.operation_id(), Some(lost(item)))
         .unwrap();
     core.counters().unwrap();
-    assert!(core.execution.owner(p).unwrap().counts.contains(&task));
+    assert!(
+        core.execution
+            .remote_node_execution(p)
+            .unwrap()
+            .counts
+            .contains(&task)
+    );
     assert!(core.effects.iter().any(|e|matches!(&e.body,EffectBody::Publish(Publication::Counter(CounterObservation::Expected(tasks))) if tasks.contains(&task))));
     assert!(!core.effects.iter().any(|e| {
         match &e.body {
@@ -317,7 +333,7 @@ fn busy_first_batch_preserves_the_original_deadline_and_prior_uncertainty() {
         let p = core
             .execution
             .graph()
-            .participation_on_backend(batch.backend)
+            .node_execution_on_backend(batch.backend)
             .unwrap();
         let OperationIntent::CreateTask { identity, .. } = item else {
             unreachable!()
@@ -340,7 +356,10 @@ fn busy_first_batch_preserves_the_original_deadline_and_prior_uncertainty() {
         let step = submit(&mut core, send, ingress_busy(item));
         assert!(!step.stop_producing && batches(&step).next().is_none());
         assert_eq!(
-            core.execution.owner(p).unwrap().may_have_started(),
+            core.execution
+                .remote_node_execution(p)
+                .unwrap()
+                .may_have_started(),
             prior_unknown
         );
         assert_eq!(
@@ -373,7 +392,7 @@ fn unused_first_batch_replays_the_same_header_and_creates_together() {
     let p = core
         .execution
         .graph()
-        .participation_on_backend(batch.backend)
+        .node_execution_on_backend(batch.backend)
         .unwrap();
     let step = core
         .handle(
@@ -385,7 +404,13 @@ fn unused_first_batch_replays_the_same_header_and_creates_together() {
             }),
         )
         .unwrap();
-    assert!(!core.execution.owner(p).unwrap().may_have_started());
+    assert!(
+        !core
+            .execution
+            .remote_node_execution(p)
+            .unwrap()
+            .may_have_started()
+    );
     assert!(batches(&step).next().is_none());
     let retry = core
         .handle(

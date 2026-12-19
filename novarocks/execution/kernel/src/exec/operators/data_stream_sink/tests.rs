@@ -93,7 +93,7 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
     let send_group = ExchangeSenderGroup::new();
     DataStreamSinkOperator {
         name: "DataStreamSink(test)".to_string(),
-        input: DataStreamSinkFactoryInput::try_new(
+        input: DataStreamSinkOperatorFactoryInput::try_new(
             1,
             DataStreamPartitionType::Unpartitioned,
             novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
@@ -368,7 +368,7 @@ fn cancellation_revokes_eos_debt_but_waits_for_blocked_transmit() {
 #[test]
 fn task_shutdown_waits_for_the_inflight_send_before_publishing_stopped() {
     let fixture = Fixture::new();
-    use crate::exec::pipeline::driver::PipelineDriver;
+    use crate::exec::pipeline::driver::Driver;
     use crate::exec::pipeline::global_driver_executor::{DriverGroupCompletion, DriverRunner};
     use crate::exec::pipeline::task_context::TaskContext;
 
@@ -379,7 +379,7 @@ fn task_shutdown_waits_for_the_inflight_send_before_publishing_stopped() {
         .expect("EOS transmit started");
 
     let state = Arc::new(fixture.state());
-    let driver = PipelineDriver::new(
+    let driver = Driver::new(
         1,
         vec![Box::new(
             crate::exec::pipeline::shape::Transform::hydrating(sink),
@@ -1008,7 +1008,7 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
                 &[edge_id(1)],
             )
             .unwrap();
-        let input = DataStreamSinkFactoryInput::try_new(
+        let input = DataStreamSinkOperatorFactoryInput::try_new(
             1,
             DataStreamPartitionType::Unpartitioned,
             novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
@@ -1016,7 +1016,7 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
             vec![target],
         )
         .unwrap();
-        let mut operator = DataStreamSinkFactory::new(
+        let mut operator = DataStreamSinkOperatorFactory::new(
             input,
             UniqueId::new(1, 2),
             Some(11),
@@ -1265,7 +1265,7 @@ fn opening_an_edge_allows_new_units_and_replaying_the_open_is_idempotent() {
 
 #[test]
 fn exchange_output_profiles_keep_distinct_destination_counts_in_task_statistics() {
-    use crate::runtime::operator_statistics::project_operator_statistics;
+    use crate::runtime::operator_stats::project_operator_stats;
     use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
     use crate::runtime::task_control::test_support::Owner;
     use novarocks_execution_types::TaskFailurePhase;
@@ -1294,9 +1294,8 @@ fn exchange_output_profiles_keep_distinct_destination_counts_in_task_statistics(
         }
     }
     let measurements = control.execution_measurements().unwrap();
-    measurements.attach_profile_diagnostics(
-        project_operator_statistics(&profile.to_tree()).into_statistics(),
-    );
+    measurements
+        .attach_profile_diagnostics(project_operator_stats(&profile.to_tree()).into_statistics());
     let (rows, truncated) = measurements.operator_snapshot();
     assert!(!truncated);
     assert_eq!(rows.len(), 2);
@@ -1851,7 +1850,7 @@ fn a_driver_still_holding_rows_is_not_counted_against_the_driver_set() {
 
 #[test]
 fn shared_limit_sends_each_claimed_row_before_end_or_releases_it_on_exact_withdrawal() {
-    use crate::exec::operators::LimitProcessorFactory;
+    use crate::exec::operators::LimitOperatorFactory;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
     use crate::exec::pipeline::test_driver::TestDriver;
 
@@ -1869,7 +1868,7 @@ fn shared_limit_sends_each_claimed_row_before_end_or_releases_it_on_exact_withdr
         prepare_test_operator(&fixture, &mut last_claim);
         let memory = LayoutProbe::new("shared limit stream");
 
-        let limit = LimitProcessorFactory::new(1, Some(3), 0);
+        let limit = LimitOperatorFactory::new(1, Some(3), 0);
         let mut first = limit.create(2, 0);
         let mut second = limit.create(2, 1);
         first.set_construction_factory(holding.construction_factory.as_ref().unwrap().clone());
@@ -2913,11 +2912,11 @@ mod typed_sender_header_tests {
 mod conditional_compiled_selection {
     use super::*;
     use arrow::array::Int64Array;
-    use novarocks_connector_api::PureProviderProgramCatalog;
+    use novarocks_connector_api::PureConnectorProgramCatalog;
     use novarocks_expression_types::{ExprKind, RootScope};
     use novarocks_functions::ConstantValidation;
     use novarocks_local_compiler::{
-        LocalCompileOptions, compile_fragment, validate_fragment_providers,
+        LocalCompileOptions, compile_fragment, validate_fragment_connectors,
     };
     use novarocks_local_program::{KernelAbiVersion, ProgramNodeKind, ProgramRootRef};
     use novarocks_physical_plan::{
@@ -3119,13 +3118,13 @@ mod conditional_compiled_selection {
         package: Arc<FragmentPackage>,
         constants: ConstantValidation,
     ) -> Arc<LocalProgram> {
-        let providers =
-            PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+        let connectors =
+            PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
                 .unwrap();
         let functions = crate::test_catalogue::operators();
         Arc::new(
             compile_fragment(
-                validate_fragment_providers(package, &providers, &FixtureControl).unwrap(),
+                validate_fragment_connectors(package, &connectors, &FixtureControl).unwrap(),
                 functions,
                 LocalCompileOptions {
                     pipeline_dop: NonZeroUsize::MIN,

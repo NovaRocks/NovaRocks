@@ -22,13 +22,13 @@ use super::*;
 
 struct ReleaseOriginalRetireHandoff {
     node: Arc<WorkerNodeHost>,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     task: TaskIdentity,
 }
 impl Drop for ReleaseOriginalRetireHandoff {
     fn drop(&mut self) {
         self.node
-            .release_normal_retire_handoff_for_test(self.participation, self.task);
+            .release_normal_retire_handoff_for_test(self.node_execution, self.task);
     }
 }
 
@@ -45,16 +45,16 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
         NodeClose::Release,
         compiled_task_geometry(),
         |root| start_tasks_with_bundle(root, Some(false)),
-        move |scene, participation, resources| {
+        move |scene, node_execution, resources| {
             let task = TaskIdentity::new(
-                participation.query_execution_id(),
+                node_execution.query_execution_id(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                participation.worker_process_id(),
+                node_execution.worker_process_id(),
             );
             if !scene
                 .node
-                .hold_normal_retire_handoff_for_test(participation, task)
+                .hold_normal_retire_handoff_for_test(node_execution, task)
             {
                 return Err(Box::new(
                     "the exact original normal Retire handoff gate could not bind",
@@ -64,16 +64,16 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
             // the outer Node lifecycle can attempt its actual close.
             let _release = ReleaseOriginalRetireHandoff {
                 node: scene.node.clone(),
-                participation,
+                node_execution,
                 task,
             };
             let hook: PreparingReadHeldHook = Box::new(
-                move |scene, participation, resources, task, old_request| -> Result<(), Failure> {
+                move |scene, node_execution, resources, task, old_request| -> Result<(), Failure> {
                     let mut actual = None;
                     let window = wait_until(|| {
                         actual = scene
                             .node
-                            .finalized_task_closing_for_test(participation, task);
+                            .finalized_task_closing_for_test(node_execution, task);
                         actual.is_some_and(|facts| {
                             facts.payload == PayloadId(9)
                                 && facts.original_payload == facts.payload
@@ -87,7 +87,7 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                     });
                     let attached = scene
                         .node
-                        .original_task_request_for_test(participation, old_request.author);
+                        .original_task_request_for_test(node_execution, old_request.author);
                     if !window
                         || scene.node.registered_requests_for_test() != 1
                         || attached.is_none_or(|facts| {
@@ -102,7 +102,7 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                         // Task read/Root/Node complete their ordinary cleanup.
                         scene
                             .node
-                            .release_normal_retire_handoff_for_test(participation, task);
+                            .release_normal_retire_handoff_for_test(node_execution, task);
                         return Ok(());
                     }
                     let actual = actual.expect("the actual window was observed");
@@ -115,10 +115,10 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                     let request = original_update(task, operation, observed.clone(), None);
                     let (ingress_gate, ingress) = original_ingress();
                     submitted.store(true, Ordering::SeqCst);
-                    let control = scene.task_control(participation);
+                    let control = scene.task_control(node_execution);
                     let mut caller = resources._async_runtime.spawn(async move {
                         control
-                            .update_task(participation, request, deadline, ingress)
+                            .update_task(node_execution, request, deadline, ingress)
                             .await
                     });
                     // The old Task read owns R1. Either the actual second R
@@ -130,7 +130,7 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                     });
                     scene
                         .node
-                        .release_normal_retire_handoff_for_test(participation, task);
+                        .release_normal_retire_handoff_for_test(node_execution, task);
                     if !admission_returned {
                         recorded.lock().unwrap().push(
                             "fixture: the actual Update neither admitted its R nor returned its pre-R refusal within the original bound".into(),
@@ -146,8 +146,8 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                                 || delivery.request_deadline_for_test() != deadline
                                 || !matches!(
                                     delivery.body(),
-                                    ParticipationReplyBody::Verdict(
-                                        novarocks_worker_decisions::participation::RequestResult::Outcome(
+                                    NodeExecutionReplyBody::Verdict(
+                                        novarocks_worker_decisions::node_execution::RequestResult::Outcome(
                                             OperationOutcome::TerminalRejected
                                         )
                                     )
@@ -178,7 +178,7 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                             }
                             scene
                                 .node
-                                .dispose_task_domain_refusal_for_test(participation, original)
+                                .dispose_task_domain_refusal_for_test(node_execution, original)
                                 .map_err(|original| Box::new(original) as Failure)?;
                         }
                         Ok(original) => {
@@ -214,7 +214,7 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
             );
             exercise_root_with_preparing_read_hook(
                 scene,
-                participation,
+                node_execution,
                 resources,
                 true,
                 Some(hook),
@@ -223,7 +223,7 @@ fn real_node_late_update_after_finalize_before_retire_handoff_keeps_original_ter
                 scene.node.registered_requests_for_test() == 0
                     && scene
                         .node
-                        .retired_task_contract_for_test(participation, task)
+                        .retired_task_contract_for_test(node_execution, task)
                         == Some((false, true))
             }) {
                 return Err(Box::new(

@@ -208,7 +208,7 @@ impl StorageNeed {
         Self {
             inputs: novarocks_control_runtime::causal_input::CAUSAL_INPUT_POSITIONS,
             batches: novarocks_control_runtime::causal_input::CAUSAL_INPUT_POSITIONS,
-            effects: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS
+            effects: crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS
                 * novarocks_control_runtime::causal_input::CAUSAL_INPUT_POSITIONS,
             cuts: 1,
             replies: usize::from(reply),
@@ -241,25 +241,25 @@ pub enum TaskLifecycleInputKind {
     ResourcesConverged,
     RootIdle,
     Metrics,
-    OperatorStatistics,
+    OperatorStats,
     DynamicFilters,
     Finisher,
     Settlement,
     WallTime,
     TerminalPublisher,
     TerminalAction,
-    ParticipationClose,
+    NodeExecutionClose,
 }
 impl TaskLifecycleInputKind {
-    pub(crate) const COUNT: usize = Self::ParticipationClose as usize + 1;
-    pub(crate) const PARTICIPATION_CLOSE: [Self; 1] = [Self::ParticipationClose];
+    pub(crate) const COUNT: usize = Self::NodeExecutionClose as usize + 1;
+    pub(crate) const NODE_EXECUTION_CLOSE: [Self; 1] = [Self::NodeExecutionClose];
     pub(crate) const LOADING: [Self; 3] = [
         Self::InputLoaded,
         Self::LoaderExited,
-        Self::ParticipationClose,
+        Self::NodeExecutionClose,
     ];
-    pub(crate) fn is_participation_close(self) -> bool {
-        Self::PARTICIPATION_CLOSE.contains(&self)
+    pub(crate) fn is_node_execution_close(self) -> bool {
+        Self::NODE_EXECUTION_CLOSE.contains(&self)
     }
 }
 
@@ -277,7 +277,7 @@ pub struct ControlRuntimePolicy {
 impl ControlRuntimePolicy {
     pub fn try_new(ingress: IngressPositionLimits) -> Result<Self, PolicyError> {
         ingress.validate()?;
-        // Provider callback phases own no independent causal roles. Only the
+        // Connector callback phases own no independent causal roles. Only the
         // actual Task lifecycle authors contribute fixed cuts; the Accepted
         // preparation body has its own Work/report/capture footprint below.
         let fixed_roles = TaskLifecycleInputKind::COUNT;
@@ -324,11 +324,11 @@ impl ControlRuntimePolicy {
             .and_then(|cuts| cuts.checked_add(4))
             .ok_or(PolicyError::Overflow)?;
         loading.work = crate::control_runtime::loading::LOADING_WORK_POSITIONS
-            .checked_add(TaskLifecycleInputKind::PARTICIPATION_CLOSE.len()) // The close author predates Accepted.
+            .checked_add(TaskLifecycleInputKind::NODE_EXECUTION_CLOSE.len()) // The close author predates Accepted.
             .and_then(|work| work.checked_add(loading_sources))
             .ok_or(PolicyError::Overflow)?;
         loading.completions = crate::control_runtime::loading::LOADING_REPORT_POSITIONS
-            .checked_add(TaskLifecycleInputKind::PARTICIPATION_CLOSE.len()) // Each has its original exit report.
+            .checked_add(TaskLifecycleInputKind::NODE_EXECUTION_CLOSE.len()) // Each has its original exit report.
             .and_then(|reports| reports.checked_add(loading_sources))
             .ok_or(PolicyError::Overflow)?;
         loading.captures = loading
@@ -367,7 +367,7 @@ impl ControlRuntimePolicy {
     }
 
     pub(crate) fn task_input_positions(self) -> Result<[usize; 4], PolicyError> {
-        let ordinary = crate::control_runtime::operator_statistics::STATISTICS_INPUT_POSITIONS
+        let ordinary = crate::control_runtime::operator_stats::STATISTICS_INPUT_POSITIONS
             .checked_add(crate::control_runtime::dynamic_filters::RF_INPUT_POSITIONS)
             .ok_or(PolicyError::Overflow)?;
         let lifecycle = self
@@ -380,17 +380,17 @@ impl ControlRuntimePolicy {
         Ok([lifecycle, 0, ordinary, 0])
     }
 
-    pub fn participation_actor(self) -> Result<ActorConfig, PolicyError> {
+    pub fn node_execution_actor(self) -> Result<ActorConfig, PolicyError> {
         // The base actor has one mailbox head per class. Task roles and
         // requests bring their own inputs and associated batch storage.
         ActorConfig {
             mailbox: [1; 4],
             max_batches: 4,
-            max_effects_per_step: crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
+            max_effects_per_step: crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
             max_dependencies_per_effect:
-                crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
-            turn_budget: crate::control_runtime::actors::ParticipationActor::TURN_BUDGET,
-            max_step_work: crate::control_runtime::actors::ParticipationActor::BATCH_COST,
+                crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
+            turn_budget: crate::control_runtime::actors::NodeExecutionActor::TURN_BUDGET,
+            max_step_work: crate::control_runtime::actors::NodeExecutionActor::BATCH_COST,
         }
         .validate()
         .map_err(|_| PolicyError::InvalidActorBudget)
@@ -469,7 +469,7 @@ mod tests {
         })
         .unwrap();
         let live_tasks = 3;
-        let config = policy.participation_actor().unwrap();
+        let config = policy.node_execution_actor().unwrap();
         let ledger = RuntimeLedger::new(ResourceVector::new([]).unwrap());
         let scope = ledger
             .open_scope_next(None, Generation::new(1).unwrap())
@@ -560,8 +560,8 @@ mod tests {
         assert_eq!(small.accepted, large.accepted);
         assert_eq!(small.task_input_positions(), large.task_input_positions());
         assert_eq!(
-            small.participation_actor().unwrap().mailbox,
-            large.participation_actor().unwrap().mailbox
+            small.node_execution_actor().unwrap().mailbox,
+            large.node_execution_actor().unwrap().mailbox
         );
     }
 
@@ -578,13 +578,13 @@ mod tests {
         assert_eq!(policy.loading.batches, policy.loading.inputs);
         assert_eq!(
             policy.loading.effects,
-            policy.loading.inputs * crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS
+            policy.loading.inputs * crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS
         );
         assert_eq!(policy.loading.cuts, cuts);
         assert_eq!(
             policy.loading.work,
             crate::control_runtime::loading::LOADING_WORK_POSITIONS
-                + TaskLifecycleInputKind::PARTICIPATION_CLOSE.len()
+                + TaskLifecycleInputKind::NODE_EXECUTION_CLOSE.len()
                 + sources
                 + host_calls
                 + disposal.work
@@ -592,7 +592,7 @@ mod tests {
         assert_eq!(
             policy.loading.completions,
             crate::control_runtime::loading::LOADING_REPORT_POSITIONS
-                + TaskLifecycleInputKind::PARTICIPATION_CLOSE.len()
+                + TaskLifecycleInputKind::NODE_EXECUTION_CLOSE.len()
                 + sources
                 + host_calls
                 + disposal.completions
@@ -613,16 +613,16 @@ mod tests {
 
     #[test]
     fn actor_cpu_and_storage_reserve_one_complete_command_batch() {
-        use crate::control_runtime::actors::ParticipationActor;
+        use crate::control_runtime::actors::NodeExecutionActor;
         let policy = ControlRuntimePolicy::try_new(ingress()).unwrap();
-        let config = policy.participation_actor().unwrap();
+        let config = policy.node_execution_actor().unwrap();
         assert_eq!(
             config.max_step_work,
-            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS
+            crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS
         );
         assert_eq!(
             config.max_effects_per_step,
-            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS
+            crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS
         );
         assert_eq!(config.turn_budget, 4 * (config.max_step_work + 1));
         let mut insufficient = config;
@@ -633,13 +633,13 @@ mod tests {
         );
         assert_eq!(
             policy.loading.effects,
-            policy.loading.inputs * ParticipationActor::BATCH_SLOTS
+            policy.loading.inputs * NodeExecutionActor::BATCH_SLOTS
         );
         assert_eq!(
             policy.accepted.effects,
-            policy.accepted.inputs * ParticipationActor::BATCH_SLOTS
+            policy.accepted.inputs * NodeExecutionActor::BATCH_SLOTS
         );
-        assert_eq!(config.max_step_work, ParticipationActor::BATCH_COST);
+        assert_eq!(config.max_step_work, NodeExecutionActor::BATCH_COST);
     }
 
     #[test]

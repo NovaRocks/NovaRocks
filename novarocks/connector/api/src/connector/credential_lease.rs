@@ -193,7 +193,7 @@ impl VendedS3CredentialLeaseEntry {
     }
 }
 
-/// Provider-neutral, response-local contribution for one vended S3 lease
+/// Connector-neutral, response-local contribution for one vended S3 lease
 /// scope.
 ///
 /// This value is deliberately move-only. It may travel only from a provider's
@@ -331,7 +331,7 @@ impl VendedS3CredentialLeaseContribution {
     }
 }
 
-/// Provider-neutral, move-only values returned by one FE-owned vended S3
+/// Connector-neutral, move-only values returned by one FE-owned vended S3
 /// refresh. The provider retains all HTTP/catalog identity; the lifecycle
 /// owner receives only another closed set of response-local credential values.
 pub struct VendedS3CredentialLeaseRefresh {
@@ -379,12 +379,12 @@ pub enum VendedS3CredentialRefreshSend {
 
 /// Attempt-local authority over provider credential-refresh sends.
 ///
-/// Providers must check this before every external send, including a
+/// Connectors must check this before every external send, including a
 /// retry after a retryable response. A `Fenced` result means that no new
 /// request may be started; it never claims that an already-issued request was
 /// forcibly cancelled.
 pub trait VendedS3CredentialRefreshSendGuard: Send + Sync {
-    fn provider_send(&self) -> VendedS3CredentialRefreshSend;
+    fn connector_send(&self) -> VendedS3CredentialRefreshSend;
 }
 
 /// Secret-free, FE-local bound for one provider credential-refresh call.
@@ -449,8 +449,8 @@ impl VendedS3CredentialRefreshCallPolicy {
 
     /// Reads the same attempt-local send authority used by the caller.
     /// The result must be checked at each actual provider request boundary.
-    pub fn provider_send(&self) -> VendedS3CredentialRefreshSend {
-        self.send_guard.provider_send()
+    pub fn connector_send(&self) -> VendedS3CredentialRefreshSend {
+        self.send_guard.connector_send()
     }
 }
 
@@ -1018,15 +1018,14 @@ mod tests {
     };
     use crate::connector::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-        CatalogProperties, CatalogVersion, ConnectorError, ConnectorInstanceId,
-        ConnectorProviderId, CredentialConsumerRole, StorageAccessDomainId,
-        StorageCredentialScopePrefix,
+        CatalogName, CatalogProperties, CatalogVersion, ConnectorError, ConnectorName,
+        CredentialConsumerRole, StorageAccessDomainId, StorageCredentialScopePrefix,
     };
     use novarocks_secret::SecretValue;
 
     fn owner() -> CatalogHandle {
         CatalogHandle::new(
-            ConnectorInstanceId::parse("warehouse").expect("catalog"),
+            CatalogName::parse("warehouse").expect("catalog"),
             CatalogVersion::from_bytes([7; 32]),
         )
     }
@@ -1040,7 +1039,7 @@ mod tests {
     struct PermittedSend;
 
     impl VendedS3CredentialRefreshSendGuard for PermittedSend {
-        fn provider_send(&self) -> VendedS3CredentialRefreshSend {
+        fn connector_send(&self) -> VendedS3CredentialRefreshSend {
             VendedS3CredentialRefreshSend::Permitted
         }
     }
@@ -1144,7 +1143,7 @@ mod tests {
     }
 
     #[test]
-    fn a_provider_local_refresher_does_not_require_a_public_endpoint() {
+    fn a_connector_local_refresher_does_not_require_a_public_endpoint() {
         let contribution = VendedS3CredentialLeaseContribution::try_new(
             vec![
                 VendedS3CredentialLeaseEntry::try_new(
@@ -1249,7 +1248,7 @@ mod tests {
     fn vended_catalog_properties() -> CatalogProperties {
         CatalogProperties::new(
             owner(),
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             vec![],
             vec![

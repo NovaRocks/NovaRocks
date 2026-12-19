@@ -22,7 +22,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use novarocks_catalog_types::naming::{
     TableIdentity, normalize_catalog_name, normalize_identifier, resolve_catalog_table_name,
 };
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey};
+use novarocks_connector_types::{CatalogName, LocalConnectorBindingKey};
 use novarocks_sql_parser::ast::{self, Visit};
 
 use super::completion::{
@@ -39,7 +39,7 @@ use crate::planner::table::{ScanSource, SqlMetadataTableKind, SqlScanKind};
 ///
 /// The query has already passed SQL-owned pre-analysis, including recursive
 /// CTE unrolling. The state owns every value needed to resume analysis and
-/// contains no application catalog, callback, or provider object.
+/// contains no application catalog, callback, or connector object.
 pub(super) struct CatalogCompletionState {
     query: Box<ast::Query>,
     qualifications: CatalogQualifications,
@@ -624,7 +624,7 @@ struct CatalogNeedCollector<'a> {
     next_need_ordinal: u32,
     keys: HashSet<CatalogFactKey>,
     needs: Vec<CatalogRelationNeed>,
-    qualification_requests: Option<BTreeSet<ConnectorInstanceId>>,
+    qualification_requests: Option<BTreeSet<CatalogName>>,
     qualifications: Option<&'a CatalogQualifications>,
     statement_relation: Option<&'a ast::Table>,
     has_table_changes: bool,
@@ -1002,7 +1002,7 @@ impl<'a> CatalogNeedCollector<'a> {
             return self.add_need_qualified(
                 qualified.relation,
                 CatalogLookupTarget::IcebergMetadata {
-                    kind: qualified.kind.provider_kind(),
+                    kind: qualified.kind.connector_kind(),
                 },
                 false,
                 None,
@@ -1038,9 +1038,9 @@ impl<'a> CatalogNeedCollector<'a> {
                     Err(error) => return Err(SqlCompileError::Compilation(error)),
                 };
                 // The analyzer expands the partitions view over this exact
-                // Files fact; it must not request a provider Partitions read.
+                // Files fact; it must not request a connector Partitions read.
                 CatalogLookupTarget::IcebergMetadata {
-                    kind: kind.provider_kind(),
+                    kind: kind.connector_kind(),
                 }
             }
             None if system_table => CatalogLookupTarget::SystemTable,
@@ -1201,7 +1201,7 @@ impl<'a> CatalogNeedCollector<'a> {
         target: CatalogLookupTarget,
         local_view_shadow: bool,
         selection: Option<CatalogTableSelection>,
-        binding: Option<ConnectorProviderBindingKey>,
+        binding: Option<LocalConnectorBindingKey>,
     ) -> Result<(), SqlCompileError> {
         self.step()?;
         if self.qualification_requests.is_some() {
@@ -1245,7 +1245,7 @@ pub fn quoted_metadata_catalogs(
     current_catalog: Option<&str>,
     current_database: &str,
     control: &super::SqlCompileControl,
-) -> Result<Vec<ConnectorInstanceId>, SqlCompileError> {
+) -> Result<Vec<CatalogName>, SqlCompileError> {
     quoted_metadata_catalogs_in_context(
         query,
         current_catalog,
@@ -1261,7 +1261,7 @@ pub(super) fn quoted_metadata_catalogs_with_statement_relation(
     current_catalog: Option<&str>,
     current_database: &str,
     control: &super::SqlCompileControl,
-) -> Result<Vec<ConnectorInstanceId>, SqlCompileError> {
+) -> Result<Vec<CatalogName>, SqlCompileError> {
     quoted_metadata_catalogs_in_context(
         query,
         current_catalog,
@@ -1275,7 +1275,7 @@ pub(super) fn quoted_metadata_catalogs_with_statement_relation(
 pub fn quoted_metadata_catalogs_for_view(
     definition: &crate::catalog::SqlViewDefinition,
     control: &super::SqlCompileControl,
-) -> Result<Vec<ConnectorInstanceId>, SqlCompileError> {
+) -> Result<Vec<CatalogName>, SqlCompileError> {
     let Ok(query) = novarocks_sql_parser::parser::parse_query(&definition.raw_sql) else {
         return Ok(Vec::new());
     };
@@ -1299,7 +1299,7 @@ fn quoted_metadata_catalogs_in_context(
     control: &super::SqlCompileControl,
     saved_definition: bool,
     statement_relation: bool,
-) -> Result<Vec<ConnectorInstanceId>, SqlCompileError> {
+) -> Result<Vec<CatalogName>, SqlCompileError> {
     let mut collector = CatalogNeedCollector::new(
         current_catalog,
         current_database,
@@ -1359,7 +1359,7 @@ struct CatalogFactKey {
     local_view_shadow: bool,
     definition_context: bool,
     selection: Option<crate::planning::catalog::SqlTimeTravelSelection>,
-    quoted_metadata_binding: Option<ConnectorProviderBindingKey>,
+    quoted_metadata_binding: Option<LocalConnectorBindingKey>,
 }
 
 impl CatalogFactKey {
@@ -1915,7 +1915,7 @@ impl PlannerTableProvider for FactBackedCatalog {
         let mut key = CatalogFactKey::new(
             found.relation.clone(),
             CatalogLookupTarget::IcebergMetadata {
-                kind: found.kind.provider_kind(),
+                kind: found.kind.connector_kind(),
             },
         );
         key.quoted_metadata_binding = Some(found.binding.clone());

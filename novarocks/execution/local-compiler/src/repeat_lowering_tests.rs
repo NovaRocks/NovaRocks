@@ -20,7 +20,7 @@ use novarocks_expression_types::ExprKind;
 use super::*;
 use crate::test_units::{PureUnitFixture, compiled_root, input_ordinal};
 use arrow_schema::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_local_program::{
     KernelAbiVersion, LocalOperatorId, LocalOperatorOrigin, ProgramChannelLayoutRole,
@@ -421,10 +421,10 @@ fn compile(
     functions: &PureEngineFunctionCatalog,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let validated =
-        validate_fragment_providers(fixture.package.clone(), &providers, &Control).unwrap();
+        validate_fragment_connectors(fixture.package.clone(), &connectors, &Control).unwrap();
     compile_fragment(validated, functions, options(), control)
 }
 

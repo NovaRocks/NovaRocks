@@ -269,7 +269,7 @@ fn lower_core_with_creation<H>(
                     .ok_or(FragmentCompileError::Invalid("missing route writer root"))?;
                 let NodeKind::TableWriter { target } = &root.kind else {
                     return Err(FragmentCompileError::Invalid(
-                        "provider route receiver has no writer",
+                        "connector route receiver has no writer",
                     )
                     .into());
                 };
@@ -278,11 +278,11 @@ fn lower_core_with_creation<H>(
                         .target_fields
                         .get(ordinal)
                         .ok_or(FragmentCompileError::Invalid(
-                            "provider route field is absent",
+                            "connector route field is absent",
                         ))?;
                 if field.input != *value {
                     return Err(FragmentCompileError::Invalid(
-                        "provider route field occurrence differs",
+                        "connector route field occurrence differs",
                     )
                     .into());
                 }

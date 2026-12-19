@@ -89,7 +89,7 @@ pub fn aggregate_binding(phase: AggregatePhase, drift: BindingDrift) -> Aggregat
     }
 }
 
-pub fn add_provider_scan(
+pub fn add_connector_scan(
     builder: &mut FragmentBuilder,
     field_types: &[ValueType],
     output_properties: PhysicalProperties,
@@ -99,7 +99,7 @@ pub fn add_provider_scan(
     let columns = field_types
         .iter()
         .enumerate()
-        .map(|(ordinal, _)| ProviderColumnReference {
+        .map(|(ordinal, _)| ConnectorColumnReference {
             column_payload: encoded(
                 &binding,
                 ConnectorCodecCategory::ReadColumn,
@@ -114,7 +114,7 @@ pub fn add_provider_scan(
             builder
                 .add_value(
                     value_type.clone(),
-                    ValueOrigin::ProviderField {
+                    ValueOrigin::ConnectorField {
                         scan_node: scan,
                         field: column.clone(),
                     },
@@ -148,9 +148,9 @@ pub fn add_provider_scan(
                 columns: values.clone().into_boxed_slice(),
             },
             kind: NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(scan.get()),
+                occurrence: ConnectorReadOccurrenceId::new(scan.get()),
                 relation: Box::new(relation),
-                provider_outputs: columns
+                connector_outputs: columns
                     .into_iter()
                     .zip(values.iter().copied())
                     .collect::<Vec<_>>()

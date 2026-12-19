@@ -97,7 +97,7 @@ fn step_restarts_fe(meta: &QueryMeta) -> bool {
             .is_some_and(|fault| fault.fault.requires_inflight_coordinator_kill())
 }
 fn step_restarts_be(meta: &QueryMeta) -> Option<usize> {
-    meta.restart_be_after_participation_creation_header_index
+    meta.restart_be_after_node_execution_creation_header_index
 }
 /// Checked serial upper budget using the already finite query/retry/helper/startup
 /// contracts. Each transport also consumes this same absolute deadline at runtime.
@@ -390,7 +390,7 @@ fn ensure_single_submitted_statement(step: &SqlStep) -> Result<()> {
 pub(crate) fn requires_meta(meta: &QueryMeta) -> bool {
     meta.kill_fe_after_mv_known_committed
         || meta
-            .restart_be_after_participation_creation_header_index
+            .restart_be_after_node_execution_creation_header_index
             .is_some()
         || meta.query_lifecycle_fault.is_some()
         || !meta.query_lifecycle_faults.is_empty()
@@ -663,8 +663,8 @@ pub(crate) fn build(
                     faults.push((fault.be_index, fault.kind.as_str()));
                 }
             }
-            if let Some(index) = meta.restart_be_after_participation_creation_header_index {
-                faults.push((index, "restart-after-participation-creation-header"));
+            if let Some(index) = meta.restart_be_after_node_execution_creation_header_index {
+                faults.push((index, "restart-after-node-execution-creation-header"));
             }
             ensure!(
                 meta.task_update_replay_barrier != Some(true)
@@ -1309,7 +1309,7 @@ mod tests {
                 }
                 if let Some(index) = source
                     .meta
-                    .restart_be_after_participation_creation_header_index
+                    .restart_be_after_node_execution_creation_header_index
                 {
                     backend_generations[index] += 1;
                 }
@@ -1592,7 +1592,7 @@ mod tests {
                 kill_be_index: Some(1),
                 restart_be_delay_ms: Some(0),
                 restart_fe_after_step: true,
-                restart_be_after_participation_creation_header_index: Some(1),
+                restart_be_after_node_execution_creation_header_index: Some(1),
                 ..Default::default()
             },
         )]);
@@ -1635,11 +1635,11 @@ mod tests {
 #[cfg(test)]
 mod observation_marker_tests {
     use super::*;
-    use novarocks_observation_markers::{PARTICIPATION_RELEASE_APPLIED, TASK_TERMINAL_RETAINED};
+    use novarocks_observation_markers::{NODE_EXECUTION_RELEASE_APPLIED, TASK_TERMINAL_RETAINED};
 
     #[test]
     fn registered_release_and_terminal_markers_enable_task_observation() {
-        for marker in [PARTICIPATION_RELEASE_APPLIED, TASK_TERMINAL_RETAINED] {
+        for marker in [NODE_EXECUTION_RELEASE_APPLIED, TASK_TERMINAL_RETAINED] {
             let meta = QueryMeta {
                 be_log_not_contains: vec![marker.into()],
                 ..QueryMeta::default()

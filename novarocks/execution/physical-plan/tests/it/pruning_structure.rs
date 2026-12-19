@@ -190,7 +190,7 @@ fn project_fixture(
         target: PruningDomainSite {
             fragment: package.fragment().id(),
             scan,
-            occurrence: ProviderReadOccurrenceId::new(17),
+            occurrence: ConnectorReadOccurrenceId::new(17),
             field: PruningDomainField::Unenforced,
         },
         sources: Box::from([PruningSourceWitness {
@@ -256,7 +256,7 @@ fn fragment_occurrence_scan_and_exact_source_sites_are_checked_against_the_packa
         PruningStructureError::InvalidFragment
     );
     let mut forged = witness.clone();
-    forged.target.occurrence = ProviderReadOccurrenceId::new(18);
+    forged.target.occurrence = ConnectorReadOccurrenceId::new(18);
     assert_eq!(
         PruningDomainStructure::try_new(&package, &forged, &Control::default()).unwrap_err(),
         PruningStructureError::InvalidOccurrence
@@ -397,7 +397,7 @@ fn shared_conjunct_definition_preserves_distinct_uses_and_cannot_swap_claimed_co
         target: PruningDomainSite {
             fragment: package.fragment().id(),
             scan,
-            occurrence: ProviderReadOccurrenceId::new(17),
+            occurrence: ConnectorReadOccurrenceId::new(17),
             field: PruningDomainField::Enforced,
         },
         sources: (0..2)
@@ -630,7 +630,7 @@ fn shared_scan_fixture(
         target: PruningDomainSite {
             fragment: package.fragment().id(),
             scan,
-            occurrence: ProviderReadOccurrenceId::new(17),
+            occurrence: ConnectorReadOccurrenceId::new(17),
             field: PruningDomainField::Enforced,
         },
         sources: Box::from([PruningSourceWitness {
@@ -761,7 +761,7 @@ fn mandatory_package_pruning_rejects_invalid_target_paths_and_occurrence_claims(
     let mut invalid_scan = witness.clone();
     invalid_scan.target.scan = NodeId::new(u32::MAX);
     let mut invalid_occurrence = witness.clone();
-    invalid_occurrence.target.occurrence = ProviderReadOccurrenceId::new(18);
+    invalid_occurrence.target.occurrence = ConnectorReadOccurrenceId::new(18);
     let mut invalid_path = witness.clone();
     invalid_path.sources[0].input_path = Box::default();
     let mut invalid_context = witness.clone();

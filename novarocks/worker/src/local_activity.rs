@@ -22,7 +22,7 @@ use novarocks_control_runtime_core::identity::Tick;
 use novarocks_execution::runtime::termination::{
     DetachReason, DetachedWork, Termination, WorkKind,
 };
-use novarocks_execution_types::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, OnceLock},
@@ -32,7 +32,7 @@ use tokio::sync::Notify;
 
 #[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Debug)]
 enum Owner {
-    Participation(ParticipationRef),
+    NodeExecution(NodeExecutionRef),
     Task(TaskIdentity),
     Root(TaskIdentity, usize, u64),
 }
@@ -40,14 +40,14 @@ enum Owner {
 impl Owner {
     fn kind(self) -> WorkKind {
         match self {
-            Self::Participation(_) => WorkKind::Participation,
+            Self::NodeExecution(_) => WorkKind::NodeExecution,
             Self::Task(_) => WorkKind::Task,
             Self::Root(..) => WorkKind::RootProducer,
         }
     }
     fn execution(self) -> novarocks_execution_types::QueryExecutionId {
         match self {
-            Self::Participation(id) => id.query_execution_id(),
+            Self::NodeExecution(id) => id.query_execution_id(),
             Self::Task(id) | Self::Root(id, ..) => id.query_execution_id(),
         }
     }
@@ -212,8 +212,8 @@ impl WorkerLocalActivity {
         self.register(Owner::Task(task))
     }
 
-    pub(crate) fn participation(&self, id: ParticipationRef) -> WorkerLocalWork {
-        self.register(Owner::Participation(id))
+    pub(crate) fn node_execution(&self, id: NodeExecutionRef) -> WorkerLocalWork {
+        self.register(Owner::NodeExecution(id))
     }
 
     /// A bounded turn consumes at most one deadline. The next overdue key
@@ -398,7 +398,7 @@ impl WorkerLocalWork {
             .is_some()
     }
 
-    /// A Participation waiting only for original Task/Root exits keeps the
+    /// A NodeExecution waiting only for original Task/Root exits keeps the
     /// initial timestamp but does not count the children's work again.
     pub(crate) fn set_own_activity(&self, active: bool, unblocked_by_child: bool) {
         let mut schedule = self

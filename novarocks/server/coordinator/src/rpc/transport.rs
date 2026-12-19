@@ -410,7 +410,7 @@ impl Client {
                 method,
                 RpcMethod::FetchTaskDynamicFilters
                     | RpcMethod::GetFinalTaskInfo
-                    | RpcMethod::GetFinalParticipationInfo
+                    | RpcMethod::GetFinalNodeExecutionInfo
             ),
             endpoint,
             peer: registered

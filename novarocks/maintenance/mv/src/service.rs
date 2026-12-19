@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use crate::activity::{MvActivityAdmissionError, MvActivityGate, MvActivityPermit};
-use crate::ports::{MvCreateCatalogRegistrationPort, MvCreateProviderPort, MvProviderFailure};
+use crate::ports::{MvConnectorFailure, MvCreateCatalogRegistrationPort, MvCreateConnectorPort};
 use crate::product::{
     MvCommand, MvCreateCommand, MvOperationContext, MvProductError, MvProductErrorKind,
     MvProductResult, MvRefreshAttemptIdentity, MvStagedTarget, MvTarget,
@@ -114,7 +114,7 @@ impl MvProductOperations {
     }
 
     /// Reserve the one immutable identity for a product refresh publication.
-    /// Query and provider adapters may derive their wire values from it but
+    /// Query and connector adapters may derive their wire values from it but
     /// cannot mint a second identity for the same product transition.
     pub fn reserve_refresh_attempt(&self) -> MvRefreshAttemptIdentity {
         MvRefreshAttemptIdentity::reserve()
@@ -160,17 +160,17 @@ impl MvProductOperations {
     }
 
     /// Execute the product-owned CREATE state machine. The outer adapter owns
-    /// SQL lowering and provider capabilities, while this product owns the
+    /// SQL lowering and connector capabilities, while this product owns the
     /// effect order and the distinction between pre-commit cleanup and a
     /// known-committed finalization failure.
     pub fn create(
         &self,
         operation: MvOperationContext,
         create: MvCreateCommand,
-        provider: &dyn MvCreateProviderPort,
+        connector: &dyn MvCreateConnectorPort,
         catalog_registration: &dyn MvCreateCatalogRegistrationPort,
     ) -> Result<MvProductResult, MvProductError> {
-        create_progress::create_immediate(self, operation, create, provider, catalog_registration)
+        create_progress::create_immediate(self, operation, create, connector, catalog_registration)
     }
 
     pub fn activity_gate(&self) -> MvActivityGate {
@@ -197,10 +197,10 @@ impl MvKeyedProductService {
 /// A staged target is discarded only when the publish proved it never became
 /// visible. An unknown publication keeps its stage: aborting it could delete
 /// the objects of a create that actually succeeded, and re-running it could
-/// publish a second time. The original provider evidence stays with the statement.
+/// publish a second time. The original connector evidence stays with the statement.
 fn settle_stage_abort(
     primary: MvProductError,
-    abort: Result<(), MvProviderFailure>,
+    abort: Result<(), MvConnectorFailure>,
 ) -> MvProductError {
     match abort {
         Ok(()) => primary,
@@ -218,7 +218,7 @@ fn settle_stage_abort(
     }
 }
 
-fn known_committed_finalize_failure(failure: MvProviderFailure) -> MvProductError {
+fn known_committed_finalize_failure(failure: MvConnectorFailure) -> MvProductError {
     // Publication is already committed: this remains a finalization failure,
     // even when its diagnostic originated in SQL preparation.
     let mut error = MvProductError::new(

@@ -99,7 +99,7 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
 
     fn bind_publication_generation(
         &self,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     ) -> Result<(), ConnectorError> {
         self.delegate.publication_generation.bind(generation)
     }
@@ -110,7 +110,7 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
         _operation: super::admission::CatalogOperation,
         _staged_expectation: Option<super::StagedPublicationExpectation>,
         _descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        _generation: novarocks_connector_types::ProviderBindingEpoch,
+        _generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         _preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> super::publication_send::PreparationResult<super::publication_send::PreparedPublication>
     {

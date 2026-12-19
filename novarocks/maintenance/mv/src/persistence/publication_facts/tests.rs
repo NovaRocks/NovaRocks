@@ -17,14 +17,14 @@
 
 use super::*;
 use bytes::Bytes;
-use novarocks_connector_types::{ConnectorProviderId, ConnectorTableObjectId};
+use novarocks_connector_types::{ConnectorName, ConnectorTableObjectId};
 fn revision(object_value: u8, snapshot_id: i64) -> ConnectorExactSemanticRevision {
     let object = ConnectorTableObjectId::try_new(Bytes::from(
         Uuid::from_bytes([object_value; 16]).to_string(),
     ))
     .expect("source object");
     ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-        ConnectorProviderId::parse("iceberg").expect("provider"),
+        ConnectorName::parse("iceberg").expect("connector"),
         &object,
         Some(snapshot_id),
     )

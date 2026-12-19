@@ -18,11 +18,11 @@
 use super::*;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
-    AttemptConvergenceClosure, AttemptParticipationConvergence, CounterObservation,
+    AttemptConvergenceClosure, AttemptNodeExecutionConvergence, CounterObservation,
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
-    ParticipationRef, TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskOutputFacts,
+    NodeExecutionRef, TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskOutputFacts,
     TaskState, TaskStatus, TaskStatusVersion, TaskStopVersion,
 };
 
@@ -727,12 +727,12 @@ async fn success_waits_for_receipt_and_combines_actual_replacement_work_once() {
         .close_attempt(
             replacement.query_execution_id(),
             Arc::new(AttemptConvergenceClosure::Evidence(vec![(
-                ParticipationRef::new(
+                NodeExecutionRef::new(
                     replacement.query_execution_id(),
                     novarocks_cluster_types::testkit::coordinator_process_id(),
                     backend,
                 ),
-                AttemptParticipationConvergence::ClosureAcknowledged,
+                AttemptNodeExecutionConvergence::ClosureAcknowledged,
             )])),
         )
         .unwrap();
@@ -905,7 +905,7 @@ async fn successful_observation_closure_preserves_missing_fields_and_known_zero(
         .close_attempt(
             prepared.query_execution_id(),
             Arc::new(AttemptConvergenceClosure::RemoteTrackingEnded {
-                exact_participations: Arc::from([]),
+                exact_node_executions: Arc::from([]),
             }),
         )
         .unwrap();
@@ -1241,7 +1241,7 @@ async fn remote_cleanup_exhaustion_does_not_end_the_counter_window() {
         .close_attempt(
             graph,
             Arc::new(AttemptConvergenceClosure::RemoteTrackingEnded {
-                exact_participations: Arc::from([ParticipationRef::new(
+                exact_node_executions: Arc::from([NodeExecutionRef::new(
                     graph,
                     novarocks_cluster_types::testkit::coordinator_process_id(),
                     backend,
@@ -1336,12 +1336,12 @@ async fn replacement_ends_only_the_matching_process_observation() {
     let evidence = |execution| {
         Arc::new(AttemptConvergenceClosure::Evidence(vec![
             (
-                ParticipationRef::new(execution, coordinator, replaced.worker_process_id()),
-                AttemptParticipationConvergence::WorkerProcessReplaced,
+                NodeExecutionRef::new(execution, coordinator, replaced.worker_process_id()),
+                AttemptNodeExecutionConvergence::WorkerProcessReplaced,
             ),
             (
-                ParticipationRef::new(execution, coordinator, live.worker_process_id()),
-                AttemptParticipationConvergence::ClosureAcknowledged,
+                NodeExecutionRef::new(execution, coordinator, live.worker_process_id()),
+                AttemptNodeExecutionConvergence::ClosureAcknowledged,
             ),
         ]))
     };

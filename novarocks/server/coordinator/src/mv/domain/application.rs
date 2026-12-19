@@ -19,7 +19,7 @@
 
 use std::{fmt, sync::Arc};
 
-use novarocks_connector_types::{ConnectorProviderBindingKey, DdlPropertyChange, DdlPropertyValue};
+use novarocks_connector_types::{DdlPropertyChange, DdlPropertyValue, LocalConnectorBindingKey};
 use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
 use novarocks_mv::persistence::dependency::CreateMvDependencyRequest;
 use novarocks_sql_parser::ast::Query;
@@ -34,7 +34,7 @@ pub struct MvDropStatement {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MvAlterAction {
     Storage {
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         properties: Arc<[(Arc<str>, DdlPropertyChange)]>,
     },
 }
@@ -42,7 +42,7 @@ pub enum MvAlterAction {
 /// Inputs to the managed replacement of the default spec and its data.
 #[derive(Clone, Debug)]
 pub(crate) struct MvRepartitionFields {
-    pub(crate) owner: ConnectorProviderBindingKey,
+    pub(crate) owner: LocalConnectorBindingKey,
     pub(crate) properties: Arc<[(Arc<str>, DdlPropertyChange)]>,
     pub(crate) partitioning_index: usize,
 }
@@ -85,7 +85,7 @@ impl MvRefreshRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MvCreateStorage {
     pub target: crate::mv::domain::refresh::target::IcebergMvTarget,
-    pub binding: ConnectorProviderBindingKey,
+    pub binding: LocalConnectorBindingKey,
     pub properties: Arc<[(Arc<str>, DdlPropertyValue)]>,
 }
 
@@ -106,7 +106,7 @@ pub enum MvApplicationErrorKind {
     Engine,
     Unavailable,
     /// An exact target binding or source snapshot captured by preparation
-    /// changed before provider call. A fresh preparation may be attempted.
+    /// changed before connector call. A fresh preparation may be attempted.
     BindingInvalidated,
     AlreadyActive,
     ShutdownCancelled,
@@ -146,7 +146,7 @@ impl MvApplicationError {
             Kind::InvalidRequest => MvApplicationErrorKind::InvalidRequest,
             Kind::CommitUnknown => MvApplicationErrorKind::CommitUnknown,
             Kind::TargetReplaced => MvApplicationErrorKind::BindingInvalidated,
-            Kind::ProviderKnownUncommitted | Kind::Corruption | Kind::ShutdownCancelled => {
+            Kind::ConnectorKnownUncommitted | Kind::Corruption | Kind::ShutdownCancelled => {
                 MvApplicationErrorKind::Engine
             }
         };
@@ -285,7 +285,7 @@ pub(crate) fn connector_failure_cause(
     {
         return cause.clone();
     }
-    SharedFailureCause::from_static_detail(error, "MV guard provider operation failed")
+    SharedFailureCause::from_static_detail(error, "MV guard connector operation failed")
 }
 
 pub(crate) fn connector_application_error(
@@ -474,7 +474,7 @@ mod compile_error_tests {
     fn plain_connector_is_captured_once_as_the_actual_error() {
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let error =
-            ConnectorError::new(ConnectorErrorKind::Unavailable, "refresh provider offline");
+            ConnectorError::new(ConnectorErrorKind::Unavailable, "refresh connector offline");
         assert!(std::error::Error::source(&error).is_none());
         let message = error.to_string();
         let projected =

@@ -23,30 +23,30 @@ use crate::worker_task_execution::node_test_support::{factory_from_host, inspect
 use novarocks_connector_api::connector::{ResolvedVendedS3Access, StorageAccessRequest};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_execution::runtime::{
-    participation_resources::ParticipationResources,
+    node_execution_resources::NodeExecutionResources,
     query_memory::QueryMemoryBinding,
     query_options::QueryOptions,
     task::io::{NoopTaskEventSink, UnavailableExchangeReceiverPort},
 };
 use novarocks_execution_types::{
-    ExchangeTopology, FrozenBytes, ParticipationDomainUpdate, StageId, TaskId,
+    ExchangeTopology, FrozenBytes, NodeExecutionDomainUpdate, StageId, TaskId,
 };
 use novarocks_memory::LocalMemoryManager;
 use novarocks_proto::novarocks as proto;
 use novarocks_worker::{
-    FinalParticipationEvidence, ParticipationHost, SharedFactsRequest, WorkerResultRetainedLimits,
+    FinalNodeExecutionEvidence, NodeExecutionHost, SharedFactsRequest, WorkerResultRetainedLimits,
 };
 use prost::Message;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-struct ClosedPreparationFacts(Arc<ParticipationResources>);
+struct ClosedPreparationFacts(Arc<NodeExecutionResources>);
 
-impl TaskParticipationFacts for ClosedPreparationFacts {
-    fn query_context(
+impl TaskNodeExecutionFacts for ClosedPreparationFacts {
+    fn node_execution_resources(
         &self,
         execution: QueryExecutionId,
-    ) -> Result<Arc<ParticipationResources>, HostRejection> {
+    ) -> Result<Arc<NodeExecutionResources>, HostRejection> {
         assert_eq!(execution, self.0.execution());
         Ok(self.0.clone())
     }
@@ -65,7 +65,7 @@ impl TaskParticipationFacts for ClosedPreparationFacts {
                 pipeline_dop: 1,
                 ..Default::default()
             }),
-            crate::typed_connector_test_support::test_support::operation_identity(),
+            crate::connector_scan_test_support::test_support::operation_identity(),
         ))
     }
 
@@ -162,23 +162,23 @@ impl ConnectorStorageResolver for NoStorage {
     }
 }
 
-impl ParticipationHost for ClosedPreparationFacts {
+impl NodeExecutionHost for ClosedPreparationFacts {
     fn materialize(&self, request: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
         assert_eq!(
-            request.participation().query_execution_id(),
+            request.node_execution().query_execution_id(),
             self.0.execution()
         );
         Ok(())
     }
 
-    fn release(&self, _: ParticipationRef) -> FinalParticipationEvidence {
-        FinalParticipationEvidence::none()
+    fn release(&self, _: NodeExecutionRef) -> FinalNodeExecutionEvidence {
+        FinalNodeExecutionEvidence::none()
     }
 
     fn advance_shared_domain(
         &self,
-        _: ParticipationRef,
-        _: &ParticipationDomainUpdate,
+        _: NodeExecutionRef,
+        _: &NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
         Ok(())
     }
@@ -205,7 +205,7 @@ pub fn observe_original_native_preparation(
     let queries = crate::rpc_query_context::RpcQueryContextRuntime::new(memory.clone());
     let pool_service = memory.create_service_observation();
     let context =
-        Arc::new(ParticipationResources::try_new(binding.execution(), binding.clone()).unwrap());
+        Arc::new(NodeExecutionResources::try_new(binding.execution(), binding.clone()).unwrap());
     let facts = Arc::new(ClosedPreparationFacts(context));
     let limits = WorkerResultRetainedLimits::try_new(256 << 20, 4 << 30).unwrap();
     let budget = novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());

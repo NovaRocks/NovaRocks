@@ -44,7 +44,7 @@ fn split_quote(requests: &FrozenSendRequests, passive: &ProtocolIntent) -> usize
 }
 use crate::rpc::task_transport::wire::encode_operation;
 use novarocks_execution_types::{
-    AttemptId, OperationKind, ParticipationRef, QueryExecutionId, QueryId,
+    AttemptId, NodeExecutionRef, OperationKind, QueryExecutionId, QueryId,
 };
 #[test]
 fn core_exchange_updates_preserve_original_wire_request_on_replay() {

@@ -18,8 +18,8 @@
 //! Stable receiving for one original metadata capture Future and CPU Source.
 
 use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorProcessLocalPayload, ConnectorTableObjectBinding,
-    ConnectorTableObjectCaptureRequest, ProviderMetadataCpuPort,
+    ConnectorControlPlanningPin, ConnectorMetadataCpuPort, ConnectorProcessLocalPayload,
+    ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_query::api::StatementBackendHealthFailure;
@@ -34,7 +34,7 @@ type Raw = Result<(ConnectorTableObjectBinding, Option<i64>), ConnectorError>;
 type CaptureFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
 struct Inputs {
     planning_pin: ConnectorControlPlanningPin,
-    port: Arc<dyn ProviderMetadataCpuPort>,
+    port: Arc<dyn ConnectorMetadataCpuPort>,
     request: ConnectorTableObjectCaptureRequest,
 }
 #[derive(Default)]
@@ -108,7 +108,7 @@ impl MetadataCapture {
     fn install(
         self: &Arc<Self>,
         lease: &ConnectorControlPlanningPin,
-        port: Arc<dyn ProviderMetadataCpuPort>,
+        port: Arc<dyn ConnectorMetadataCpuPort>,
         request: ConnectorTableObjectCaptureRequest,
     ) -> Result<(), ConnectorError> {
         let inputs = Arc::new(Inputs {
@@ -152,7 +152,7 @@ impl MetadataCapture {
                 }
             })
             .await;
-            // Actual raw result precedes both Provider F and Source return.
+            // Actual raw result precedes both Connector F and Source return.
             drop(original);
             drop(owner);
         });
@@ -242,7 +242,7 @@ impl MetadataCapture {
     pub(crate) async fn capture_with_port(
         self: &Arc<Self>,
         lease: &ConnectorControlPlanningPin,
-        port: Arc<dyn ProviderMetadataCpuPort>,
+        port: Arc<dyn ConnectorMetadataCpuPort>,
         request: ConnectorTableObjectCaptureRequest,
     ) -> Result<ConnectorTableObjectBinding, ConnectorError> {
         self.install(lease, port, request)?;

@@ -36,7 +36,7 @@ use novarocks_sql_parser::ast::{Query, QueryPeriod};
 /// SQL owns it because no typed column binding carries a type: the connector
 /// names a metadata relation's columns and this states what they are. It is
 /// re-exported through the planning surface so an application catalog can
-/// analyze the same columns the typed reader produces, rather than whatever
+/// analyze the same columns the connector reader produces, rather than whatever
 /// shape a provider's own alias materialization happens to report.
 pub use crate::analyzer::iceberg_metadata::{MetadataColumn, metadata_table_schema};
 pub use crate::catalog::memory::PlannerMemoryCatalog;
@@ -423,7 +423,7 @@ pub fn materialize_connector_read_table(
 
 /// Project an admitted query-local overlay into the local SQL namespace.
 /// The analyzer and planner share this logical relation name. The original
-/// request binding still restores the exact Provider identity and frozen read;
+/// request binding still restores the exact Connector identity and frozen read;
 /// neither the binding nor the scan kind/selector changes with the local name.
 /// It cannot substitute a different table or namespace behind that lookup.
 pub fn project_query_local_overlay_name(

@@ -254,7 +254,7 @@ async fn incoming_subscriptions_do_not_cap_unary_response_holders() {
     let _frames = senders.recv().await.unwrap();
     assert_eq!(held(&recorder, RpcLane::Observation), 2049);
     let (service, mut senders) = ingress(&admission);
-    let rf_response = bounded(service.oneshot(request(GetFinalParticipationInfo)))
+    let rf_response = bounded(service.oneshot(request(GetFinalNodeExecutionInfo)))
         .await
         .unwrap();
     let _frames = senders.recv().await.unwrap();
@@ -567,10 +567,10 @@ impl NovaRocksGrpc for LaneProbe {
     ) -> Result<tonic::Response<proto::GetFinalTaskInfoResponse>, tonic::Status> {
         Err(tonic::Status::unimplemented("probe"))
     }
-    async fn get_final_participation_info(
+    async fn get_final_node_execution_info(
         &self,
-        _request: tonic::Request<proto::GetFinalParticipationInfoRequest>,
-    ) -> Result<tonic::Response<proto::GetFinalParticipationInfoResponse>, tonic::Status> {
+        _request: tonic::Request<proto::GetFinalNodeExecutionInfoRequest>,
+    ) -> Result<tonic::Response<proto::GetFinalNodeExecutionInfoResponse>, tonic::Status> {
         Err(tonic::Status::unimplemented("probe"))
     }
     async fn fetch_task_result(

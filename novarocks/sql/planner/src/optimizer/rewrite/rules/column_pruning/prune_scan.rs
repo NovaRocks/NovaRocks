@@ -192,7 +192,7 @@ impl LogicalRewriteRule for PruneScanColumns {
             .map(|column| column.column_id)
             .collect::<Vec<_>>();
         // Counting rows needs no column, but a read does: the scan source
-        // carries an ordered assignment per column and a provider has nothing
+        // carries an ordered assignment per column and a connector has nothing
         // to return rows from without one. So a read that needs no value still
         // names one, chosen here rather than left to whoever notices the gap.
         // Event scans can count using the final event ordinal column, which

@@ -31,7 +31,7 @@ use super::{
 use std::sync::Arc;
 
 /// Owns the original prepared syntax while the application observes the exact
-/// catalog facts. No application catalog or provider callback crosses this boundary.
+/// catalog facts. No application catalog or connector callback crosses this boundary.
 pub struct SqlDmlCatalogPreparation {
     statement: SqlStatementInput,
     catalog: CatalogCompletionState,

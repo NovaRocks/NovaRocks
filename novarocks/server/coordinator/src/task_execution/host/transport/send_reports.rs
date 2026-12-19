@@ -40,7 +40,7 @@ use novarocks_control_runtime::actor_turn::{
 };
 use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
-use novarocks_execution_types::{ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{NodeExecutionRef, TaskOperationId};
 #[cfg(test)]
 use novarocks_workload_control::WorkError;
 use std::{
@@ -100,7 +100,7 @@ impl SendMemberReport {
         }
     }
 
-    pub(super) fn retain_abort_receipt(&mut self, participation: ParticipationRef) {
+    pub(super) fn retain_abort_receipt(&mut self, node_execution: NodeExecutionRef) {
         let key = self
             .receipt
             .as_ref()
@@ -108,7 +108,7 @@ impl SendMemberReport {
             .key();
         assert!(
             self.abort_receipt
-                .replace(Arc::new(AbortReceiptSlot::new(key, participation)))
+                .replace(Arc::new(AbortReceiptSlot::new(key, node_execution)))
                 .is_none()
         );
     }

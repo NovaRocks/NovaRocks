@@ -68,7 +68,7 @@ fn local_memory_limit_distinguishes_target_delta_and_report() {
             })
         );
         assert_eq!(LocalMemoryConsumers::decode(detail).unwrap().len(), 1);
-        super::assert_node_query_memory_fact(fact, Some(detail), 1024).unwrap();
+        super::assert_query_memory_per_node_fact(fact, Some(detail), 1024).unwrap();
     }
     for (fact, detail) in [
         (limit_fact(896, Some(1152), None, true), negative),
@@ -79,6 +79,6 @@ fn local_memory_limit_distinguishes_target_delta_and_report() {
         (limit_fact(512, Some(512), Some(800), false), positive),
     ] {
         assert!(LocalMemoryLimitFacts::from_failure(fact, detail).is_none());
-        assert!(super::assert_node_query_memory_fact(fact, Some(detail), 1024).is_err());
+        assert!(super::assert_query_memory_per_node_fact(fact, Some(detail), 1024).is_err());
     }
 }

@@ -1028,8 +1028,8 @@ pub fn finish_router_writer_fixture(
     if let Some((node, _)) = layout {
         let draft = novarocks_connector_types::ConnectorWriteLayoutRecipeDraft::try_new(
             novarocks_connector_types::ConnectorWriteBinding::new(
-                binding.descriptor().clone(),
                 binding.catalog_handle().clone(),
+                binding.connector_name().clone(),
             ),
             encoded(&binding, ConnectorCodecCategory::WriteLayout, 7),
             vec![route_token],
@@ -1055,7 +1055,7 @@ pub fn finish_router_writer_fixture(
         }
     };
     plan.add_edge(Edge {
-        role: crate::OutputRole::ProviderRoute {
+        role: crate::OutputRole::ConnectorRoute {
             target: write_target_ordinal(0),
         },
         delivery: crate::DeliveryRequirement::MustDrain,

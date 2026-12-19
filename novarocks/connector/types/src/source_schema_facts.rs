@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-authored source facts, independent of execution value semantics.
+//! Connector-authored source facts, independent of execution value semantics.
 //!
 //! Callers own every incoming allocation and supply its original creator
-//! lifetime. These wrappers never retain a Query or provider service and never
+//! lifetime. These wrappers never retain a Query or connector service and never
 //! infer field IDs, defaults or logical types from generic attributes.
 
 use crate::{ConnectorError, ConnectorErrorKind};
@@ -93,7 +93,7 @@ impl PartialEq for ConnectorSourceSchemaShape {
 }
 impl Eq for ConnectorSourceSchemaShape {}
 
-/// Provider-validated, canonical JSON serialization of an initial default.
+/// Connector-validated, canonical JSON serialization of an initial default.
 /// The contract neither parses an annotation nor invents a default encoding.
 #[derive(Clone, Debug)]
 pub struct ConnectorSourceInitialDefault {
@@ -134,7 +134,7 @@ struct SourceFieldFactsStorage {
 pub struct ConnectorSourceFieldFacts(Arc<SourceFieldFactsStorage>);
 impl ConnectorSourceFieldFacts {
     /// Incoming path/attributes/default backing is already covered by storage.
-    /// Identified keys are supplied by the actual provider author; checking
+    /// Identified keys are supplied by the actual connector author; checking
     /// their absence does not recognize or parse any generic metadata key.
     pub fn try_new(
         path: Box<[u32]>,

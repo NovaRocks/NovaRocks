@@ -8,9 +8,9 @@ use novarocks_connector_api::connector::{
     ConnectorMetadataMaintenancePlanningRequest, ConnectorRequestContext, ConnectorStopOwner,
 };
 use novarocks_connector_types::{
-    ConnectorDataSize, ConnectorInstanceId, ConnectorMaintenanceDuration,
-    ConnectorMaintenanceRetention, ConnectorMutationOperationId, ConnectorProviderBindingKey,
-    ConnectorTableHandle, ProviderBindingEpoch,
+    CatalogName, ConnectorDataSize, ConnectorMaintenanceDuration, ConnectorMaintenanceRetention,
+    ConnectorMutationOperationId, ConnectorTableHandle, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey,
 };
 
 #[test]
@@ -35,12 +35,13 @@ fn data_size_parser_preserves_the_original_control_failure() {
 
 #[test]
 fn expire_snapshots_v2_request_digest_retains_original_duration_unit() {
-    let instance = ConnectorInstanceId::parse("maintenance-values").unwrap();
-    let owner = ConnectorProviderBindingKey {
-        instance_id: instance.clone(),
-        incarnation: ProviderBindingEpoch::from_bytes([2; 16]),
+    let selected_catalog_name = CatalogName::parse("maintenance-values").unwrap();
+    let owner = LocalConnectorBindingKey {
+        catalog_name: selected_catalog_name.clone(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([2; 16]),
     };
-    let table = ConnectorTableHandle::try_new(instance, Bytes::from_static(b"table")).unwrap();
+    let table =
+        ConnectorTableHandle::try_new(selected_catalog_name, Bytes::from_static(b"table")).unwrap();
     let stop = ConnectorStopOwner::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),

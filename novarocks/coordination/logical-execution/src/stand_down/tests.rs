@@ -32,12 +32,12 @@ fn execution() -> QueryExecutionId {
 fn activation() -> AttemptActivationIdentity {
     AttemptActivationIdentity::from_parts(1, execution(), 1)
 }
-fn p(n: u8) -> ParticipationRef {
+fn p(n: u8) -> NodeExecutionRef {
     let mut bytes = [0; 16];
     bytes[6] = 0x70;
     bytes[8] = 0x80;
     bytes[15] = n;
-    ParticipationRef::new(
+    NodeExecutionRef::new(
         execution(),
         CoordinatorProcessId::try_from_bytes(bytes).unwrap(),
         WorkerProcessId::try_from_bytes(bytes).unwrap(),
@@ -49,8 +49,8 @@ fn action(n: u64) -> AttemptActionId {
 fn ids() -> OperationIds {
     OperationIds::new(IdSeed::new(19, 29))
 }
-fn ledger(n: u8, mode: StandDownMode) -> ParticipationStandDownLedger {
-    let mut ledger = ParticipationStandDownLedger::new(
+fn ledger(n: u8, mode: StandDownMode) -> NodeExecutionStandDownLedger {
+    let mut ledger = NodeExecutionStandDownLedger::new(
         activation(),
         &(1..=n).map(p).collect::<Vec<_>>(),
         OperationWaitCaps::DEFAULT,
@@ -69,10 +69,10 @@ fn ledger(n: u8, mode: StandDownMode) -> ParticipationStandDownLedger {
     ledger
 }
 fn cancelled() -> StandDownMode {
-    StandDownMode::Abort(ParticipationStandDownCause::LogicalExecutionCancelled)
+    StandDownMode::Abort(NodeExecutionStandDownCause::LogicalExecutionCancelled)
 }
 fn issue(
-    l: &mut ParticipationStandDownLedger,
+    l: &mut NodeExecutionStandDownLedger,
     now: u64,
     n: u64,
     ids: &mut OperationIds,
@@ -87,16 +87,16 @@ fn issue(
     panic!("fixture expected bounded ready progress")
 }
 fn settle(
-    l: &mut ParticipationStandDownLedger,
+    l: &mut NodeExecutionStandDownLedger,
     now: u64,
     d: AbortDispatch,
     s: AbortIssueSettlement,
-) -> Result<(), ParticipationStandDownError> {
+) -> Result<(), NodeExecutionStandDownError> {
     l.settle(
         time(now),
         activation(),
         d.action,
-        d.request.participation(),
+        d.request.node_execution(),
         d.request.envelope().operation_id(),
         s,
     )
@@ -112,7 +112,7 @@ fn worker(closure: AbortWorkerClosure) -> AbortIssueSettlement {
 fn uncontacted_and_empty_rosters_have_no_remote_responsibility() {
     for roster in [vec![], vec![p(1)]] {
         let mut l =
-            ParticipationStandDownLedger::new(activation(), &roster, OperationWaitCaps::DEFAULT);
+            NodeExecutionStandDownLedger::new(activation(), &roster, OperationWaitCaps::DEFAULT);
         assert_eq!(l.headers_ready(), roster.is_empty());
         l.begin(cancelled(), time(100)).unwrap();
         assert!(l.closure_confirmed());
@@ -127,7 +127,7 @@ fn uncontacted_and_empty_rosters_have_no_remote_responsibility() {
 fn pending_header_is_already_an_abort_responsibility() {
     let mut l = ledger(1, cancelled());
     let d = issue(&mut l, 0, 1, &mut ids());
-    assert_eq!(d.request.participation(), p(1));
+    assert_eq!(d.request.node_execution(), p(1));
     assert!(!l.closure_confirmed());
 }
 
@@ -139,14 +139,14 @@ fn abort_replay_respects_backoff_and_reuses_the_seeded_operation() {
     settle(&mut l, 0, first, AbortIssueSettlement::TransportUnknown).unwrap();
     let second = issue(&mut l, 0, 2, &mut ids);
     assert_ne!(
-        first.request.participation(),
-        second.request.participation()
+        first.request.node_execution(),
+        second.request.node_execution()
     );
     settle(&mut l, 0, second, AbortIssueSettlement::DefinitelyUnsent).unwrap();
     let replay = issue(&mut l, 50, 3, &mut ids);
     assert_eq!(
-        first.request.participation(),
-        replay.request.participation()
+        first.request.node_execution(),
+        replay.request.node_execution()
     );
     assert_eq!(
         first.request.envelope().operation_id(),
@@ -190,8 +190,8 @@ fn sibling_can_dispatch_during_backoff_and_cleanup_has_one_deadline() {
     settle(&mut l, 0, first, AbortIssueSettlement::TransportUnknown).unwrap();
     let sibling = issue(&mut l, 10, 2, &mut ids);
     assert_ne!(
-        first.request.participation(),
-        sibling.request.participation()
+        first.request.node_execution(),
+        sibling.request.node_execution()
     );
     let replay = issue(&mut l, 50, 3, &mut ids);
     assert_eq!(
@@ -239,7 +239,7 @@ fn invalid_worker_outcome_and_foreign_actions_preserve_original_issue() {
                 closure: AbortWorkerClosure::Gone
             }
         ),
-        Err(ParticipationStandDownError::InvalidWorkerSettlement)
+        Err(NodeExecutionStandDownError::InvalidWorkerSettlement)
     );
     assert_eq!(
         l.settle(
@@ -250,7 +250,7 @@ fn invalid_worker_outcome_and_foreign_actions_preserve_original_issue() {
             d.request.envelope().operation_id(),
             worker(AbortWorkerClosure::Gone)
         ),
-        Err(ParticipationStandDownError::UnknownAction)
+        Err(NodeExecutionStandDownError::UnknownAction)
     );
     assert_eq!(
         l.settle(
@@ -261,11 +261,11 @@ fn invalid_worker_outcome_and_foreign_actions_preserve_original_issue() {
             d.request.envelope().operation_id(),
             worker(AbortWorkerClosure::Gone)
         ),
-        Err(ParticipationStandDownError::IdentityMismatch)
+        Err(NodeExecutionStandDownError::IdentityMismatch)
     );
     assert_eq!(
         l.snapshot(p(1)).unwrap().issue_state,
-        Some(AbortParticipationIssueState::AwaitingSettlement)
+        Some(AbortNodeExecutionIssueState::AwaitingSettlement)
     );
 }
 
@@ -286,11 +286,11 @@ fn late_worker_receipt_settles_original_operation_without_regressing_the_newer_a
     settle(&mut l, 52, second, AbortIssueSettlement::DefinitelyUnsent).unwrap();
     assert_eq!(
         l.snapshot(p(1)).unwrap().closure,
-        ParticipationClosureState::TerminalRetained
+        NodeExecutionClosureState::TerminalRetained
     );
     assert_eq!(
         l.snapshot(p(1)).unwrap().issue_state,
-        Some(AbortParticipationIssueState::WorkerSettled)
+        Some(AbortNodeExecutionIssueState::WorkerSettled)
     );
     assert_eq!(l.next_abort_at(time(52)), None);
 }
@@ -305,7 +305,7 @@ fn stale_transport_settlement_cannot_retract_new_authority_or_reset_its_retry() 
     settle(&mut l, 55, first, AbortIssueSettlement::DefinitelyUnsent).unwrap();
     assert_eq!(
         l.snapshot(p(1)).unwrap().issue_state,
-        Some(AbortParticipationIssueState::AwaitingSettlement)
+        Some(AbortNodeExecutionIssueState::AwaitingSettlement)
     );
     settle(&mut l, 60, second, AbortIssueSettlement::TransportUnknown).unwrap();
     settle(&mut l, 80, first, AbortIssueSettlement::TransportUnknown).unwrap();
@@ -320,17 +320,17 @@ fn worker_closure_retains_first_branch_even_when_terminal_arrives_first() {
     settle(&mut l, 1, d, worker(AbortWorkerClosure::Aborting)).unwrap();
     assert_eq!(
         l.snapshot(p(1)).unwrap().closure,
-        ParticipationClosureState::TerminalRetained
+        NodeExecutionClosureState::TerminalRetained
     );
     assert_eq!(
         settle(&mut l, 2, d, worker(AbortWorkerClosure::Releasing)),
-        Err(ParticipationStandDownError::ConflictingWorkerSettlement)
+        Err(NodeExecutionStandDownError::ConflictingWorkerSettlement)
     );
     settle(&mut l, 3, d, worker(AbortWorkerClosure::Gone)).unwrap();
     settle(&mut l, 4, d, worker(AbortWorkerClosure::TerminalRetained)).unwrap();
     assert_eq!(
         l.snapshot(p(1)).unwrap().closure,
-        ParticipationClosureState::Gone
+        NodeExecutionClosureState::Gone
     );
 }
 
@@ -341,20 +341,20 @@ fn failed_closed_preserves_residual_and_positive_registry_fact_can_finish_it() {
     settle(&mut l, 0, d, AbortIssueSettlement::FailedClosed).unwrap();
     assert_eq!(
         l.snapshot(p(1)).unwrap().issue_state,
-        Some(AbortParticipationIssueState::FailedClosed)
+        Some(AbortNodeExecutionIssueState::FailedClosed)
     );
     assert!(!l.closure_confirmed());
     l.observe_registry(
         time(1),
         p(1),
-        RegistryParticipationConvergence::WorkerProcessReplaced,
+        RegistryNodeExecutionConvergence::WorkerProcessReplaced,
     )
     .unwrap();
     assert!(l.closure_confirmed());
     settle(&mut l, 2, d, worker(AbortWorkerClosure::Releasing)).unwrap();
     assert_eq!(
         l.snapshot(p(1)).unwrap().closure,
-        ParticipationClosureState::WorkerProcessReplaced
+        NodeExecutionClosureState::WorkerProcessReplaced
     );
 }
 
@@ -365,38 +365,38 @@ fn finite_tracking_is_not_a_resource_proof_and_never_erases_positive_evidence() 
         l.observe_registry(
             time(99),
             p(1),
-            RegistryParticipationConvergence::RemoteTrackingEnded
+            RegistryNodeExecutionConvergence::RemoteTrackingEnded
         ),
-        Err(ParticipationStandDownError::WrongState)
+        Err(NodeExecutionStandDownError::WrongState)
     );
     l.observe_registry(
         time(0),
         p(1),
-        RegistryParticipationConvergence::ClosureAcknowledged,
+        RegistryNodeExecutionConvergence::ClosureAcknowledged,
     )
     .unwrap();
     l.observe_registry(
         time(100),
         p(1),
-        RegistryParticipationConvergence::RemoteTrackingEnded,
+        RegistryNodeExecutionConvergence::RemoteTrackingEnded,
     )
     .unwrap();
     l.observe_registry(
         time(100),
         p(2),
-        RegistryParticipationConvergence::RemoteTrackingEnded,
+        RegistryNodeExecutionConvergence::RemoteTrackingEnded,
     )
     .unwrap();
     assert!(l.remote_tracking_ended());
     assert!(!l.closure_confirmed());
     assert_eq!(
         l.snapshot(p(1)).unwrap().closure,
-        ParticipationClosureState::ClosureAcknowledged
+        NodeExecutionClosureState::ClosureAcknowledged
     );
     l.observe_registry(
         time(101),
         p(2),
-        RegistryParticipationConvergence::WorkerProcessReplaced,
+        RegistryNodeExecutionConvergence::WorkerProcessReplaced,
     )
     .unwrap();
     assert!(l.closure_confirmed());
@@ -413,7 +413,7 @@ fn successful_cleanup_observes_remote_facts_without_stop_or_abort() {
     l.observe_registry(
         time(1),
         p(1),
-        RegistryParticipationConvergence::ClosureAcknowledged,
+        RegistryNodeExecutionConvergence::ClosureAcknowledged,
     )
     .unwrap();
     assert!(l.closure_confirmed());
@@ -429,15 +429,15 @@ fn deadline_only_shortens_and_idle_does_not_self_wake() {
         l.observe_registry(
             time(99),
             p(1),
-            RegistryParticipationConvergence::RemoteTrackingEnded
+            RegistryNodeExecutionConvergence::RemoteTrackingEnded
         ),
-        Err(ParticipationStandDownError::WrongState)
+        Err(NodeExecutionStandDownError::WrongState)
     );
     l.shorten_remote_deadline(time(50));
     l.observe_registry(
         time(50),
         p(1),
-        RegistryParticipationConvergence::RemoteTrackingEnded,
+        RegistryNodeExecutionConvergence::RemoteTrackingEnded,
     )
     .unwrap();
     settle(&mut l, 51, d, AbortIssueSettlement::TransportUnknown).unwrap();

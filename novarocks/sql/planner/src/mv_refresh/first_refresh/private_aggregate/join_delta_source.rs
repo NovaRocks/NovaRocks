@@ -31,7 +31,7 @@ use crate::{
 };
 use novarocks_scalar_types::CompilePhase;
 
-/// One admitted query occurrence. The original provider binding owns both
+/// One admitted query occurrence. The original connector binding owns both
 /// endpoint identities and any proved equivalent context read at To.
 #[derive(Clone, Debug)]
 pub struct SqlMvPrivateAggregateSourceWindow {

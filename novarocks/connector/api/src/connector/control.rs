@@ -21,24 +21,23 @@ use std::{
 };
 
 use super::{
-    CatalogHandle, CatalogProperties, ConnectorBeginScanRequest, ConnectorCatalogMutation,
-    ConnectorCatalogMutationResolver, ConnectorCleanupMaintenance,
-    ConnectorCleanupMaintenanceResolver, ConnectorControlRuntimeId, ConnectorDataMutation,
-    ConnectorDataMutationResolver, ConnectorDistributedRewrite,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties,
+    ConnectorBeginScanRequest, ConnectorCatalogMutation, ConnectorCatalogMutationResolver,
+    ConnectorCleanupMaintenance, ConnectorCleanupMaintenanceResolver, ConnectorControlRuntimeId,
+    ConnectorDataMutation, ConnectorDataMutationResolver, ConnectorDistributedRewrite,
     ConnectorDistributedRewriteResolver, ConnectorDocumentStorage, ConnectorDocumentStorageBinding,
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorMetadata, ConnectorMetadataMaintenance, ConnectorMetadataMaintenanceResolver,
-    ConnectorProviderBinding, ConnectorProviderBindingKey, ConnectorProviderId,
-    ConnectorRequestContext, ConnectorScan, ConnectorScanHandle, ConnectorSplitPlanningRequest,
-    ConnectorSplitPlanningResult, ConnectorStagedCreate, ConnectorStagedCreateSession,
-    ConnectorStatistics, ConnectorStatisticsResolver, ConnectorStatisticsSession,
-    ConnectorTableHandle, ConnectorViewMetadata, ConnectorWrite, ConnectorWriteControl,
-    ProviderBindingEpoch,
+    ConnectorError, ConnectorErrorKind, ConnectorMetadata, ConnectorMetadataMaintenance,
+    ConnectorMetadataMaintenanceResolver, ConnectorName, ConnectorRequestContext, ConnectorScan,
+    ConnectorScanHandle, ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult,
+    ConnectorStagedCreate, ConnectorStagedCreateSession, ConnectorStatistics,
+    ConnectorStatisticsResolver, ConnectorStatisticsSession, ConnectorTableHandle,
+    ConnectorViewMetadata, ConnectorWrite, ConnectorWriteControl, LocalConnectorBinding,
+    LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 
 type CatalogHandleInstaller = dyn Fn(&CatalogHandle) -> Result<(), ConnectorError> + Send + Sync;
 
-/// Values already parsed by the Provider that owns this catalog generation.
+/// Values already parsed by the Connector that owns this catalog generation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectorSessionDefaultValue {
     Boolean(bool),
@@ -69,7 +68,7 @@ pub type ConnectorSessionDefaults = BTreeMap<&'static str, ConnectorSessionDefau
 /// FE-only capability for planning a read after metadata has resolved a table.
 /// It intentionally has no reader-opening method.
 pub trait ConnectorScanPlanning: Send + Sync {
-    fn instance_id(&self) -> &ConnectorInstanceId;
+    fn catalog_name(&self) -> &CatalogName;
 
     fn begin_scan(
         &self,
@@ -90,23 +89,23 @@ pub trait ConnectorExecutionDistribution: Send + Sync {
     fn declaration(
         &self,
         context: &ConnectorRequestContext,
-    ) -> Result<ConnectorProviderBinding, ConnectorError>;
+    ) -> Result<LocalConnectorBinding, ConnectorError>;
 }
 
-/// Provider input for one local control generation. Credentials and clients
+/// Connector input for one local control generation. Credentials and clients
 /// are resolved locally and remain outside the RPC contract.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorControlFactoryRequest {
-    provider_id: ConnectorProviderId,
-    instance_id: ConnectorInstanceId,
+    connector_name: ConnectorName,
+    catalog_name: CatalogName,
     properties: Vec<(String, String)>,
     catalog_properties: Option<CatalogProperties>,
 }
 
 impl ConnectorControlFactoryRequest {
     pub fn try_new(
-        provider_id: ConnectorProviderId,
-        instance_id: ConnectorInstanceId,
+        connector_name: ConnectorName,
+        catalog_name: CatalogName,
         properties: Vec<(String, String)>,
     ) -> Result<Self, ConnectorError> {
         let mut seen = std::collections::BTreeSet::new();
@@ -125,19 +124,19 @@ impl ConnectorControlFactoryRequest {
             }
         }
         Ok(Self {
-            provider_id,
-            instance_id,
+            connector_name,
+            catalog_name,
             properties,
             catalog_properties: None,
         })
     }
 
-    pub fn provider_id(&self) -> &ConnectorProviderId {
-        &self.provider_id
+    pub fn connector_name(&self) -> &ConnectorName {
+        &self.connector_name
     }
 
-    pub fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    pub fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
     pub fn properties(&self) -> &[(String, String)] {
@@ -149,14 +148,14 @@ impl ConnectorControlFactoryRequest {
     }
 
     /// Supplies the immutable desired-state definition that authorizes this
-    /// process-local control construction. Provider factories which require
+    /// process-local control construction. Connector factories which require
     /// filesystem or credential access must require this value before opening
     /// a client. Raw request properties cannot override the definition.
     pub fn with_catalog_properties(
         mut self,
         catalog_properties: CatalogProperties,
     ) -> Result<Self, ConnectorError> {
-        if catalog_properties.handle().catalog_name() != &self.instance_id {
+        if catalog_properties.handle().catalog_name() != &self.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "catalog properties owner does not match connector control factory request",
@@ -171,7 +170,7 @@ impl ConnectorControlFactoryRequest {
     }
 }
 
-/// A control binding checked against the requested provider and instance.
+/// A control binding checked against the requested connector and instance.
 pub struct ConnectorControlCreation {
     binding: ConnectorControlBinding,
 }
@@ -182,8 +181,8 @@ impl ConnectorControlCreation {
         binding: ConnectorControlBinding,
     ) -> Result<Self, ConnectorError> {
         let descriptor = binding.descriptor();
-        if descriptor.provider_id != *request.provider_id()
-            || descriptor.instance_id != *request.instance_id()
+        if descriptor.connector_name != *request.connector_name()
+            || descriptor.catalog_name != *request.catalog_name()
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -202,9 +201,9 @@ impl ConnectorControlCreation {
     }
 }
 
-/// Provider-owned factory for one coordinator control generation.
+/// Connector-owned factory for one coordinator control generation.
 pub trait ConnectorControlFactory: Send + Sync {
-    fn provider_id(&self) -> &ConnectorProviderId;
+    fn connector_name(&self) -> &ConnectorName;
 
     fn create_control(
         &self,
@@ -217,15 +216,15 @@ pub trait ConnectorControlFactory: Send + Sync {
 /// legacy effect generation. Its separately minted control-runtime ID is an
 /// FE-local owner and is deliberately unable to open a batch reader.
 pub struct ConnectorControlBinding {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     control_runtime_id: ConnectorControlRuntimeId,
     /// Immutable BE materialization input assigned by the FE desired-state
     /// owner before this control binding becomes query-admissible.
     ///
     /// Retaining the complete value, rather than only its handle, is what lets
     /// query assembly carry one exact `CatalogSet` in Init without re-reading
-    /// desired state or reconstructing provider configuration.
+    /// desired state or reconstructing connector configuration.
     catalog_properties: Option<CatalogProperties>,
     catalog_handle_installer: Option<Arc<CatalogHandleInstaller>>,
     session_defaults: Arc<ConnectorSessionDefaults>,
@@ -246,8 +245,8 @@ pub struct ConnectorControlBinding {
 
 impl ConnectorControlBinding {
     pub fn try_new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
@@ -268,8 +267,8 @@ impl ConnectorControlBinding {
     }
 
     pub fn try_new_with_write(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
@@ -291,8 +290,8 @@ impl ConnectorControlBinding {
     }
 
     pub fn try_new_with_statistics(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
@@ -314,8 +313,8 @@ impl ConnectorControlBinding {
     }
 
     pub fn try_new_with_data_mutation(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
@@ -338,8 +337,8 @@ impl ConnectorControlBinding {
     }
 
     pub fn try_new_with_capabilities(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
@@ -363,8 +362,8 @@ impl ConnectorControlBinding {
     }
 
     pub fn try_new_with_all_capabilities(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
@@ -374,13 +373,13 @@ impl ConnectorControlBinding {
         write: Option<Arc<dyn ConnectorWriteControl>>,
         statistics: Option<Arc<dyn ConnectorStatistics>>,
     ) -> Result<Self, ConnectorError> {
-        if metadata.instance_id() != &descriptor.instance_id {
+        if metadata.catalog_name() != &descriptor.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "connector metadata capability owner does not match its control binding",
             ));
         }
-        if planning.instance_id() != &descriptor.instance_id {
+        if planning.catalog_name() != &descriptor.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "connector scan planning capability owner does not match its control binding",
@@ -402,7 +401,7 @@ impl ConnectorControlBinding {
             )?;
         }
         if write.as_ref().is_some_and(|write| {
-            write.binding_key().instance_id != descriptor.instance_id
+            write.binding_key().catalog_name != descriptor.catalog_name
                 || write.binding_key().incarnation != incarnation
         }) {
             return Err(ConnectorError::new(
@@ -445,8 +444,8 @@ impl ConnectorControlBinding {
         reason = "The original generation and its independently optional capabilities are explicit."
     )]
     pub fn try_new_with_all_capabilities_and_metadata_maintenance(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
@@ -478,8 +477,8 @@ impl ConnectorControlBinding {
         reason = "The constructor exposes independently optional capabilities validated against one generation; grouping them would add a shared SPI input type"
     )]
     pub fn try_new_with_all_capabilities_and_staged_create(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
@@ -528,8 +527,8 @@ impl ConnectorControlBinding {
         reason = "The constructor exposes independently optional capabilities validated against one generation; grouping them would add a shared SPI input type"
     )]
     pub fn try_new_with_all_maintenance_capabilities(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
@@ -563,8 +562,8 @@ impl ConnectorControlBinding {
         reason = "The constructor exposes independently optional capabilities validated against one generation; grouping them would add a shared SPI input type"
     )]
     pub fn try_new_with_all_maintenance_capabilities_and_staged_create(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
@@ -602,8 +601,8 @@ impl ConnectorControlBinding {
         reason = "The constructor exposes independently optional capabilities validated against one generation; grouping them would add a shared SPI input type"
     )]
     pub fn try_new_with_all_maintenance_capabilities_cleanup_and_staged_create(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         control_runtime_id: ConnectorControlRuntimeId,
         metadata: Arc<dyn ConnectorMetadata>,
         planning: Arc<dyn ConnectorScanPlanning>,
@@ -625,8 +624,8 @@ impl ConnectorControlBinding {
             )?;
         }
         if let Some(cleanup) = &cleanup_maintenance {
-            let key = ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            let key = LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             };
             super::cleanup_maintenance::validate_cleanup_maintenance_owner(
@@ -654,23 +653,23 @@ impl ConnectorControlBinding {
         Ok(binding)
     }
 
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    pub fn incarnation(&self) -> ProviderBindingEpoch {
+    pub fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
 
     /// Returns this process-local FE control runtime identity. It is distinct
-    /// from the provider's legacy effect generation and from the BE-visible
+    /// from the connector's legacy effect generation and from the BE-visible
     /// `CatalogHandle`; neither may be derived from the other.
     pub fn control_runtime_id(&self) -> ConnectorControlRuntimeId {
         self.control_runtime_id
     }
 
     /// Stamps this FE-local control generation with the exact immutable BE
-    /// materialization input derived from authoritative desired state. Provider
+    /// materialization input derived from authoritative desired state. Connector
     /// factories cannot mint this value because it must not depend on a
     /// process-local control incarnation.
     pub fn with_catalog_properties(
@@ -678,7 +677,7 @@ impl ConnectorControlBinding {
         catalog_properties: CatalogProperties,
     ) -> Result<Self, ConnectorError> {
         let catalog_handle = catalog_properties.handle();
-        if catalog_handle.catalog_name() != &self.descriptor.instance_id {
+        if catalog_handle.catalog_name() != &self.descriptor.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "catalog handle owner does not match its control binding",
@@ -691,7 +690,7 @@ impl ConnectorControlBinding {
         Ok(self)
     }
 
-    /// Attach provider-owned, FE-local work which can only be installed after
+    /// Attach connector-owned, FE-local work which can only be installed after
     /// desired state has frozen the immutable catalog identity.
     pub fn with_catalog_handle_installer(mut self, installer: Arc<CatalogHandleInstaller>) -> Self {
         self.catalog_handle_installer = Some(installer);
@@ -791,7 +790,7 @@ impl ConnectorControlBinding {
     }
 
     /// Attaches the optional application-document storage group to this exact
-    /// FE control generation. A provider without the group remains genuinely
+    /// FE control generation. A connector without the group remains genuinely
     /// unsupported; no empty implementation is installed on its behalf.
     pub fn try_with_document_storage(
         mut self,
@@ -827,19 +826,19 @@ impl ConnectorControlBinding {
         Ok(self)
     }
 
-    pub fn provider_binding(
+    pub fn local_connector_binding(
         &self,
         context: &ConnectorRequestContext,
-    ) -> Result<ConnectorProviderBinding, ConnectorError> {
+    ) -> Result<LocalConnectorBinding, ConnectorError> {
         let declaration = self.distribution.declaration(context)?;
         let key = declaration.binding_key();
-        if declaration.provider_id() != &self.descriptor.provider_id
-            || key.instance_id != self.descriptor.instance_id
+        if declaration.connector_name() != &self.descriptor.connector_name
+            || key.catalog_name != self.descriptor.catalog_name
             || key.incarnation != self.incarnation
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "connector provider binding does not match its control binding generation",
+                "connector binding does not match its control binding generation",
             ));
         }
         Ok(declaration)
@@ -855,20 +854,20 @@ pub trait ConnectorControlResolver: Send + Sync {
     /// the coordinator acquires its exact lifecycle lease.
     fn observe_current_binding(
         &self,
-        instance_id: &ConnectorInstanceId,
-    ) -> Result<ConnectorProviderBindingKey, ConnectorError>;
+        catalog_name: &CatalogName,
+    ) -> Result<LocalConnectorBindingKey, ConnectorError>;
 
     /// Observe the active FE-local control runtime without retaining it.
     /// This identity is intentionally separate from the legacy effect key and
     /// must never be sent to a backend catalog lookup.
     fn observe_current_control_runtime(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorControlRuntimeId, ConnectorError>;
 
     fn acquire_current(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorControlPlanningPin, ConnectorError>;
 }
 
@@ -885,7 +884,7 @@ pub trait ConnectorControlRegistry:
 {
     fn register(&self, binding: ConnectorControlBinding) -> Result<(), ConnectorError>;
 
-    fn retire_current(&self, instance_id: &ConnectorInstanceId) -> Result<(), ConnectorError>;
+    fn retire_current(&self, catalog_name: &CatalogName) -> Result<(), ConnectorError>;
 }
 
 /// Keeps one control generation live from metadata/planning until the caller
@@ -939,7 +938,7 @@ impl ConnectorControlPlanningPin {
             )
         })?;
         let distribution = self.binding.execution_distribution().clone();
-        let provider_id = self.binding.descriptor().provider_id.clone();
+        let connector_name = self.binding.descriptor().connector_name.clone();
         let catalog_properties = self.binding.catalog_properties()?.clone();
         let key = write.binding_key().clone();
         let retained_planning_pin = self.clone();
@@ -947,7 +946,7 @@ impl ConnectorControlPlanningPin {
             self.control_runtime_id(),
             key,
             write,
-            provider_id,
+            connector_name,
             distribution,
             move || drop(retained_planning_pin),
         )
@@ -957,10 +956,10 @@ impl ConnectorControlPlanningPin {
 
     /// Derive a statistics lease from this retained control generation.
     ///
-    /// Statistics collection first asks the provider to pin a data version and
+    /// Statistics collection first asks the connector to pin a data version and
     /// then executes a normal connector read.  Both operations must therefore
     /// be fenced by the same generation; acquiring a new statistics or
-    /// planning pin between them could silently mix provider incarnations.
+    /// planning pin between them could silently mix connector incarnations.
     pub fn derive_statistics_lease(&self) -> Result<ConnectorStatisticsSession, ConnectorError> {
         let statistics = self.binding.statistics().cloned().ok_or_else(|| {
             ConnectorError::new(
@@ -1019,19 +1018,19 @@ impl ConnectorControlPlanningPin {
         })?;
         let descriptor = self.binding.descriptor().clone();
         let control_runtime_id = self.binding.control_runtime_id();
-        let provider_incarnation = self.binding.incarnation();
+        let connector_incarnation = self.binding.incarnation();
         let retained_planning_pin = self.clone();
         super::ConnectorCatalogMutationSession::new(
             descriptor,
             control_runtime_id,
-            provider_incarnation,
+            connector_incarnation,
             mutation,
             move || drop(retained_planning_pin),
         )
     }
 
     /// Derive the exact-generation atomic staged-publication capability.
-    /// Unsupported providers fail before any source execution or external
+    /// Unsupported connectors fail before any source execution or external
     /// create/write side effect.
     pub fn derive_staged_create_lease(
         &self,
@@ -1044,12 +1043,12 @@ impl ConnectorControlPlanningPin {
         })?;
         let descriptor = self.binding.descriptor().clone();
         let control_runtime_id = self.binding.control_runtime_id();
-        let provider_incarnation = self.binding.incarnation();
+        let connector_incarnation = self.binding.incarnation();
         let retained_planning_pin = self.clone();
         ConnectorStagedCreateSession::new_with_control_runtime(
             descriptor,
             control_runtime_id,
-            provider_incarnation,
+            connector_incarnation,
             capability,
             move || drop(retained_planning_pin),
         )

@@ -67,7 +67,7 @@ impl Wake for RootPhysicalExitWake {
     }
 }
 
-pub struct RootResultSinkFactory {
+pub struct RootResultSinkOperatorFactory {
     session: Arc<dyn RootResultSession>,
     exit_readiness: Arc<Observable>,
     exit_waker: Waker,
@@ -76,7 +76,7 @@ pub struct RootResultSinkFactory {
     actual_dop: OnceLock<i32>,
     created: AtomicU64,
 }
-impl RootResultSinkFactory {
+impl RootResultSinkOperatorFactory {
     pub(crate) fn try_new_boxed(
         session: Arc<dyn RootResultSession>,
         dop: i32,
@@ -126,7 +126,7 @@ impl RootResultSinkFactory {
             .and_then(|n| n.checked_add(std::mem::size_of::<RootPhysicalExitWake>()))
             .and_then(|n| n.checked_add(std::mem::size_of::<AtomicI32>()))
             .ok_or(RootReceiverFailure::MetadataExtent)?;
-        let per_driver = std::mem::size_of::<RootResultSink>()
+        let per_driver = std::mem::size_of::<RootResultSinkOperator>()
             + std::mem::size_of::<Option<(usize, RootInputPermit)>>()
             // One transient producer snapshot per driver. Its neutral detail
             // is bounded but owns a String allocation independently of Self.
@@ -147,7 +147,7 @@ impl RootResultSinkFactory {
             .ok_or(RootReceiverFailure::MetadataExtent)
     }
 }
-impl OperatorFactory for RootResultSinkFactory {
+impl OperatorFactory for RootResultSinkOperatorFactory {
     fn name(&self) -> &str {
         NAME
     }
@@ -174,7 +174,7 @@ impl OperatorFactory for RootResultSinkFactory {
             self.created.fetch_or(bit, Ordering::AcqRel) & bit == 0
         };
         let create = |failure| {
-            Box::new(RootResultSink {
+            Box::new(RootResultSinkOperator {
                 session: Arc::clone(&self.session),
                 exit_readiness: Arc::clone(&self.exit_readiness),
                 exit_waker: self.exit_waker.clone(),
@@ -236,7 +236,7 @@ impl RetiringRootInput {
     }
 }
 
-struct RootResultSink {
+struct RootResultSinkOperator {
     receiver: ReceiverSlot<RootInputPreparation>,
     pending_input: Option<RootResultInput>,
     retiring_input: Option<RetiringRootInput>,
@@ -350,7 +350,7 @@ impl From<RootReceiverFailure> for crate::runtime::task::ExecutionFailure {
         Self::from_domain(cause)
     }
 }
-impl RootResultSink {
+impl RootResultSinkOperator {
     fn retain_prepared_input(&mut self, input: crate::exec::pipeline::input::PreparedInput) {
         let (chunk, permit) = input.into_parts();
         self.pending_input = Some(RootResultInput::new(
@@ -533,7 +533,7 @@ impl RootResultSink {
         }
         self.next = match self.observe_producer(ctx.failure_port(), false)? {
             RootObservation::AwaitOwner(wait) => NextStep::Wait(wait),
-            RootObservation::Ready(RootProducerState::ParticipationHeld) => NextStep::Finished,
+            RootObservation::Ready(RootProducerState::NodeExecutionHeld) => NextStep::Finished,
             RootObservation::Ready(_) => NextStep::Wait(WaitFact {
                 reason: WaitReason::Finish,
                 observable,
@@ -565,7 +565,7 @@ impl RootResultSink {
         Ok(StepResult::new(None, self.next.clone(), rows))
     }
 }
-impl Drop for RootResultSink {
+impl Drop for RootResultSinkOperator {
     fn drop(&mut self) {
         self.retire_local_input();
         if !self.finishing && !self.cancelled {
@@ -573,7 +573,7 @@ impl Drop for RootResultSink {
         }
     }
 }
-impl OperatorLifecycle for RootResultSink {
+impl OperatorLifecycle for RootResultSinkOperator {
     fn name(&self) -> &str {
         NAME
     }
@@ -653,7 +653,7 @@ impl OperatorLifecycle for RootResultSink {
         }
     }
 }
-impl StepOperator for RootResultSink {
+impl StepOperator for RootResultSinkOperator {
     fn initial_step(&self) -> NextStep {
         self.next.clone()
     }
@@ -823,7 +823,7 @@ impl StepOperator for RootResultSink {
 mod tests {
     use super::*;
     use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-    use crate::exec::pipeline::driver::{DriverState, PipelineDriver};
+    use crate::exec::pipeline::driver::{Driver, DriverState};
     use crate::runtime::task::io::{
         ResultWriteCredit, RootFailureObservation, RootInputAuthority, RootResultWriteSpec,
         TaskIoError, TaskIoErrorKind, TaskIoOperation,
@@ -939,7 +939,7 @@ mod tests {
                 *state,
                 RootProducerState::Failed(_) | RootProducerState::AwaitTerminalControl
             ) {
-                *state = RootProducerState::ParticipationHeld;
+                *state = RootProducerState::NodeExecutionHeld;
             }
             drop(state);
             self.exited.store(true, Ordering::Release);
@@ -1073,10 +1073,12 @@ mod tests {
             )
         }
     }
-    fn factory(session: &Arc<Session>, dop: i32) -> RootResultSinkFactory {
-        let factory =
-            RootResultSinkFactory::try_new(Arc::clone(session) as Arc<dyn RootResultSession>, dop)
-                .unwrap();
+    fn factory(session: &Arc<Session>, dop: i32) -> RootResultSinkOperatorFactory {
+        let factory = RootResultSinkOperatorFactory::try_new(
+            Arc::clone(session) as Arc<dyn RootResultSession>,
+            dop,
+        )
+        .unwrap();
         factory.bind_pipeline_dop(dop).unwrap();
         factory
     }
@@ -1294,7 +1296,7 @@ mod tests {
         let tasks = (0..64)
             .map(|id| {
                 DriverRunner::new(
-                    PipelineDriver::new(
+                    Driver::new(
                         id,
                         vec![
                             Box::new(FiniteSource {
@@ -1338,7 +1340,7 @@ mod tests {
         assert_eq!(pulls.load(Ordering::Acquire), 64);
         assert_eq!(session.held_bytes.load(Ordering::Acquire), 0);
         assert!(completion.stopped_fact().is_none());
-        *session.state.lock().unwrap() = RootProducerState::ParticipationHeld;
+        *session.state.lock().unwrap() = RootProducerState::NodeExecutionHeld;
         event.notify_observers();
         // ContextHeld closes data flow, but the physical owner is still live.
         std::thread::sleep(Duration::from_millis(20));
@@ -1382,7 +1384,7 @@ mod tests {
 
     fn delayed_root_fixture() -> (
         Arc<Session>,
-        RootResultSinkFactory,
+        RootResultSinkOperatorFactory,
         RuntimeState,
         Arc<crate::runtime::task_control::test_support::DeferredOwner>,
         Arc<crate::runtime::task_control::TaskExecutionControl>,
@@ -1681,8 +1683,8 @@ mod tests {
     #[test]
     fn driver_identity_and_frozen_dop_have_no_fallback() {
         let session = Session::new();
-        assert!(RootResultSinkFactory::try_new(session.clone(), 0).is_err());
-        assert!(RootResultSinkFactory::metadata_capacity_bytes(65).is_err());
+        assert!(RootResultSinkOperatorFactory::try_new(session.clone(), 0).is_err());
+        assert!(RootResultSinkOperatorFactory::metadata_capacity_bytes(65).is_err());
         let factory = factory(&session, 1);
         let state = RuntimeState::default();
         let mut first = factory.create(1, 0);
@@ -1695,7 +1697,7 @@ mod tests {
     #[test]
     fn built_root_dop_can_collapse_within_its_precovered_upper_bound() {
         let session = Session::new();
-        let factory = RootResultSinkFactory::try_new(session.clone(), 64).unwrap();
+        let factory = RootResultSinkOperatorFactory::try_new(session.clone(), 64).unwrap();
         let mut unbound = factory.create(1, 0);
         assert!(unbound.activate(&RuntimeState::default()).is_err());
         factory.bind_pipeline_dop(1).unwrap();
@@ -1706,7 +1708,7 @@ mod tests {
         session.actual_exit();
     }
     #[test]
-    fn producer_exit_alone_cannot_replace_end_and_participation_handoff() {
+    fn producer_exit_alone_cannot_replace_end_and_node_execution_handoff() {
         let session = Session::new();
         let factory = factory(&session, 1);
         let mut sink = factory.create(1, 0);
@@ -1722,7 +1724,7 @@ mod tests {
             "End and protected context handoff are still missing"
         );
         assert!(matches!(step.next, NextStep::Wait(_)));
-        *session.state.lock().unwrap() = RootProducerState::ParticipationHeld;
+        *session.state.lock().unwrap() = RootProducerState::NodeExecutionHeld;
         session.writable_observable().notify_observers();
         assert!(matches!(
             with_context(|ctx| sink.as_mut().drive(ctx)).unwrap().next,
@@ -1784,7 +1786,7 @@ mod tests {
             let session = Session::new();
             let factory = factory(&session, 1);
             let pulls = Arc::new(AtomicUsize::new(0));
-            let mut driver = PipelineDriver::new(
+            let mut driver = Driver::new(
                 1,
                 vec![
                     Box::new(crate::exec::pipeline::shape::Source::new(Source {
@@ -1831,7 +1833,7 @@ mod tests {
     fn failed_last_pull_drops_real_edge_backing_before_returning_credit() {
         let session = Session::new();
         let factory = factory(&session, 1);
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![
                 Box::new(crate::exec::pipeline::shape::Source::new(Source {
@@ -1878,7 +1880,7 @@ mod tests {
         let session = Session::new();
         let factory = factory(&session, 1);
         let runtime = Arc::new(RuntimeState::default());
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![
                 Box::new(crate::exec::pipeline::shape::Source::new(Source {
@@ -2046,14 +2048,14 @@ mod tests {
     fn quantum_driver(
         session: &Arc<Session>,
         exit: QuantumExit,
-    ) -> (PipelineDriver, Arc<AtomicUsize>, Arc<AtomicU64>) {
+    ) -> (Driver, Arc<AtomicUsize>, Arc<AtomicU64>) {
         quantum_driver_with_pause(session, exit, None)
     }
     fn quantum_driver_with_pause(
         session: &Arc<Session>,
         exit: QuantumExit,
         pause: Option<Arc<Observable>>,
-    ) -> (PipelineDriver, Arc<AtomicUsize>, Arc<AtomicU64>) {
+    ) -> (Driver, Arc<AtomicUsize>, Arc<AtomicU64>) {
         quantum_driver_with_state(session, exit, pause, Arc::new(RuntimeState::default()))
     }
     fn quantum_driver_with_state(
@@ -2061,11 +2063,11 @@ mod tests {
         exit: QuantumExit,
         pause: Option<Arc<Observable>>,
         state: Arc<RuntimeState>,
-    ) -> (PipelineDriver, Arc<AtomicUsize>, Arc<AtomicU64>) {
+    ) -> (Driver, Arc<AtomicUsize>, Arc<AtomicU64>) {
         let factory = factory(session, 1);
         let pulls = Arc::new(AtomicUsize::new(0));
         let generation = Arc::new(AtomicU64::new(0));
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             1,
             vec![
                 Box::new(QuantumSource {

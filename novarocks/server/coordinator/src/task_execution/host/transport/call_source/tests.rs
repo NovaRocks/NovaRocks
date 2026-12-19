@@ -29,7 +29,7 @@ use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_control_runtime::causal_input::CausalInputObligation;
 use novarocks_control_runtime_core::mailbox::InputClass;
 use novarocks_coordination_types::{IdSeed, OperationIds, logical_port::LogicalToAttempt};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use std::time::Duration;
 
 #[tokio::test]
@@ -37,7 +37,7 @@ async fn retained_port_start_fence_preserves_original_reply_and_actual_join_reti
     for (replied, owner_failed) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut f = std::mem::ManuallyDrop::new(Fixture::new());
         let mut ids = OperationIds::new(IdSeed::new(71, 1));
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             activation().execution(),
             CoordinatorProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
             WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
@@ -50,7 +50,7 @@ async fn retained_port_start_fence_preserves_original_reply_and_actual_join_reti
                 action: action(71),
                 body: AttemptToLogicalBody::HeaderDispatch {
                     send: action(69),
-                    participation,
+                    node_execution,
                     operation_id: ids.issue(),
                     settlement:
                         novarocks_coordination_types::AttemptIssueSettlement::TransportOwned,

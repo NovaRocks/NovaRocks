@@ -17,11 +17,11 @@
 
 //! Compiled Analytic (window) evaluation over pure window kernels.
 //!
-//! One driver owns one processor; the builder gathers the instance input to
+//! One driver owns one operator; the builder gathers the instance input to
 //! that one driver. The input arrives sorted by the partition keys and then by
 //! the order keys: the checked plan places an analytic or global Sort below
 //! every window that partitions or orders, and the compiler admits only that
-//! source. The processor relies on that order and never re-sorts.
+//! source. The operator relies on that order and never re-sorts.
 //!
 //! Evaluation boundary: every partition key, order key and call argument is a
 //! compiled root (`WindowPartition`, `WindowOrder`, `WindowInput`), evaluated
@@ -146,7 +146,7 @@ fn arrow_failure(
 struct CallPlan {
     kernel: Arc<dyn PreparedWindowKernel>,
     frame: WindowFrame,
-    /// Offset of this call's argument roots in the processor's root list.
+    /// Offset of this call's argument roots in the operator's root list.
     first_root: usize,
     logical_roots: usize,
     order_roots: usize,
@@ -165,7 +165,7 @@ enum OutputSource {
     Call(usize),
 }
 
-pub struct CompiledWindowProcessorFactory {
+pub struct WindowOperatorFactory {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
@@ -181,7 +181,7 @@ pub struct CompiledWindowProcessorFactory {
     output_batch_rows: NonZeroU32,
 }
 
-impl CompiledWindowProcessorFactory {
+impl WindowOperatorFactory {
     #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn try_new(
         program: Arc<LocalProgram>,
@@ -369,18 +369,18 @@ impl CompiledWindowProcessorFactory {
     }
 }
 
-impl CompiledWindowProcessorFactory {
+impl WindowOperatorFactory {
     #[cfg(test)]
     pub(crate) fn bind_runtime_memory_for_test(
         &self,
         state: &RuntimeState,
     ) -> ExecutionResult<Option<crate::runtime::query_memory::QueryMemoryBinding>> {
-        let mut processor = self.create_processor();
-        processor.bind_runtime_state(state)?;
-        Ok(processor.control.query_memory().cloned())
+        let mut operator = self.create_operator();
+        operator.bind_runtime_state(state)?;
+        Ok(operator.control.query_memory().cloned())
     }
-    fn create_processor(&self) -> CompiledWindowProcessor {
-        CompiledWindowProcessor {
+    fn create_operator(&self) -> WindowOperator {
+        WindowOperator {
             name: self.name.clone(),
             program: Arc::clone(&self.program),
             sites: self.sites.clone(),
@@ -413,13 +413,13 @@ impl CompiledWindowProcessorFactory {
     }
 }
 
-impl OperatorFactory for CompiledWindowProcessorFactory {
+impl OperatorFactory for WindowOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(self.create_processor()))
+        Box::new(Transform::hydrating(self.create_operator()))
     }
 }
 
@@ -431,7 +431,7 @@ struct Piece {
     _key_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
 }
 
-struct CompiledWindowProcessor {
+struct WindowOperator {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
@@ -488,7 +488,7 @@ struct CreatedPartitionKey {
     _storage: ValueTypeStorageLifetime,
 }
 
-/// Row-encode normalized keys with the processor's one encoder for them.
+/// Row-encode normalized keys with the operator's one encoder for them.
 fn encode(
     converter: &mut Option<CreatedSortConverter>,
     keys: &[ArrayRef],
@@ -601,7 +601,7 @@ fn original_peer_groups(
     Ok(groups)
 }
 
-impl CompiledWindowProcessor {
+impl WindowOperator {
     fn release_owned(&mut self) {
         self.emission = None;
         self.batched = None;
@@ -1974,7 +1974,7 @@ fn validate_mixed_complete_output(
     Ok(())
 }
 
-impl OperatorLifecycle for CompiledWindowProcessor {
+impl OperatorLifecycle for WindowOperator {
     #[cfg(any(test, novarocks_dev_controls))]
     fn prepared_schema_for_test(&self) -> Option<ChunkSchemaRef> {
         self.output.clone()
@@ -2050,8 +2050,8 @@ impl OperatorLifecycle for CompiledWindowProcessor {
     }
 }
 
-impl InputEncodingPolicy for CompiledWindowProcessor {}
-impl TransformKernel for CompiledWindowProcessor {
+impl InputEncodingPolicy for WindowOperator {}
+impl TransformKernel for WindowOperator {
     fn apply(
         &mut self,
         ctx: &mut DriverStep<'_>,
@@ -2343,8 +2343,8 @@ pub fn prepare_window_factory_for_test(
     program: Arc<LocalProgram>,
     node: ProgramNodeId,
     error: Arc<RuntimeErrorState>,
-) -> ExecutionResult<CompiledWindowProcessorFactory> {
-    CompiledWindowProcessorFactory::try_new(program, node, error)
+) -> ExecutionResult<WindowOperatorFactory> {
+    WindowOperatorFactory::try_new(program, node, error)
 }
 
 #[derive(Debug)]

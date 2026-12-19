@@ -34,8 +34,8 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorTableObjectId, LakePublicationId,
-    ProviderSourceType,
+    ConnectorError, ConnectorErrorKind, ConnectorSourceType, ConnectorTableObjectId,
+    LakePublicationId,
 };
 
 use crate::iceberg::spec::{FormatVersion, TableMetadata, Transform};
@@ -58,7 +58,7 @@ const MAINTENANCE_SNAPSHOT_BYTES: usize = 16;
 
 /// The branch every Iceberg table has by default. A ref with any other name is
 /// a non-default reference as far as maintenance is concerned; this literal is
-/// provider knowledge and never crosses the neutral observation boundary.
+/// connector knowledge and never crosses the neutral observation boundary.
 const DEFAULT_BRANCH_REF: &str = "main";
 
 /// Iceberg snapshot-summary keys (string literals: the matching constants in
@@ -86,13 +86,13 @@ pub struct IcebergStorageTargetObservation {
 pub struct IcebergStorageTargetField {
     pub field_id: i32,
     pub name: String,
-    pub source_type: ProviderSourceType,
+    pub source_type: ConnectorSourceType,
     pub nullable: bool,
 }
 
-/// Provider-owned Current or selected-To source schema facts from one frozen
+/// Connector-owned Current or selected-To source schema facts from one frozen
 /// Iceberg metadata document. The byte identity is emitted here, rather than by the
-/// Coordinator, so consumers cannot manufacture a durable provider field ID.
+/// Coordinator, so consumers cannot manufacture a durable connector field ID.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IcebergStorageSourceSchemaObservation {
     pub object_id: ConnectorTableObjectId,
@@ -105,9 +105,9 @@ pub struct IcebergStorageSourceSchemaObservation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IcebergStorageSourceField {
-    pub provider_field_id: Bytes,
+    pub connector_field_id: Bytes,
     pub name: String,
-    pub source_type: ProviderSourceType,
+    pub source_type: ConnectorSourceType,
     pub nullable: bool,
 }
 
@@ -177,7 +177,7 @@ pub struct IcebergStorageRefreshTargetObservation {
     /// staging snapshot by asking whether it is on this chain.
     pub main_ancestor_snapshot_ids: Vec<i64>,
     /// MV refresh marker carried by the current snapshot and by each ref tip,
-    /// decoded from provider-private provenance. Snapshots without a marker are
+    /// decoded from connector-private provenance. Snapshots without a marker are
     /// absent rather than present-and-empty.
     pub snapshot_markers: BTreeMap<i64, IcebergStorageRefreshMarker>,
 }
@@ -191,7 +191,7 @@ pub struct IcebergStorageRefreshMarker {
 /// Pure `TableMetadata` projection of the facts MV maintenance policy needs.
 ///
 /// Every value comes from the already-loaded metadata document. Facts that
-/// require provider runtime IO — anything that has to read a manifest — are
+/// require connector runtime IO — anything that has to read a manifest — are
 /// deliberately absent: they carry a different cost profile and belong to a
 /// separate observation.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -268,8 +268,8 @@ impl IcebergStorageInspector {
         context: ConnectorRequestContext,
     ) -> Result<IcebergStorageSourceSchemaObservation, ConnectorError> {
         validate_context(&context)?;
-        let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: exact_lease.binding().descriptor().instance_id.clone(),
+        let owner = novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: exact_lease.binding().descriptor().catalog_name.clone(),
             incarnation: exact_lease.binding().incarnation(),
         };
         if let Some(marker) = metadata.source_read_facts() {
@@ -489,7 +489,7 @@ fn refresh_target_observation(
 
     // Markers for `main`'s current snapshot and every ref tip. The opaque
     // application boundary receives only the one UUIDv7 publication identity;
-    // it never parses the provider's provenance encoding.
+    // it never parses the connector's provenance encoding.
     let mut snapshot_markers = BTreeMap::new();
     for snapshot_id in current_snapshot_id
         .into_iter()
@@ -614,7 +614,7 @@ fn create_source_observation(
         .fields
         .into_iter()
         .map(|field| IcebergStorageSourceField {
-            provider_field_id: Bytes::copy_from_slice(&field.field_id.to_be_bytes()),
+            connector_field_id: Bytes::copy_from_slice(&field.field_id.to_be_bytes()),
             name: field.name,
             source_type: field.source_type,
             nullable: field.nullable,
@@ -638,7 +638,7 @@ fn create_source_observation(
 pub(crate) fn source_schema_observation(
     table: &TableMetadata,
     admitted: &ConnectorTableMetadata,
-    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
+    owner: &novarocks_connector_types::LocalConnectorBindingKey,
     context: &ConnectorRequestContext,
 ) -> Result<IcebergStorageSourceSchemaObservation, ConnectorError> {
     use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::{
@@ -646,8 +646,8 @@ pub(crate) fn source_schema_observation(
     };
     use crate::metadata::TableMetadataProjection;
     validate_context(context)?;
-    if owner.instance_id != admitted.identity.instance_id
-        || admitted.table.owner() != &admitted.identity.instance_id
+    if owner.catalog_name != admitted.identity.catalog_name
+        || admitted.table.owner() != &admitted.identity.catalog_name
     {
         return Err(invalid(
             "source schema observation belongs to another connector",
@@ -676,7 +676,7 @@ pub(crate) fn source_schema_observation(
 fn retained_source_projection(
     table: &TableMetadata,
     admitted: &ConnectorTableMetadata,
-    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
+    owner: &novarocks_connector_types::LocalConnectorBindingKey,
 ) -> Result<crate::metadata::TableMetadataProjection, ConnectorError> {
     use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
     use crate::metadata::TableMetadataProjection;
@@ -684,7 +684,7 @@ fn retained_source_projection(
         Some(marker) => {
             marker.validate_owner(owner)?;
             let facts =
-                marker.value::<IcebergObservedSourceReadFacts>(owner.instance_id.as_str())?;
+                marker.value::<IcebergObservedSourceReadFacts>(owner.catalog_name.as_str())?;
             if facts.access.identifier().namespace().to_url_string()
                 != admitted.identity.namespace.as_ref()
                 || facts.access.identifier().name() != admitted.identity.table.as_ref()
@@ -714,7 +714,7 @@ fn selected_source_schema_observation(
             "Iceberg MV source schema exceeds the inspection field limit",
         ));
     }
-    // Reuse the complete Provider schema/nominal author. An Arrow carrier or a
+    // Reuse the complete Connector schema/nominal author. An Arrow carrier or a
     // Current schema is not an alternate author of this selected To domain.
     let document =
         crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(table)?;
@@ -761,7 +761,7 @@ fn selected_source_schema_observation(
             reserve_bytes(context, &mut budget, bytes)
         })?;
         fields.push(IcebergStorageSourceField {
-            provider_field_id: Bytes::copy_from_slice(&field.id.to_be_bytes()),
+            connector_field_id: Bytes::copy_from_slice(&field.id.to_be_bytes()),
             name: field.name.clone(),
             source_type,
             nullable: !field.required,
@@ -771,7 +771,7 @@ fn selected_source_schema_observation(
         validate_context(context)?;
         if admitted.schema().field(fields.len() + ordinal) != expected.as_ref() {
             return Err(corrupt(
-                "source schema metadata suffix differs from its Provider author",
+                "source schema metadata suffix differs from its Connector author",
             ));
         }
     }
@@ -811,7 +811,7 @@ fn exact_schema_observation(
     let mut budget = object_id.as_bytes().len();
     reserve_bytes(context, &mut budget, metadata_version.payload().len())?;
     // Match the existing admitted metadata/CREATE identity encodings. These
-    // bytes remain provider-owned; consumers only compare them for equality.
+    // bytes remain connector-owned; consumers only compare them for equality.
     let schema_version = exact_schema_version(target.schema_id);
     let partition_spec_version = exact_partition_spec_version(target.partition.target_spec_id);
     let sort_order_version = exact_sort_order_version(table.default_sort_order_id());
@@ -823,16 +823,16 @@ fn exact_schema_observation(
         .into_iter()
         .enumerate()
         .map(|(ordinal, field)| {
-            let provider_field_id = Bytes::copy_from_slice(&field.field_id.to_be_bytes());
+            let connector_field_id = Bytes::copy_from_slice(&field.field_id.to_be_bytes());
             reserve_bytes(context, &mut budget, 32)?;
-            reserve_bytes(context, &mut budget, provider_field_id.len())?;
+            reserve_bytes(context, &mut budget, connector_field_id.len())?;
             reserve(context, &mut budget, &field.name)?;
             reserve_bytes(context, &mut budget, field.source_type.retained_bytes())?;
             Ok((
                 u32::try_from(ordinal)
                     .map_err(|_| exhausted("MV physical field ordinal exceeds u32"))?,
                 IcebergStorageSourceField {
-                    provider_field_id,
+                    connector_field_id,
                     name: field.name,
                     source_type: field.source_type,
                     nullable: field.nullable,
@@ -900,7 +900,7 @@ fn exact_partition_fields(
 }
 
 /// Iceberg's admitted metadata version is little-endian. CREATE and later
-/// exact observations must persist and compare this same provider encoding.
+/// exact observations must persist and compare this same connector encoding.
 pub(crate) fn exact_schema_version(schema_id: i32) -> Bytes {
     Bytes::copy_from_slice(&schema_id.to_le_bytes())
 }
@@ -935,8 +935,8 @@ fn decoded_table_generation(
     context: &ConnectorRequestContext,
 ) -> Result<(TableMetadata, Option<String>), ConnectorError> {
     validate_context(context)?;
-    if exact_lease.binding().descriptor().instance_id != metadata.identity.instance_id
-        || metadata.table.owner() != &metadata.identity.instance_id
+    if exact_lease.binding().descriptor().catalog_name != metadata.identity.catalog_name
+        || metadata.table.owner() != &metadata.identity.catalog_name
     {
         return Err(invalid(
             "Iceberg storage inspection metadata does not belong to the retained generation",
@@ -1123,7 +1123,7 @@ mod tests {
         assert_eq!(observed.fields[0].field_id, 1);
         assert_eq!(observed.fields[0].name, "id");
         use novarocks_connector_types::{IcebergSourcePrimitive, IcebergSourceTypeNode};
-        let ProviderSourceType::Iceberg(source_type) = &observed.fields[0].source_type;
+        let ConnectorSourceType::Iceberg(source_type) = &observed.fields[0].source_type;
         assert_eq!(
             source_type.nodes(),
             &[IcebergSourceTypeNode::Primitive(
@@ -1138,16 +1138,16 @@ mod tests {
     }
 
     #[test]
-    fn create_source_projection_keeps_opaque_provider_field_ids() {
+    fn create_source_projection_keeps_opaque_connector_field_ids() {
         let observed = create_source_observation(&metadata(HashMap::new()), &context(4096))
             .expect("source observation");
         assert_eq!(observed.fields.len(), 2);
         assert_eq!(
-            observed.fields[0].provider_field_id,
+            observed.fields[0].connector_field_id,
             Bytes::copy_from_slice(&1_i32.to_be_bytes())
         );
         assert_eq!(
-            observed.fields[1].provider_field_id,
+            observed.fields[1].connector_field_id,
             Bytes::copy_from_slice(&2_i32.to_be_bytes())
         );
         assert!(!observed.schema_version.is_empty());

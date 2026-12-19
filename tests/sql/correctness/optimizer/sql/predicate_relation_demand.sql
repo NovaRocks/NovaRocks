@@ -86,7 +86,7 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 13
 -- @skip_result_check=true
--- @result_contains=provider-constraint occurrence=0
+-- @result_contains=connector-constraint occurrence=0
 -- @result_contains=values=[10,10]
 -- @result_contains=builtin.scalar/rand/v1
 EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
@@ -177,7 +177,7 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 33
 -- @skip_result_check=true
--- @result_contains=provider-constraint occurrence=0
+-- @result_contains=connector-constraint occurrence=0
 -- @result_contains=values=[10,10]
 -- @result_contains=builtin.scalar/rand/v1
 EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'

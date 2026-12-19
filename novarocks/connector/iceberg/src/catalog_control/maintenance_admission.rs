@@ -62,11 +62,11 @@ pub(super) fn validate_retention_procedure(
             format!("{name} is not supported for Iceberg table format version > 3. Table {table_name} format version is {format_version}."),
         ).with_public_failure_detail());
     }
-    if let Some(provider) = location_provider {
+    if let Some(connector) = location_provider {
         return Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
             format!(
-                "Table {table_name} specifies {provider} as a location provider. Writing to Iceberg tables with custom location provider is not supported."
+                "Table {table_name} specifies {connector} as a location provider. Writing to Iceberg tables with custom location provider is not supported."
             ),
         ).with_public_failure_detail());
     }
@@ -153,7 +153,7 @@ mod tests {
             RetentionProcedure::ExpireSnapshots,
             RetentionProcedure::RemoveOrphanFiles,
         ] {
-            for (format, provider, detail) in [
+            for (format, connector, detail) in [
                 (4, None, "Table s.t format version is 4."),
                 (
                     3,
@@ -164,7 +164,7 @@ mod tests {
                 let error = validate_retention_procedure(
                     procedure,
                     format,
-                    provider,
+                    connector,
                     "s.t",
                     inputs("1d", None),
                     catalog,

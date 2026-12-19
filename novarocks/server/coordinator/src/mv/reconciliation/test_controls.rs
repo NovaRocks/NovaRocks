@@ -19,7 +19,7 @@
 
 use novarocks_catalog::MaterializationObserver;
 use novarocks_connector_api::connector::{ConnectorMaterializationError, MaterializationContext};
-use novarocks_connector_types::{CatalogHandle, ConnectorInstanceId as Catalog};
+use novarocks_connector_types::{CatalogHandle, CatalogName as Catalog};
 use novarocks_dev_controls::scope::{ActionClaim, GrantHandle, ProcessBinding};
 use novarocks_mv::rewrite_index::RewriteIndex;
 use serde_json::{Value, json};

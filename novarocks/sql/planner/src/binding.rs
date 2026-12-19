@@ -429,7 +429,7 @@ impl SqlTableBindingId {
 ///
 /// The application owns the globally unique nonzero seed. SQL owns conversion
 /// of that seed into binding tokens, so consumers cannot construct a token
-/// from a scope and ordinal independently. Tokens retain no provider, plan,
+/// from a scope and ordinal independently. Tokens retain no connector, plan,
 /// wire, or lifecycle data.
 pub struct SqlTableBindingAllocator {
     scope: SqlTableBindingScopeId,

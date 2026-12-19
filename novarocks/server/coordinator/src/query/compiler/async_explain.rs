@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The real EXPLAIN path observes provider facts asynchronously and retains
+//! The real EXPLAIN path observes connector facts asynchronously and retains
 //! the original pure SQL terminal and closed Profile computation creator.
 
 use super::*;
@@ -26,7 +26,8 @@ use crate::query_execution::completion_facts::{
 use novarocks_query::api::StatementBackendHealthFailure;
 
 pub(crate) struct ExplainPreparationPorts<'a> {
-    pub(crate) provider: &'a crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+    pub(crate) connector:
+        &'a crate::query_execution::completion_facts::CoordinatorCompletionCustody,
     pub(crate) cpu: &'a Arc<CoordinatorPlanningCpuSource>,
     pub(crate) io: Arc<dyn novarocks_connector_api::connector::ConnectorIoAdmissionPort>,
     pub(crate) timing: Option<novarocks_query::session_control::ClientQueryTiming>,
@@ -196,12 +197,11 @@ impl CoordinatorQueryCompiler {
                     unreachable!("table_changes returned the same EXPLAIN state");
                 };
                 logical = prepared;
-                let session = match crate::query_execution::compiler::typed_connector_session(
-                    connector_context,
-                ) {
-                    Ok(session) => session,
-                    Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
-                };
+                let session =
+                    match crate::query_execution::compiler::connector_session(connector_context) {
+                        Ok(session) => session,
+                        Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
+                    };
                 let facts = match catalog.resolve_table_changes(session, &needs).await {
                     Ok(facts) => facts,
                     Err(error) => {
@@ -266,7 +266,7 @@ impl CoordinatorQueryCompiler {
         StatementBackendHealthFailure,
     > {
         let ExplainPreparationPorts {
-            provider: provider_source,
+            connector: connector_source,
             cpu: planning_cpu,
             timing,
             query_local_overlays,
@@ -282,7 +282,7 @@ impl CoordinatorQueryCompiler {
         > = (|| {
             let connector_context = connector_planning_context.request();
             crate::query_execution::completion_facts::install_coordinator_fact_source(
-                provider_source,
+                connector_source,
                 self.completion_fact_owners(),
                 crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
                     Arc::clone(&bindings),
@@ -303,7 +303,7 @@ impl CoordinatorQueryCompiler {
                     execution.cancellation().clone(),
                     Arc::clone(planning_cpu),
                 ),
-                crate::query_execution::compiler::typed_connector_session(connector_context)
+                crate::query_execution::compiler::connector_session(connector_context)
                     .map_err(CoordinatorQueryCompilerError::Engine)?,
                 Arc::clone(execution.session_property_inputs()),
             )
@@ -339,13 +339,13 @@ impl CoordinatorQueryCompiler {
             Arc::clone(&bindings),
             self.query.catalog_application().cloned(),
         );
-        provider_source
+        connector_source
             .complete_in(request, scope, planning_cpu.as_ref(), &bindings)
             .await?;
-        if let Some(error) = provider_source.completed_error() {
+        if let Some(error) = connector_source.completed_error() {
             return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
         }
-        if let Err(error) = provider_source.handoff_completed_in(
+        if let Err(error) = connector_source.handoff_completed_in(
             planning_cpu,
             &mut Some(CompletedReadCpuInput::ExplainRender {
                 budget: novarocks_sql::compiler::ExplainRenderBudget::default(),
@@ -379,7 +379,7 @@ impl CoordinatorQueryCompiler {
         let current_database = context.session().current_database();
         let family = context.session().presentation().copied();
         let ExplainPreparationPorts {
-            provider: provider_source,
+            connector: connector_source,
             cpu: planning_cpu,
             timing,
             ..
@@ -396,7 +396,7 @@ impl CoordinatorQueryCompiler {
             CoordinatorQueryCompilerError,
         > = (|| {
             crate::query_execution::completion_facts::install_coordinator_fact_source(
-                provider_source,
+                connector_source,
                 self.completion_fact_owners(),
                 crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
                     Arc::clone(&bindings),
@@ -417,7 +417,7 @@ impl CoordinatorQueryCompiler {
                     execution.cancellation().clone(),
                     Arc::clone(planning_cpu),
                 ),
-                crate::query_execution::compiler::typed_connector_session(
+                crate::query_execution::compiler::connector_session(
                     connector_planning_context.request(),
                 )
                 .map_err(CoordinatorQueryCompilerError::Engine)?,
@@ -459,13 +459,13 @@ impl CoordinatorQueryCompiler {
             Arc::clone(&bindings),
             self.query.catalog_application().cloned(),
         );
-        provider_source
+        connector_source
             .complete_in(request, scope, planning_cpu.as_ref(), &bindings)
             .await?;
-        if let Some(error) = provider_source.completed_error() {
+        if let Some(error) = connector_source.completed_error() {
             return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
         }
-        if let Err(error) = provider_source.handoff_completed_in(
+        if let Err(error) = connector_source.handoff_completed_in(
             planning_cpu,
             &mut Some(CompletedReadCpuInput::Encoding(Box::new(
                 ReadEncodingInput {

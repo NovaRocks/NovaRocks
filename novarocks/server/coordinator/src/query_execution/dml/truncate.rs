@@ -139,15 +139,15 @@ pub struct TruncatePlanSummary {
     pub total_bytes: u64,
 }
 
-/// Provider-neutral facts that the coordinator persists before execute.
+/// Connector-neutral facts that the coordinator persists before execute.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TruncatePlanFacts {
     pub catalog: String,
     pub namespace: String,
     pub table: String,
     pub target_ref: String,
-    pub provider_id: String,
-    pub instance_id: String,
+    pub connector_name: String,
+    pub catalog_name: String,
     pub incarnation: [u8; 16],
     pub mutation_operation_id: [u8; 16],
     pub request_digest: [u8; 32],
@@ -173,8 +173,8 @@ pub enum TruncateEffect {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TruncateReceipt {
-    pub provider_id: String,
-    pub instance_id: String,
+    pub connector_name: String,
+    pub catalog_name: String,
     pub incarnation: [u8; 16],
     pub mutation_operation_id: [u8; 16],
     pub operation_kind: String,
@@ -193,7 +193,7 @@ pub enum TruncateFinalization {
 }
 
 /// Lossless SPI-owned evidence encoding. Coordinator persists these opaque bytes
-/// and returns them unchanged; it never parses provider-private payloads.
+/// and returns them unchanged; it never parses connector-private payloads.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TruncateEvidence {
     pub schema_version: u16,
@@ -278,7 +278,7 @@ impl TruncateEngine for DmlExecutionKernel {
                 plan_connector_failure(error)
             }
         })?;
-        if target.provider_id.as_str() != "iceberg" {
+        if target.connector_name.as_str() != "iceberg" {
             return Err(plan_string_failure(format!(
                 "TRUNCATE TABLE only supports iceberg tables: {}.{}",
                 target.namespace, target.table
@@ -298,14 +298,14 @@ impl TruncateEngine for DmlExecutionKernel {
             connector_context.clone(),
         )
         .map_err(plan_string_failure)?;
-        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
+        let catalog_name = novarocks_connector_types::CatalogName::parse(&target.catalog)
             .map_err(|error| plan_connector_failure(error.into()))?;
         let session = DataMutationSession::plan(
             self.connector_control().as_ref(),
-            &instance_id,
+            &catalog_name,
             ConnectorMutationOperationId::from_bytes(request.mutation_operation_id),
             novarocks_connector_types::ConnectorTableIdentity {
-                instance_id: instance_id.clone(),
+                catalog_name: catalog_name.clone(),
                 namespace: target.namespace.clone().into(),
                 table: target.table.clone().into(),
             },
@@ -324,8 +324,8 @@ impl TruncateEngine for DmlExecutionKernel {
             namespace: target.namespace,
             table: target.table,
             target_ref: request.command.target.ref_name().to_owned(),
-            provider_id: descriptor.provider_id.as_str().to_string(),
-            instance_id: descriptor.instance_id.as_str().to_string(),
+            connector_name: descriptor.connector_name.as_str().to_string(),
+            catalog_name: descriptor.catalog_name.as_str().to_string(),
             incarnation: plan.owner().incarnation.to_bytes(),
             mutation_operation_id: plan.operation_id().to_bytes(),
             request_digest: plan.request_digest(),
@@ -484,16 +484,16 @@ fn project_outcome(outcome: ResolvedDataMutation) -> TruncateOutcome {
 fn project_committed(completed: CompletedDataMutation) -> TruncateOutcome {
     let summary = completed.receipt.summary();
     let receipt = TruncateReceipt {
-        provider_id: completed
+        connector_name: completed
             .receipt
             .descriptor()
-            .provider_id
+            .connector_name
             .as_str()
             .to_string(),
-        instance_id: completed
+        catalog_name: completed
             .receipt
             .descriptor()
-            .instance_id
+            .catalog_name
             .as_str()
             .to_string(),
         incarnation: completed.receipt.incarnation().to_bytes(),
@@ -507,8 +507,8 @@ fn project_committed(completed: CompletedDataMutation) -> TruncateOutcome {
             row_count: summary.row_count(),
             total_bytes: summary.total_bytes(),
         },
-        opaque_payload: completed.receipt.provider_payload().to_vec(),
-        opaque_payload_digest: completed.receipt.provider_payload_digest(),
+        opaque_payload: completed.receipt.connector_payload().to_vec(),
+        opaque_payload_digest: completed.receipt.connector_payload_digest(),
     };
     TruncateOutcome::KnownCommitted {
         effect: match completed.effect {
@@ -531,7 +531,7 @@ fn project_uncommitted(
 ) -> TruncateFailure {
     let mut projected = match failure {
         KnownUncommittedDataMutation::Planning(error) => project_connector_error(error),
-        KnownUncommittedDataMutation::Provider(failure) => project_mutation_failure(failure),
+        KnownUncommittedDataMutation::Connector(failure) => project_mutation_failure(failure),
     };
     if projected.authored_commit_cause().is_some()
         && let ExternalMutationFinalization::Failed(error) = &cleanup

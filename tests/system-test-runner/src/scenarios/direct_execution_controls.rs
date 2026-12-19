@@ -49,8 +49,8 @@ impl DeclaredQuery {
             coordinator,
         }
     }
-    pub fn participation(&self, backend: WorkerProcessId) -> proto::ParticipationRef {
-        proto::ParticipationRef {
+    pub fn node_execution(&self, backend: WorkerProcessId) -> proto::NodeExecutionRef {
+        proto::NodeExecutionRef {
             query_execution_id: Some(proto::QueryExecutionId {
                 query_id: Some(self.query_id),
                 attempt_id: 1,
@@ -146,9 +146,9 @@ impl DirectIntentOwner {
                         | "preparation-hold"
                         | "prepared-failure-exit-hold"
                         | "unused-create-disposal-hold"
-                        | "participation-owner-panic-on-domain-advance"
-                        | "participation-owner-panic-on-release"
-                        | "participation-work-failure-on-domain-advance"
+                        | "node-execution-owner-panic-on-domain-advance"
+                        | "node-execution-owner-panic-on-release"
+                        | "node-execution-work-failure-on-domain-advance"
                 ),
                 "unsupported Direct execution action"
             );
@@ -194,9 +194,9 @@ impl DirectIntentOwner {
             }
             let trigger_operation = (matches!(
                 action,
-                "participation-owner-panic-on-domain-advance"
-                    | "participation-owner-panic-on-release"
-                    | "participation-work-failure-on-domain-advance"
+                "node-execution-owner-panic-on-domain-advance"
+                    | "node-execution-owner-panic-on-release"
+                    | "node-execution-work-failure-on-domain-advance"
                     | "unused-create-disposal-hold"
             ))
             .then(|| {
@@ -366,13 +366,13 @@ pub(super) fn close_hold(stream: &mut std::os::unix::net::UnixStream) {
 mod tests {
     use super::*;
     #[test]
-    fn saturation_participations_have_distinct_complete_identities() {
+    fn saturation_node_executions_have_distinct_complete_identities() {
         let queries = (0..8).map(|_| DeclaredQuery::fresh()).collect::<Vec<_>>();
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         for (index, query) in queries.iter().enumerate() {
-            let participation = query.participation(backend);
+            let node_execution = query.node_execution(backend);
             assert_eq!(
-                participation
+                node_execution
                     .query_execution_id
                     .as_ref()
                     .unwrap()
@@ -382,7 +382,7 @@ mod tests {
             for other in &queries[..index] {
                 assert_ne!(query.query_id, other.query_id);
                 assert_ne!(query.coordinator, other.coordinator);
-                assert_ne!(participation, other.participation(backend));
+                assert_ne!(node_execution, other.node_execution(backend));
             }
         }
     }

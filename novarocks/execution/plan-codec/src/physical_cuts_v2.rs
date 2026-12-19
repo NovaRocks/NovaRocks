@@ -394,7 +394,7 @@ closed!(
 #[derive(Clone, Copy)]
 enum RawPayload<'a> {
     Relational,
-    ProviderRoute(&'a wire::ChangeStreamWriterCut),
+    ConnectorRoute(&'a wire::ChangeStreamWriterCut),
     PositionContribution(&'a wire::PositionContributionCut),
     PositionShards(&'a wire::PositionShardWriterCut),
     WriterResults(&'a wire::WriterResultCut),
@@ -406,7 +406,7 @@ fn raw_inbound_payload(
     use wire::inbound_fragment_cut::Payload as P;
     Ok(match req(value)? {
         P::Relational(_) => RawPayload::Relational,
-        P::ChangeStreamWriter(v) => RawPayload::ProviderRoute(v),
+        P::ChangeStreamWriter(v) => RawPayload::ConnectorRoute(v),
         P::PositionContribution(v) => RawPayload::PositionContribution(v),
         P::PositionShards(v) => RawPayload::PositionShards(v),
         P::WriterResult(v) => RawPayload::WriterResults(v),
@@ -419,7 +419,7 @@ fn raw_outbound_payload(
     use wire::outbound_fragment_cut::Payload as P;
     Ok(match req(value)? {
         P::Relational(_) => RawPayload::Relational,
-        P::ChangeStreamWriter(v) => RawPayload::ProviderRoute(v),
+        P::ChangeStreamWriter(v) => RawPayload::ConnectorRoute(v),
         P::PositionContribution(v) => RawPayload::PositionContribution(v),
         P::PositionShards(v) => RawPayload::PositionShards(v),
         P::WriterResult(v) => RawPayload::WriterResults(v),
@@ -481,7 +481,7 @@ fn count_payload(
     let (change, result, rawchange, rawresult, summary) = match (physical, raw) {
         (Some(p::ExchangePayloadContract::Relational), None)
         | (None, Some(RawPayload::Relational)) => (None, None, None, None, false),
-        (Some(p::ExchangePayloadContract::ProviderRoute(v)), None) => {
+        (Some(p::ExchangePayloadContract::ConnectorRoute(v)), None) => {
             (Some(v), None, None, None, false)
         }
         (Some(p::ExchangePayloadContract::PositionContribution { route, .. }), None) => {
@@ -500,7 +500,7 @@ fn count_payload(
             count_summary_columns(c, Some(&v.destination), None, w)?;
             (None, None, None, None, true)
         }
-        (None, Some(RawPayload::ProviderRoute(v))) => (None, None, Some(v), None, false),
+        (None, Some(RawPayload::ConnectorRoute(v))) => (None, None, Some(v), None, false),
         (None, Some(RawPayload::PositionContribution(v))) => {
             contribution_group(&v.contribution_group_id)?;
             c.string(32, v.contribution_group_id.capacity(), w)?;
@@ -1219,7 +1219,7 @@ pub fn encode_fragment_cuts_observed(
     Ok((out, f))
 }
 /// The original sparse decoded namespace supplies complete FVTs. This token is
-/// not a type/package/provider proof; the caller retains the source association.
+/// not a type/package/connector proof; the caller retains the source association.
 pub fn decode_fragment_cuts_observed(
     source: &wire::FragmentCuts,
     types: &DecodedTypeTable,
@@ -1433,8 +1433,8 @@ fn decode_payload(
 ) -> Result<p::ExchangePayloadContract, E> {
     Ok(match value {
         RawPayload::Relational => p::ExchangePayloadContract::Relational,
-        RawPayload::ProviderRoute(v) => {
-            p::ExchangePayloadContract::ProviderRoute(decode_change(v, w)?)
+        RawPayload::ConnectorRoute(v) => {
+            p::ExchangePayloadContract::ConnectorRoute(decode_change(v, w)?)
         }
         RawPayload::PositionContribution(v) => p::ExchangePayloadContract::PositionContribution {
             group: contribution_group(&v.contribution_group_id)?,
@@ -1455,7 +1455,7 @@ macro_rules! encode_payload {
         use wire::$module::Payload as P;
         match $value {
             p::ExchangePayloadContract::Relational => P::Relational(Empty {}),
-            p::ExchangePayloadContract::ProviderRoute(v) => {
+            p::ExchangePayloadContract::ConnectorRoute(v) => {
                 P::ChangeStreamWriter(encode_change(v, $w)?)
             }
             p::ExchangePayloadContract::PositionContribution { group, route } => {

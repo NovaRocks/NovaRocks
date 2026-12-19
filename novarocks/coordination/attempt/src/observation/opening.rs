@@ -74,7 +74,7 @@ mod tests {
     fn entity(opened_at: Option<MonotonicInstant>) -> ReceivedObservation {
         let task = crate::test_support::remote(1);
         ReceivedObservation {
-            participation: task.participation(),
+            node_execution: task.node_execution(),
             generation: NonZeroU64::new(1).unwrap(),
             received_at: at(7),
             opening: ObservationOpening {

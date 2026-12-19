@@ -25,32 +25,32 @@ use novarocks_connector_api::connector::{ConnectorOutputMemoryToken, SharedSourc
 #[derive(Clone, Copy)]
 pub(crate) struct ChunkSourceAuthorityRef<'a> {
     scan: Option<&'a Arc<RecordBatch>>,
-    provider: Option<&'a Arc<Mutex<ConnectorOutputMemoryToken>>>,
-    shared_provider: Option<&'a Arc<Vec<SharedSourceHold>>>,
+    connector: Option<&'a Arc<Mutex<ConnectorOutputMemoryToken>>>,
+    shared_connector: Option<&'a Arc<Vec<SharedSourceHold>>>,
 }
 
 impl<'a> ChunkSourceAuthorityRef<'a> {
     pub(super) fn from_attached(
-        provider: Option<&'a Arc<Mutex<ConnectorOutputMemoryToken>>>,
-        shared_provider: Option<&'a Arc<Vec<SharedSourceHold>>>,
+        connector: Option<&'a Arc<Mutex<ConnectorOutputMemoryToken>>>,
+        shared_connector: Option<&'a Arc<Vec<SharedSourceHold>>>,
     ) -> Self {
         Self {
             scan: None,
-            provider,
-            shared_provider,
+            connector,
+            shared_connector,
         }
     }
 
     pub(super) fn for_scan(batch: &'a Arc<RecordBatch>) -> Self {
         Self {
             scan: Some(batch),
-            provider: None,
-            shared_provider: None,
+            connector: None,
+            shared_connector: None,
         }
     }
 
     pub(crate) fn is_attached(self) -> bool {
-        self.scan.is_some() || self.provider.is_some() || self.shared_provider.is_some()
+        self.scan.is_some() || self.connector.is_some() || self.shared_connector.is_some()
     }
 
     /// Shares the original charge without allocation, transfer or a new
@@ -63,25 +63,25 @@ impl<'a> ChunkSourceAuthorityRef<'a> {
     pub(crate) fn capture(self) -> Option<ChunkSourceAuthority> {
         self.is_attached().then(|| ChunkSourceAuthority {
             scan: self.scan.cloned(),
-            _provider: self.provider.map(Arc::clone),
-            _shared_provider: self.shared_provider.map(Arc::clone),
+            _connector: self.connector.map(Arc::clone),
+            _shared_connector: self.shared_connector.map(Arc::clone),
         })
     }
 
     #[cfg(test)]
     pub(crate) fn strong_counts(self) -> (Option<usize>, Option<usize>) {
         (
-            self.shared_provider.map(Arc::strong_count),
-            self.provider.map(Arc::strong_count),
+            self.shared_connector.map(Arc::strong_count),
+            self.connector.map(Arc::strong_count),
         )
     }
 
     #[cfg(test)]
     pub(crate) fn owner_identity(self) -> (Option<usize>, Option<usize>) {
         (
-            self.shared_provider
+            self.shared_connector
                 .map(|owner| Arc::as_ptr(owner) as usize),
-            self.provider.map(|owner| Arc::as_ptr(owner) as usize),
+            self.connector.map(|owner| Arc::as_ptr(owner) as usize),
         )
     }
 }
@@ -95,8 +95,8 @@ impl<'a> ChunkSourceAuthorityRef<'a> {
 )]
 pub(crate) struct ChunkSourceAuthority {
     scan: Option<Arc<RecordBatch>>,
-    _provider: Option<Arc<Mutex<ConnectorOutputMemoryToken>>>,
-    _shared_provider: Option<Arc<Vec<SharedSourceHold>>>,
+    _connector: Option<Arc<Mutex<ConnectorOutputMemoryToken>>>,
+    _shared_connector: Option<Arc<Vec<SharedSourceHold>>>,
 }
 
 impl ChunkSourceAuthority {
@@ -105,8 +105,8 @@ impl ChunkSourceAuthority {
             return ChunkSourceAuthorityRef::for_scan(batch);
         }
         ChunkSourceAuthorityRef::from_attached(
-            self._provider.as_ref(),
-            self._shared_provider.as_ref(),
+            self._connector.as_ref(),
+            self._shared_connector.as_ref(),
         )
     }
 }

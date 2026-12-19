@@ -18,7 +18,7 @@
 //! Frozen budgets for the distributed write data plane.
 //!
 //! Every constant here is a wire-visible budget: exceeding it is a typed
-//! rejection before any provider I/O or external side effect. The values are
+//! rejection before any connector I/O or external side effect. The values are
 //! frozen by the NCP-6 design and must not be widened, narrowed, or traded for
 //! truncation, compression, spill, or partial commit.
 

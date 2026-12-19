@@ -66,7 +66,7 @@ pub(super) struct ReadPreparationInput {
     pub(super) scope: WorkScope,
     pub(super) window: ResultWindowAlias,
     pub(super) purpose: CoordinatorQueryPurpose,
-    pub(super) provider: Arc<CoordinatorCompletionCustody>,
+    pub(super) connector: Arc<CoordinatorCompletionCustody>,
     pub(super) planning_cpu: Arc<CoordinatorPlanningCpuSource>,
     pub(super) io: Arc<ReadMetadataIoSource>,
     #[cfg(novarocks_dev_controls)]
@@ -167,7 +167,7 @@ pub(super) async fn prepare_read(
             Some(options),
             &input.scope,
             CoordinatorCompletionPorts {
-                provider: &input.provider,
+                connector: &input.connector,
                 cpu: &input.planning_cpu,
             },
             input.io,
@@ -177,17 +177,17 @@ pub(super) async fn prepare_read(
         .await?;
     Ok(result.map_err(|e| routed_execution_service_error(routed_compiler_failure(e, &input.sql))))
 }
-pub(super) async fn close_provider(
+pub(super) async fn close_connector(
     source: Arc<CoordinatorCompletionCustody>,
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
 ) -> Result<(), StatementBackendHealthFailure> {
     source.close().await?;
     planning_cpu.close().await
 }
-pub(super) type ProviderClose =
+pub(super) type ConnectorClose =
     Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
-pub(super) fn poll_provider_close(
-    future: &mut Option<ProviderClose>,
+pub(super) fn poll_connector_close(
+    future: &mut Option<ConnectorClose>,
     result: &mut Option<Result<(), StatementBackendHealthFailure>>,
     cx: &mut Context<'_>,
 ) -> Poll<Result<(), StatementBackendHealthFailure>> {
@@ -200,7 +200,7 @@ pub(super) fn poll_provider_close(
     }
     if result.is_none() {
         *result = Some(Err(StatementBackendHealthFailure::actual_exit_unproven(
-            "Read Provider close has no original result",
+            "Read Connector close has no original result",
             Arc::new(WorkError::Conflict),
         )));
     }
@@ -448,9 +448,9 @@ impl GovernedStatementResidual for ReadTail {
 struct ReadStatementAction {
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
     preparation_health: Option<StatementBackendHealthFailure>,
-    provider: Arc<CoordinatorCompletionCustody>,
-    provider_close: Option<ProviderClose>,
-    provider_close_result: Option<Result<(), StatementBackendHealthFailure>>,
+    connector: Arc<CoordinatorCompletionCustody>,
+    connector_close: Option<ConnectorClose>,
+    connector_close_result: Option<Result<(), StatementBackendHealthFailure>>,
     tail: Option<Box<ReadTail>>,
     preparation: Option<Preparation>,
     prepared: Option<Result<PreparedQueryOperation, QueryServiceError>>,
@@ -516,15 +516,15 @@ impl ReadStatementAction {
                         return Poll::Pending;
                     }
                 }
-                if self.provider.local_health_failure().is_some() {
+                if self.connector.local_health_failure().is_some() {
                     return Poll::Pending;
                 }
                 self.completed_preparation = true;
                 drop(self.preparation.take());
             }
-            match poll_provider_close(
-                &mut self.provider_close,
-                &mut self.provider_close_result,
+            match poll_connector_close(
+                &mut self.connector_close,
+                &mut self.connector_close_result,
                 cx,
             ) {
                 Poll::Pending => return Poll::Pending,
@@ -637,9 +637,9 @@ impl ReadStatementAction {
                 self.completed_preparation = true;
                 drop(self.preparation.take());
             }
-            match poll_provider_close(
-                &mut self.provider_close,
-                &mut self.provider_close_result,
+            match poll_connector_close(
+                &mut self.connector_close,
+                &mut self.connector_close_result,
                 cx,
             ) {
                 Poll::Pending => return Poll::Pending,
@@ -670,9 +670,9 @@ impl GovernedStatementAction for ReadStatementAction {
         self.preparation_health
             .clone()
             .or_else(|| self.planning_cpu.local_health_failure())
-            .or_else(|| self.provider.local_health_failure())
+            .or_else(|| self.connector.local_health_failure())
             .or_else(|| {
-                self.provider_close_result
+                self.connector_close_result
                     .as_ref()
                     .and_then(|r| r.as_ref().err().cloned())
             })
@@ -764,7 +764,7 @@ pub(super) fn build_read_action(
         .map_err(|error| internal_error(error.to_string()))?;
     let io = ReadMetadataIoSource::new(scope.clone(), local.clone());
     // This same host-local preparation remains a Source through encoding.
-    // Exact selected Provider/service facts are added before their effects.
+    // Exact selected Connector/service facts are added before their effects.
     io.configure_read_source(&local).map_err(|error| {
         QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
             error,
@@ -779,7 +779,7 @@ pub(super) fn build_read_action(
     } else {
         stage
     };
-    let provider = CoordinatorCompletionCustody::new();
+    let connector = CoordinatorCompletionCustody::new();
     let planning_cpu =
         planning_cpu.unwrap_or_else(|| environment.compiler.new_planning_cpu_source());
     let input = ReadPreparationInput {
@@ -801,7 +801,7 @@ pub(super) fn build_read_action(
         scope: scope.clone(),
         window,
         purpose,
-        provider: Arc::clone(&provider),
+        connector: Arc::clone(&connector),
         planning_cpu: Arc::clone(&planning_cpu),
         io: Arc::clone(&io),
         #[cfg(novarocks_dev_controls)]
@@ -809,16 +809,16 @@ pub(super) fn build_read_action(
         #[cfg(novarocks_dev_controls)]
         statement_token,
     };
-    let provider_close = Some(Box::pin(close_provider(
-        Arc::clone(&provider),
+    let connector_close = Some(Box::pin(close_connector(
+        Arc::clone(&connector),
         Arc::clone(&planning_cpu),
-    )) as ProviderClose);
+    )) as ConnectorClose);
     Ok(Box::new(ReadStatementAction {
         planning_cpu,
         preparation_health: None,
-        provider,
-        provider_close,
-        provider_close_result: None,
+        connector,
+        connector_close,
+        connector_close_result: None,
         tail: Some(Box::new(ReadTail {
             services: ReadServices::new(io),
             read_stage: ReadStageTail::new(stage),
@@ -849,7 +849,7 @@ pub(super) fn local_preparation_profile_with_dependencies(
 ) -> Result<ConnectorMetadataMaintenanceIoProfile, WorkError> {
     use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
     // These declarations describe the actual single local preparation body;
-    // they do not qualify a Provider or reserve an SDK allocation envelope.
+    // they do not qualify a Connector or reserve an SDK allocation envelope.
     let mut dependencies = dependencies.to_vec();
     if !dependencies.contains(&SharedDependency::LocalHost) {
         dependencies.push(SharedDependency::LocalHost);
@@ -905,7 +905,7 @@ mod tests {
         );
     }
     #[test]
-    fn actual_read_source_accepts_provider_profile_without_a_geometry_quota() {
+    fn actual_read_source_accepts_connector_profile_without_a_geometry_quota() {
         let (control, _) = fixture();
         let root = control
             .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -1245,19 +1245,19 @@ mod tests {
 }
 
 #[cfg(test)]
-mod provider_close_tests {
+mod connector_close_tests {
     use super::*;
     use std::task::Waker;
     #[tokio::test]
-    async fn uninstalled_provider_still_receives_original_close_before_local_read_exit() {
+    async fn uninstalled_connector_still_receives_original_close_before_local_read_exit() {
         let source = CoordinatorCompletionCustody::new();
         let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
         let planning_cpu = CoordinatorPlanningCpuSource::new(dispatcher.executor());
         let mut future =
-            Some(Box::pin(close_provider(Arc::clone(&source), planning_cpu)) as ProviderClose);
+            Some(Box::pin(close_connector(Arc::clone(&source), planning_cpu)) as ConnectorClose);
         let mut receipt = None;
         assert!(matches!(
-            poll_provider_close(
+            poll_connector_close(
                 &mut future,
                 &mut receipt,
                 &mut Context::from_waker(Waker::noop())

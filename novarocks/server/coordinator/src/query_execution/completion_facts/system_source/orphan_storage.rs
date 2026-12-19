@@ -112,7 +112,7 @@ fn display_candidate_rows(
             }
         };
         candidates.push(MvStorageOrphanFacts {
-            catalog: observed.identity.instance_id.as_str().into(),
+            catalog: observed.identity.catalog_name.as_str().into(),
             schema: observed.identity.namespace.clone(),
             table: observed.identity.table.clone(),
             storage_kind: kind,
@@ -270,7 +270,7 @@ pub(super) async fn namespace_candidates(
 mod tests {
     use super::*;
     use novarocks_connector_api::connector::{ConnectorStopOwner, DocumentIdentity};
-    use novarocks_connector_types::ConnectorInstanceId;
+    use novarocks_connector_types::CatalogName;
     use novarocks_mv::persistence::{
         aggregate_state::{AggregateStateBinding, AggregateStateLayoutReference},
         identity::DocumentRevision,
@@ -281,7 +281,7 @@ mod tests {
     fn observed(name: &str, uuid: Uuid, role: StorageRole) -> Obs {
         Obs {
             identity: ConnectorTableIdentity {
-                instance_id: ConnectorInstanceId::try_from_canonical("ice").unwrap(),
+                catalog_name: CatalogName::try_from_canonical("ice").unwrap(),
                 namespace: "db".into(),
                 table: name.into(),
             },

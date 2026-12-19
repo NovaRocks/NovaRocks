@@ -72,7 +72,7 @@ pub(super) fn publish(
                 return None;
             }
             let attempts:Vec<_> = candidate.attempts.iter().filter_map(|attempt| {
-                let id = attempt.participation.query_execution_id();
+                let id = attempt.node_execution.query_execution_id();
                 if !authorized(id) {
                     covered = false;
                     return None;

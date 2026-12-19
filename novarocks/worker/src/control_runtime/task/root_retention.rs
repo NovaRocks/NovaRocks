@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The Participation's unique retained Root. Task execution holds only a Weak view;
-//! read aliases and payload credit stay here through real Participation disposal.
+//! The NodeExecution's unique retained Root. Task execution holds only a Weak view;
+//! read aliases and payload credit stay here through real NodeExecution disposal.
 use super::TaskRootReadError;
-use crate::control_runtime::participation_host::task_io::TaskRootWake;
+use crate::control_runtime::node_execution_host::task_io::TaskRootWake;
 use crate::root_result_channel::{RootChannelError, RootChannelRead, RootResultChannel};
 use novarocks_control_runtime::transaction::ScopeHandle;
 use novarocks_execution_types::{
-    ParticipationRef, TaskIdentity, root_lifetime::RootRetentionClose, root_result::RootResultRead,
+    NodeExecutionRef, TaskIdentity, root_lifetime::RootRetentionClose, root_result::RootResultRead,
 };
 use std::{
     any::Any,
@@ -41,19 +41,19 @@ struct State {
 }
 pub(crate) struct RootRetentionCustody {
     identity: TaskIdentity,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     scope: ScopeHandle,
     wake: Arc<TaskRootWake>,
     state: Mutex<State>,
 }
-/// Unique actual owner token, moved into the original Participation's finite slot.
-pub(crate) struct RootParticipationRetention {
+/// Unique actual owner token, moved into the original NodeExecution's finite slot.
+pub(crate) struct RootNodeExecutionRetention {
     custody: Arc<RootRetentionCustody>,
 }
-impl RootParticipationRetention {
+impl RootNodeExecutionRetention {
     pub(super) fn from_installed(
         task: TaskIdentity,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         scope: ScopeHandle,
         wake: Arc<TaskRootWake>,
         root: Arc<RootResultChannel>,
@@ -66,7 +66,7 @@ impl RootParticipationRetention {
         Self {
             custody: Arc::new(RootRetentionCustody {
                 identity: task,
-                participation,
+                node_execution,
                 scope,
                 wake,
                 state: Mutex::new(State {
@@ -85,8 +85,8 @@ impl RootParticipationRetention {
     pub(crate) fn identity(&self) -> TaskIdentity {
         self.custody.identity
     }
-    pub(crate) fn participation(&self) -> ParticipationRef {
-        self.custody.participation
+    pub(crate) fn node_execution(&self) -> NodeExecutionRef {
+        self.custody.node_execution
     }
     pub(crate) fn matches_scope(&self, scope: &ScopeHandle) -> bool {
         self.custody.scope.same_scope(scope)
@@ -96,11 +96,11 @@ impl RootParticipationRetention {
             .custody
             .state
             .lock()
-            .expect("original Participation Root handoff");
+            .expect("original NodeExecution Root handoff");
         let root = state.root.as_ref().ok_or(TaskRootReadError::NoRoot)?;
         // The channel lock orders adoption against the actual seal. A sealed
         // channel still transfers its original retirement custody.
-        match root.mark_participation_owned() {
+        match root.mark_node_execution_owned() {
             Ok(()) | Err(RootChannelError::Closed) => {}
             Err(error) => return Err(TaskRootReadError::Channel(error)),
         }
@@ -108,7 +108,7 @@ impl RootParticipationRetention {
         Ok(())
     }
     pub(crate) fn task_retired(&self) {
-        self.custody.wake.retain_by_participation();
+        self.custody.wake.retain_by_node_execution();
     }
     pub(crate) fn begin_original_root_read(
         &self,
@@ -124,7 +124,7 @@ impl RootParticipationRetention {
             .custody
             .state
             .lock()
-            .expect("original Participation Root route");
+            .expect("original NodeExecution Root route");
         if !state.adopted {
             return Err(TaskRootReadError::OwnerNotReady);
         }
@@ -150,12 +150,12 @@ impl RootParticipationRetention {
             .custody
             .state
             .lock()
-            .expect("original Participation Root disposal")
+            .expect("original NodeExecution Root disposal")
             .root
             .take();
         drop(root.map(ManuallyDrop::into_inner));
     }
-    pub(crate) fn prepare_seal_for_participation(
+    pub(crate) fn prepare_seal_for_node_execution(
         &self,
         reason: RootRetentionClose,
     ) -> Result<RetainedRootSealPreparation, RetainedRootSealError> {
@@ -163,7 +163,7 @@ impl RootParticipationRetention {
             .custody
             .state
             .lock()
-            .expect("original Participation Root seal");
+            .expect("original NodeExecution Root seal");
         if state.panic.is_some() {
             return Err(RetainedRootSealError::Panicked);
         }
@@ -197,7 +197,7 @@ impl RootRetentionCustody {
         &self,
         read: &RootResultRead,
     ) -> Result<RootChannelRead, TaskRootReadError> {
-        let state = self.state.lock().expect("original Participation Root read");
+        let state = self.state.lock().expect("original NodeExecution Root read");
         if !state.adopted {
             return Err(TaskRootReadError::OwnerNotReady);
         }
@@ -209,7 +209,7 @@ impl RootRetentionCustody {
             .map_err(TaskRootReadError::Channel)
     }
     fn physical_idle(&self) -> bool {
-        let state = self.state.lock().expect("original Participation Root idle");
+        let state = self.state.lock().expect("original NodeExecution Root idle");
         state.seal_body_done
             && state.panic.is_none()
             && state
@@ -228,7 +228,7 @@ pub(crate) enum RetainedRootSealPreparation {
     Pending,
     Job(RetainedRootSeal),
 }
-#[must_use = "The original Participation Seal ticket owns this physical capture"]
+#[must_use = "The original NodeExecution Seal ticket owns this physical capture"]
 pub(crate) struct RetainedRootSeal {
     owner: ManuallyDrop<Arc<RootRetentionCustody>>,
 }

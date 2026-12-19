@@ -76,18 +76,15 @@ fn strict_limits() -> TypeProjectionLimits {
     }
 }
 fn recipe(fields: Vec<Field>) -> c::ConnectorWriteRecipeDraft {
-    let instance = c::ConnectorInstanceId::try_from_canonical("lake").unwrap();
-    let catalog = c::CatalogHandle::new(instance.clone(), c::CatalogVersion::from_bytes([7; 32]));
-    let provider = c::ConnectorProviderId::parse("iceberg").unwrap();
-    let binding = c::ConnectorWriteBinding::new(
-        c::ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
-        },
-        catalog.clone(),
+    let selected_catalog_name = c::CatalogName::try_from_canonical("lake").unwrap();
+    let catalog = c::CatalogHandle::new(
+        selected_catalog_name.clone(),
+        c::CatalogVersion::from_bytes([7; 32]),
     );
+    let connector = c::ConnectorName::parse("iceberg").unwrap();
+    let binding = c::ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let payload = c::ConnectorEncodedPayload::new(
-        c::ConnectorEnvelopeHeader::new(provider, catalog, c::ConnectorCodecCategory::WriteHandle),
+        c::ConnectorEnvelopeHeader::new(connector, catalog, c::ConnectorCodecCategory::WriteHandle),
         vec![7u8].into(),
     );
     c::ConnectorWriteRecipeDraft::try_new(

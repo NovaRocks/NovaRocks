@@ -44,7 +44,7 @@ Iceberg 表可压缩小文件、清理历史快照、回收孤儿文件、重写
 
 - Frontend 的 governed Action 冻结语句开始时间、会话、准确表对象与 catalog generation，
   并通过原执行来源和表级活动闸门编排工作。语句结算时归还原查询许可。同表维护互斥，不同表可并行。
-- Iceberg Provider 持有 catalog、快照、文件、提交与回收事实。取消停止启动尚未派发的工作；
+- Iceberg Connector 持有 catalog、快照、文件、提交与回收事实。取消停止启动尚未派发的工作；
   已交接的工作仍可能在语句结算后生效。提交区分 KnownUncommitted、KnownCommitted 与 CommitUnknown。
 - 维护由本次语句授权。首次观察与其 StateStore Accelerator 已退役。并发提交仍依据 Catalog OCC，
   同表活动闸门约束本 FE 的维护。见 [ADR-0232](../../../../adr/ADR-0232-statement-owned-maintenance-statistics-and-state-surfaces.md)
@@ -147,7 +147,7 @@ ALTER TABLE orders EXECUTE remove_orphan_files;
 ALTER TABLE orders EXECUTE remove_orphan_files(retention_threshold => '14d');
 ```
 
-仅显式 `ALTER TABLE ... EXECUTE remove_orphan_files` 授予下列扫描删除权限。Provider 用原维护操作
+仅显式 `ALTER TABLE ... EXECUTE remove_orphan_files` 授予下列扫描删除权限。Connector 用原维护操作
 绑定的准确表对象及 catalog 授权列举该表根下的文件，遇表对象替换时拒绝继续。文件须同时满足以下条件才可删除。
 
 - 文件修改时间严格早于截止时间。
@@ -222,14 +222,14 @@ KnownUncommitted 只描述该 publication，不独自授予整条语句的重试
 
 ### 实际资源与等待边界
 
-Provider 异步 I/O 由原稳定 Source 与同 Root 的 metadata 能力推进，真正阻塞调用使用原
+Connector 异步 I/O 由原稳定 Source 与同 Root 的 metadata 能力推进，真正阻塞调用使用原
 executor。普通 Full 可取消等待，不另起 pool 或把整个维护流程包进 block_on。取消或超时
 不能代替实际退出；Unknown 继续保管 journal、对象与仍活数据，但已经退出的动作不再占原
 运行位置。必要 finalize 与安全 GC 的完成分别取证，不能因空槽、NeededReady 或业务成功
 宣布 cleanup Complete。
 
 维护 Source 借原 active Root owner 的结果保管能力；Rewrite 计划与 begin 的初始依赖来自
-同一实际 Provider/runtime，动态发现路由后先在同 Root 续接完整依赖事实，再开始该请求。
+同一实际 Connector/runtime，动态发现路由后先在同 Root 续接完整依赖事实，再开始该请求。
 来源身份、generation、scope 与依赖完整性不授予计算或字节容量，也不要求 SDK 私有对象图报价。
 
 同 Root 的实际 retained payload 累计使用原 Internal 结果字节预算；各段计算位置独立管理，
@@ -266,7 +266,7 @@ partition spec 第一字段的有序值聚簇，缺少该字段或值为 NULL �
 
 此过程无需参数。三个元数据维护过程均不开放 `WHERE` 与 分支写入后缀。
 
-实现入口为 Iceberg Provider 的 `catalog_control/metadata_maintenance.rs`、
+实现入口为 Iceberg Connector 的 `catalog_control/metadata_maintenance.rs`、
 `catalog_control/orphan_files.rs` 及 `commit/snapshot_lifecycle_helpers/`。
 
 ## 已退役的 Spark 命名 CALL

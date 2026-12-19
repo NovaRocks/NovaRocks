@@ -36,9 +36,9 @@ use crate::deployment_config::references::EnvNamespaces;
 use crate::deployment_config::report::RuntimeState;
 use crate::deployment_config::value::ResolvedText;
 
-mod provider;
+mod connector;
 
-/// Role-local inputs for Provider preflight. Property values remain private
+/// Role-local inputs for Connector preflight. Property values remain private
 /// and retain the source of each substituted span.
 pub struct IcebergRoleInputs {
     role: ClusterRole,
@@ -78,7 +78,7 @@ impl IcebergRoleInputs {
         self.vended
     }
 
-    pub fn for_provider(&self, key: &str) -> Option<IcebergDeploymentText<'_>> {
+    pub fn for_connector(&self, key: &str) -> Option<IcebergDeploymentText<'_>> {
         let property = self.properties.get(key)?;
         Some(IcebergDeploymentText {
             value: property.text.for_owner(),
@@ -181,7 +181,7 @@ impl PreparedIcebergDeclaration {
     }
 
     /// Bind the effective modules and resolve only the current role's inputs.
-    /// The caller passes the same frozen declaration to the Provider so local
+    /// The caller passes the same frozen declaration to the Connector so local
     /// resolution cannot change the public handle, scopes, or allowed origins.
     pub fn resolve_role_inputs(
         &self,
@@ -240,7 +240,7 @@ impl PreparedIcebergDeclaration {
             if let Some(value) = resolver.value(REST_VENDING)? {
                 iceberg::validate(REST_VENDING, value, profile)
                     .map_err(|error| self.error(REST_VENDING, &error.to_string()))?;
-                profile.vended = parse_boolean(value).expect("Provider validated the Boolean");
+                profile.vended = parse_boolean(value).expect("Connector validated the Boolean");
             }
         }
         let IcebergProfile { oauth2, vended, .. } = profile;

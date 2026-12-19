@@ -252,7 +252,7 @@ pub(super) fn admit(
     let owner = declaration.admission().owner();
     let payload = binding.payload();
     payload.validate_owner(owner)?;
-    let preview = payload.value::<IcebergAggregateStateLayout>(owner.instance_id())?;
+    let preview = payload.value::<IcebergAggregateStateLayout>(owner.catalog_name())?;
     validate_original(
         metadata,
         &preview.change.requirements,

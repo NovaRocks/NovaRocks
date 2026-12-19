@@ -36,7 +36,7 @@ use novarocks_control_runtime_core::{
     identity::{ConsumerId, ScopedWorkRef},
 };
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_types::{AbortParticipation, ParticipationRef};
+use novarocks_execution_types::{AbortNodeExecution, NodeExecutionRef};
 use std::{
     collections::BTreeSet,
     future::Future,
@@ -58,7 +58,7 @@ pub(crate) struct FailureCleanupRequest {
     pub(crate) publication: Result<(), Arc<super::failure_publication::FailurePublicationError>>,
     pub(crate) root_reply: Option<Result<(), Arc<super::publication::PublicationError>>>,
     pub(crate) observation_drain: Result<(), ObservationError>,
-    pub(crate) unknown_participations: Box<[ParticipationRef]>,
+    pub(crate) unknown_node_executions: Box<[NodeExecutionRef]>,
 }
 
 /// The bound Backend/bridge cleanup owner consumes the original requests and
@@ -69,7 +69,7 @@ pub(crate) trait FailureCleanupPort: Send + 'static {
     /// its actual verdict, including refusal or unknown, for the final handoff.
     fn abort_once(
         &mut self,
-        request: AbortParticipation,
+        request: AbortNodeExecution,
     ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 
     fn finish(
@@ -175,9 +175,9 @@ impl FailureSupervisor {
             };
             // Starting or accepting an Abort does not prove remote exit.
             // The logical owner can apply any original positive facts it has.
-            let unknown_participations = aborts
+            let unknown_node_executions = aborts
                 .iter()
-                .map(|request| request.participation())
+                .map(|request| request.node_execution())
                 .collect();
             let core_panic = runtime
                 .take_failure_payload(body_ticket.actor)
@@ -188,7 +188,7 @@ impl FailureSupervisor {
                 publication,
                 root_reply,
                 observation_drain,
-                unknown_participations,
+                unknown_node_executions,
             })
             .await;
         };

@@ -30,7 +30,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::StatisticsDataVersion;
 use novarocks_connector_types::{
-    CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorError, ConnectorInstanceId, ConnectorTableIdentity,
+    CONNECTOR_FIELD_HIDDEN_FROM_SQL, CatalogName, ConnectorError, ConnectorTableIdentity,
     ConnectorTableObjectBindingFailure, ConnectorTableObjectSelector, LakePublicationId,
 };
 use serde::{Deserialize, Serialize};
@@ -54,7 +54,7 @@ pub enum StatisticsColumnIntent {
 /// The first complete target capture, retained through collection and publication.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StatisticsTargetCapture {
-    pub connector_instance_id: String,
+    pub connector_catalog_name: String,
     pub namespace: String,
     pub table: String,
     pub object_id: Vec<u8>,
@@ -65,7 +65,7 @@ pub struct StatisticsTargetCapture {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StatisticsAttemptRequest {
     pub operation_id: LakePublicationId,
-    pub connector_instance_id: String,
+    pub connector_catalog_name: String,
     pub namespace: String,
     pub table: String,
     pub object_id: Vec<u8>,
@@ -128,7 +128,7 @@ impl StatisticsTargetResolver for ConnectorStatisticsTargetResolver {
         &self,
         target: &StatisticsTableTarget,
     ) -> Result<ConnectorControlPlanningPin, StatisticsApplicationError> {
-        let id = ConnectorInstanceId::parse(&target.catalog)
+        let id = CatalogName::parse(&target.catalog)
             .map_err(|error| StatisticsApplicationError::new(error.to_string()))?;
         self.controls
             .acquire_current(&id)
@@ -149,7 +149,7 @@ impl StatisticsTargetResolver for ConnectorStatisticsTargetResolver {
         >,
     > {
         Box::pin(async move {
-            let instance_id = ConnectorInstanceId::parse(&target.catalog)
+            let catalog_name = CatalogName::parse(&target.catalog)
                 .map_err(|error| StatisticsApplicationError::new(error.to_string()))?;
             if lease.binding().statistics().is_none() {
                 return Err(StatisticsApplicationError::from_connector_error(
@@ -165,7 +165,7 @@ impl StatisticsTargetResolver for ConnectorStatisticsTargetResolver {
                 .capture_table_object_binding_for_statistics_async(
                     ConnectorTableObjectCaptureRequest {
                         table: ConnectorTableIdentity {
-                            instance_id,
+                            catalog_name,
                             namespace: Arc::from(target.namespace.as_str()),
                             table: Arc::from(target.table.as_str()),
                         },
@@ -183,9 +183,9 @@ impl StatisticsTargetResolver for ConnectorStatisticsTargetResolver {
                 .admit_table_job(
                     novarocks_connector_api::connector::ConnectorTableJobAdmissionRequest {
                         table: ConnectorTableIdentity {
-                            instance_id: ConnectorInstanceId::parse(&target.catalog).map_err(
-                                |error| StatisticsApplicationError::new(error.to_string()),
-                            )?,
+                            catalog_name: CatalogName::parse(&target.catalog).map_err(|error| {
+                                StatisticsApplicationError::new(error.to_string())
+                            })?,
                             namespace: Arc::from(target.namespace.as_str()),
                             table: Arc::from(target.table.as_str()),
                         },
@@ -195,7 +195,7 @@ impl StatisticsTargetResolver for ConnectorStatisticsTargetResolver {
                 )
                 .map_err(StatisticsApplicationError::from_connector_error)?;
             Ok(StatisticsTargetCapture {
-                connector_instance_id: captured.metadata.table.owner().as_str().to_string(),
+                connector_catalog_name: captured.metadata.table.owner().as_str().to_string(),
                 namespace: target.namespace.clone(),
                 table: target.table.clone(),
                 object_id: captured.object_id.as_bytes().to_vec(),

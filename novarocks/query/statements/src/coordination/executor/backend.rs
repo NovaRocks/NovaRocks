@@ -758,7 +758,7 @@ impl BackendExecutor {
         let mut reservation = match self.registry.reserve_active_backend_owner(
             &self.registration,
             execution,
-            schedule.participations(),
+            schedule.node_executions(),
         ) {
             Ok(reservation) => reservation,
             Err(error) => {
@@ -1244,7 +1244,7 @@ impl BackendExecutor {
             );
         }
         // This is local cleanup only. The logical ledger alone classifies an
-        // unissued participation as NeverEstablished; partial activation is possible.
+        // unissued node execution as NeverEstablished; partial activation is possible.
         BackendFact::DormantConverged { execution }
     }
 }

@@ -197,7 +197,7 @@ fn package_and_extraction_keep_typed_control_failures_before_and_during_validati
 fn package_extracts_metadata_without_losing_public_scan_facts() {
     let fixture_constants = ConstantFixture::new();
     let binding = connector_binding();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 7),
     };
     let fragment = finish_scan_relation(metadata_relation(&binding, column)).unwrap();
@@ -212,7 +212,7 @@ fn package_extracts_metadata_without_losing_public_scan_facts() {
         value: "17".into(),
     });
     let plan = publish_plan(builder, &fixture_constants).unwrap();
-    let scans = BTreeMap::from([(ProviderReadOccurrenceId::new(0), scan.clone())]);
+    let scans = BTreeMap::from([(ConnectorReadOccurrenceId::new(0), scan.clone())]);
     let packages = extract(&plan, &scans).unwrap();
     let package = &packages[&fragment_id];
     assert_eq!(package.fragment(), &fragment);
@@ -227,7 +227,7 @@ fn package_extracts_metadata_without_losing_public_scan_facts() {
         Err(FragmentPackageExtractionError::MissingScan(_))
     ));
     let mut extra = scans;
-    extra.insert(ProviderReadOccurrenceId::new(1), scan);
+    extra.insert(ConnectorReadOccurrenceId::new(1), scan);
     assert!(matches!(
         extract(&plan, &extra),
         Err(FragmentPackageExtractionError::UnusedScan)
@@ -235,11 +235,11 @@ fn package_extracts_metadata_without_losing_public_scan_facts() {
 }
 
 #[test]
-fn explicit_empty_pruning_table_keeps_actual_scan_and_provider_domains() {
+fn explicit_empty_pruning_table_keeps_actual_scan_and_connector_domains() {
     let mut fixture_constants = ConstantFixture::new();
     use novarocks_connector_types::{ConnectorValue, Domain};
     let binding = connector_binding();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 7),
     };
     let fragment = finish_scan_relation(metadata_relation(&binding, column)).unwrap();
@@ -284,7 +284,7 @@ fn explicit_empty_pruning_table_keeps_actual_scan_and_provider_domains() {
     let plan = publish_plan(builder, &fixture_constants).unwrap();
     let packages = extract(
         &plan,
-        &BTreeMap::from([(ProviderReadOccurrenceId::new(0), read)]),
+        &BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]),
     )
     .unwrap();
     let extracted = &packages[&fragment.id()];

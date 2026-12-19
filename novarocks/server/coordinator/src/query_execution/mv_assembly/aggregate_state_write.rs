@@ -93,7 +93,7 @@ pub(crate) async fn capture_private_aggregate_state_input(
     let planning = state.planning_pin();
     let identity = state.identity();
     let table = TableIdentity::new(
-        identity.instance_id.as_str(),
+        identity.catalog_name.as_str(),
         &identity.namespace,
         &identity.table,
     );
@@ -119,14 +119,14 @@ pub(crate) async fn capture_private_aggregate_state_input(
             "Aggregate state input names a different storage object",
         )));
     }
-    let provider = planning.binding().metadata();
-    let revision =
-        provider.exact_semantic_revision(&metadata.table, ConnectorReadSelector::SnapshotId(to))?;
+    let connector = planning.binding().metadata();
+    let revision = connector
+        .exact_semantic_revision(&metadata.table, ConnectorReadSelector::SnapshotId(to))?;
     let name = SchemaTableName::try_new(table.namespace.clone(), table.table.clone())?;
     let original_facts = metadata
         .source_read_facts()
         .cloned()
-        .ok_or("Aggregate state input lost its original Provider facts")?;
+        .ok_or("Aggregate state input lost its original Connector facts")?;
     let request = match from {
         Some(from) => ConnectorReadSourcePreparationRequest::change_window(
             name,
@@ -134,7 +134,7 @@ pub(crate) async fn capture_private_aggregate_state_input(
             original_facts,
             object.clone(),
             ConnectorReadChangeWindow::new(from, to),
-            provider.exact_semantic_revision(
+            connector.exact_semantic_revision(
                 &metadata.table,
                 ConnectorReadSelector::SnapshotId(from),
             )?,
@@ -170,7 +170,7 @@ pub struct PreparedPrivateAggregateRefresh {
     pub(crate) result_contract: RefreshPlanContract,
     pub(crate) source_objects:
         BTreeMap<novarocks_sql::compiler::SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
-    pub(crate) result_binding: novarocks_connector_types::ConnectorProviderBindingKey,
+    pub(crate) result_binding: novarocks_connector_types::LocalConnectorBindingKey,
     pub(super) repartition:
         Option<super::refresh_preparation::PreparedManagedRepartitionTransition>,
 }
@@ -291,7 +291,7 @@ impl PreparedAggregateStateWrite {
             },
             aggregate_publication_bases(basis, &prepared.source_objects).map_err(invalid)?,
             definition_fingerprint.clone(),
-            state.instance_id.as_str().to_owned(),
+            state.catalog_name.as_str().to_owned(),
             state.namespace.to_string(),
             state.table.to_string(),
         )
@@ -326,7 +326,7 @@ impl PreparedAggregateStateWrite {
                         .source_window
                         .difference_facts()
                         .ok_or_else(|| {
-                            invalid("Scoped aggregate repair lost its original provider window")
+                            invalid("Scoped aggregate repair lost its original connector window")
                         })?
                         .clone(),
                 }
@@ -337,7 +337,7 @@ impl PreparedAggregateStateWrite {
                     self.target.current_snapshot_id(),
                 )?;
                 let facts = append.source_window.append_only_facts().ok_or_else(|| {
-                    invalid("Append-only aggregate lost its original provider witness")
+                    invalid("Append-only aggregate lost its original connector witness")
                 })?;
                 AggregateStateDeltaSource::AppendOnly {
                     window,
@@ -606,7 +606,7 @@ pub(crate) fn prepare_aggregate_full_write(
     let table = target.identity();
     let binding = target.planning_pin().binding();
     let request = MvFirstRefreshWriteRequest::try_new(
-        table.instance_id.as_str().to_owned(),
+        table.catalog_name.as_str().to_owned(),
         table.namespace.to_string(),
         table.table.to_string(),
         Some(current_catalog.to_owned()),
@@ -617,8 +617,8 @@ pub(crate) fn prepare_aggregate_full_write(
             Some(fields) => fields,
             None => target.write_input_fields()?,
         },
-        novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: binding.descriptor().instance_id.clone(),
+        novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: binding.descriptor().catalog_name.clone(),
             incarnation: binding.incarnation(),
         },
     )?;
@@ -637,13 +637,13 @@ pub(crate) fn prepare_aggregate_delta_write(
     let table = target.identity();
     let binding = target.planning_pin().binding();
     let request = MvIncrementalWriteRequest::try_new(
-        table.instance_id.as_str().to_owned(),
+        table.catalog_name.as_str().to_owned(),
         table.namespace.to_string(),
         table.table.to_string(),
         current_database.to_owned(),
         target.current_snapshot_id(),
-        novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: binding.descriptor().instance_id.clone(),
+        novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: binding.descriptor().catalog_name.clone(),
             incarnation: binding.incarnation(),
         },
         target.handle().clone(),

@@ -1030,20 +1030,16 @@ mod tests {
         }
     }
     fn package() -> p::FragmentPackage {
-        let instance = c::ConnectorInstanceId::try_from_canonical("lake").unwrap();
-        let catalog =
-            c::CatalogHandle::new(instance.clone(), c::CatalogVersion::from_bytes([7; 32]));
-        let provider = c::ConnectorProviderId::parse("iceberg").unwrap();
-        let binding = c::ConnectorWriteBinding::new(
-            c::ConnectorInstanceDescriptor {
-                provider_id: provider.clone(),
-                instance_id: instance,
-            },
-            catalog.clone(),
+        let selected_catalog_name = c::CatalogName::try_from_canonical("lake").unwrap();
+        let catalog = c::CatalogHandle::new(
+            selected_catalog_name.clone(),
+            c::CatalogVersion::from_bytes([7; 32]),
         );
+        let connector = c::ConnectorName::parse("iceberg").unwrap();
+        let binding = c::ConnectorWriteBinding::new(catalog.clone(), connector.clone());
         let payload = c::ConnectorEncodedPayload::new(
             c::ConnectorEnvelopeHeader::new(
-                provider,
+                connector,
                 catalog,
                 c::ConnectorCodecCategory::WriteHandle,
             ),
@@ -1076,8 +1072,8 @@ mod tests {
     fn input_derived_collectors_preserve_the_original_package_and_local_requests() {
         use super::super::{
             binding_sources::collect_binding_sources_in,
+            connector_sources::collect_connector_sources_in,
             definition_sources::collect_definition_sources_in,
-            provider_sources::collect_provider_sources_in,
         };
 
         let package = package();
@@ -1101,7 +1097,7 @@ mod tests {
         let writer_types = views.writer_sources_in(&mut budget, &mut work).unwrap();
         let bindings =
             collect_binding_sources_in(&package, &views, None, &mut budget, &mut work).unwrap();
-        let providers = collect_provider_sources_in(
+        let connectors = collect_connector_sources_in(
             &package,
             &views,
             &writer_types,
@@ -1124,7 +1120,7 @@ mod tests {
             package.fragment().values().len()
         );
         assert_eq!(
-            providers
+            connectors
                 .prepare_inputs_in(&mut budget, &mut work)
                 .unwrap()
                 .writers()

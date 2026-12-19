@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Borrowed structural facts for a provider-domain q and its preserved p sites.
+//! Borrowed structural facts for a connector-domain q and its preserved p sites.
 //! This is deliberately not pruning authorization. Implication, complete
 //! accurate effects, legal relational transforms and global consumer coverage
 //! must be checked by the FE before a validated pruning consumer can exist.
 
 use crate::{
-    FragmentId, FragmentPackage, NodeId, NodeKind, PredicateConjunctSource,
-    PredicateResponsibilityRef, PredicateSourceError, ProviderReadOccurrenceId, ValueId,
+    ConnectorReadOccurrenceId, FragmentId, FragmentPackage, NodeId, NodeKind,
+    PredicateConjunctSource, PredicateResponsibilityRef, PredicateSourceError, ValueId,
     ValueOrigin,
 };
 use novarocks_connector_types::{FrozenConnectorRead, ScanColumnId, TupleDomain};
@@ -36,7 +36,7 @@ use std::{
 };
 
 /// A real field of the exact frozen ConnectorScan, not an orphan side table.
-/// Enforced describes provider responsibility for q, never permission to remove
+/// Enforced describes connector responsibility for q, never permission to remove
 /// a different original p. Existing scan-owned Exact(p) keeps its own contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PruningDomainField {
@@ -48,7 +48,7 @@ pub enum PruningDomainField {
 pub struct PruningDomainSite {
     pub fragment: FragmentId,
     pub scan: NodeId,
-    pub occurrence: ProviderReadOccurrenceId,
+    pub occurrence: ConnectorReadOccurrenceId,
     pub field: PruningDomainField,
 }
 
@@ -197,7 +197,7 @@ impl<'package, 'witness> PruningDomainStructure<'package, 'witness> {
             .ok_or(PruningStructureError::InvalidScan)?;
         let NodeKind::Scan {
             occurrence,
-            provider_outputs,
+            connector_outputs,
             ..
         } = &node.kind
         else {
@@ -279,7 +279,7 @@ impl<'package, 'witness> PruningDomainStructure<'package, 'witness> {
                     return Err(PruningStructureError::InvalidColumn);
                 }
                 previous = Some(trace.column);
-                let target_value = provider_outputs
+                let target_value = connector_outputs
                     .get(trace.column.index())
                     .ok_or(PruningStructureError::InvalidColumn)?
                     .1;

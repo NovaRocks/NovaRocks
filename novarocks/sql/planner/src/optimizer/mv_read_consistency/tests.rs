@@ -21,7 +21,7 @@ use crate::planning::catalog::SqlTimeTravelSelection;
 use arrow::datatypes::DataType;
 use bytes::Bytes;
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_connector_types::{ConnectorProviderId, ConnectorTableObjectId};
+use novarocks_connector_types::{ConnectorName, ConnectorTableObjectId};
 use novarocks_scalar_types::{CompileControlError, FunctionValueType};
 
 fn column(id: u32) -> OutputColumn {
@@ -69,7 +69,7 @@ fn scan(name: &str, binding: u32, output_id: u32, stats: u32) -> ScanOp {
 
 fn revision(object: &'static [u8], snapshot: i64) -> ConnectorExactSemanticRevision {
     ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-        ConnectorProviderId::parse("iceberg").unwrap(),
+        ConnectorName::parse("iceberg").unwrap(),
         &ConnectorTableObjectId::try_new(Bytes::from_static(object)).unwrap(),
         Some(snapshot),
     )

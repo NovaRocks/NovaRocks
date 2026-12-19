@@ -15,45 +15,45 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Typed private-provider failures at the pure compilation boundary. Control
-//! failures must not be erased into provider diagnostics or row-data errors.
+//! Typed private-connector failures at the pure compilation boundary. Control
+//! failures must not be erased into connector diagnostics or row-data errors.
 
 use novarocks_scalar_types::CompileControlError;
 use std::{error::Error, fmt};
 
 #[derive(Debug)]
-pub enum PureProviderCompileError<E: Error> {
-    Provider(E),
+pub enum PureConnectorCompileError<E: Error> {
+    Connector(E),
     Control(CompileControlError),
 }
-impl<E: Error> fmt::Display for PureProviderCompileError<E> {
+impl<E: Error> fmt::Display for PureConnectorCompileError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Provider(error) => fmt::Display::fmt(error, f),
+            Self::Connector(error) => fmt::Display::fmt(error, f),
             Self::Control(error) => fmt::Display::fmt(error, f),
         }
     }
 }
-impl<E: Error + 'static> Error for PureProviderCompileError<E> {
+impl<E: Error + 'static> Error for PureConnectorCompileError<E> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Provider(source) => Some(source),
+            Self::Connector(source) => Some(source),
             Self::Control(source) => Some(source),
         }
     }
 }
 
-impl<E: Error> From<CompileControlError> for PureProviderCompileError<E> {
+impl<E: Error> From<CompileControlError> for PureConnectorCompileError<E> {
     fn from(error: CompileControlError) -> Self {
         Self::Control(error)
     }
 }
 
-// Preserve original contract failures as ordinary provider failures, including
+// Preserve original contract failures as ordinary connector failures, including
 // the writer law's ResourceExhausted diagnostics. Numeric/control refusals use
 // the separate typed From<CompileControlError> implementation above.
-impl From<crate::ConnectorError> for PureProviderCompileError<crate::ConnectorError> {
+impl From<crate::ConnectorError> for PureConnectorCompileError<crate::ConnectorError> {
     fn from(error: crate::ConnectorError) -> Self {
-        Self::Provider(error)
+        Self::Connector(error)
     }
 }

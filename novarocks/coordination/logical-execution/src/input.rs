@@ -27,7 +27,7 @@ use novarocks_coordination_types::{
     logical_port::AttemptToLogical,
 };
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_execution_types::{ParticipationRef, TaskIdentity, root_result::RootResultEnd};
+use novarocks_execution_types::{NodeExecutionRef, TaskIdentity, root_result::RootResultEnd};
 
 /// Logical failure and the failed attempt's accepted original cause are distinct.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -199,7 +199,7 @@ pub enum RegistryClose {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RegistryParticipationConvergence {
+pub enum RegistryNodeExecutionConvergence {
     NeverEstablished,
     ClosureAcknowledged,
     WorkerProcessReplaced,
@@ -230,10 +230,10 @@ pub enum LogicalInput {
         activation: AttemptActivationIdentity,
         request: InternalRequest,
     },
-    RegistryParticipation {
+    RegistryNodeExecution {
         activation: AttemptActivationIdentity,
-        participation: ParticipationRef,
-        convergence: RegistryParticipationConvergence,
+        node_execution: NodeExecutionRef,
+        convergence: RegistryNodeExecutionConvergence,
     },
     RegistryJoinReadiness {
         source: LogicalSourceId,

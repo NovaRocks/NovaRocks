@@ -90,7 +90,7 @@ fn bind_layout_keeps_replace_fanout_as_two_opaque_routes() {
     );
 }
 
-/// A route's positions belong to the provider's signed input shape, and
+/// A route's positions belong to the connector's signed input shape, and
 /// the producer is read at those positions. A producer laid out in a
 /// different order does not fail downstream -- the import takes its type
 /// from the writer's declaration -- so a delete branch would receive a row
@@ -134,7 +134,7 @@ fn bind_layout_rejects_a_metadata_column_fed_from_the_wrong_producer_output() {
 }
 
 /// The same check must not object to an ordinary data column: only the
-/// four provider metadata columns have a name fixed on both sides, and an
+/// four connector metadata columns have a name fixed on both sides, and an
 /// expression feeding a target column is free to be named anything.
 #[test]
 fn bind_layout_accepts_an_ordinary_column_whose_producer_name_differs() {

@@ -26,7 +26,7 @@ use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight, ConnectorRequestContext,
 };
 use novarocks_connector_types::{
-    ConnectorCanonicalReadPoint, IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType,
+    ConnectorCanonicalReadPoint, ConnectorSourceType, IcebergSourcePrimitive, IcebergSourceTypeNode,
 };
 use novarocks_connector_types::{ConnectorReadSourceProjection, ConnectorReadSourceSelection};
 use novarocks_connector_types::{
@@ -101,7 +101,7 @@ pub(crate) struct PreparedAppendOnlyAggregate {
     pub(crate) kind: AppendOnlyAggregateKind,
 }
 
-/// A single source's original signed provider window and the fixed T head.
+/// A single source's original signed connector window and the fixed T head.
 /// Each candidate keeps the same captured To and its original window facts.
 #[derive(Clone)]
 pub(crate) struct PreparedPrivateAggregateSourceWindow {
@@ -220,7 +220,7 @@ pub(crate) struct PrivateAggregateRefreshRequest {
     pub(crate) target: MvTarget,
     pub(crate) target_binding: MvTargetBinding,
     pub(crate) target_schema_observation: MvSchemaValidationObservation,
-    pub(crate) target_binding_key: ConnectorProviderBindingKey,
+    pub(crate) target_binding_key: LocalConnectorBindingKey,
     pub(crate) mv_definition: MvKeyedDocumentProjection,
     pub(crate) observed_current: MvKeyedObservedCurrentDocuments,
     pub(crate) binding: AggregateStateBinding,
@@ -805,7 +805,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         }
         scan_costs = Some((costs.delta, costs.complete));
         partition_scan_bytes = costs.partition;
-        tracing::debug!(catalog = %state_table.instance_id.as_str(), table = %state_table.table,
+        tracing::debug!(catalog = %state_table.catalog_name.as_str(), table = %state_table.table,
             delta_scan_bytes = ?costs.delta, complete_scan_bytes = ?costs.complete, partition_scan_bytes = ?costs.partition,
             partition_replace = partition_replace.is_some(), append_only = ?append_only.as_ref().map(|plan| plan.kind),
             ?scoped_repair_estimate, strategy = ?write,
@@ -1388,7 +1388,7 @@ async fn exact_null_rows_at_to(
     };
     if occurrence.occurrence_id != window.occurrence.get()
         || observed.occurrence_id != occurrence.occurrence_id
-        || observed.provider_object_id.as_ref() != occurrence.object_id.as_bytes()
+        || observed.connector_object_id.as_ref() != occurrence.object_id.as_bytes()
     {
         return Ok(None);
     }
@@ -1403,11 +1403,11 @@ async fn exact_null_rows_at_to(
         return Ok(None);
     };
     if fields.next().is_some()
-        || !matches!(&field.source_type, ProviderSourceType::Iceberg(iceberg)
+        || !matches!(&field.source_type, ConnectorSourceType::Iceberg(iceberg)
             if iceberg.nodes() == [IcebergSourceTypeNode::Primitive(IcebergSourcePrimitive::Long)])
         || !occurrence.paths.iter().any(|path| {
             matches!(&path.nodes[..], [node] if node.kind == SourceNodeKind::Scalar
-                && node.field_id.as_bytes() == field.provider_field_id.as_ref())
+                && node.field_id.as_bytes() == field.connector_field_id.as_ref())
                 && path.leaf_type == field.source_type
         })
     {
@@ -1443,8 +1443,8 @@ async fn exact_null_rows_at_to(
         )
         .into());
     }
-    // The statistics metric keys use a provider-normalized name. Verify that
-    // this name still selects exactly one field and that its typed provider ID
+    // The statistics metric keys use a connector-normalized name. Verify that
+    // this name still selects exactly one field and that its typed connector name
     // agrees with the original SQL-bound operand at the original ordinal.
     let mut exact_fields = schema
         .fields()
@@ -1455,7 +1455,7 @@ async fn exact_null_rows_at_to(
     };
     if exact_fields.next().is_some()
         || exact.ordinal != field.field_ordinal
-        || exact.field_id.as_bytes() != field.provider_field_id.as_ref()
+        || exact.field_id.as_bytes() != field.connector_field_id.as_ref()
         || exact.source_type != field.source_type
     {
         return Ok(None);
@@ -1665,7 +1665,7 @@ async fn prepare_source_window(
             }
             None => {
                 return Err(RefreshError::user(
-                    "Aggregate refresh lacks provider change facts",
+                    "Aggregate refresh lacks connector change facts",
                 ));
             }
         }
@@ -1754,7 +1754,7 @@ mod distinct_repair_cost_tests {
             (
                 17,
                 current.clone(),
-                StatisticsMetricSource::ProviderArtifact,
+                StatisticsMetricSource::ConnectorArtifact,
                 StatisticsNumericNature::Exact,
             ),
         ] {

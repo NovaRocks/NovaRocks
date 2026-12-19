@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned real file fixture for downstream scan-consumer tests.
+//! Connector-owned real file fixture for downstream scan-consumer tests.
 
 use std::fs::File;
 use std::num::NonZeroUsize;

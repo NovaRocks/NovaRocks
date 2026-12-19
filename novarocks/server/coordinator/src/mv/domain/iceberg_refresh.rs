@@ -76,7 +76,7 @@ use novarocks_connector_api::connector::MvStorageObservationPort;
 #[cfg(test)]
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_types::{
-    ConnectorProviderBindingKey, ConnectorTableObjectId, DdlPropertyValue,
+    ConnectorTableObjectId, DdlPropertyValue, LocalConnectorBindingKey,
 };
 use novarocks_mv::persistence::codec::{ApplyKeyKind, BindingOccurrence};
 use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
@@ -107,7 +107,7 @@ use novarocks_sql_parser::{Span, ast};
 /// The explicit Core inputs required by an Iceberg MV CREATE operation.
 ///
 /// This is intentionally a narrow composition value: it owns the frozen
-/// catalog source plus the provider and durable MV ports that CREATE needs.
+/// catalog source plus the connector and durable MV ports that CREATE needs.
 /// It does not retain aggregate application state, and it has no state-based
 /// constructor so a coordinator composition must name every dependency.
 #[derive(Clone)]
@@ -120,7 +120,7 @@ pub struct IcebergMvCorePorts {
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+    connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
     rewrite: Arc<MvRewritePorts>,
     storage_observation: Arc<dyn MvStorageObservationPort>,
 }
@@ -138,7 +138,7 @@ impl IcebergMvCorePorts {
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+        connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
         rewrite: Arc<MvRewritePorts>,
         storage_observation: Arc<dyn MvStorageObservationPort>,
         constant_policy: novarocks_functions::ConstantValidation,
@@ -155,7 +155,7 @@ impl IcebergMvCorePorts {
             catalog_service,
             catalog_application,
             connector_control,
-            typed_connector_control,
+            connector_control_host,
             rewrite,
             storage_observation,
         }
@@ -171,8 +171,8 @@ impl IcebergMvCorePorts {
         &self.view_service
     }
 
-    pub(crate) fn typed_connector_control(&self) -> &Arc<novarocks_catalog::ConnectorControlHost> {
-        &self.typed_connector_control
+    pub(crate) fn connector_control_host(&self) -> &Arc<novarocks_catalog::ConnectorControlHost> {
+        &self.connector_control_host
     }
 
     pub(crate) const fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
@@ -215,7 +215,7 @@ impl crate::catalog_application::query_catalog::CatalogServiceSource for Iceberg
 }
 
 pub(crate) struct MvStagedStorage {
-    pub(crate) binding: ConnectorProviderBindingKey,
+    pub(crate) binding: LocalConnectorBindingKey,
     pub(crate) visible_partition_sources: Vec<Arc<str>>,
     pub(crate) properties: Arc<[(Arc<str>, DdlPropertyValue)]>,
 }
@@ -275,7 +275,7 @@ impl IcebergMvCreatePlan {
         Ok(())
     }
 
-    /// Same pure document seed; no stage or Provider permission is created.
+    /// Same pure document seed; no stage or Connector permission is created.
     pub(crate) fn document_seed(
         &self,
         statement: &MvCreateStatement,
@@ -436,7 +436,7 @@ pub(crate) fn stateless_mv_runtime_layout()
 }
 
 /// Build this CREATE's canonical D/L/C from the facts frozen during
-/// preparation and the provider's own prepared staged target.
+/// preparation and the connector's own prepared staged target.
 ///
 /// The target facts come only from the staged-create handle. A post-create
 /// reload is deliberately not accepted here: it would describe a generation
@@ -715,7 +715,7 @@ fn union_branch_count(query: &ast::Query) -> u32 {
 /// Neutral schema observation for `base_ref`.
 ///
 /// Fails closed: a base the caller did not observe is a programming error, not
-/// a reason to fall back to reading provider metadata.
+/// a reason to fall back to reading connector metadata.
 fn observed_base<'a>(
     base_field_observations: &'a std::collections::BTreeMap<
         String,
@@ -1191,7 +1191,7 @@ fn merge_affected_partition_results(
 /// Whether the MV target is unpartitioned.
 ///
 /// The retired schema contract carried its own copy of the target spec. The
-/// canonical documents keep only the provider-opaque partition-spec version,
+/// canonical documents keep only the connector-opaque partition-spec version,
 /// which must never be decoded, so this fact now comes from the typed
 /// partition observation the exact target binding already carries.
 fn is_unpartitioned_mv_target(target_partition: &mv_schema::MvPartitionContract) -> bool {

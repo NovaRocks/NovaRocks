@@ -30,7 +30,7 @@
 //! including every duplicate-table probe. There is no cursor heap allocation:
 //! its hash scratch is inline. The caller prepays the owned RecordBatch clone,
 //! cursor storage, original source backing and all output/assembly ownership.
-//! This module proves neither source growth admission nor provider membership,
+//! This module proves neither source growth admission nor connector membership,
 //! execution success, FE collector admission, publication or commit authority.
 
 use arrow::array::{Array, BinaryArray, Int32Array, ListArray, MapArray, RecordBatch, StringArray};

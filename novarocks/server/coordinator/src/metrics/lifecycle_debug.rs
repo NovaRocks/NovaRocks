@@ -23,7 +23,7 @@ struct LifecycleConvergenceDebugSnapshot {
     failure_fact: Option<Vec<u8>>,
     failure_detail: Option<String>,
     failure_site: Option<serde_json::Value>,
-    worker_participations_converged: bool,
+    worker_node_executions_converged: bool,
     runtime_filter: RuntimeFilterTerminalRollupDebug,
 }
 
@@ -219,7 +219,7 @@ fn lifecycle_convergence_debug_snapshot(
             .failure
             .as_ref()
             .map(|input| failure_site_debug(input.site())),
-        worker_participations_converged: snapshot.worker_participations_converged,
+        worker_node_executions_converged: snapshot.worker_node_executions_converged,
         runtime_filter: runtime_filter_terminal_rollup_debug(snapshot.runtime_filter),
     }
 }
@@ -228,7 +228,7 @@ fn failure_site_debug(
     site: novarocks_query::execution_error::ExecutionFailureSite,
 ) -> serde_json::Value {
     use novarocks_query::execution_error::ExecutionFailureSite as S;
-    use novarocks_rpc_codec::identity::{encode_participation_ref, encode_task_identity};
+    use novarocks_rpc_codec::identity::{encode_node_execution_ref, encode_task_identity};
     use prost::Message;
     use serde_json::json;
     match site {
@@ -239,11 +239,11 @@ fn failure_site_debug(
             json!({"kind":"task-control", "identity":encode_task_identity(identity).encode_to_vec()})
         }
         S::Operation {
-            participation,
+            node_execution,
             operation_id,
             kind,
         } => {
-            json!({"kind":"operation", "participation":encode_participation_ref(participation).encode_to_vec(), "operation_id":operation_id.to_bytes(), "operation_kind":kind.as_str()})
+            json!({"kind":"operation", "node_execution":encode_node_execution_ref(node_execution).encode_to_vec(), "operation_id":operation_id.to_bytes(), "operation_kind":kind.as_str()})
         }
         S::RootRead { root } => {
             json!({"kind":"root-read", "root":encode_task_identity(root).encode_to_vec()})
@@ -489,7 +489,7 @@ mod tests {
             .expect("execution id"),
             primary_error: None,
             failure: None,
-            worker_participations_converged: false,
+            worker_node_executions_converged: false,
             runtime_filter,
         }
     }
@@ -629,7 +629,7 @@ mod tests {
             ExecutionFailureSite::Coordinator,
         );
         snapshot.failure = Some(original.clone());
-        snapshot.worker_participations_converged = true;
+        snapshot.worker_node_executions_converged = true;
         let json = super::lifecycle_convergence_debug_json(snapshot);
         let bytes: Vec<u8> = serde_json::from_value(json["failure_fact"].clone()).unwrap();
         use prost::Message;
@@ -645,7 +645,7 @@ mod tests {
             json["failure_site"],
             serde_json::json!({"kind":"coordinator"})
         );
-        assert_eq!(json["worker_participations_converged"], true);
+        assert_eq!(json["worker_node_executions_converged"], true);
     }
 
     #[test]

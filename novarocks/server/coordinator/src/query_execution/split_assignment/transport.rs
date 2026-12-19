@@ -15,17 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The port a driver uses to deliver one task update.
+//! The port a scheduler uses to deliver one task update.
 //!
-//! Keeping this a port rather than a concrete client is what lets the driver
+//! Keeping this a port rather than a concrete client is what lets the scheduler
 //! be tested for ack, backpressure, terminal, and cancellation behavior without
 //! a live backend, and keeps RPC transport ownership with the coordinator.
 
 use std::fmt;
 
-use super::driver::AssignmentTarget;
-use super::driver::SplitAssignmentStop;
-use crate::query_execution::connector_domain::TaskUpdateRequest;
+use super::scheduler::AssignmentTarget;
+use super::scheduler::SplitAssignmentStop;
+use crate::query_execution::connector_domain::TaskSplitAssignments;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 /// What one backend reported for one plan node after an update.
@@ -42,7 +42,7 @@ pub(crate) struct AcceptedPlanNode {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum TaskUpdateOutcome {
     Accepted(Vec<AcceptedPlanNode>),
-    /// The task refused the update. The driver must not retry the same content
+    /// The task refused the update. The scheduler must not retry the same content
     /// blindly: a rejection is a decision about this attempt, not a hiccup.
     Rejected {
         reason: String,
@@ -111,7 +111,7 @@ impl TaskUpdateTransportError {
         }
     }
 
-    /// Constructed by the driver when its round stop has won the race with an
+    /// Constructed by the scheduler when its round stop has won the race with an
     /// in-flight delivery. The transport itself never guesses local stop from
     /// a gRPC status.
     pub(crate) fn closed(detail: impl Into<String>) -> Self {
@@ -183,7 +183,7 @@ pub(crate) trait TaskUpdateTransport: Send + Sync {
         &self,
         execution_id: QueryExecutionId,
         target: &AssignmentTarget,
-        request: &TaskUpdateRequest,
+        request: &TaskSplitAssignments,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError>;
 
     /// Observes a delivery. `None` means it is still owned by the substrate.
@@ -216,7 +216,7 @@ mod tests {
             &self,
             _execution_id: QueryExecutionId,
             _target: &AssignmentTarget,
-            request: &TaskUpdateRequest,
+            request: &TaskSplitAssignments,
         ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
             self.observed_request_addresses
                 .lock()
@@ -264,10 +264,10 @@ mod tests {
         )
         .expect("valid execution id");
         let target = AssignmentTarget {
-            backend_idx: 0,
+            worker_index: 0,
             task_key: UniqueId::new(5, 6),
         };
-        let request = TaskUpdateRequest::new(target.task_key, Vec::new());
+        let request = TaskSplitAssignments::new(target.task_key, Vec::new());
         transport
             .begin(execution_id, &target, &request)
             .expect("first borrowed send");

@@ -23,7 +23,7 @@
 
 use std::sync::Arc;
 
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_connector_types::ConnectorCodecError;
 use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
 use novarocks_functions::{
@@ -34,7 +34,7 @@ use novarocks_native_adapter::worker_application::CompiledStaticPlan;
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
 use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 
-use crate::provider_manifest::ServerProviderManifest;
+use crate::connector_manifest::ConnectorManifest;
 use crate::static_plan::CompositionControl;
 
 /// Everything the production backend interpreter is composed from.
@@ -43,13 +43,13 @@ pub(crate) struct CompiledPackage {
     decode_model: Arc<FragmentDecodeResourceModel>,
 
     functions: Arc<PureEngineFunctionCatalog>,
-    providers: Arc<PureProviderProgramCatalog<ConnectorCodecError>>,
+    connectors: Arc<PureConnectorProgramCatalog<ConnectorCodecError>>,
 }
 
 impl CompiledPackage {
     pub(crate) fn compose(
         function_set: &SealedExecutionFunctionSet,
-        provider_manifest: &ServerProviderManifest,
+        connector_manifest: &ConnectorManifest,
     ) -> anyhow::Result<Self> {
         let seal = seal_pure_catalog(function_set.catalog())?;
         tracing::info!(
@@ -64,7 +64,7 @@ impl CompiledPackage {
             decode_model: Arc::new(FragmentDecodeResourceModel::try_new(&CompositionControl)?),
 
             functions: Arc::new(seal.catalog),
-            providers: Arc::new(provider_manifest.compose_pure_program_catalog()?),
+            connectors: Arc::new(connector_manifest.compose_pure_program_catalog()?),
         })
     }
 
@@ -82,7 +82,7 @@ impl CompiledPackage {
             Arc::clone(&self.decode_model),
             self.decode_limits.clone(),
             Arc::clone(&self.functions),
-            Arc::clone(&self.providers),
+            Arc::clone(&self.connectors),
         )
     }
 

@@ -34,7 +34,7 @@ pub struct TaskPlacement {
     pub fragment_id: FragmentId,
     pub instance_index: usize,
     pub task_key: UniqueId,
-    pub backend_idx: usize,
+    pub worker_index: usize,
     #[cfg(test)]
     pub endpoint: RuntimeEndpoint,
     pub scan_ranges: BTreeMap<i32, Vec<ScanRangeParams>>,
@@ -46,7 +46,7 @@ pub struct SchedulingPlan {
     pub root_fragment_id: FragmentId,
     pub by_fragment: BTreeMap<FragmentId, Vec<TaskPlacement>>,
     pub root_task_key: UniqueId,
-    pub root_backend_idx: usize,
+    pub root_worker_index: usize,
 }
 
 impl SchedulingPlan {

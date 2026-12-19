@@ -176,7 +176,7 @@ impl SqlMvPrivateAggregatePlanAvailability {
 }
 
 /// Check the shape supported by the private producers against the
-/// actual admitted calls. Provider window and preservation facts are checked
+/// actual admitted calls. Connector window and preservation facts are checked
 /// separately against the corresponding captured bindings.
 pub fn private_aggregate_plan_availability(
     functions: &dyn SqlFunctionCatalog,
@@ -337,7 +337,7 @@ pub fn private_aggregate_distinct_repair_operand_column(
 }
 
 /// Return the direct input field of one reproducible ordinary BIGINT AVG.
-/// The refresh application establishes the exact provider field separately.
+/// The refresh application establishes the exact connector field separately.
 pub fn private_aggregate_scoped_bigint_average_operand_column(
     functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
@@ -501,7 +501,7 @@ pub fn private_aggregate_append_only_sketch_available(
 }
 
 /// The exact signed HLL path shares the append author's shape but
-/// consumes a provider-qualified Difference where negative rows are possible.
+/// consumes a connector-qualified Difference where negative rows are possible.
 pub fn private_aggregate_scoped_sketch_available(
     functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,

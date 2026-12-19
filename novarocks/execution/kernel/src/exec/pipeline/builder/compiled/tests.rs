@@ -189,7 +189,7 @@ fn twin_roots_of_one_definition_keep_independent_instances_in_the_pipeline() {
 // or Scan node. Other node families are refused while building the pipeline.
 #[test]
 fn compiled_filter_factory_accepts_only_an_owned_predicate_site() {
-    use crate::exec::operators::compiled_expression::CompiledFilterProcessorFactory;
+    use crate::exec::operators::compiled_expression::FilterOperatorFactory;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 
@@ -202,20 +202,17 @@ fn compiled_filter_factory_accepts_only_an_owned_predicate_site() {
     ));
     let error = Arc::new(RuntimeErrorState::default());
     assert!(
-        CompiledFilterProcessorFactory::try_new(Arc::clone(&program), filter, Arc::clone(&error))
-            .is_ok()
+        FilterOperatorFactory::try_new(Arc::clone(&program), filter, Arc::clone(&error)).is_ok()
     );
     // All three references are actual nodes in this fixture: Project, Values,
     // and the root Limit. A caller supplies no expression-role selector.
     for refused in [project, ProgramNodeId::new(0), program.graph().root()] {
-        let failure = match CompiledFilterProcessorFactory::try_new(
-            Arc::clone(&program),
-            refused,
-            Arc::clone(&error),
-        ) {
-            Ok(_) => panic!("{refused:?} is not a predicate-owning node"),
-            Err(failure) => failure,
-        };
+        let failure =
+            match FilterOperatorFactory::try_new(Arc::clone(&program), refused, Arc::clone(&error))
+            {
+                Ok(_) => panic!("{refused:?} is not a predicate-owning node"),
+                Err(failure) => failure,
+            };
         assert!(
             failure
                 .to_string()

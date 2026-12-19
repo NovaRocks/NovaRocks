@@ -24,8 +24,8 @@ use crate::connector::mutation::{
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
     ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession, ConnectorControlPlanningPin,
-    ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorNamespaceRequest,
-    ConnectorOperationControl, ConnectorRequestContext, ProviderMetadataCpuPort,
+    ConnectorListViewsRequest, ConnectorListingPageSize, ConnectorMetadataCpuPort,
+    ConnectorNamespaceRequest, ConnectorOperationControl, ConnectorRequestContext,
 };
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorNamespaceIdentity,
@@ -59,7 +59,7 @@ pub(super) async fn run(
     pin: ConnectorControlPlanningPin,
     lease: ConnectorCatalogMutationSession,
     original: ConnectorCatalogMutationRequest,
-    cpu: Arc<dyn ProviderMetadataCpuPort>,
+    cpu: Arc<dyn ConnectorMetadataCpuPort>,
     effects: &Mutex<Effects>,
 ) -> Result<(), CommandError> {
     let ConnectorCatalogMutationOperation::DropNamespace { namespace, policy } =

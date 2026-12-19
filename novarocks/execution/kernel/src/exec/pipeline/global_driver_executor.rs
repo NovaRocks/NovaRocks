@@ -41,7 +41,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::driver::{DriverState, PendingFinishWait, PipelineDriver};
+use super::driver::{Driver, DriverState, PendingFinishWait};
 use super::operator::{BlockedReason, DriverBlockDeadline};
 use super::schedule::event_scheduler::EventDispatcher;
 use super::task_context::TaskContext;
@@ -380,7 +380,7 @@ impl DriverGroupCompletion {
 
 /// Schedulable driver task containing execution context and completion hooks.
 pub struct DriverRunner {
-    driver: PipelineDriver,
+    driver: Driver,
     completion: Arc<DriverGroupCompletion>,
     task_ctx: Arc<TaskContext>,
     time_slice: Duration,
@@ -427,7 +427,7 @@ impl Drop for LiveDriverGuard {
 
 impl DriverRunner {
     pub(crate) fn new(
-        driver: PipelineDriver,
+        driver: Driver,
         completion: Arc<DriverGroupCompletion>,
         task_ctx: Arc<TaskContext>,
         time_slice: Duration,
@@ -601,7 +601,7 @@ impl DriverRunner {
     }
 
     /// Asks the driver's operators about pending finish work; see
-    /// [`PipelineDriver::pending_finish_wait_on_worker`].
+    /// [`Driver::pending_finish_wait_on_worker`].
     pub(crate) fn refresh_pending_finish_wait(
         &mut self,
     ) -> Result<Option<PendingFinishWait>, crate::runtime::observable::ObservableCapacityError>
@@ -758,7 +758,7 @@ impl novarocks_failure_types::FailureProjection for ExecutorDrainDeadline {
 #[cfg(test)]
 type StartActivationGate = Arc<(Mutex<bool>, Condvar)>;
 
-/// Global executor that schedules and runs pipeline driver tasks across worker threads.
+/// Global executor that schedules and runs driver tasks across worker threads.
 pub struct GlobalDriverExecutor {
     shared: Arc<ExecutorShared>,
     admission_gate: Mutex<()>,
@@ -837,7 +837,7 @@ impl GlobalDriverExecutor {
                         );
                         worker_loop(shared_cloned)
                     })
-                    .expect("spawn pipeline driver worker"),
+                    .expect("spawn driver worker"),
             );
         }
 
@@ -1579,7 +1579,7 @@ mod tests {
             ));
             let completion = DriverGroupCompletion::new(1, runtime.error_state());
             assert!(executor.submit(vec![DriverRunner::new(
-                PipelineDriver::new(
+                Driver::new(
                     1,
                     vec![Box::new(crate::exec::pipeline::shape::Source::new(source))],
                     None,
@@ -1655,7 +1655,7 @@ mod tests {
             observed.store(original_tracker.current(), Ordering::Release);
         });
         let task = DriverRunner::new(
-            PipelineDriver::new(
+            Driver::new(
                 1,
                 vec![Box::new(crate::exec::pipeline::shape::Source::new(
                     operator,
@@ -1988,7 +1988,7 @@ mod tests {
         ));
         let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
         executor.submit(vec![DriverRunner::new(
-            PipelineDriver::new(
+            Driver::new(
                 1,
                 vec![Box::new(crate::exec::pipeline::shape::Source::new(
                     PendingAbortOperator {
@@ -2112,7 +2112,7 @@ mod tests {
             ));
             let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
             assert!(executor.submit(vec![DriverRunner::new(
-                PipelineDriver::new(
+                Driver::new(
                     1,
                     vec![Box::new(crate::exec::pipeline::shape::Source::new(
                         WatchedPendingOperator {
@@ -2324,7 +2324,7 @@ mod tests {
         ));
         let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
         executor.submit(vec![DriverRunner::new(
-            PipelineDriver::new(
+            Driver::new(
                 1,
                 vec![Box::new(crate::exec::pipeline::shape::Source::new(
                     BlockingSource {
@@ -2356,8 +2356,8 @@ mod tests {
     #[test]
     fn task_driver_and_zero_column_input_measurements_are_independent_of_profile() {
         use crate::exec::chunk::{Chunk, ChunkSchema};
-        use crate::exec::operators::{NoopSinkFactory, ValuesSourceFactory};
-        use crate::exec::pipeline::pipeline::Pipeline;
+        use crate::exec::operators::{NoopSinkOperatorFactory, ValuesSourceFactory};
+        use crate::exec::pipeline::pipeline::DriverFactory;
         use crate::runtime::profile::RuntimeProfile;
         use crate::runtime::runtime_state::RuntimeErrorState;
         use arrow::array::{RecordBatch, RecordBatchOptions};
@@ -2400,15 +2400,15 @@ mod tests {
             .unwrap();
             let chunk = Chunk::try_new_with_chunk_schema(batch, Arc::new(ChunkSchema::empty()))
                 .expect("zero-column input retains row positions");
-            let pipeline = Pipeline::new(
+            let driver_factory = DriverFactory::new(
                 0,
                 vec![
                     Box::new(ValuesSourceFactory::new(chunk, 1)),
-                    Box::new(NoopSinkFactory::new()),
+                    Box::new(NoopSinkOperatorFactory::new()),
                 ],
                 1,
             );
-            let mut drivers = pipeline.instantiate_drivers(&ctx).unwrap();
+            let mut drivers = driver_factory.instantiate_drivers(&ctx).unwrap();
             let driver = drivers.pop().expect("one actual driver");
             assert_eq!(measurements.snapshot().total_drivers, Some(1));
             assert_eq!(measurements.snapshot().queued_drivers, Some(0));
@@ -2477,7 +2477,7 @@ mod tests {
         let observed = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::new(AtomicBool::new(false));
         let task = DriverRunner::new(
-            PipelineDriver::new(
+            Driver::new(
                 1,
                 vec![Box::new(crate::exec::pipeline::shape::Source::new(
                     PendingAbortOperator {
@@ -2534,7 +2534,7 @@ mod tests {
         let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
         let shared_owners_before_submit = Arc::strong_count(&executor.shared);
         let task = DriverRunner::new(
-            PipelineDriver::new(
+            Driver::new(
                 1,
                 Vec::new(),
                 None,
@@ -2599,7 +2599,7 @@ mod tests {
         ));
         let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
         let task = DriverRunner::new(
-            PipelineDriver::new(
+            Driver::new(
                 1,
                 vec![
                     Box::new(crate::exec::pipeline::shape::Source::new(PanickingSource)),
@@ -2717,7 +2717,7 @@ mod tests {
         ));
         let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
         let task = DriverRunner::new(
-            PipelineDriver::new(
+            Driver::new(
                 1,
                 vec![
                     Box::new(crate::exec::pipeline::shape::Source::new(PanickingSource)),
@@ -2783,7 +2783,7 @@ mod tests {
         ));
         let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
         let task = DriverRunner::new(
-            PipelineDriver::new(
+            Driver::new(
                 1,
                 vec![Box::new(crate::exec::pipeline::shape::Source::new(
                     PendingAbortOperator {
@@ -2845,7 +2845,7 @@ mod tests {
         ));
         let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
         let mut task = DriverRunner::new(
-            PipelineDriver::new(
+            Driver::new(
                 1,
                 vec![Box::new(crate::exec::pipeline::shape::Source::new(
                     PendingAbortOperator {
@@ -2927,7 +2927,7 @@ mod tests {
                     let observed = Arc::new(AtomicBool::new(false));
                     let cancel_requested = Arc::new(AtomicBool::new(false));
                     let task = DriverRunner::new(
-                        PipelineDriver::new(
+                        Driver::new(
                             1,
                             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                                 PendingAbortOperator {

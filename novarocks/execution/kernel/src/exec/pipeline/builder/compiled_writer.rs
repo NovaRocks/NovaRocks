@@ -96,7 +96,7 @@ pub(super) fn build_table_writer(
                 build = shuffle_compiled_typed_keys(build, ctx, node_id, keys, None, partitions);
                 if receiver.routing_layout.is_some() {
                     build.pipeline.factories.push(Box::new(
-                        crate::exec::operators::write_layout_key::WriteLayoutProjectionFactory::drop_key(
+                        crate::exec::operators::write_layout_key::WriteLayoutProjectionOperatorFactory::drop_key(
                             output.clone(),
                         ),
                     ));
@@ -255,7 +255,10 @@ fn build_logical_finish(
     child
         .pipeline
         .factories
-        .push(Box::new(UnionAllSinkFactory::new(state.clone(), node_id)));
+        .push(Box::new(UnionAllSinkOperatorFactory::new(
+            state.clone(),
+            node_id,
+        )));
     child.pipeline.needs_sink = false;
     let binding = ctx.compiled_writers.finisher(id).ok_or_else(invalid)?;
     let factory = crate::exec::operators::compiled_writer::compiled_logical_table_finish_factory(

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Refresh schema observations from retained provider metadata and canonical D/L.
+//! Refresh schema observations from retained connector metadata and canonical D/L.
 
 use crate::mv::domain::refresh::schema_contract::MvOccurrenceFieldRebind;
 use novarocks_catalog_types::naming::TableIdentity;

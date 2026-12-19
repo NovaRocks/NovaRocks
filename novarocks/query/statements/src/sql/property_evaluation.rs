@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! DDL property preparation, separate from expression execution and provider policy.
+//! DDL property preparation, separate from expression execution and connector policy.
 
 use std::collections::HashSet;
 

@@ -974,7 +974,7 @@ pub(in crate::physical_package_v2) fn change_stream_packages() -> Vec<p::Fragmen
         .collect()
 }
 
-/// A complete graph whose Provider maps one source twice into distinct fields.
+/// A complete graph whose Connector maps one source twice into distinct fields.
 pub(in crate::physical_package_v2) fn repeated_change_stream_packages() -> Vec<p::FragmentPackage> {
     let original = writer_recipe();
     let recipe = c::ConnectorWriteRecipeDraft::try_new(
@@ -1001,21 +1001,18 @@ pub(in crate::physical_package_v2) fn repeated_change_stream_packages() -> Vec<p
 }
 
 fn writer_recipe() -> c::ConnectorWriteRecipeDraft {
-    let provider = c::ConnectorProviderId::parse("iceberg").unwrap();
-    let instance = c::ConnectorInstanceId::try_from_canonical("lake").unwrap();
-    let catalog = c::CatalogHandle::new(instance.clone(), c::CatalogVersion::from_bytes([7; 32]));
+    let connector = c::ConnectorName::parse("iceberg").unwrap();
+    let selected_catalog_name = c::CatalogName::try_from_canonical("lake").unwrap();
+    let catalog = c::CatalogHandle::new(
+        selected_catalog_name.clone(),
+        c::CatalogVersion::from_bytes([7; 32]),
+    );
 
     c::ConnectorWriteRecipeDraft::try_new(
-        c::ConnectorWriteBinding::new(
-            c::ConnectorInstanceDescriptor {
-                provider_id: provider.clone(),
-                instance_id: instance,
-            },
-            catalog.clone(),
-        ),
+        c::ConnectorWriteBinding::new(catalog.clone(), connector.clone()),
         c::ConnectorEncodedPayload::new(
             c::ConnectorEnvelopeHeader::new(
-                provider,
+                connector,
                 catalog,
                 c::ConnectorCodecCategory::WriteHandle,
             ),
@@ -1799,7 +1796,7 @@ fn complete_change_stream_graph_preserves_repeated_projection_occurrences() {
         .cuts()
         .outbound
         .iter()
-        .find(|cut| matches!(cut.payload, p::ExchangePayloadContract::ProviderRoute(_)))
+        .find(|cut| matches!(cut.payload, p::ExchangePayloadContract::ConnectorRoute(_)))
         .unwrap();
     assert_eq!(route.projection.len(), 2);
     assert_eq!(route.projection[0].value, route.projection[1].value);
@@ -2187,7 +2184,7 @@ fn original_definition_sources_keep_storage_field_occurrences_after_each_input()
         .unwrap();
     assert!(
         target.target_fields[0].storage_type.is_some(),
-        "checked fixture must preserve the Provider's explicit T"
+        "checked fixture must preserve the Connector's explicit T"
     );
     let projected = project(&package, &Control::default(), view_limits(), wide()).unwrap();
     assert_eq!(projected.counts, expected_counts(&package));

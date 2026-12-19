@@ -17,9 +17,9 @@
 
 //! Bounded, single-owner execution for connector writers.
 //!
-//! The driver owns only this mailbox handle. The provider writer is opened and
+//! The driver owns only this mailbox handle. The connector writer is opened and
 //! then exclusively owned by one `sink_io` task for its complete lifecycle, so
-//! no provider future is polled on a driver thread and no writer mutex exists.
+//! no connector future is polled on a driver thread and no writer mutex exists.
 
 #[cfg(test)]
 use crate::exec::pipeline::operator::ExitProgress;
@@ -74,7 +74,7 @@ impl Default for AsyncWriterQueueConfig {
     }
 }
 
-/// The queued provider copy always travels with its original typed projection.
+/// The queued connector copy always travels with its original typed projection.
 /// It retains only immutable batch/type loans and this copy's finite storage.
 pub(crate) struct WriterAppendBatch {
     position_shard_source:
@@ -723,7 +723,7 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         self.shared.abort_requests.fetch_add(1, Ordering::Relaxed);
         self.sender = None;
         if self.start.take().is_some() {
-            // No actor was admitted. Dropping the unopened provider request is
+            // No actor was admitted. Dropping the unopened connector request is
             // already a complete abort and must not strand PendingFinish.
             self.shared.set_done();
             return;
@@ -1003,7 +1003,7 @@ enum WriterNotification {
     Cleanup,
     Health,
     Readiness,
-    ProviderSeal,
+    ConnectorSeal,
 }
 const WRITER_NOTIFICATIONS: usize = 5;
 fn panic_detail(payload: &(dyn std::any::Any + Send)) -> BoundedDetail {
@@ -1390,7 +1390,7 @@ async fn await_supervised<
         }
     }
     // Keep even a successful output under explicit custody until the original
-    // provider call future has actually completed its one destructor.
+    // connector call future has actually completed its one destructor.
     let mut outcome = std::mem::ManuallyDrop::new(outcome);
     let primary = if matches!(&*outcome, Some(Err(_))) {
         let Some(Err(payload)) = (unsafe { std::mem::ManuallyDrop::take(&mut outcome) }) else {
@@ -1407,7 +1407,7 @@ async fn await_supervised<
         None
     };
     let destroyed = match delivery
-        .cleanup(|| drop_writer_future(future.take().expect("one original provider future")))
+        .cleanup(|| drop_writer_future(future.take().expect("one original connector future")))
     {
         Ok(destroyed) => destroyed,
         Err(failure) => {
@@ -1496,16 +1496,16 @@ async fn await_lifecycle<
     }
 }
 
-struct ProviderWriter<O> {
+struct ConnectorWriter<O> {
     writer: Box<dyn ConnectorBatchWriter>,
     shared: Arc<WriterShared<O>>,
 }
-impl<O> ProviderWriter<O> {
+impl<O> ConnectorWriter<O> {
     fn as_mut(&mut self) -> &mut dyn ConnectorBatchWriter {
         self.writer.as_mut()
     }
 }
-impl<O> Drop for ProviderWriter<O> {
+impl<O> Drop for ConnectorWriter<O> {
     fn drop(&mut self) {
         self.shared.phase(WriterPhase::Retire);
     }
@@ -1661,7 +1661,7 @@ async fn prepare_governed_writer_finish<O: Send>(
         }
         if output.is_some() && may_seal_writer(shared) {
             // The prepared inventory and encoded output are both still
-            // owned when the Task decides whether the Provider may seal.
+            // owned when the Task decides whether the Connector may seal.
             match delivery.publish() {
                 Ok(()) => {
                     shared.phase(WriterPhase::Finish);
@@ -1759,7 +1759,7 @@ async fn run_writer_actor<O: Send + 'static>(
             return None;
         }
     };
-    let mut writer = ProviderWriter {
+    let mut writer = ConnectorWriter {
         writer,
         shared: shared.clone(),
     };
@@ -1902,7 +1902,7 @@ async fn run_writer_actor<O: Send + 'static>(
                         GovernedWriterFinish::Sealed { output, fragments } => {
                             let count = fragments.len();
                             shared.notify(
-                                WriterNotification::ProviderSeal,
+                                WriterNotification::ConnectorSeal,
                                 &runtime_error,
                                 &mut || writer.as_mut().observe_sealed_finish(count),
                             );
@@ -2050,7 +2050,7 @@ async fn run_writer_actor<O: Send + 'static>(
                     }
                 }
                 if shared.unresolved.load(Ordering::Acquire) {
-                    // No provider future borrows the writer here. Retain every
+                    // No connector future borrows the writer here. Retain every
                     // still-live mapper/input/output slot through this abort;
                     // its completion cannot certify their unknown teardown.
                     let _ = abort_writer(
@@ -2141,7 +2141,7 @@ pub(crate) mod tests {
         tracker: Arc<LayoutProbe>,
     }
 
-    pub(crate) fn provider_chunk_with_original_token(
+    pub(crate) fn connector_chunk_with_original_token(
         batch: RecordBatch,
         tracker: &Arc<LayoutProbe>,
     ) -> (crate::exec::chunk::Chunk, usize) {
@@ -2482,7 +2482,7 @@ pub(crate) mod tests {
             ConnectorOperation::AppendWriter,
             ConnectorError::new(
                 ConnectorErrorKind::ResourceExhausted,
-                "original provider bound",
+                "original connector bound",
             ),
         )
         .into();
@@ -2926,7 +2926,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn task_writer_checks_original_pooled_backing_before_provider_seals() {
+    fn task_writer_checks_original_pooled_backing_before_connector_seals() {
         use novarocks_connector_api::connector::write_stack::ConnectorPreparedWriterFinish;
         use novarocks_failure_types::FailureProjection;
         use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
@@ -3053,12 +3053,12 @@ pub(crate) mod tests {
                 Ok(())
             }
         }
-        struct Provider {
+        struct Connector {
             catalog: CatalogHandle,
             writer: Mutex<Option<Writer>>,
         }
         #[async_trait::async_trait]
-        impl ConnectorWriteExecution for Provider {
+        impl ConnectorWriteExecution for Connector {
             fn catalog_handle(&self) -> &CatalogHandle {
                 &self.catalog
             }
@@ -3084,7 +3084,7 @@ pub(crate) mod tests {
                 .unwrap();
             let allocated = Arc::new(AttributingAllocator::new(System));
             let events = Arc::new(Events::default());
-            let provider = Arc::new(Provider {
+            let connector = Arc::new(Connector {
                 catalog: catalog_handle(),
                 writer: Mutex::new(Some(Writer {
                     events: events.clone(),
@@ -3097,7 +3097,7 @@ pub(crate) mod tests {
             let mapper_events = events.clone();
             let mapper_allocator = allocated.clone();
             let mut owner = AsyncWriterOwner::new_dormant(
-                provider,
+                connector,
                 request(),
                 AsyncWriterQueueConfig::default(),
                 Box::new(move |rows, fragments| {
@@ -3158,7 +3158,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn typed_append_custody_survives_pending_provider_future_until_success_or_abort_exit() {
+    fn typed_append_custody_survives_pending_connector_future_until_success_or_abort_exit() {
         use crate::exec::chunk::{Chunk, typed_fixture};
         use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
         use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
@@ -3221,7 +3221,7 @@ pub(crate) mod tests {
             assert_eq!(
                 tracker.current(),
                 pending_current,
-                "the actual pending append still owns the finite projection and provider-copy responsibility"
+                "the actual pending append still owns the finite projection and connector-copy responsibility"
             );
             assert_eq!(writer.queued_usage(), (3, bytes));
             if abort {
@@ -3415,7 +3415,7 @@ pub(crate) mod tests {
         assert!(error.error().is_none());
     }
 
-    fn compiled_writer_source_loan(provider: bool) {
+    fn compiled_writer_source_loan(connector: bool) {
         use crate::exec::chunk::{record_batch_additional_bytes, record_batch_shared_owner_bytes};
         use crate::exec::expr::fixtures::{RandArgument, input_chunk, program};
         use crate::exec::operators::compiled_expression::{
@@ -3538,7 +3538,7 @@ pub(crate) mod tests {
                     .downcast_ref::<Int64Array>()
                     .unwrap();
                 // Create this alias only after the append gate. It cannot mask
-                // loss of queue/future custody while the provider is pending.
+                // loss of queue/future custody while the connector is pending.
                 let mut appended = self.appended.lock().unwrap();
                 appended.values = Some(array.iter().collect());
                 appended.nullable = Some(batch.schema().field(0).is_nullable());
@@ -3603,7 +3603,7 @@ pub(crate) mod tests {
         let _release = ReleaseGate(gate.clone());
         let values_drops = Arc::new(AtomicUsize::new(0));
         let creator_drops = Arc::new(AtomicUsize::new(0));
-        let provider_drops = Arc::new(AtomicUsize::new(0));
+        let connector_drops = Arc::new(AtomicUsize::new(0));
         let values = Arc::new(SourceValues {
             values: vec![42_i64, 0, 7].into_boxed_slice(),
             drops: values_drops.clone(),
@@ -3639,13 +3639,13 @@ pub(crate) mod tests {
             .retaining_array_type_storage_observed::<LayoutResourceError>(&storage, |_| Ok(()))
             .unwrap();
         drop(storage);
-        if provider {
+        if connector {
             let resources =
                 ConnectorExecutionResources::from_admitted_ledger(Arc::new(CountedLedger {
                     inner: TrackerLedger {
                         tracker: tracker.clone(),
                     },
-                    drops: provider_drops.clone(),
+                    drops: connector_drops.clone(),
                 }));
             let bytes = input
                 .record_batch()
@@ -3738,7 +3738,7 @@ pub(crate) mod tests {
         assert!(appended.lock().unwrap().last_alias.is_none());
         assert_eq!(values_drops.load(Ordering::SeqCst), 0);
         assert_eq!(creator_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(provider_drops.load(Ordering::SeqCst), 0);
+        assert_eq!(connector_drops.load(Ordering::SeqCst), 0);
         assert!(values_weak.upgrade().is_some());
         assert!(creator_weak.upgrade().is_some());
         gate.notify_one();
@@ -3778,13 +3778,16 @@ pub(crate) mod tests {
         drop(owner);
         assert_eq!(values_drops.load(Ordering::SeqCst), 0);
         assert_eq!(creator_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(provider_drops.load(Ordering::SeqCst), 0);
+        assert_eq!(connector_drops.load(Ordering::SeqCst), 0);
         // The actor and all original Chunk/projector owners have really exited.
         // This last buffer alias alone retains its data and finite source.
         std::thread::spawn(move || drop(last_alias)).join().unwrap();
         assert_eq!(values_drops.load(Ordering::SeqCst), 1);
         assert_eq!(creator_drops.load(Ordering::SeqCst), 1);
-        assert_eq!(provider_drops.load(Ordering::SeqCst), usize::from(provider));
+        assert_eq!(
+            connector_drops.load(Ordering::SeqCst),
+            usize::from(connector)
+        );
         assert!(values_weak.upgrade().is_none());
         assert!(creator_weak.upgrade().is_none());
     }
@@ -3795,7 +3798,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn compiled_writer_source_loan_preserves_provider_storage_until_actual_last_alias_exit() {
+    fn compiled_writer_source_loan_preserves_connector_storage_until_actual_last_alias_exit() {
         compiled_writer_source_loan(true);
     }
 
@@ -4523,7 +4526,7 @@ pub(crate) mod tests {
         #[async_trait::async_trait]
         impl ConnectorBatchWriter for PanickingWriter {
             async fn append(&mut self, _batch: RecordBatch) -> Result<(), ConnectorError> {
-                panic!("injected provider panic")
+                panic!("injected connector panic")
             }
 
             async fn finish(&mut self) -> Result<Vec<ConnectorCommitFragment>, ConnectorError> {
@@ -4567,7 +4570,7 @@ pub(crate) mod tests {
                 .error()
                 .expect("actor panic must be recorded")
                 .detail()
-                .contains("append connector writer batch panicked: injected provider panic")
+                .contains("append connector writer batch panicked: injected connector panic")
         );
     }
 
@@ -5294,7 +5297,7 @@ pub(crate) mod tests {
         assert_eq!(
             calls.aborted.load(Ordering::SeqCst),
             1,
-            "the original provider future retired; independent abort runs once while opaque custody remains live"
+            "the original connector future retired; independent abort runs once while opaque custody remains live"
         );
         assert_eq!(signal.local_exit_fault(), fault);
         assert!(signal.error().unwrap().same_occurrence(&original_cause));
@@ -5655,7 +5658,7 @@ pub(crate) mod tests {
         assert_eq!(
             calls.opened.load(Ordering::SeqCst),
             0,
-            "the provider was never polled"
+            "the connector was never polled"
         );
         assert_eq!(calls.append_started.load(Ordering::SeqCst), 0);
         assert_eq!(
@@ -5737,9 +5740,9 @@ pub(crate) mod tests {
     {
         use crate::exec::node::table_write_relation::ConnectorCommitFragmentEncoder;
         use novarocks_connector_api::connector::write_stack::{
-            ProviderWriteRuntime, WriteRuntimeAdapter,
+            TypedConnectorWriteRuntime, WriteRuntimeAdapter,
         };
-        use novarocks_connector_types::{ConnectorInstanceDescriptor, WriteTargetOrdinal};
+        use novarocks_connector_types::WriteTargetOrdinal;
         #[derive(Clone, Copy, Eq, PartialEq)]
         enum Mode {
             KnownCall,
@@ -5811,18 +5814,14 @@ pub(crate) mod tests {
             }
         }
         struct Runtime {
-            descriptor: ConnectorInstanceDescriptor,
-            catalog: CatalogHandle,
+            binding: novarocks_connector_types::ConnectorWriteBinding,
         }
-        impl ProviderWriteRuntime for Runtime {
+        impl TypedConnectorWriteRuntime for Runtime {
             type CommitSession = ();
             type WriterHandle = ();
             type CommitFragment = Fragment;
-            fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-                &self.descriptor
-            }
-            fn catalog_handle(&self) -> &CatalogHandle {
-                &self.catalog
+            fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+                &self.binding
             }
         }
         struct Encoder {
@@ -5843,7 +5842,7 @@ pub(crate) mod tests {
                 assert_eq!(
                     source.data.bytes,
                     [7, 11, 13],
-                    "the real provider encoder reads its original fragment"
+                    "the real connector encoder reads its original fragment"
                 );
                 match self.mode {
                     Mode::KnownCall => panic!("actual connector fragment encoder panicked"),
@@ -5971,10 +5970,7 @@ pub(crate) mod tests {
             let binding = crate::exec::operators::table_writer::tests::adapter()
                 .binding()
                 .clone();
-            let adapter = WriteRuntimeAdapter::new(Arc::new(Runtime {
-                descriptor: binding.descriptor().clone(),
-                catalog: binding.catalog_handle().clone(),
-            }));
+            let adapter = WriteRuntimeAdapter::new(Arc::new(Runtime { binding }));
             let calls = Arc::new(Calls::default());
             let encoder_calls = Arc::new(AtomicUsize::new(0));
             let primary = Arc::new(AtomicUsize::new(0));

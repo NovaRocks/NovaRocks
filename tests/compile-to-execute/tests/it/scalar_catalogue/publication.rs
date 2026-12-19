@@ -5,8 +5,8 @@ use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteFieldToken,
 };
 use novarocks_physical_plan::{NodeKind, PipelineDopDomain, PlanVersionId};
 use novarocks_scalar_types::{CompileControlError, DecimalOverflowPolicy, PureCompileControl};
@@ -21,7 +21,7 @@ use novarocks_sql::compiler::{
 use novarocks_sql::planning::catalog::PlannerMemoryCatalog;
 use novarocks_sql::planning::dml::{
     ConnectorWriteInputBinding, DmlFinalPlanContext, DmlFinalWritePlanContext,
-    DmlFinalizedProviderReadSet, DmlFinalizedWriteTarget, DmlFinalizedWriteTargetSet,
+    DmlFinalizedConnectorReadSet, DmlFinalizedWriteTarget, DmlFinalizedWriteTargetSet,
     DmlStatisticsSnapshot, DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget,
     DmlWriteTargetField, compile_final_connector_write_plan,
 };
@@ -119,7 +119,7 @@ fn query(
     match SqlCompiler::start(request.try_into_completion()?, &control)? {
         SqlCompileProgress::Complete(completed) => Ok(completed.into_plan()),
         SqlCompileProgress::Incomplete(_) => {
-            panic!("table-free source must require no provider facts")
+            panic!("table-free source must require no connector facts")
         }
     }
 }
@@ -174,9 +174,9 @@ fn dml(sql: &str, control: SqlCompileControl) -> Result<SqlAuthoredPhysicalPlan,
     let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
     let handle = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::parse("warehouse").unwrap(),
+                CatalogName::parse("warehouse").unwrap(),
                 CatalogVersion::from_bytes([9; 32]),
             ),
             ConnectorCodecCategory::WriteHandle,
@@ -198,7 +198,7 @@ fn dml(sql: &str, control: SqlCompileControl) -> Result<SqlAuthoredPhysicalPlan,
                     max: 8,
                     requires_power_of_two: true,
                 },
-                DmlFinalizedProviderReadSet::empty(),
+                DmlFinalizedConnectorReadSet::empty(),
             ),
             DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget { ordinal, handle }])
                 .unwrap(),

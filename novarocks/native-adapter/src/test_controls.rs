@@ -26,7 +26,7 @@ use novarocks_dev_controls::target_binding::{
     StatementWorkNomination,
 };
 use novarocks_dev_controls::{QueryLifecycleFaultKind, QueryLifecycleFaultScope};
-use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -60,7 +60,7 @@ struct Claimed {
     root: PathBuf,
     permission: Mutex<ActionClaim>,
     hit: Mutex<Option<Result<(), String>>>,
-    dropped_stream: std::sync::OnceLock<(ParticipationRef, u64)>,
+    dropped_stream: std::sync::OnceLock<(NodeExecutionRef, u64)>,
 }
 #[derive(Clone, Debug)]
 pub struct RpcFaultClaim {
@@ -73,9 +73,9 @@ impl std::ops::Deref for RpcFaultClaim {
     }
 }
 impl RpcFaultClaim {
-    pub(crate) fn record_stream_drop(&self, participation: ParticipationRef, generation: u64) {
+    pub(crate) fn record_stream_drop(&self, node_execution: NodeExecutionRef, generation: u64) {
         // The one-shot claim belongs to this exact stream, including its generation.
-        let _ = self.inner.dropped_stream.set((participation, generation));
+        let _ = self.inner.dropped_stream.set((node_execution, generation));
     }
 
     pub(crate) fn requires_replay_barrier(&self) -> bool {
@@ -153,7 +153,7 @@ impl RpcFaultClaim {
                 return Ok(());
             }
             // Reuse the finite RPC action observation cadence. This is
-            // control-file polling, not a delay applied to provider work.
+            // control-file polling, not a delay applied to connector work.
             tokio::select! {
                 _ = cancellation.cancelled() => return Ok(()),
                 _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {},
@@ -314,7 +314,7 @@ pub struct RpcTestControls {
     >,
     restart: Mutex<
         HashMap<
-            novarocks_execution_types::task_execution::identity::ParticipationRef,
+            novarocks_execution_types::task_execution::identity::NodeExecutionRef,
             RpcFaultClaim,
         >,
     >,
@@ -330,7 +330,7 @@ impl RpcTestControls {
         let mut selected = None;
         for grant in self.faults.iter().filter(|grant| {
             grant.bind
-                && grant.kind == QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader
+                && grant.kind == QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader
                 && grant.statement_run_token == nomination.statement_run_token
                 && grant.handle.cancellation().is_active()
         }) {
@@ -421,9 +421,9 @@ impl RpcTestControls {
                     | "preparation-hold"
                     | "prepared-failure-exit-hold"
                     | "unused-create-disposal-hold"
-                    | "participation-owner-panic-on-domain-advance"
-                    | "participation-owner-panic-on-release"
-                    | "participation-work-failure-on-domain-advance"
+                    | "node-execution-owner-panic-on-domain-advance"
+                    | "node-execution-owner-panic-on-release"
+                    | "node-execution-work-failure-on-domain-advance"
             ) {
                 let preparation = matches!(
                     action,
@@ -455,9 +455,9 @@ impl RpcTestControls {
                 };
                 if matches!(
                     action,
-                    "participation-owner-panic-on-domain-advance"
-                        | "participation-owner-panic-on-release"
-                        | "participation-work-failure-on-domain-advance"
+                    "node-execution-owner-panic-on-domain-advance"
+                        | "node-execution-owner-panic-on-release"
+                        | "node-execution-work-failure-on-domain-advance"
                         | "unused-create-disposal-hold"
                 ) {
                     keys.push("trigger_operation");
@@ -523,21 +523,21 @@ impl RpcTestControls {
                 };
                 let trigger_operation = if matches!(
                     action,
-                    "participation-owner-panic-on-domain-advance"
-                        | "participation-owner-panic-on-release"
-                        | "participation-work-failure-on-domain-advance"
+                    "node-execution-owner-panic-on-domain-advance"
+                        | "node-execution-owner-panic-on-release"
+                        | "node-execution-work-failure-on-domain-advance"
                         | "unused-create-disposal-hold"
                 ) {
                     let values = parameters["trigger_operation"]
                         .as_array()
                         .filter(|values| values.len() == 16)
-                        .ok_or("declared Participation trigger operation has invalid width")?;
+                        .ok_or("declared NodeExecution trigger operation has invalid width")?;
                     let mut bytes = [0u8; 16];
                     for (out, value) in bytes.iter_mut().zip(values) {
                         *out = value
                             .as_u64()
                             .and_then(|value| u8::try_from(value).ok())
-                            .ok_or("declared Participation trigger operation has invalid bytes")?;
+                            .ok_or("declared NodeExecution trigger operation has invalid bytes")?;
                     }
                     Some(
                         novarocks_execution_types::TaskOperationId::try_from_bytes(bytes)
@@ -1219,8 +1219,12 @@ impl RpcTestControls {
 
     /// Record catch-up only for a successor of the stream this role dropped.
     /// Reading an existing claim can never arm or consume a fault.
-    pub(crate) fn observe_stream_recovery(&self, participation: ParticipationRef, generation: u64) {
-        let execution = participation.query_execution_id();
+    pub(crate) fn observe_stream_recovery(
+        &self,
+        node_execution: NodeExecutionRef,
+        generation: u64,
+    ) {
+        let execution = node_execution.query_execution_id();
         let Some(scope) = self.claimed.lock().ok().and_then(|claims| {
             claims
                 .get(&(
@@ -1234,7 +1238,7 @@ impl RpcTestControls {
         let Some(&(original, dropped)) = scope.inner.dropped_stream.get() else {
             return;
         };
-        if original == participation
+        if original == node_execution
             && generation > dropped
             && scope.cancellation().is_active()
             && matches!(scope.action_ended(), Ok(false))
@@ -1283,17 +1287,17 @@ impl RpcTestControls {
     /// Directory Abort may observe a held header, never activate its grant.
     pub(crate) fn held_header(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Result<Option<RpcFaultClaim>, String> {
         let claim = self
             .claimed
             .lock()
             .map_err(|_| "Fault claim lock failed")?
             .get(&(
-                QueryLifecycleFaultKind::ParticipationHeaderBeforeWorkerHold,
-                participation.query_execution_id(),
+                QueryLifecycleFaultKind::NodeExecutionHeaderBeforeWorkerHold,
+                node_execution.query_execution_id(),
             ))
-            .filter(|claim| claim.process_id == participation.worker_process_id())
+            .filter(|claim| claim.process_id == node_execution.worker_process_id())
             .cloned();
         Self::active_hit(claim)
     }
@@ -1488,54 +1492,54 @@ impl RpcTestControls {
         };
         self.claim(kind, execution, process, false)
     }
-    pub fn claim_participation_hold(
+    pub fn claim_node_execution_hold(
         &self,
         action: &str,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         requested_token: Option<&str>,
     ) -> Result<Option<RpcHoldClaim>, String> {
-        self.claim_participation_selected(action, participation, requested_token, None)
+        self.claim_node_execution_selected(action, node_execution, requested_token, None)
     }
-    pub(crate) fn claim_participation_owner_panic(
+    pub(crate) fn claim_node_execution_owner_panic(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation: novarocks_execution_types::TaskOperationId,
     ) -> Result<Option<RpcHoldClaim>, String> {
-        self.claim_participation_selected(
-            "participation-owner-panic-on-domain-advance",
-            participation,
+        self.claim_node_execution_selected(
+            "node-execution-owner-panic-on-domain-advance",
+            node_execution,
             None,
             Some(operation),
         )
     }
     pub(crate) fn claim_release_owner_panic(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation: novarocks_execution_types::TaskOperationId,
     ) -> Result<Option<RpcHoldClaim>, String> {
-        self.claim_participation_selected(
-            "participation-owner-panic-on-release",
-            participation,
+        self.claim_node_execution_selected(
+            "node-execution-owner-panic-on-release",
+            node_execution,
             None,
             Some(operation),
         )
     }
-    pub(crate) fn claim_participation_work_failure(
+    pub(crate) fn claim_node_execution_work_failure(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation: novarocks_execution_types::TaskOperationId,
     ) -> Result<Option<RpcHoldClaim>, String> {
-        self.claim_participation_selected(
-            "participation-work-failure-on-domain-advance",
-            participation,
+        self.claim_node_execution_selected(
+            "node-execution-work-failure-on-domain-advance",
+            node_execution,
             None,
             Some(operation),
         )
     }
-    fn claim_participation_selected(
+    fn claim_node_execution_selected(
         &self,
         action: &str,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         requested_token: Option<&str>,
         operation: Option<novarocks_execution_types::TaskOperationId>,
     ) -> Result<Option<RpcHoldClaim>, String> {
@@ -1546,25 +1550,25 @@ impl RpcTestControls {
         for (index, grant) in self.holds.iter().enumerate() {
             if held_once.contains(&index)
                 || grant.action != action
-                || grant.execution != participation.query_execution_id()
-                || grant.coordinator != Some(participation.coordinator_process_id())
+                || grant.execution != node_execution.query_execution_id()
+                || grant.coordinator != Some(node_execution.coordinator_process_id())
                 || grant.trigger_operation != operation
                 || requested_token.is_some_and(|token| token != grant.token)
                 || grant.handle.cancellation().process()
-                    != ProcessBinding::Worker(participation.worker_process_id())
+                    != ProcessBinding::Worker(node_execution.worker_process_id())
                 || !grant.handle.cancellation().is_active()
             {
                 continue;
             }
             let permission = grant
                 .handle
-                .claim_once(ProcessBinding::Worker(participation.worker_process_id()))
+                .claim_once(ProcessBinding::Worker(node_execution.worker_process_id()))
                 .map_err(|error| error.to_string())?;
             held_once.insert(index);
             return Ok(Some(RpcHoldClaim {
                 token: grant.token.clone(),
                 backend_index: grant.backend_index,
-                process_id: participation.worker_process_id(),
+                process_id: node_execution.worker_process_id(),
                 permission,
             }));
         }
@@ -1627,33 +1631,33 @@ impl RpcTestControls {
     }
     pub(crate) fn arm_restart(
         &self,
-        participation: novarocks_execution_types::task_execution::identity::ParticipationRef,
+        node_execution: novarocks_execution_types::task_execution::identity::NodeExecutionRef,
         claim: RpcFaultClaim,
     ) {
         self.restart
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(participation, claim);
+            .insert(node_execution, claim);
     }
     pub(crate) fn restart_claim(
         &self,
-        participation: novarocks_execution_types::task_execution::identity::ParticipationRef,
+        node_execution: novarocks_execution_types::task_execution::identity::NodeExecutionRef,
     ) -> Option<RpcFaultClaim> {
         self.restart
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .get(&participation)
+            .get(&node_execution)
             .filter(|claim| claim.cancellation().is_active())
             .cloned()
     }
     pub(crate) fn disarm_restart(
         &self,
-        participation: novarocks_execution_types::task_execution::identity::ParticipationRef,
+        node_execution: novarocks_execution_types::task_execution::identity::NodeExecutionRef,
     ) {
         self.restart
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .remove(&participation);
+            .remove(&node_execution);
     }
 }
 
@@ -1950,8 +1954,8 @@ pub(crate) mod tests {
             let _ = self.role.close_and_join();
         }
     }
-    pub(crate) fn participation(fixture: &Controlled) -> ParticipationRef {
-        ParticipationRef::new(fixture.execution, fixture.coordinator, fixture.process)
+    pub(crate) fn node_execution(fixture: &Controlled) -> NodeExecutionRef {
+        NodeExecutionRef::new(fixture.execution, fixture.coordinator, fixture.process)
     }
     pub(crate) fn task(fixture: &Controlled, task: u32) -> TaskIdentity {
         TaskIdentity::new(
@@ -2259,7 +2263,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn retired_frozen_nomination_cannot_publish_prefer_or_spend_bind_permission() {
-        let kind = QueryLifecycleFaultKind::RestartAfterParticipationCreationHeader;
+        let kind = QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader;
         let fixture = controlled(kind.as_str());
         let declaration = SessionDeclaration {
             schema_version: 1,
@@ -3650,7 +3654,7 @@ pub(crate) mod tests {
         assert!(
             fixture
                 .controls
-                .claim_participation_hold("registry-hold", participation(&fixture), None)
+                .claim_node_execution_hold("registry-hold", node_execution(&fixture), None)
                 .unwrap()
                 .is_none()
         );
@@ -3681,7 +3685,7 @@ pub(crate) mod tests {
             domain_grants: vec![DomainGrant {
                 domain: "native".into(),
                 grant_id: "restart-placement".into(),
-                parameters: serde_json::json!({"action":"bind-restart-after-participation-creation-header", "root":directory.path(), "backend_index":23, "statement_run_token":"selected-work", "target_session_id":"selected-be", "target_process_receipt":receipt}),
+                parameters: serde_json::json!({"action":"bind-restart-after-node-execution-creation-header", "root":directory.path(), "backend_index":23, "statement_run_token":"selected-work", "target_session_id":"selected-be", "target_process_receipt":receipt}),
             }],
         };
         let path = directory.path().join("placement.json");
@@ -3775,7 +3779,7 @@ pub(crate) mod tests {
             domain_grants: [
                 ("bind-create-task-ack-drop", "original-input"),
                 ("bind-task-status-subscription-drop", "original-input"),
-                ("bind-restart-after-participation-creation-header", "fresh-input"),
+                ("bind-restart-after-node-execution-creation-header", "fresh-input"),
             ].into_iter().enumerate().map(|(index, (action, token))| DomainGrant {
                 domain: "native".into(),
                 grant_id: format!("input-{index}"),

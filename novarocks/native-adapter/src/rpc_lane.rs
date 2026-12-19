@@ -135,7 +135,7 @@ pub(crate) fn uses_peer_stream_limit(method: RpcMethod) -> bool {
         method,
         RpcMethod::ApplyTaskControlOperations
             | RpcMethod::GetFinalTaskInfo
-            | RpcMethod::GetFinalParticipationInfo
+            | RpcMethod::GetFinalNodeExecutionInfo
             | RpcMethod::FetchTaskDynamicFilters
     )
 }

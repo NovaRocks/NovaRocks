@@ -21,8 +21,8 @@ import "catalog.proto";
 
 package novarocks.connector_common;
 
-// One provider-owned private payload category. The category selects a codec
-// from the sealed provider definition; it does not select runtime authority.
+// One connector-owned private payload category. The category selects a codec
+// from the sealed connector definition; it does not select runtime authority.
 enum ConnectorPayloadCategory {
   CONNECTOR_PAYLOAD_CATEGORY_UNSPECIFIED = 0;
   CONNECTOR_PAYLOAD_CATEGORY_READ_TABLE = 1;
@@ -36,14 +36,14 @@ enum ConnectorPayloadCategory {
 
 // Identity shared by all purpose-specific connector carriers.
 message ConnectorEnvelopeHeader {
-  string provider_id = 1;
+  string connector_name = 1;
   novarocks.catalog.CatalogHandle catalog = 2;
   ConnectorPayloadCategory category = 3;
   reserved 4;
   reserved "codec_revision";
 }
 
-// A bounded provider-private encoding. Public scheduling, output and operation
+// A bounded connector-private encoding. Public scheduling, output and operation
 // facts remain in their purpose-specific outer carriers.
 message ConnectorEncodedPayload {
   ConnectorEnvelopeHeader header = 1;

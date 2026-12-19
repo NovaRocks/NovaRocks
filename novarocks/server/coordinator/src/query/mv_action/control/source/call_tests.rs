@@ -18,15 +18,15 @@
 use super::*;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderId, ConnectorTableIdentity, DropPolicy, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorErrorKind, ConnectorName,
+    ConnectorTableIdentity, DropPolicy, LocalConnectorBindingEpoch,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Waker;
 
 pub(in crate::query::mv_action::control) struct Fixture {
-    descriptor: ConnectorInstanceDescriptor,
-    epoch: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    epoch: LocalConnectorBindingEpoch,
     pub(in crate::query::mv_action::control) applied: bool,
     pub(in crate::query::mv_action::control) release: AtomicBool,
     pub(in crate::query::mv_action::control) drops: AtomicUsize,
@@ -43,11 +43,11 @@ impl Fixture {
         context: ConnectorRequestContext,
     ) -> Arc<Self> {
         Arc::new(Self {
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("c").unwrap(),
+            descriptor: CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("c").unwrap(),
             },
-            epoch: novarocks_connector_types::testkit::provider_binding_epoch(),
+            epoch: novarocks_connector_types::testkit::local_connector_binding_epoch(),
             applied,
             release: AtomicBool::new(false),
             drops: AtomicUsize::new(0),
@@ -74,7 +74,7 @@ impl Fixture {
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorCatalogMutationOperation::DropTable {
                 table: ConnectorTableIdentity {
-                    instance_id: self.descriptor.instance_id.clone(),
+                    catalog_name: self.descriptor.catalog_name.clone(),
                     namespace: Arc::from("db"),
                     table: Arc::from("mv"),
                 },
@@ -92,10 +92,10 @@ impl Fixture {
     }
 }
 impl ConnectorCatalogMutation for Fixture {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.epoch
     }
     fn execute(
@@ -229,13 +229,13 @@ fn original_call_needed_and_cancelled_borrow_do_not_retire_pending_child() {
     assert!(o.applied_receipt().is_some());
     assert!(o.needed_committed().is_some());
     assert!(o.finalization_context().is_some());
-    assert!(!o.provider_exited());
+    assert!(!o.connector_call_exited());
     drop(o);
     fixture.release();
     call.poll_progress(&mut cx);
     assert_eq!(fixture.drops.load(Ordering::SeqCst), 1);
     assert!(call.state.lock().unwrap().exited);
-    assert!(call.receiving.observation().provider_exited());
+    assert!(call.receiving.observation().connector_call_exited());
 }
 #[test]
 fn actual_noop_has_no_applied_continuation_and_drop_panic_preserves_raw() {

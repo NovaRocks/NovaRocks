@@ -25,7 +25,7 @@ use crate::commit::publication_descriptor::{
     PublicationDescriptor, RecoveryBinding, RecoveryPrincipalScope,
 };
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
-use novarocks_connector_types::ProviderBindingEpoch;
+use novarocks_connector_types::LocalConnectorBindingEpoch;
 use std::sync::Arc;
 
 /// Only the catalog owner constructs this route from its admitted operation.
@@ -102,7 +102,7 @@ impl PreparedRestMutation {
         endpoints: Arc<RestEndpoints>,
         route: MutationRoute,
         descriptor: &PublicationDescriptor,
-        generation: ProviderBindingEpoch,
+        generation: LocalConnectorBindingEpoch,
         preparation: &ConnectorRequestContext,
         expectation: AttributionExpectation,
         keep_document: bool,
@@ -411,7 +411,7 @@ mod tests {
         let stop = ConnectorStopOwner::new();
         let preparation = context(&stop);
         let descriptor = descriptor();
-        let generation = novarocks_connector_types::testkit::provider_binding_epoch();
+        let generation = novarocks_connector_types::testkit::local_connector_binding_epoch();
         endpoints.publication_generation.bind(generation).unwrap();
         let prepared = PreparedRestMutation::prepare(
             endpoints,
@@ -478,7 +478,7 @@ mod tests {
         let endpoints = endpoints(&server).await;
         let stop = ConnectorStopOwner::new();
         let preparation = context(&stop);
-        let generation = novarocks_connector_types::testkit::provider_binding_epoch();
+        let generation = novarocks_connector_types::testkit::local_connector_binding_epoch();
         endpoints.publication_generation.bind(generation).unwrap();
         let ident = TableIdent::new(NamespaceIdent::new("MiX+db".into()), "a b%2B#?".into());
         let body = crate::rest_protocol::wire::CommitTableRequest {
@@ -561,7 +561,7 @@ mod tests {
             let stop = ConnectorStopOwner::new();
             let preparation = context(&stop);
             let endpoints = endpoints(&server).await;
-            let generation = novarocks_connector_types::testkit::provider_binding_epoch();
+            let generation = novarocks_connector_types::testkit::local_connector_binding_epoch();
             endpoints.publication_generation.bind(generation).unwrap();
             let prepared = PreparedRestMutation::prepare(
                 endpoints,
@@ -608,7 +608,7 @@ mod tests {
             Reply::json(200, &serde_json::json!({"defaults":{},"overrides":{}})),
         ));
         let endpoints = endpoints(&server).await;
-        let original = novarocks_connector_types::testkit::provider_binding_epoch();
+        let original = novarocks_connector_types::testkit::local_connector_binding_epoch();
         endpoints.publication_generation.bind(original).unwrap();
         let before = server.requests().len();
         let stop = ConnectorStopOwner::new();
@@ -616,7 +616,7 @@ mod tests {
             endpoints.clone(),
             route(),
             &descriptor(),
-            novarocks_connector_types::testkit::provider_binding_epoch(),
+            novarocks_connector_types::testkit::local_connector_binding_epoch(),
             &context(&stop),
             expectation(),
             false,
@@ -631,7 +631,7 @@ mod tests {
         assert!(
             endpoints
                 .publication_generation
-                .bind(novarocks_connector_types::testkit::provider_binding_epoch())
+                .bind(novarocks_connector_types::testkit::local_connector_binding_epoch())
                 .is_err()
         );
         assert_eq!(
@@ -657,7 +657,7 @@ mod tests {
             endpoints,
             "s3://warehouse",
         );
-        let generation = novarocks_connector_types::testkit::provider_binding_epoch();
+        let generation = novarocks_connector_types::testkit::local_connector_binding_epoch();
         owner.bind_publication_generation(generation).unwrap();
         let operation = OperationToken::from_mutation(
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
@@ -705,7 +705,7 @@ mod tests {
                 CatalogOperation::AlterProperties,
                 None,
                 descriptor.clone(),
-                novarocks_connector_types::testkit::provider_binding_epoch(),
+                novarocks_connector_types::testkit::local_connector_binding_epoch(),
                 context(&stop),
             )
             .await

@@ -194,7 +194,7 @@ fn package_refuses_missing_or_wrong_scan_node_facts() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let binding = connector_binding();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 7),
     };
     let fragment = finish_scan_relation(metadata_relation(&binding, column)).unwrap();
@@ -224,7 +224,7 @@ fn package_refuses_complete_public_source_drift() {
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     use novarocks_connector_types::*;
     let binding = connector_binding();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 7),
     };
     let fragment = finish_scan_relation(metadata_relation(&binding, column)).unwrap();
@@ -310,7 +310,7 @@ fn package_refuses_exact_relation_and_batch_contract_drift() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let binding = connector_binding();
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 7),
     };
     let fragment = finish_scan_relation(metadata_relation(&binding, column)).unwrap();
@@ -497,8 +497,8 @@ fn writer_package_requires_the_exact_public_input_recipe() {
     };
     let read_binding = connector_binding();
     let binding = ConnectorWriteBinding::new(
-        read_binding.descriptor().clone(),
         read_binding.catalog_handle().clone(),
+        read_binding.connector_name().clone(),
     );
     let fields = target
         .target_fields

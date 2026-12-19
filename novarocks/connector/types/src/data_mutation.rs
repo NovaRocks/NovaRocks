@@ -22,15 +22,15 @@ use bytes::Bytes;
 use sha2::{Digest, Sha256};
 
 use crate::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorTableHandle,
-    ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorErrorKind,
+    ConnectorMutationOperationId, ConnectorTableHandle, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey,
 };
 
 pub const CONNECTOR_DATA_MUTATION_CONTRACT_VERSION: u16 = 5;
 pub const CONNECTOR_DATA_MUTATION_DURABLE_WIRE_VERSION: u16 = 4;
 pub const MAX_CONNECTOR_DATA_MUTATION_TARGET_REF_BYTES: usize = 256;
-pub const MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES: usize = 64 * 1024;
+pub const MAX_CONNECTOR_DATA_MUTATION_CONNECTOR_PAYLOAD_BYTES: usize = 64 * 1024;
 
 const REQUEST_DIGEST_DOMAIN: &[u8] = b"novarocks.connector-data-mutation.request.v1\0";
 const PLAN_DIGEST_DOMAIN: &[u8] = b"novarocks.connector-data-mutation.plan.v1\0";
@@ -169,10 +169,10 @@ impl ConnectorDataMutationOperation {
 
     pub fn validate_for_owner(
         &self,
-        owner: &ConnectorProviderBindingKey,
+        owner: &LocalConnectorBindingKey,
     ) -> Result<(), ConnectorError> {
         self.validate()?;
-        if self.table().owner() != &owner.instance_id {
+        if self.table().owner() != &owner.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "connector data mutation table handle does not match the exact owner",
@@ -253,26 +253,26 @@ impl ConnectorDataMutationPlanSummary {
 #[derive(Clone, Eq, PartialEq)]
 pub struct ConnectorDataMutationPlan {
     schema_version: u16,
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     operation_id: ConnectorMutationOperationId,
     operation_kind: Arc<str>,
     request_digest: [u8; 32],
     state_digest: [u8; 32],
     summary: ConnectorDataMutationPlanSummary,
 
-    provider_payload: Bytes,
+    connector_payload: Bytes,
     plan_digest: [u8; 32],
 }
 
 impl ConnectorDataMutationPlan {
     pub fn try_new(
         operation_id: ConnectorMutationOperationId,
-        owner: &ConnectorProviderBindingKey,
+        owner: &LocalConnectorBindingKey,
         operation: &ConnectorDataMutationOperation,
         request_digest: [u8; 32],
         state_digest: [u8; 32],
         summary: ConnectorDataMutationPlanSummary,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
     ) -> Result<Self, ConnectorError> {
         operation.validate_for_owner(owner)?;
         if data_mutation_request_digest(operation_id, owner, operation) != request_digest {
@@ -281,9 +281,9 @@ impl ConnectorDataMutationPlan {
                 "connector data mutation planning request digest or owner is invalid",
             ));
         }
-        validate_provider_payload(&provider_payload, "plan")?;
+        validate_connector_payload(&connector_payload, "plan")?;
         let operation_kind = Arc::from(operation.kind());
-        let plan_digest = plan_digest(request_digest, state_digest, summary, &provider_payload);
+        let plan_digest = plan_digest(request_digest, state_digest, summary, &connector_payload);
         Ok(Self {
             schema_version: CONNECTOR_DATA_MUTATION_CONTRACT_VERSION,
             owner: owner.clone(),
@@ -292,7 +292,7 @@ impl ConnectorDataMutationPlan {
             request_digest,
             state_digest,
             summary,
-            provider_payload,
+            connector_payload,
             plan_digest,
         })
     }
@@ -301,7 +301,7 @@ impl ConnectorDataMutationPlan {
         self.schema_version
     }
 
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
 
@@ -325,8 +325,8 @@ impl ConnectorDataMutationPlan {
         self.summary
     }
 
-    pub fn provider_payload(&self) -> &Bytes {
-        &self.provider_payload
+    pub fn connector_payload(&self) -> &Bytes {
+        &self.connector_payload
     }
 
     pub const fn plan_digest(&self) -> [u8; 32] {
@@ -335,13 +335,13 @@ impl ConnectorDataMutationPlan {
 
     pub fn validate(&self) -> Result<(), ConnectorError> {
         validate_data_mutation_operation_kind(&self.operation_kind)?;
-        validate_provider_payload(&self.provider_payload, "plan")?;
+        validate_connector_payload(&self.connector_payload, "plan")?;
         if self.schema_version != CONNECTOR_DATA_MUTATION_CONTRACT_VERSION
             || plan_digest(
                 self.request_digest,
                 self.state_digest,
                 self.summary,
-                &self.provider_payload,
+                &self.connector_payload,
             ) != self.plan_digest
         {
             return Err(ConnectorError::new(
@@ -352,20 +352,20 @@ impl ConnectorDataMutationPlan {
         Ok(())
     }
 
-    /// Canonical, bounded coordinator-durable representation. The provider
+    /// Canonical, bounded coordinator-durable representation. The connector
     /// payload remains opaque; decoding revalidates immutable identity and
     /// digest before returning a plan.
     pub fn try_to_wire_v1(&self) -> Result<Bytes, ConnectorError> {
         self.validate()?;
         const MAGIC: &[u8; 4] = b"CDP1";
-        let instance_id = self.owner.instance_id.as_str().as_bytes();
+        let catalog_name = self.owner.catalog_name.as_str().as_bytes();
         let operation_kind = self.operation_kind.as_bytes();
-        let payload = self.provider_payload.as_ref();
+        let payload = self.connector_payload.as_ref();
         let mut encoded = Vec::new();
         encoded.extend_from_slice(MAGIC);
         encoded.extend_from_slice(&CONNECTOR_DATA_MUTATION_DURABLE_WIRE_VERSION.to_be_bytes());
         encoded.extend_from_slice(&self.schema_version.to_be_bytes());
-        write_u16_bytes(&mut encoded, instance_id, "plan instance ID")?;
+        write_u16_bytes(&mut encoded, catalog_name, "plan catalog name")?;
         encoded.extend_from_slice(&self.owner.incarnation.to_bytes());
         encoded.extend_from_slice(&self.operation_id.to_bytes());
         write_u16_bytes(&mut encoded, operation_kind, "plan operation kind")?;
@@ -374,7 +374,7 @@ impl ConnectorDataMutationPlan {
         encoded.extend_from_slice(&self.summary.file_count.to_be_bytes());
         encoded.extend_from_slice(&self.summary.row_count.to_be_bytes());
         encoded.extend_from_slice(&self.summary.total_bytes.to_be_bytes());
-        write_u32_bytes(&mut encoded, payload, "plan provider payload")?;
+        write_u32_bytes(&mut encoded, payload, "plan connector payload")?;
         encoded.extend_from_slice(&self.plan_digest);
         Ok(Bytes::from(encoded))
     }
@@ -389,8 +389,8 @@ impl ConnectorDataMutationPlan {
             ));
         }
         let schema_version = reader.read_u16()?;
-        let instance_id = ConnectorInstanceId::parse(reader.read_utf8_u16("instance ID")?)?;
-        let incarnation = ProviderBindingEpoch::from_bytes(reader.read_array()?);
+        let catalog_name = CatalogName::parse(reader.read_utf8_u16("catalog name")?)?;
+        let incarnation = LocalConnectorBindingEpoch::from_bytes(reader.read_array()?);
         let operation_id = ConnectorMutationOperationId::from_bytes(reader.read_array()?);
         let operation_kind: Arc<str> = Arc::from(reader.read_utf8_u16("operation kind")?);
         let request_digest = reader.read_array()?;
@@ -400,13 +400,13 @@ impl ConnectorDataMutationPlan {
             reader.read_u64()?,
             reader.read_u64()?,
         );
-        let provider_payload = Bytes::copy_from_slice(reader.read_bytes_u32("provider payload")?);
+        let connector_payload = Bytes::copy_from_slice(reader.read_bytes_u32("connector payload")?);
         let plan_digest = reader.read_array()?;
         reader.finish()?;
         let plan = Self {
             schema_version,
-            owner: ConnectorProviderBindingKey {
-                instance_id,
+            owner: LocalConnectorBindingKey {
+                catalog_name,
                 incarnation,
             },
             operation_id,
@@ -415,7 +415,7 @@ impl ConnectorDataMutationPlan {
             state_digest,
             summary,
 
-            provider_payload,
+            connector_payload,
             plan_digest,
         };
         plan.validate()?;
@@ -434,7 +434,7 @@ impl fmt::Debug for ConnectorDataMutationPlan {
             .field("request_digest", &self.request_digest)
             .field("state_digest", &self.state_digest)
             .field("summary", &self.summary)
-            .field("provider_payload_len", &self.provider_payload.len())
+            .field("connector_payload_len", &self.connector_payload.len())
             .field("plan_digest", &self.plan_digest)
             .finish()
     }
@@ -442,35 +442,35 @@ impl fmt::Debug for ConnectorDataMutationPlan {
 #[derive(Clone, Eq, PartialEq)]
 pub struct ConnectorDataMutationReceipt {
     deleted_rows: Option<u64>,
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     operation_id: ConnectorMutationOperationId,
     operation_kind: Arc<str>,
     request_digest: [u8; 32],
     plan_digest: [u8; 32],
     state_digest: [u8; 32],
     summary: ConnectorDataMutationPlanSummary,
-    provider_payload: Bytes,
-    provider_payload_digest: [u8; 32],
+    connector_payload: Bytes,
+    connector_payload_digest: [u8; 32],
 }
 
 impl ConnectorDataMutationReceipt {
     pub fn try_new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         operation_id: ConnectorMutationOperationId,
         operation_kind: impl Into<Arc<str>>,
         request_digest: [u8; 32],
         plan_digest: [u8; 32],
         state_digest: [u8; 32],
         summary: ConnectorDataMutationPlanSummary,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
     ) -> Result<Self, ConnectorError> {
         let operation_kind = operation_kind.into();
         validate_data_mutation_operation_kind(&operation_kind)?;
-        validate_provider_payload(&provider_payload, "receipt")?;
-        let provider_payload_digest =
-            digest_with_domain(RECEIPT_PAYLOAD_DIGEST_DOMAIN, provider_payload.as_ref());
+        validate_connector_payload(&connector_payload, "receipt")?;
+        let connector_payload_digest =
+            digest_with_domain(RECEIPT_PAYLOAD_DIGEST_DOMAIN, connector_payload.as_ref());
         Ok(Self {
             deleted_rows: None,
             descriptor,
@@ -481,16 +481,16 @@ impl ConnectorDataMutationReceipt {
             plan_digest,
             state_digest,
             summary,
-            provider_payload,
-            provider_payload_digest,
+            connector_payload,
+            connector_payload_digest,
         })
     }
 
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    pub const fn incarnation(&self) -> ProviderBindingEpoch {
+    pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
 
@@ -518,12 +518,12 @@ impl ConnectorDataMutationReceipt {
         self.summary
     }
 
-    pub fn provider_payload(&self) -> &Bytes {
-        &self.provider_payload
+    pub fn connector_payload(&self) -> &Bytes {
+        &self.connector_payload
     }
 
-    pub const fn provider_payload_digest(&self) -> [u8; 32] {
-        self.provider_payload_digest
+    pub const fn connector_payload_digest(&self) -> [u8; 32] {
+        self.connector_payload_digest
     }
 
     pub const fn deleted_rows(&self) -> Option<u64> {
@@ -541,7 +541,7 @@ impl ConnectorDataMutationReceipt {
 
     pub fn validate(&self) -> Result<(), ConnectorError> {
         validate_data_mutation_operation_kind(&self.operation_kind)?;
-        validate_provider_payload(&self.provider_payload, "receipt")?;
+        validate_connector_payload(&self.connector_payload, "receipt")?;
         if let Some(rows) = self.deleted_rows
             && (self.operation_kind.as_ref() != DELETE_KIND || i64::try_from(rows).is_err())
         {
@@ -551,8 +551,8 @@ impl ConnectorDataMutationReceipt {
         }
         if digest_with_domain(
             RECEIPT_PAYLOAD_DIGEST_DOMAIN,
-            self.provider_payload.as_ref(),
-        ) != self.provider_payload_digest
+            self.connector_payload.as_ref(),
+        ) != self.connector_payload_digest
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -565,17 +565,17 @@ impl ConnectorDataMutationReceipt {
     pub fn try_to_wire_v1(&self) -> Result<Bytes, ConnectorError> {
         self.validate()?;
         const MAGIC: &[u8; 4] = b"CDR1";
-        let provider_id = self.descriptor.provider_id.as_str().as_bytes();
-        let instance_id = self.descriptor.instance_id.as_str().as_bytes();
+        let connector_name = self.descriptor.connector_name.as_str().as_bytes();
+        let catalog_name = self.descriptor.catalog_name.as_str().as_bytes();
         let operation_kind = self.operation_kind.as_bytes();
-        let payload = self.provider_payload.as_ref();
+        let payload = self.connector_payload.as_ref();
         let mut encoded = Vec::with_capacity(
             MAGIC.len()
                 + 2
                 + 2
-                + provider_id.len()
+                + connector_name.len()
                 + 2
-                + instance_id.len()
+                + catalog_name.len()
                 + 16
                 + 16
                 + 2
@@ -591,8 +591,8 @@ impl ConnectorDataMutationReceipt {
         );
         encoded.extend_from_slice(MAGIC);
         encoded.extend_from_slice(&CONNECTOR_DATA_MUTATION_DURABLE_WIRE_VERSION.to_be_bytes());
-        write_u16_bytes(&mut encoded, provider_id, "receipt provider ID")?;
-        write_u16_bytes(&mut encoded, instance_id, "receipt instance ID")?;
+        write_u16_bytes(&mut encoded, connector_name, "receipt connector name")?;
+        write_u16_bytes(&mut encoded, catalog_name, "receipt catalog name")?;
         encoded.extend_from_slice(&self.incarnation.to_bytes());
         encoded.extend_from_slice(&self.operation_id.to_bytes());
         write_u16_bytes(&mut encoded, operation_kind, "receipt operation kind")?;
@@ -606,8 +606,8 @@ impl ConnectorDataMutationReceipt {
         if let Some(rows) = self.deleted_rows {
             encoded.extend_from_slice(&rows.to_be_bytes());
         }
-        write_u32_bytes(&mut encoded, payload, "receipt provider payload")?;
-        encoded.extend_from_slice(&self.provider_payload_digest);
+        write_u32_bytes(&mut encoded, payload, "receipt connector payload")?;
+        encoded.extend_from_slice(&self.connector_payload_digest);
         Ok(Bytes::from(encoded))
     }
 
@@ -620,9 +620,9 @@ impl ConnectorDataMutationReceipt {
                 "unsupported connector data mutation receipt wire version",
             ));
         }
-        let provider_id = super::ConnectorProviderId::parse(reader.read_utf8_u16("provider ID")?)?;
-        let instance_id = ConnectorInstanceId::parse(reader.read_utf8_u16("instance ID")?)?;
-        let incarnation = ProviderBindingEpoch::from_bytes(reader.read_array()?);
+        let connector_name = super::ConnectorName::parse(reader.read_utf8_u16("connector name")?)?;
+        let catalog_name = CatalogName::parse(reader.read_utf8_u16("catalog name")?)?;
+        let incarnation = LocalConnectorBindingEpoch::from_bytes(reader.read_array()?);
         let operation_id = ConnectorMutationOperationId::from_bytes(reader.read_array()?);
         let operation_kind = reader.read_utf8_u16("operation kind")?;
         let request_digest = reader.read_array()?;
@@ -638,13 +638,13 @@ impl ConnectorDataMutationReceipt {
             1 => Some(reader.read_u64()?),
             _ => return Err(corrupt("invalid connector delete count presence flag")),
         };
-        let provider_payload = Bytes::copy_from_slice(reader.read_bytes_u32("provider payload")?);
-        let provider_payload_digest = reader.read_array()?;
+        let connector_payload = Bytes::copy_from_slice(reader.read_bytes_u32("connector payload")?);
+        let connector_payload_digest = reader.read_array()?;
         reader.finish()?;
         let receipt = Self::try_new(
-            ConnectorInstanceDescriptor {
-                provider_id,
-                instance_id,
+            CatalogConnectorBinding {
+                connector_name,
+                catalog_name,
             },
             incarnation,
             operation_id,
@@ -653,10 +653,10 @@ impl ConnectorDataMutationReceipt {
             plan_digest,
             state_digest,
             summary,
-            provider_payload,
+            connector_payload,
         )?;
         let receipt = receipt.try_with_deleted_rows(deleted_rows)?;
-        if receipt.provider_payload_digest != provider_payload_digest {
+        if receipt.connector_payload_digest != connector_payload_digest {
             return Err(corrupt(
                 "connector data mutation receipt payload digest does not match wire",
             ));
@@ -677,22 +677,22 @@ impl fmt::Debug for ConnectorDataMutationReceipt {
             .field("plan_digest", &self.plan_digest)
             .field("state_digest", &self.state_digest)
             .field("summary", &self.summary)
-            .field("provider_payload_len", &self.provider_payload.len())
-            .field("provider_payload_digest", &self.provider_payload_digest)
+            .field("connector_payload_len", &self.connector_payload.len())
+            .field("connector_payload_digest", &self.connector_payload_digest)
             .field("deleted_rows", &self.deleted_rows)
             .finish()
     }
 }
 pub fn data_mutation_request_digest(
     operation_id: ConnectorMutationOperationId,
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     operation: &ConnectorDataMutationOperation,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(REQUEST_DIGEST_DOMAIN);
     hasher.update(CONNECTOR_DATA_MUTATION_CONTRACT_VERSION.to_be_bytes());
     hasher.update(operation_id.to_bytes());
-    digest_bytes(&mut hasher, owner.instance_id.as_str().as_bytes());
+    digest_bytes(&mut hasher, owner.catalog_name.as_str().as_bytes());
     hasher.update(owner.incarnation.to_bytes());
     operation.digest_into(&mut hasher);
     hasher.finalize().into()
@@ -703,7 +703,7 @@ fn plan_digest(
     state_digest: [u8; 32],
     summary: ConnectorDataMutationPlanSummary,
 
-    provider_payload: &Bytes,
+    connector_payload: &Bytes,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(PLAN_DIGEST_DOMAIN);
@@ -711,7 +711,7 @@ fn plan_digest(
     hasher.update(request_digest);
     hasher.update(state_digest);
     summary.digest_into(&mut hasher);
-    digest_bytes(&mut hasher, provider_payload);
+    digest_bytes(&mut hasher, connector_payload);
     hasher.finalize().into()
 }
 
@@ -849,8 +849,8 @@ fn validate_bounded_text(value: &str, max: usize, field: &str) -> Result<(), Con
     Ok(())
 }
 
-fn validate_provider_payload(payload: &Bytes, kind: &str) -> Result<(), ConnectorError> {
-    if payload.len() > MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES {
+fn validate_connector_payload(payload: &Bytes, kind: &str) -> Result<(), ConnectorError> {
+    if payload.len() > MAX_CONNECTOR_DATA_MUTATION_CONNECTOR_PAYLOAD_BYTES {
         return Err(ConnectorError::new(
             ConnectorErrorKind::ResourceExhausted,
             format!("connector data mutation {kind} payload exceeds the hard limit"),

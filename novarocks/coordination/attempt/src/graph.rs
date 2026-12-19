@@ -22,7 +22,7 @@ use crate::start::{FrozenCreation, FrozenTaskGraph};
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::descriptor::FragmentNodeId;
 use novarocks_execution_types::{
-    ExchangeDeliveryRequirement, ExchangeEdgeId, ParticipationRef, PlanNodeId, StageRef,
+    ExchangeDeliveryRequirement, ExchangeEdgeId, NodeExecutionRef, PlanNodeId, StageRef,
     TaskIdentity,
 };
 use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskNode {
     identity: TaskIdentity,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     fragment_id: u32,
     task_key: UniqueId,
     split_plan_nodes: Box<[PlanNodeId]>,
@@ -41,8 +41,8 @@ impl TaskNode {
     pub const fn identity(&self) -> TaskIdentity {
         self.identity
     }
-    pub const fn participation(&self) -> ParticipationRef {
-        self.participation
+    pub const fn node_execution(&self) -> NodeExecutionRef {
+        self.node_execution
     }
     pub const fn task_id(&self) -> TaskId {
         self.identity.task_id()
@@ -117,7 +117,7 @@ pub struct TaskGraph {
     edges: BTreeMap<ExchangeEdgeId, EdgeNode>,
     outbound: BTreeMap<TaskIdentity, Vec<ExchangeEdgeId>>,
     producer_stages: BTreeMap<StageId, BTreeSet<StageId>>,
-    participations: BTreeSet<ParticipationRef>,
+    node_executions: BTreeSet<NodeExecutionRef>,
     seeds: BTreeMap<TaskId, FrozenCreation>,
 }
 impl TaskGraph {
@@ -127,19 +127,19 @@ impl TaskGraph {
         let execution_id = input.root.query_execution_id();
         let mut tasks = BTreeMap::new();
         let mut seeds = BTreeMap::new();
-        let mut participations = BTreeSet::new();
+        let mut node_executions = BTreeSet::new();
         let mut coordinator = None;
         for (key, task) in input.tasks {
             if key != task.identity.task_id()
                 || task.identity.query_execution_id() != execution_id
-                || task.participation.query_execution_id() != execution_id
-                || task.participation.worker_process_id() != task.identity.worker_process_id()
+                || task.node_execution.query_execution_id() != execution_id
+                || task.node_execution.worker_process_id() != task.identity.worker_process_id()
             {
                 return Err(TaskExecutionError::Schedule(
-                    "frozen Task identity or participation differs from its graph key".into(),
+                    "frozen Task identity or node execution differs from its graph key".into(),
                 ));
             }
-            let process = task.participation.coordinator_process_id();
+            let process = task.node_execution.coordinator_process_id();
             if coordinator.is_some_and(|expected| expected != process) {
                 return Err(TaskExecutionError::Schedule(
                     "frozen graph contains multiple coordinator processes".into(),
@@ -158,13 +158,13 @@ impl TaskGraph {
                     "frozen Task repeats a split plan node".into(),
                 ));
             }
-            participations.insert(task.participation);
+            node_executions.insert(task.node_execution);
             seeds.insert(key, task.creation);
             tasks.insert(
                 key,
                 TaskNode {
                     identity: task.identity,
-                    participation: task.participation,
+                    node_execution: task.node_execution,
                     fragment_id: task.fragment_id,
                     task_key: task.task_key,
                     split_plan_nodes: task.split_plan_nodes,
@@ -264,7 +264,7 @@ impl TaskGraph {
             edges,
             outbound,
             producer_stages,
-            participations,
+            node_executions,
             seeds,
         })
     }
@@ -304,21 +304,21 @@ impl TaskGraph {
     }
     /// Resolve only an existing frozen row. Validation fixed one coordinator
     /// for this graph, so this key lookup needs no backend-wide scan and
-    /// creates no participation owner, access right or scheduling authority.
-    pub(crate) fn participation_on_backend(
+    /// creates no node execution owner, access right or scheduling authority.
+    pub(crate) fn node_execution_on_backend(
         &self,
         backend: novarocks_cluster_types::WorkerProcessId,
-    ) -> Option<ParticipationRef> {
+    ) -> Option<NodeExecutionRef> {
         let root = self.tasks.get(&self.root_task)?;
-        let key = ParticipationRef::new(
+        let key = NodeExecutionRef::new(
             self.execution_id,
-            root.participation().coordinator_process_id(),
+            root.node_execution().coordinator_process_id(),
             backend,
         );
-        self.participations.get(&key).copied()
+        self.node_executions.get(&key).copied()
     }
-    pub fn participations(&self) -> impl ExactSizeIterator<Item = &ParticipationRef> {
-        self.participations.iter()
+    pub fn node_executions(&self) -> impl ExactSizeIterator<Item = &NodeExecutionRef> {
+        self.node_executions.iter()
     }
     pub(crate) fn into_seeds(mut self) -> (Self, BTreeMap<TaskId, FrozenCreation>) {
         let seeds = std::mem::take(&mut self.seeds);

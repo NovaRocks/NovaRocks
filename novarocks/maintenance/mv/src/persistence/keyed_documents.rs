@@ -23,12 +23,12 @@ use crate::management::ManagedMvTarget;
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCommittedVersion, ConnectorControlRuntimeId,
-    ConnectorCurrentView, ConnectorDocumentFormat, ConnectorError, ConnectorErrorKind,
-    ConnectorExactSemanticRevision, ConnectorIcebergViewVersion, ConnectorInstanceId,
-    ConnectorObjectKind, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableIdentity,
-    ConnectorTableObjectBindingFailure, ConnectorViewDialect, ConnectorViewIdentity,
-    ProviderBindingEpoch,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCommittedVersion,
+    ConnectorControlRuntimeId, ConnectorCurrentView, ConnectorDocumentFormat, ConnectorError,
+    ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorIcebergViewVersion, ConnectorName,
+    ConnectorObjectKind, ConnectorTableIdentity, ConnectorTableObjectBindingFailure,
+    ConnectorViewDialect, ConnectorViewIdentity, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey,
 };
 use std::collections::BTreeMap;
 
@@ -372,7 +372,7 @@ pub fn keyed_configuration_slot_change(
         )]),
     })
 }
-/// Same-value handovers remain real commits; only the provider fills writer.
+/// Same-value handovers remain real commits; only the connector fills writer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MvPublicViewObservation {
     pub identity: ConnectorViewIdentity,
@@ -644,7 +644,7 @@ pub fn resolve_historical_view_publication(
     })
 }
 
-/// Decodes exact management documents from the provider's storage observation.
+/// Decodes exact management documents from the connector's storage observation.
 /// Whether the data publication can serve a rewrite is decided independently.
 // Design: ADR-0278 (docs/adr/ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md)
 pub fn resolve_current_view_documents(
@@ -714,7 +714,7 @@ fn resolve_current_view_documents_impl(
     if storage_table.catalog.is_some()
         || storage_table.namespace.as_ref() != [view.table.namespace.clone()]
         || storage_table.name != view.table.table
-        || public_view.identity.instance_id != view.table.instance_id
+        || public_view.identity.catalog_name != view.table.catalog_name
     {
         return contract("public view does not name the observed storage table");
     }
@@ -741,7 +741,7 @@ fn resolve_current_view_documents_impl(
                     .definition
                     .default_catalog
                     .as_deref()
-                    .unwrap_or(public_view.identity.instance_id.as_str())
+                    .unwrap_or(public_view.identity.catalog_name.as_str())
                     .to_owned(),
                 default_namespace: metadata.definition.default_namespace.to_string(),
             },
@@ -760,8 +760,8 @@ fn resolve_current_documents(
     if view.metadata_version.snapshot_id() != view.current_snapshot {
         return contract("MV keyed metadata version and current snapshot disagree");
     }
-    if catalog.catalog_name() != &view.table.instance_id
-        || view.owner.instance_id != view.table.instance_id
+    if catalog.catalog_name() != &view.table.catalog_name
+        || view.owner.catalog_name != view.table.catalog_name
     {
         return contract("keyed view catalog owner mismatch");
     }
@@ -1073,7 +1073,7 @@ impl MvKeyedDocumentProjection {
     pub fn identity(&self) -> novarocks_sql::compiler::MvIdentity {
         let public = self.public_view();
         novarocks_sql::compiler::MvIdentity::new(
-            public.identity.instance_id.clone(),
+            public.identity.catalog_name.clone(),
             public.version.uuid,
         )
     }
@@ -1151,7 +1151,7 @@ impl MvKeyedDocumentProjection {
     }
     pub fn target(&self) -> crate::product::MvTarget {
         crate::product::MvTarget::from_parts(
-            Some(self.source.target.instance_id.as_str()),
+            Some(self.source.target.catalog_name.as_str()),
             &self.source.target.namespace,
             &self.source.target.table,
         )
@@ -1206,7 +1206,7 @@ fn keyed_view_from_fixture(
     for occurrence in &f.binding.occurrences {
         let raw = super::exact_revision::restore_persisted_object(&occurrence.object_id).unwrap();
         let source = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             &raw,
             Some(17),
         )
@@ -1220,7 +1220,7 @@ fn keyed_view_from_fixture(
         });
     }
     let table = ConnectorTableIdentity {
-        instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+        catalog_name: CatalogName::parse("ice").unwrap(),
         namespace: "sales".into(),
         table: "mv".into(),
     };
@@ -1261,7 +1261,7 @@ fn keyed_view_from_fixture(
         vec![]
     };
     let catalog = CatalogHandle::new(
-        table.instance_id.clone(),
+        table.catalog_name.clone(),
         CatalogVersion::from_bytes([1; 32]),
     );
     let slots = BTreeMap::from([(
@@ -1272,9 +1272,9 @@ fn keyed_view_from_fixture(
         },
     )]);
     let view = KeyedDocumentView {
-        owner: ConnectorProviderBindingKey {
-            instance_id: table.instance_id.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([3; 16]),
+        owner: LocalConnectorBindingKey {
+            catalog_name: table.catalog_name.clone(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([3; 16]),
         },
         table,
         object_id: f.object_id,
@@ -1348,7 +1348,7 @@ mod view_document_tests {
                     let object = restore_persisted_object(&occurrence.object_id).unwrap();
                     let revision =
                         ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                            ConnectorProviderId::parse("iceberg").unwrap(),
+                            ConnectorName::parse("iceberg").unwrap(),
                             &object,
                             snapshot,
                         )
@@ -1422,7 +1422,7 @@ mod view_document_tests {
         );
 
         let identity = ConnectorViewIdentity {
-            instance_id: original.table.instance_id.clone(),
+            catalog_name: original.table.catalog_name.clone(),
             namespace: "sales".into(),
             view: "public_mv".into(),
         };

@@ -19,8 +19,8 @@ use super::*;
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
 use novarocks_connector_api::{
-    ConnectorReadProgramCompiler, ConnectorWriteRecipeCompiler, PureProviderCatalogError,
-    PureProviderManifestEntry, PureProviderProgramDefinition,
+    ConnectorReadProgramCompiler, ConnectorWriteRecipeCompiler, PureConnectorCatalogError,
+    PureConnectorManifestEntry, PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::*;
 use novarocks_physical_plan::*;
@@ -44,7 +44,7 @@ enum Refuse {
 }
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert_eq!(phase, CompilePhase::ProviderValidation);
+        assert_eq!(phase, CompilePhase::ConnectorValidation);
         assert!(units <= 256);
         let mut trace = self.trace.lock().unwrap();
         trace.push(units);
@@ -75,17 +75,14 @@ fn causes() -> [CompileControlError; 3] {
         CompileControlError::ResourceExhausted,
     ]
 }
-fn id(name: &str) -> ConnectorProviderId {
-    ConnectorProviderId::parse(name).unwrap()
+fn id(name: &str) -> ConnectorName {
+    ConnectorName::parse(name).unwrap()
 }
 fn binding(name: &str) -> ConnectorReadBinding {
-    let instance = ConnectorInstanceId::parse("lake").unwrap();
+    let selected_catalog_name = CatalogName::parse("lake").unwrap();
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: id(name),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        id(name),
     )
 }
 fn payload(
@@ -95,7 +92,7 @@ fn payload(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             kind,
         ),
@@ -117,16 +114,16 @@ fn add_scan(
     builder: &mut FragmentBuilder,
     node: NodeId,
     occurrence: u32,
-    provider: &str,
+    connector: &str,
     width: usize,
 ) -> (Vec<ValueId>, FrozenConnectorRead) {
-    let binding = binding(provider);
+    let binding = binding(connector);
     let relation_payload = ConnectorReadRelationPayload::new(
         ConnectorReadRelationKind::Table,
         payload(&binding, ConnectorCodecCategory::ReadTable, b"table"),
         payload(&binding, ConnectorCodecCategory::ReadView, b"view"),
     );
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: payload(&binding, ConnectorCodecCategory::ReadColumn, b"column"),
     };
     let output = (0..width)
@@ -134,7 +131,7 @@ fn add_scan(
             builder
                 .add_value(
                     integer(),
-                    ValueOrigin::ProviderField {
+                    ValueOrigin::ConnectorField {
                         scan_node: node,
                         field: column.clone(),
                     },
@@ -146,9 +143,9 @@ fn add_scan(
         .add_scan(
             node,
             NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(occurrence),
+                occurrence: ConnectorReadOccurrenceId::new(occurrence),
                 relation: Box::new(Relation::Data(DataRelation {
-                    read: ProviderReadReference {
+                    read: ConnectorReadReference {
                         binding: binding.clone(),
                         input_version: ExactInputVersion::try_new([9]).unwrap(),
                         relation: relation_payload.clone(),
@@ -164,7 +161,7 @@ fn add_scan(
                     predicate_guarantees: Box::default(),
                     provided_properties: properties(),
                 })),
-                provider_outputs: output
+                connector_outputs: output
                     .iter()
                     .map(|value| (column.clone(), *value))
                     .collect(),
@@ -220,10 +217,10 @@ fn add_writer(
     builder: &mut FragmentBuilder,
     input_node: NodeId,
     input: ValueId,
-    provider: &str,
+    connector: &str,
 ) -> (NodeId, ConnectorWriteRecipeDraft, FragmentCuts) {
     let node = NodeId::new(50);
-    let binding = binding(provider);
+    let binding = binding(connector);
     let handle = payload(&binding, ConnectorCodecCategory::WriteHandle, b"writer");
     let token = ConnectorWriteFieldToken::from_bytes([4; 32]);
     let specs = [
@@ -375,8 +372,8 @@ fn add_writer(
     };
     let draft = ConnectorWriteRecipeDraft::try_new(
         ConnectorWriteBinding::new(
-            binding.descriptor().clone(),
             binding.catalog_handle().clone(),
+            binding.connector_name().clone(),
         ),
         handle,
         ConnectorWriteInputShape::Data {
@@ -391,10 +388,10 @@ fn add_writer(
 }
 
 fn checked_package(
-    read_provider: Option<&str>,
+    read_connector: Option<&str>,
     read_count: usize,
     width: usize,
-    write_provider: Option<&str>,
+    write_connector: Option<&str>,
     sparse_max: bool,
 ) -> Arc<FragmentPackage> {
     let mut builder = FragmentBuilder::new(FragmentId::new(90));
@@ -402,16 +399,16 @@ fn checked_package(
     let mut writes = BTreeMap::new();
     let mut inputs = Vec::new();
     let mut columns = Vec::new();
-    if let Some(provider) = read_provider {
+    if let Some(connector) = read_connector {
         for i in 0..read_count {
             let node = if sparse_max {
                 assert_eq!(read_count, 1);
-                assert!(write_provider.is_none());
+                assert!(write_connector.is_none());
                 NodeId::new(u32::MAX)
             } else {
                 NodeId::new(10 + i as u32)
             };
-            let (values, frozen) = add_scan(&mut builder, node, 200 + i as u32, provider, width);
+            let (values, frozen) = add_scan(&mut builder, node, 200 + i as u32, connector, width);
             scans.insert(node, frozen);
             inputs.push(node);
             columns.push(values);
@@ -455,9 +452,9 @@ fn checked_package(
             .unwrap();
         (node, output)
     };
-    let (sink, cuts) = if let Some(provider) = write_provider {
+    let (sink, cuts) = if let Some(connector) = write_connector {
         assert_eq!(values.len(), 1);
-        let (writer, draft, cuts) = add_writer(&mut builder, root, values[0], provider);
+        let (writer, draft, cuts) = add_writer(&mut builder, root, values[0], connector);
         root = writer;
         writes.insert(writer, draft);
         (
@@ -515,16 +512,16 @@ enum Behavior {
     ObserveWritePrivate,
 }
 struct Port {
-    provider: ConnectorProviderId,
+    connector: ConnectorName,
     behavior: Behavior,
     reads: AtomicUsize,
     writes: AtomicUsize,
     seen: Mutex<Vec<usize>>,
 }
 impl Port {
-    fn new(provider: &str, behavior: Behavior) -> Arc<Self> {
+    fn new(connector: &str, behavior: Behavior) -> Arc<Self> {
         Arc::new(Self {
-            provider: id(provider),
+            connector: id(connector),
             behavior,
             reads: AtomicUsize::new(0),
             writes: AtomicUsize::new(0),
@@ -535,7 +532,7 @@ impl Port {
         &self,
         control: &dyn PureCompileControl,
         write: bool,
-    ) -> Result<(), PureProviderCompileError<ConnectorError>> {
+    ) -> Result<(), PureConnectorCompileError<ConnectorError>> {
         self.seen
             .lock()
             .unwrap()
@@ -543,12 +540,12 @@ impl Port {
         if matches!(self.behavior, Behavior::ObservePrivate)
             || (write && matches!(self.behavior, Behavior::ObserveWritePrivate))
         {
-            control.checkpoint(CompilePhase::ProviderValidation, 17)?;
+            control.checkpoint(CompilePhase::ConnectorValidation, 17)?;
         }
         if matches!(self.behavior, Behavior::Reject)
             || (write && matches!(self.behavior, Behavior::RejectWrite))
         {
-            return Err(PureProviderCompileError::Provider(ConnectorError::new(
+            return Err(PureConnectorCompileError::Connector(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "private table rejected",
             )));
@@ -562,12 +559,12 @@ impl ConnectorReadProgramCompiler for Port {
         &self,
         input: &FrozenConnectorRead,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<ConnectorError>> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.observe(control, false)?;
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         let original = input.scan().recipe();
-        assert_eq!(original.binding().descriptor().provider_id, self.provider);
+        assert_eq!(*original.binding().connector_name(), self.connector);
         assert_eq!(original.relation().kind(), ConnectorReadRelationKind::Table);
         assert_eq!(original.relation().table().payload().as_ref(), b"table");
         assert_eq!(original.relation().view().payload().as_ref(), b"view");
@@ -601,7 +598,7 @@ impl ConnectorReadProgramCompiler for Port {
             original.columns().iter().map(canonical).collect(),
         )
         .map_err(|e| {
-            PureProviderCompileError::Provider(ConnectorError::new(
+            PureConnectorCompileError::Connector(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 e.to_string(),
             ))
@@ -614,11 +611,11 @@ impl ConnectorWriteRecipeCompiler for Port {
         &self,
         input: &ConnectorWriteRecipeDraft,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<ConnectorError>> {
         self.writes.fetch_add(1, Ordering::Relaxed);
         self.observe(control, true)?;
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
-        assert_eq!(input.binding().descriptor().provider_id, self.provider);
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
+        assert_eq!(*input.binding().connector_name(), self.connector);
         assert_eq!(input.payload().payload().as_ref(), b"writer");
         let ConnectorWriteInputShape::Data { fields } = input.input() else {
             panic!("fixture admits only exact data writer")
@@ -639,22 +636,22 @@ impl ConnectorWriteRecipeCompiler for Port {
             ),
             input.input().clone(),
         )
-        .map_err(PureProviderCompileError::Provider)
+        .map_err(PureConnectorCompileError::Connector)
     }
 }
 fn catalogue(
     port: &Arc<Port>,
     read: bool,
     write: bool,
-) -> PureProviderProgramCatalog<ConnectorError> {
-    PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            port.provider.clone(),
+) -> PureConnectorProgramCatalog<ConnectorError> {
+    PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            port.connector.clone(),
             read,
             write,
         )],
-        vec![PureProviderProgramDefinition::new(
-            port.provider.clone(),
+        vec![PureConnectorProgramDefinition::new(
+            port.connector.clone(),
             read.then(|| {
                 Arc::clone(port) as Arc<dyn ConnectorReadProgramCompiler<Error = ConnectorError>>
             }),
@@ -672,7 +669,7 @@ fn sparse_max_scan_retains_the_same_package_and_complete_public_scan_facts() {
     let package = checked_package(Some("alpha"), 1, 1, None, true);
     let port = Port::new("alpha", Behavior::Normal);
     let control = Control::default();
-    let result = validate_fragment_providers(
+    let result = validate_fragment_connectors(
         Arc::clone(&package),
         &catalogue(&port, true, false),
         &control,
@@ -729,7 +726,7 @@ fn repeated_source_occurrences_and_writer_each_compile_once_with_exact_node_keys
     );
     let port = Port::new("alpha", Behavior::Normal);
     let control = Control::default();
-    let result = validate_fragment_providers(
+    let result = validate_fragment_connectors(
         Arc::clone(&package),
         &catalogue(&port, true, true),
         &control,
@@ -762,10 +759,10 @@ fn repeated_source_occurrences_and_writer_each_compile_once_with_exact_node_keys
 }
 
 #[test]
-fn empty_provider_package_returns_no_recipes_or_private_callbacks() {
+fn empty_connector_package_returns_no_recipes_or_private_callbacks() {
     let package = checked_package(None, 0, 0, None, false);
     let port = Port::new("alpha", Behavior::Normal);
-    let result = validate_fragment_providers(
+    let result = validate_fragment_connectors(
         Arc::clone(&package),
         &catalogue(&port, true, true),
         &Control::default(),
@@ -778,7 +775,7 @@ fn empty_provider_package_returns_no_recipes_or_private_callbacks() {
 }
 
 #[test]
-fn unknown_provider_wrong_facet_and_private_refusal_keep_the_exact_read_node() {
+fn unknown_connector_wrong_facet_and_private_refusal_keep_the_exact_read_node() {
     let package = checked_package(Some("alpha"), 1, 1, None, true);
     let cases = [
         (Port::new("other", Behavior::Normal), true, false, 0),
@@ -786,35 +783,35 @@ fn unknown_provider_wrong_facet_and_private_refusal_keep_the_exact_read_node() {
         (Port::new("alpha", Behavior::Reject), true, false, 2),
     ];
     for (port, read, write, case) in cases {
-        let error = match validate_fragment_providers(
+        let error = match validate_fragment_connectors(
             Arc::clone(&package),
             &catalogue(&port, read, write),
             &Control::default(),
         ) {
-            Ok(_) => panic!("invalid provider input returned a fragment"),
+            Ok(_) => panic!("invalid connector input returned a fragment"),
             Err(error) => error,
         };
-        let ProviderPreparationError::Read { node, error } = error else {
+        let ConnectorPreparationError::Read { node, error } = error else {
             panic!("missing exact read error owner")
         };
         assert_eq!(node, NodeId::new(u32::MAX));
         match (case, error) {
             (
                 0,
-                PureProviderProgramError::Catalog(PureProviderCatalogError::MissingProvider(
+                PureConnectorProgramError::Catalog(PureConnectorCatalogError::MissingConnector(
                     actual,
                 )),
             ) => assert_eq!(actual, id("alpha")),
             (
                 1,
-                PureProviderProgramError::Catalog(PureProviderCatalogError::ReadUnavailable(
+                PureConnectorProgramError::Catalog(PureConnectorCatalogError::ReadUnavailable(
                     actual,
                 )),
             ) => assert_eq!(actual, id("alpha")),
-            (2, PureProviderProgramError::Provider(actual)) => {
+            (2, PureConnectorProgramError::Connector(actual)) => {
                 assert_eq!(actual.message(), "private table rejected")
             }
-            _ => panic!("provider failure lost its category"),
+            _ => panic!("connector failure lost its category"),
         }
         assert_eq!(port.reads.load(Ordering::Relaxed), usize::from(case == 2));
         assert_eq!(port.writes.load(Ordering::Relaxed), 0);
@@ -825,7 +822,7 @@ fn unknown_provider_wrong_facet_and_private_refusal_keep_the_exact_read_node() {
 fn writer_failure_after_valid_reads_never_publishes_a_partial_fragment() {
     let package = checked_package(Some("alpha"), 1, 1, Some("missing"), false);
     let port = Port::new("alpha", Behavior::Normal);
-    let error = match validate_fragment_providers(
+    let error = match validate_fragment_connectors(
         package,
         &catalogue(&port, true, true),
         &Control::default(),
@@ -834,8 +831,8 @@ fn writer_failure_after_valid_reads_never_publishes_a_partial_fragment() {
         Err(error) => error,
     };
     assert!(
-        matches!(error,ProviderPreparationError::Write { node,error:PureProviderProgramError::Catalog(PureProviderCatalogError::MissingProvider(provider)) }
-        if node==NodeId::new(50) && provider==id("missing"))
+        matches!(error,ConnectorPreparationError::Write { node,error:PureConnectorProgramError::Catalog(PureConnectorCatalogError::MissingConnector(connector)) }
+        if node==NodeId::new(50) && connector==id("missing"))
     );
     assert_eq!(port.reads.load(Ordering::Relaxed), 1);
     assert_eq!(port.writes.load(Ordering::Relaxed), 0);
@@ -854,25 +851,23 @@ fn writer_wrong_facet_and_private_refusal_preserve_the_node_after_successful_rea
             },
         );
         let catalog = catalogue(&port, true, reject);
-        let error = match validate_fragment_providers(
-            Arc::clone(&package),
-            &catalog,
-            &Control::default(),
-        ) {
-            Ok(_) => panic!("a writer failure published the partial read stage"),
-            Err(error) => error,
-        };
-        let ProviderPreparationError::Write { node, error } = error else {
+        let error =
+            match validate_fragment_connectors(Arc::clone(&package), &catalog, &Control::default())
+            {
+                Ok(_) => panic!("a writer failure published the partial read stage"),
+                Err(error) => error,
+            };
+        let ConnectorPreparationError::Write { node, error } = error else {
             panic!("the actual writer failure lost its node owner");
         };
         assert_eq!(node, NodeId::new(50));
         if reject {
-            assert!(matches!(error, PureProviderProgramError::Provider(error)
+            assert!(matches!(error, PureConnectorProgramError::Connector(error)
                 if error.kind() == ConnectorErrorKind::InvalidRequest && error.message() == "private table rejected"));
         } else {
             assert!(
-                matches!(error, PureProviderProgramError::Catalog(PureProviderCatalogError::WriteUnavailable(provider))
-                if provider == id("alpha"))
+                matches!(error, PureConnectorProgramError::Catalog(PureConnectorCatalogError::WriteUnavailable(connector))
+                if connector == id("alpha"))
             );
         }
         assert_eq!(port.reads.load(Ordering::Relaxed), 1);
@@ -886,7 +881,7 @@ fn entry_private_quantum_and_final_publication_keep_all_three_control_categories
     let port = Port::new("alpha", Behavior::Normal);
     let catalog = catalogue(&port, true, true);
     let baseline = Control::default();
-    validate_fragment_providers(Arc::clone(&package), &catalog, &baseline).unwrap();
+    validate_fragment_connectors(Arc::clone(&package), &catalog, &baseline).unwrap();
     let successful_trace = baseline.trace.lock().unwrap().clone();
     assert_eq!(
         successful_trace.last(),
@@ -901,7 +896,7 @@ fn entry_private_quantum_and_final_publication_keep_all_three_control_categories
             refusal: Some((cause.clone(), Refuse::Entry)),
         };
         assert!(
-            matches!(validate_fragment_providers(Arc::clone(&package),&c,&control),Err(ProviderPreparationError::Control(error)) if error==cause)
+            matches!(validate_fragment_connectors(Arc::clone(&package),&c,&control),Err(ConnectorPreparationError::Control(error)) if error==cause)
         );
         assert_eq!(p.reads.load(Ordering::Relaxed), 0);
         assert_eq!(p.writes.load(Ordering::Relaxed), 0);
@@ -910,7 +905,7 @@ fn entry_private_quantum_and_final_publication_keep_all_three_control_categories
             refusal: Some((cause.clone(), Refuse::Call(successful_trace.len()))),
         };
         assert!(
-            matches!(validate_fragment_providers(Arc::clone(&package),&c,&control),Err(ProviderPreparationError::Control(error)) if error==cause)
+            matches!(validate_fragment_connectors(Arc::clone(&package),&c,&control),Err(ConnectorPreparationError::Control(error)) if error==cause)
         );
         assert_eq!(p.reads.load(Ordering::Relaxed), 1);
         assert_eq!(p.writes.load(Ordering::Relaxed), 1);
@@ -921,7 +916,7 @@ fn entry_private_quantum_and_final_publication_keep_all_three_control_categories
             refusal: Some((cause.clone(), Refuse::Quantum)),
         };
         assert!(
-            matches!(validate_fragment_providers(wide,&c,&control),Err(ProviderPreparationError::Control(error)) if error==cause)
+            matches!(validate_fragment_connectors(wide,&c,&control),Err(ConnectorPreparationError::Control(error)) if error==cause)
         );
         assert_eq!(control.trace.lock().unwrap().last(), Some(&256));
     }
@@ -937,7 +932,7 @@ fn private_primary_control_is_not_rechecked_or_replaced_and_writer_is_not_called
             refusal: Some((cause.clone(), Refuse::Private)),
         };
         assert!(
-            matches!(validate_fragment_providers(Arc::clone(&package),&catalogue(&port,true,true),&control),Err(ProviderPreparationError::Control(error)) if error==cause)
+            matches!(validate_fragment_connectors(Arc::clone(&package),&catalogue(&port,true,true),&control),Err(ConnectorPreparationError::Control(error)) if error==cause)
         );
         assert_eq!(control.trace.lock().unwrap().last(), Some(&17));
         assert_eq!(port.reads.load(Ordering::Relaxed), 1);
@@ -955,8 +950,8 @@ fn writer_private_primary_control_keeps_the_cause_after_compiled_read_work() {
             refusal: Some((cause.clone(), Refuse::Private)),
         };
         assert!(
-            matches!(validate_fragment_providers(Arc::clone(&package), &catalogue(&port,true,true), &control),
-            Err(ProviderPreparationError::Control(error)) if error == cause)
+            matches!(validate_fragment_connectors(Arc::clone(&package), &catalogue(&port,true,true), &control),
+            Err(ConnectorPreparationError::Control(error)) if error == cause)
         );
         assert_eq!(control.trace.lock().unwrap().last(), Some(&17));
         assert_eq!(port.reads.load(Ordering::Relaxed), 1);
@@ -970,12 +965,12 @@ fn ordinary_node_error_keeps_the_exact_read_cause_and_actual_control_prefix() {
     let port = Port::new("alpha", Behavior::Normal);
     let catalog = catalogue(&port, true, true);
     let check_original = |result| {
-        assert!(matches!(result, Err(ProviderPreparationError::Read { node,
-            error: PureProviderProgramError::Catalog(PureProviderCatalogError::MissingProvider(provider))
-        }) if node == NodeId::new(u32::MAX) && provider == id("missing")));
+        assert!(matches!(result, Err(ConnectorPreparationError::Read { node,
+            error: PureConnectorProgramError::Catalog(PureConnectorCatalogError::MissingConnector(connector))
+        }) if node == NodeId::new(u32::MAX) && connector == id("missing")));
     };
     let baseline = Control::default();
-    check_original(validate_fragment_providers(
+    check_original(validate_fragment_connectors(
         Arc::clone(&package),
         &catalog,
         &baseline,
@@ -989,7 +984,7 @@ fn ordinary_node_error_keeps_the_exact_read_cause_and_actual_control_prefix() {
                 refusal: Some((cause.clone(), Refuse::Call(at))),
             };
             assert!(
-                matches!(validate_fragment_providers(Arc::clone(&package), &catalog, &control), Err(ProviderPreparationError::Control(actual)) if actual == cause)
+                matches!(validate_fragment_connectors(Arc::clone(&package), &catalog, &control), Err(ConnectorPreparationError::Control(actual)) if actual == cause)
             );
             assert_eq!(*control.trace.lock().unwrap(), trace[..at]);
         }
@@ -997,7 +992,7 @@ fn ordinary_node_error_keeps_the_exact_read_cause_and_actual_control_prefix() {
             trace: Mutex::default(),
             refusal: Some((cause, Refuse::Call(trace.len() + 1))),
         };
-        check_original(validate_fragment_providers(
+        check_original(validate_fragment_connectors(
             Arc::clone(&package),
             &catalog,
             &control,

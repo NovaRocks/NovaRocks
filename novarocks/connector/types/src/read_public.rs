@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Complete immutable source facts exposed to pure provider compilation.
+//! Complete immutable source facts exposed to pure connector compilation.
 use crate::owned_copy::{ObservedCopy, OwnedCopy, PlainCopy};
 use crate::{
     ConnectorError, ConnectorErrorKind, ConnectorReadArtifactCoverage, ConnectorReadDistribution,
     ConnectorReadMetadataKind, ConnectorReadStaticFacts, ScanColumnId,
 };
-use crate::{PureProviderCompileError, WriterOwnedResourceFacts};
+use crate::{PureConnectorCompileError, WriterOwnedResourceFacts};
 use arrow_schema::{DataType, Field, Schema};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
@@ -75,7 +75,7 @@ impl ConnectorReadPublicFacts {
         source_retained_bytes: usize,
         admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Self, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Self, PureConnectorCompileError<ConnectorError>> {
         let mut context = ObservedCopy::new(source_retained_bytes, admit, work)?;
         Self::try_new_core(source, metadata_kind, schema, logical_types, &mut context)
     }
@@ -90,7 +90,7 @@ impl ConnectorReadPublicFacts {
         source_retained_bytes: usize,
         admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Self, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Self, PureConnectorCompileError<ConnectorError>> {
         let mut original = ObservedCopy::new(source_retained_bytes, admit, work)?;
         let mut context =
             crate::metadata_materialization_copy::MetadataMaterializationCopy::new(&mut original);

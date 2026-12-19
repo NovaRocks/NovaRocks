@@ -38,13 +38,13 @@ use crate::exec::{
 };
 use novarocks_functions::KernelEvaluationControl;
 
-pub(crate) struct CompiledJoinInputSinkFactory {
+pub(crate) struct JoinInputSinkOperatorFactory {
     name: String,
     declaration: Arc<CompiledJoinFrame>,
     error: Arc<RuntimeErrorState>,
     producers: Option<Arc<WorkerRuntimeFilterProducerFactory>>,
 }
-impl CompiledJoinInputSinkFactory {
+impl JoinInputSinkOperatorFactory {
     pub(crate) fn new(
         declaration: Arc<CompiledJoinFrame>,
         error: Arc<RuntimeErrorState>,
@@ -58,7 +58,7 @@ impl CompiledJoinInputSinkFactory {
         }
     }
 }
-impl OperatorFactory for CompiledJoinInputSinkFactory {
+impl OperatorFactory for JoinInputSinkOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -90,7 +90,7 @@ impl OperatorFactory for CompiledJoinInputSinkFactory {
                 }
             }
         });
-        Box::new(Transform::hydrating(JoinInputSink {
+        Box::new(Transform::hydrating(JoinInputSinkOperator {
             name: self.name.clone(),
             #[cfg(novarocks_dev_controls)]
             diagnostics: None,
@@ -123,7 +123,7 @@ impl OperatorFactory for CompiledJoinInputSinkFactory {
         }))
     }
 }
-struct JoinInputSink {
+struct JoinInputSinkOperator {
     #[cfg(novarocks_dev_controls)]
     diagnostics: Option<crate::runtime::writer_diagnostics::WriterDiagnostics>,
     #[cfg(novarocks_dev_controls)]
@@ -150,7 +150,7 @@ struct JoinInputSink {
     exit_failure: Option<ExecutionFailure>,
     _prepared_storage: Option<ValueTypeStorageLifetime>,
 }
-impl JoinInputSink {
+impl JoinInputSinkOperator {
     /// Closing paths add one last sample so the doubling cadence cannot hide
     /// its final partial interval. This is successful custody before release,
     /// not current memory after failure or an atomic failure-time peak.
@@ -180,7 +180,7 @@ impl JoinInputSink {
         let slot = self.slot?;
         scope.emit("join_build_keys_retained", || {
             format!(
-                "attempt={} node={} slot={slot} input_slots={} retained_rows={rows} closing={closing} query_generation={} node_query_limit={}",
+                "attempt={} node={} slot={slot} input_slots={} retained_rows={rows} closing={closing} query_generation={} query_memory_limit_per_node={}",
                 task.query_execution_id().attempt_id().get(),
                 self.declaration.node().index(),
                 self.declaration.participants.inputs,
@@ -338,7 +338,7 @@ impl JoinInputSink {
         }
     }
 }
-impl OperatorLifecycle for JoinInputSink {
+impl OperatorLifecycle for JoinInputSinkOperator {
     fn name(&self) -> &str {
         &self.name
     }
@@ -463,8 +463,8 @@ impl OperatorLifecycle for JoinInputSink {
         self.end_owned()
     }
 }
-impl InputEncodingPolicy for JoinInputSink {}
-impl SinkKernel for JoinInputSink {
+impl InputEncodingPolicy for JoinInputSinkOperator {}
+impl SinkKernel for JoinInputSinkOperator {
     fn admission(
         &self,
         _: &mut DriverStep<'_>,

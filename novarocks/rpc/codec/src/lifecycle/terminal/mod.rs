@@ -418,13 +418,13 @@ fn validate_producer_streams(
             error(
                 value_path.clone(),
                 ProtocolErrorKind::MissingField,
-                "terminal runtime-filter producer fragment instance id is required",
+                "terminal runtime-filter producer fragment catalog name is required",
             )
         })?;
         validate_nonzero_unique_id(
             id,
             value_path,
-            "terminal runtime-filter producer fragment instance id must be nonzero",
+            "terminal runtime-filter producer fragment catalog name must be nonzero",
         )?;
     }
     Ok(())
@@ -463,13 +463,13 @@ fn validate_consumers(
             error(
                 value_path.field("task_key"),
                 ProtocolErrorKind::MissingField,
-                "terminal runtime-filter consumer fragment instance id is required",
+                "terminal runtime-filter consumer fragment catalog name is required",
             )
         })?;
         validate_nonzero_unique_id(
             id,
             value_path.field("task_key"),
-            "terminal runtime-filter consumer fragment instance id must be nonzero",
+            "terminal runtime-filter consumer fragment catalog name must be nonzero",
         )?;
         validate_optional_nonzero(
             value.latest_delivered_logical_version,

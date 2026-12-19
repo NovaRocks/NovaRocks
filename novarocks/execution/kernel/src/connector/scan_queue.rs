@@ -35,9 +35,9 @@
 //!   retention, and performs no cross-attempt recovery: an attempt's queues are
 //!   born with the attempt and die with it.
 //!
-//! Provider neutrality: the queue moves role-owned received splits and reads
+//! Connector neutrality: the queue moves role-owned received splits and reads
 //! only their sequence, plan node, and retained size. It
-//! imports neither a wire model nor a provider implementation.
+//! imports neither a wire model nor a connector implementation.
 // Design: ADR-0123 (docs/adr/ADR-0123-task-update-watermark-retry-delivery.md)
 
 use std::collections::{HashMap, VecDeque};
@@ -54,7 +54,7 @@ use crate::runtime::observable::Observable;
 ///
 /// The queue is generic over this narrow view rather than over a wire type.
 /// Roles recover their own received split before entering the queue, so
-/// ordering, duplicate suppression, and budget rules cannot reach a provider
+/// ordering, duplicate suppression, and budget rules cannot reach a connector
 /// variant.
 pub trait ScheduledSplitFacts: Send + Sync + 'static {
     /// Monotonic within one (task attempt, plan node).
@@ -68,7 +68,7 @@ pub trait ScheduledSplitFacts: Send + Sync + 'static {
 }
 
 /// The protocol evidence required to classify a retransmission before a role
-/// attempts provider-specific recovery. It intentionally carries no payload:
+/// attempts connector-specific recovery. It intentionally carries no payload:
 /// a sequence at or below the accepted watermark is a duplicate regardless of
 /// its payload, so it must not be decoded merely to compare content.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -435,7 +435,7 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
         Arc::clone(&self.observable)
     }
 
-    /// Classify sequence evidence without recovering provider data or mutating
+    /// Classify sequence evidence without recovering connector data or mutating
     /// the queue. The caller must still submit every newly decoded split
     /// through [`Self::offer_splits`], which performs the atomic commit and
     /// budget checks.
@@ -580,7 +580,7 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
             {
                 // Duplicate classification intentionally ignores payload. The
                 // receiver records only a monotonically advancing watermark,
-                // so retransmission never retains or compares provider bytes.
+                // so retransmission never retains or compares connector bytes.
                 decisions.push(SplitDecision::Duplicate);
             } else {
                 if state.no_more_splits {
@@ -807,7 +807,7 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
         state.closed
     }
 
-    /// Record duplicates classified by a role before provider decoding.
+    /// Record duplicates classified by a role before connector decoding.
     ///
     /// `preflight_sequences` intentionally leaves queue state unchanged, so a
     /// role calls this only after the matching offer has committed. Duplicates

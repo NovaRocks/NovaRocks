@@ -144,8 +144,8 @@ impl StepOperator for Probe {
         Ok(())
     }
 }
-pub(super) fn driver(operators: Vec<Box<dyn Operator>>) -> PipelineDriver {
-    PipelineDriver::new(
+pub(super) fn driver(operators: Vec<Box<dyn Operator>>) -> Driver {
+    Driver::new(
         1,
         operators,
         None,
@@ -155,10 +155,10 @@ pub(super) fn driver(operators: Vec<Box<dyn Operator>>) -> PipelineDriver {
     )
 }
 pub(super) fn sink() -> Box<dyn Operator> {
-    crate::exec::operators::NoopSinkFactory::new().create(1, 0)
+    crate::exec::operators::NoopSinkOperatorFactory::new().create(1, 0)
 }
 pub(super) fn blocked(
-    driver: &mut PipelineDriver,
+    driver: &mut Driver,
     reason: BlockedReason,
 ) -> (Arc<Observable>, u64, Option<DriverBlockDeadline>) {
     assert_eq!(

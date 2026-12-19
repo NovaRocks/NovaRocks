@@ -910,7 +910,7 @@ impl<O> Drop for SinkActorFrame<O> {
         if self.future.is_some() {
             self.park();
             // A dropped runtime wrapper, including one never polled, has not
-            // demonstrated provider future/queue/backend destruction.
+            // demonstrated connector future/queue/backend destruction.
             let failure = fault(AsyncSinkFailure::ActorInterrupted {
                 phase: self.shared.current_phase().name(),
             });
@@ -1103,7 +1103,7 @@ async fn backend_call<T, F: std::future::Future<Output = ExecutionResult<T>>>(
     if outcome.is_ok()
         && let Err(error) = delivery.publish()
     {
-        // Retain successful provider output in the original actor frame until
+        // Retain successful connector output in the original actor frame until
         // mandatory abort/close completes; the failure gates result handoff.
         shared.report(control, error);
     }
@@ -1231,7 +1231,7 @@ async fn drain_loop<B: AsyncSinkBackend>(
                 })
         };
         if let Err(error) = publication {
-            // Close can suspend after the Provider returns its output. Keep
+            // Close can suspend after the Connector returns its output. Keep
             // the original late-abort path if the Work stops before visibility.
             shared.report(&control, error);
         }
@@ -1370,7 +1370,7 @@ impl<B: AsyncSinkBackend> OperatorLifecycle for AsyncSinkOperator<B> {
         };
         let shared = self.shared.clone();
         // Synchronous outer guard exists before executor.spawn can consume or
-        // drop the future. All real provider/queue fields are already protected.
+        // drop the future. All real connector/queue fields are already protected.
         self.join_wake = Some(Arc::new(ActorWake {
             shared: self.shared.clone(),
             control: self.error_state.as_ref().unwrap().clone(),
@@ -1659,7 +1659,7 @@ mod tests {
     use arrow::record_batch::RecordBatch;
 
     use crate::exec::chunk::ChunkSchema;
-    use crate::exec::pipeline::driver::{DriverState, PipelineDriver};
+    use crate::exec::pipeline::driver::{Driver, DriverState};
     use crate::exec::pipeline::operator::BlockedReason;
     use crate::runtime::runtime_state::RuntimeState;
     use novarocks_local_program::SlotId;
@@ -2504,13 +2504,13 @@ mod tests {
         backend.finish_entered = Some(entered);
         let gate = Arc::clone(&backend.gate);
         let mut sink = AsyncSinkOperator::try_new("driver_sink", backend, 2).expect("bounded sink");
-        // A directly-constructed PipelineDriver does not bind runtime state.
+        // A directly-constructed Driver does not bind runtime state.
         // Activate with the same state so its drain task can serve the driver.
         sink.bind_runtime_state(&runtime_state).expect("bind sink");
         sink.activate(&runtime_state).expect("activate sink");
 
         let driver_state = Arc::clone(&runtime_state);
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![Box::new(TestSource::source(6)), Box::new(sink)],
             None,

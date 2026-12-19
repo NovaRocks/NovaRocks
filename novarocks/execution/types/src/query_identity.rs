@@ -167,7 +167,8 @@ impl fmt::Display for StageId {
 
 /// Nonzero, never-reused task identity inside one stage.
 ///
-/// The owning `StageExecution` allocates task ids. They are stable for the
+/// The scheduler allocates task ids across stages while building the graph.
+/// Task ids are distinct from fragment instance indices and stable for the
 /// lifetime of the query execution and are never reused, so a late request can
 /// always be matched against exactly one task.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]

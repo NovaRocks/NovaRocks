@@ -21,8 +21,8 @@
 
 use novarocks_connector_types::ScanColumnId;
 use novarocks_physical_plan::{
-    FragmentId, FrozenFragmentPruning, FrozenPruningError, NodeId, PredicateResponsibilityRef,
-    ProviderReadOccurrenceId, PruningColumnTrace, PruningDomainField, PruningDomainSite,
+    ConnectorReadOccurrenceId, FragmentId, FrozenFragmentPruning, FrozenPruningError, NodeId,
+    PredicateResponsibilityRef, PruningColumnTrace, PruningDomainField, PruningDomainSite,
     PruningDomainWitness, PruningInputEdge, PruningSourceWitness, ValueId,
 };
 use novarocks_proto::physical_semantics_v2 as wire;
@@ -285,7 +285,7 @@ fn decode_pruning_core(
                 "pruning target fragment is missing",
             )?),
             scan: NodeId::new(required_id(target.scan_id, "pruning scan is missing")?),
-            occurrence: ProviderReadOccurrenceId::new(required_id(
+            occurrence: ConnectorReadOccurrenceId::new(required_id(
                 target.occurrence_id,
                 "pruning occurrence is missing",
             )?),

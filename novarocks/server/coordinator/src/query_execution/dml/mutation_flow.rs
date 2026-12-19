@@ -60,7 +60,7 @@ fn deletion_vector_input_request() -> novarocks_connector_api::connector::Connec
                 false,
             )),
         ],
-        // The Iceberg Provider derives frozen partition-source fields from
+        // The Iceberg Connector derives frozen partition-source fields from
         // the exact admitted metadata. SQL never reconstructs them.
         partition_source_fields: Vec::new(),
     }
@@ -83,7 +83,7 @@ enum DmlRowMutationEffectSet {
     },
 }
 
-/// Provider-signed row-mutation admission retained before stage.
+/// Connector-signed row-mutation admission retained before stage.
 ///
 /// It is pure: signing it decides the physical strategy and the base/written
 /// versions this statement runs against, and nothing external happens until the
@@ -120,7 +120,7 @@ impl DmlChangeStreamPreparations {
     ///
     /// A statement signs exactly one row-mutation preparation. Callers that read
     /// the strategy off it during admission reuse that same value here rather
-    /// than asking the provider again, so one statement never carries two base
+    /// than asking the connector again, so one statement never carries two base
     /// versions or two digests.
     fn from_signed(
         lease: novarocks_connector_api::connector::ConnectorWrite,
@@ -238,7 +238,7 @@ fn mor_change_stream_input_request(
 }
 
 /// One logical write target of a row-mutation session paired with the routing
-/// facts the provider signed for it.
+/// facts the connector signed for it.
 pub(crate) type ChangeStreamRoutedTarget<'a> = (
     &'a novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan,
     &'a novarocks_connector_api::connector::write_stack::ConnectorWriteRouteFacts,
@@ -251,7 +251,7 @@ pub(crate) type ChangeStreamRoutedTarget<'a> = (
 /// routing facts is a contract violation and fails closed instead of being
 /// defaulted into one. And the branch order *is* the write target order, so the
 /// branches are sorted by their sealed ordinal rather than taken in whatever
-/// order the provider happened to hand them over -- the router gives branch `i`
+/// order the connector happened to hand them over -- the router gives branch `i`
 /// the writer holding ordinal `i`, so a permuted list would silently feed one
 /// branch another branch's rows.
 fn change_stream_routed_targets(
@@ -270,7 +270,7 @@ pub(crate) fn routed_write_targets(
         } else {
             let route = target.route().ok_or_else(|| {
                 format!(
-                    "row-mutation write target {} carries no provider routing facts",
+                    "row-mutation write target {} carries no connector routing facts",
                     target.ordinal().get()
                 )
             })?;
@@ -301,7 +301,7 @@ pub(crate) fn signed_change_stream_route(
 }
 
 pub(crate) fn bind_change_stream_routes(
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
     write_session: &ConnectorWriteSession,
     write_planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     table_bindings: &QueryTableBindingStore,
@@ -384,9 +384,9 @@ pub(crate) fn bind_change_stream_routes(
 fn finish_change_stream_write(
     state: &DmlExecutionKernel,
     completion: novarocks_sql::planning::dml::DmlChangeStreamCompletion,
-    facts: Vec<novarocks_sql::compiler::ProviderReadFact>,
+    facts: Vec<novarocks_sql::compiler::ConnectorReadFact>,
     access: novarocks_query::preparation::FinalPlanRuntimeAccess<
-        crate::query_execution::provider_read_facts::FrozenProviderRead,
+        crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
     >,
     write_session: &Arc<ConnectorWriteSession>,
     query_options: Option<novarocks_rpc_codec::lifecycle::QueryOptions>,
@@ -410,7 +410,7 @@ fn finish_change_stream_write(
             })
             .collect::<Result<Vec<_>, String>>()?,
     )?;
-    let reads = novarocks_sql::planning::dml::DmlFinalizedProviderReadSet::try_new(facts)?;
+    let reads = novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(facts)?;
     let version = crate::query_execution::physical_encoding::mint_plan_version();
     let dop_domain =
         crate::query_execution::contract::completed_plan_dop_domain(query_options.as_ref())?;
@@ -513,7 +513,7 @@ pub(crate) struct PreparedMergeNotMatchedAction {
 pub(crate) struct PreparedUpdateMutation {
     pub(crate) stmt: PreparedUpdateStatement,
     pub(crate) current_catalog: Option<String>,
-    pub(crate) target: crate::catalog_application::resolver::TargetBackend,
+    pub(crate) target: crate::catalog_application::resolver::ResolvedTableTarget,
     pub(crate) target_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
     pub(crate) target_ref: String,
     /// The one exact connector generation admitted with this statement.
@@ -527,8 +527,8 @@ pub(crate) struct PreparedUpdateMutation {
     /// same authority.
     pub(crate) write: novarocks_connector_api::connector::ConnectorWrite,
     pub(crate) mor_preparations: Option<DmlChangeStreamPreparations>,
-    /// The physical route the provider signed for this statement. Kept as the
-    /// neutral strategy rather than re-encoded into the provider's own write-mode
+    /// The physical route the connector signed for this statement. Kept as the
+    /// neutral strategy rather than re-encoded into the connector's own write-mode
     /// enum, so nothing downstream re-decides it.
     pub(crate) mode: novarocks_connector_api::connector::ConnectorRowMutationStrategy,
     pub(crate) execution: QueryExecutionContext,
@@ -538,7 +538,7 @@ pub(crate) struct PreparedUpdateMutation {
 pub(crate) struct PreparedMergeMutation {
     pub(crate) stmt: PreparedMergeStatement,
     pub(crate) current_catalog: Option<String>,
-    pub(crate) target: crate::catalog_application::resolver::TargetBackend,
+    pub(crate) target: crate::catalog_application::resolver::ResolvedTableTarget,
     pub(crate) target_columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
     pub(crate) target_ref: String,
     /// See [`PreparedUpdateMutation::mode`].
@@ -565,7 +565,10 @@ pub(super) fn resolve_update_target(
     current_catalog: Option<&str>,
     current_database: &str,
 ) -> Result<
-    (crate::catalog_application::resolver::TargetBackend, String),
+    (
+        crate::catalog_application::resolver::ResolvedTableTarget,
+        String,
+    ),
     crate::catalog_application::resolver::TargetResolutionError,
 > {
     let (table_name, target_ref) = stmt
@@ -578,10 +581,10 @@ pub(super) fn resolve_update_target(
         current_catalog,
         current_database,
     )?;
-    if target.provider_id.as_str() != "iceberg" {
+    if target.connector_name.as_str() != "iceberg" {
         return Err((format!(
             "UPDATE only supports iceberg backends, got `{}`",
-            target.provider_id.as_str()
+            target.connector_name.as_str()
         ))
         .into());
     }
@@ -592,7 +595,7 @@ pub(super) fn resolve_update_target(
 fn finish_update_mutation_preparation(
     stmt: &PreparedUpdateStatement,
     current_catalog: Option<&str>,
-    target: crate::catalog_application::resolver::TargetBackend,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
     target_ref: String,
     target_binding: crate::connector::write_target::ConnectorWriteTargetBinding,
     execution: &QueryExecutionContext,
@@ -600,11 +603,11 @@ fn finish_update_mutation_preparation(
     operation_id: novarocks_connector_types::ConnectorWriteOperationId,
 ) -> Result<PreparedUpdateMutation, crate::dml::error::DmlExecutionError> {
     let planning_pin = target_binding.planning_pin().clone();
-    // Validate assignments against the Provider's exact target declaration.
+    // Validate assignments against the Connector's exact target declaration.
     // Partition columns are ordinary target values: the signed strategy keeps
     // old-file deletion separate from partitioning the replacement after-image.
-    // Branch/format and transform admission stay with the Provider.
-    // The physical strategy is whatever the provider signs for this table state.
+    // Branch/format and transform admission stay with the Connector.
+    // The physical strategy is whatever the connector signs for this table state.
     let strategy_operation_id = operation_id;
     let (strategy_lease, strategy_preparation) = target_binding.prepare_row_mutation(
         &target_ref,
@@ -612,7 +615,7 @@ fn finish_update_mutation_preparation(
         novarocks_connector_api::connector::ConnectorRowMutationIntent::Update,
         connector_context.clone(),
     )?;
-    // UPDATE consumes the Provider's signed merge-on-read route.
+    // UPDATE consumes the Connector's signed merge-on-read route.
     let mode = match strategy_preparation.strategy() {
         strategy
         @ novarocks_connector_api::connector::ConnectorRowMutationStrategy::MergeOnRead => strategy,
@@ -659,7 +662,10 @@ pub(super) fn resolve_merge_target(
     current_catalog: Option<&str>,
     current_database: &str,
 ) -> Result<
-    (crate::catalog_application::resolver::TargetBackend, String),
+    (
+        crate::catalog_application::resolver::ResolvedTableTarget,
+        String,
+    ),
     crate::catalog_application::resolver::TargetResolutionError,
 > {
     let (table_name, target_ref) = stmt
@@ -672,10 +678,10 @@ pub(super) fn resolve_merge_target(
         current_catalog,
         current_database,
     )?;
-    if target.provider_id.as_str() != "iceberg" {
+    if target.connector_name.as_str() != "iceberg" {
         return Err((format!(
             "MERGE only supports iceberg backends, got `{}`",
-            target.provider_id.as_str()
+            target.connector_name.as_str()
         ))
         .into());
     }
@@ -699,7 +705,7 @@ fn merge_effect_set(stmt: &PreparedMergeStatement) -> DmlRowMutationEffectSet {
 fn finish_merge_mutation_preparation(
     stmt: &PreparedMergeStatement,
     current_catalog: Option<&str>,
-    target: crate::catalog_application::resolver::TargetBackend,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
     target_ref: String,
     target_binding: crate::connector::write_target::ConnectorWriteTargetBinding,
     execution: &QueryExecutionContext,
@@ -707,7 +713,7 @@ fn finish_merge_mutation_preparation(
     operation_id: novarocks_connector_types::ConnectorWriteOperationId,
 ) -> Result<PreparedMergeMutation, crate::dml::error::DmlExecutionError> {
     let planning_pin = target_binding.planning_pin().clone();
-    // The clause composition is a statement fact. The Provider consumes this
+    // The clause composition is a statement fact. The Connector consumes this
     // exact effect set when admitting the merge-on-read mutation.
     let effect_set = merge_effect_set(stmt);
     let preparations = DmlChangeStreamPreparations::prepare(
@@ -770,7 +776,7 @@ fn generated_name(parts: &[&str], quoted: bool) -> Result<ast::ObjectName, Strin
 }
 
 fn mutation_target_relation(
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
     alias: ast::Ident,
     target_ref: &str,
 ) -> Result<ast::Relation, String> {
@@ -793,7 +799,7 @@ fn mutation_target_relation(
 
 fn mutation_source_table_name(
     resolved: &novarocks_catalog_types::naming::TableIdentity,
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
 ) -> Result<ast::ObjectName, String> {
     let parts = if resolved.catalog != target.catalog {
         vec![
@@ -812,7 +818,7 @@ fn mutation_source_table_name(
 fn mutation_source_relation(
     source: &PreparedMutationSource,
     current_catalog: Option<&str>,
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
 ) -> Result<ast::Relation, String> {
     match source {
         PreparedMutationSource::Table { name, alias } => {
@@ -923,7 +929,7 @@ fn build_update_match_query(
 }
 
 fn build_update_mor_producer(
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
     stmt: &PreparedUpdateStatement,
     current_catalog: Option<&str>,
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],
@@ -1087,7 +1093,7 @@ fn build_merge_match_query(
 }
 
 fn build_merge_mor_producer(
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
     stmt: &PreparedMergeStatement,
     current_catalog: Option<&str>,
     target_columns: &[novarocks_catalog_types::schema::ColumnDef],

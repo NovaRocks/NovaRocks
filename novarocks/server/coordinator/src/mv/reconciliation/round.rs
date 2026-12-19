@@ -32,12 +32,11 @@ use crate::mv::domain::rewrite_prep::admitted_runtime;
 use novarocks_catalog::{CatalogApplicationPort, CatalogConfigurationAdmission};
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorControlResolver};
 use novarocks_connector_types::{
-    CatalogHandle, ConnectorControlRuntimeId as Runtime, ConnectorInstanceId as Catalog,
-    ConnectorProviderId,
+    CatalogHandle, CatalogName as Catalog, ConnectorControlRuntimeId as Runtime, ConnectorName,
 };
 use novarocks_mv::rewrite_index::{CatalogStatus, RewriteIndex, RewriteRound};
 
-type Desired = BTreeMap<CatalogHandle, ConnectorProviderId>;
+type Desired = BTreeMap<CatalogHandle, ConnectorName>;
 
 #[derive(Clone)]
 pub(super) struct Sources {
@@ -64,7 +63,7 @@ impl Sources {
     fn pin(
         &self,
         handle: &CatalogHandle,
-        provider: &ConnectorProviderId,
+        connector: &ConnectorName,
     ) -> Option<ConnectorControlPlanningPin> {
         let name = handle.catalog_name();
         let CatalogConfigurationAdmission::Ready(original) =
@@ -72,17 +71,17 @@ impl Sources {
         else {
             return None;
         };
-        if original.runtime.instance_id != *name
-            || original.binding_key.instance_id != *name
-            || original.runtime.provider_id != *provider
+        if original.runtime.catalog_name != *name
+            || original.binding_key.catalog_name != *name
+            || original.runtime.connector_name != *connector
         {
             return None;
         }
         let pin = self.controls.acquire_current(name).ok()?;
         let binding = pin.binding();
         if binding.catalog_handle().ok()? != handle
-            || binding.descriptor().provider_id != *provider
-            || binding.descriptor().instance_id != *name
+            || binding.descriptor().connector_name != *connector
+            || binding.descriptor().catalog_name != *name
             || binding.incarnation() != original.binding_key.incarnation
             || pin.control_runtime_id() != original.control_runtime_id
             || self.application.admit_catalog_configuration(name)
@@ -97,11 +96,11 @@ impl Sources {
         admitted_runtime(Some(self.application.as_ref()), name)
     }
 
-    fn inventory(&self) -> Result<HashMap<Catalog, (CatalogHandle, ConnectorProviderId)>, String> {
+    fn inventory(&self) -> Result<HashMap<Catalog, (CatalogHandle, ConnectorName)>, String> {
         let mut result = HashMap::new();
-        for (handle, provider) in (self.desired)()? {
+        for (handle, connector) in (self.desired)()? {
             if result
-                .insert(handle.catalog_name().clone(), (handle, provider))
+                .insert(handle.catalog_name().clone(), (handle, connector))
                 .is_some()
             {
                 return Err("ambiguous desired catalog name".into());
@@ -141,8 +140,8 @@ impl Sources {
             }
             let result = match desired.get(name) {
                 None => Observation::Deleted,
-                Some((_, provider)) if provider.as_str() != "iceberg" => Observation::Static,
-                Some((handle, provider)) => match self.pin(handle, provider) {
+                Some((_, connector)) if connector.as_str() != "iceberg" => Observation::Static,
+                Some((handle, connector)) => match self.pin(handle, connector) {
                     None => Observation::Unavailable,
                     Some(pin) => {
                         let runtime = pin.control_runtime_id();
@@ -267,8 +266,8 @@ impl Sources {
                 _ => false,
             };
             if (change.discarded || successor)
-                && let Some((_, provider)) = desired.get(&name)
-                && provider.as_str() == "iceberg"
+                && let Some((_, connector)) = desired.get(&name)
+                && connector.as_str() == "iceberg"
                 && let Some(id) = self.admitted(&name)
                 && !matches!(observation,Observation::Failed(failed) if failed==id)
             {

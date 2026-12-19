@@ -28,8 +28,8 @@ use novarocks_connector_api::connector::{
     StatisticsPublicationReady, StatisticsSessionFuture,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId,
-    ConnectorProviderId, ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId,
+    ConnectorName, LocalConnectorBindingEpoch,
 };
 use novarocks_connector_types::{
     StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt,
@@ -52,7 +52,7 @@ struct Observation {
     disposed: AtomicBool,
 }
 struct Session {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     expected: Vec<StatisticsArtifactIdentity>,
     original_body: usize,
     artifacts: Option<Vec<StatisticsArtifactDraft>>,
@@ -63,11 +63,11 @@ struct Session {
     observation: Arc<Observation>,
 }
 impl AsyncStatisticsCollectionSession for Session {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
-        ProviderBindingEpoch::from_bytes([41; 16])
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
+        LocalConnectorBindingEpoch::from_bytes([41; 16])
     }
     fn operation_id(&self) -> ConnectorMutationOperationId {
         ConnectorMutationOperationId::from_bytes([42; 16])
@@ -136,7 +136,7 @@ impl AsyncStatisticsCollectionSession for Session {
 
 fn original_verdicts(
     case: PublicationOutcomeCase,
-    descriptor: &ConnectorInstanceDescriptor,
+    descriptor: &CatalogConnectorBinding,
     cause: &ConnectorMutationFailure,
 ) -> (StatisticsPublicationReady, StatisticsPublicationClose) {
     let outcome = match case {
@@ -145,7 +145,7 @@ fn original_verdicts(
                 effect: ExternalMutationEffect::Applied,
                 receipt: StatisticsReceipt::try_new(
                     descriptor.clone(),
-                    ProviderBindingEpoch::from_bytes([41; 16]),
+                    LocalConnectorBindingEpoch::from_bytes([41; 16]),
                     ConnectorMutationOperationId::from_bytes([42; 16]),
                     StatisticsDataVersion::try_new(Bytes::from_static(b"original-version-7"))
                         .unwrap(),
@@ -169,7 +169,7 @@ fn original_verdicts(
             evidence: ExternalMutationEvidence::try_new(
                 1,
                 descriptor.clone(),
-                ProviderBindingEpoch::from_bytes([41; 16]),
+                LocalConnectorBindingEpoch::from_bytes([41; 16]),
                 ConnectorMutationOperationId::from_bytes([42; 16]),
                 "statistics-publish",
                 Bytes::from_static(b"same unresolved original publication"),
@@ -229,9 +229,9 @@ pub(super) async fn publish_outcome(run: &mut ActualStatisticsRun, case: Publica
     let observation = Arc::new(Observation::default());
     let (finish, finish_gate) = tokio::sync::oneshot::channel();
     let (close, close_gate) = tokio::sync::oneshot::channel();
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-        instance_id: ConnectorInstanceId::parse("statistics_component").unwrap(),
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("iceberg").unwrap(),
+        catalog_name: CatalogName::parse("statistics_component").unwrap(),
     };
     let cause = ConnectorMutationFailure::from_connector(ConnectorError::new(
         ConnectorErrorKind::Unavailable,

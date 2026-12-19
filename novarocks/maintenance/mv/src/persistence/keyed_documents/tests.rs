@@ -42,7 +42,7 @@ fn current_nonaggregate_publication_allows_dangling_root_repair() {
     .build()
     .unwrap();
     let catalog = CatalogHandle::new(
-        published.source_revision().target.instance_id.clone(),
+        published.source_revision().target.catalog_name.clone(),
         CatalogVersion::from_bytes([1; 32]),
     );
     let mut view = observed_current_keyed(&published, catalog.clone()).view;
@@ -142,7 +142,7 @@ fn p04_union_documents_cross_legacy_sizes_and_keep_exact_current_facts() {
     assert_eq!(set.records.len(), 1);
     assert_eq!(snapshot_record_frame(&set.records[0]).len(), 101);
     let catalog = CatalogHandle::new(
-        facts.source_revision().target.instance_id.clone(),
+        facts.source_revision().target.catalog_name.clone(),
         CatalogVersion::from_bytes([1; 32]),
     );
     let restored =

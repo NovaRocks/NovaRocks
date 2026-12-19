@@ -1424,7 +1424,7 @@ mod tests {
     use std::time::Duration;
 
     use crate::exec::chunk::Chunk;
-    use crate::exec::pipeline::driver::{DriverState, PipelineDriver};
+    use crate::exec::pipeline::driver::{Driver, DriverState};
     use crate::exec::pipeline::driver_step::DriverStep;
     use crate::exec::pipeline::global_driver_executor::DriverGroupCompletion;
     use crate::exec::pipeline::input::{PreparedInput, RawInput};
@@ -1496,7 +1496,7 @@ mod tests {
         let runtime =
             Arc::new(RuntimeState::default().with_exchange_test_observer(Some(events.clone())));
         let task_key = Some((67_900, 65_590));
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             9,
             vec![
                 Box::new(Source::new(ExchangeSource(Arc::clone(&observable)))),
@@ -1735,7 +1735,7 @@ mod tests {
                 },
             }))
         };
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             82,
             vec![
                 source,
@@ -2062,7 +2062,7 @@ mod tests {
         let finished = Arc::new(AtomicBool::new(false));
         let observable = Arc::new(Observable::new());
         let runtime_state = Arc::new(RuntimeState::default());
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             3,
             vec![Box::new(Transform::hydrating(FinishTransitionSink {
                 finished: Arc::clone(&finished),
@@ -2175,7 +2175,7 @@ mod tests {
         finished: Arc<AtomicBool>,
         source_observable: Arc<Observable>,
         early_finish: Arc<Observable>,
-        driver: Option<PipelineDriver>,
+        driver: Option<Driver>,
         runtime_state: Arc<RuntimeState>,
     }
 
@@ -2184,7 +2184,7 @@ mod tests {
         let source_observable = Arc::new(Observable::new());
         let early_finish = Arc::new(Observable::new());
         let runtime_state = Arc::new(RuntimeState::default());
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             5,
             vec![
                 Box::new(Source::new(ControlledDynamicSource {
@@ -2440,7 +2440,7 @@ mod tests {
         let owner = Arc::new(Observable::new());
         let rows = Arc::new(AtomicUsize::new(0));
         let runtime_state = Arc::new(RuntimeState::default());
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             7,
             vec![
                 Box::new(crate::exec::pipeline::shape::Source::new(DrainedSource)),
@@ -2596,7 +2596,7 @@ mod tests {
     fn a_continuously_ready_driver_still_waits_for_its_sinks_pending_finish() {
         let rows = Arc::new(AtomicUsize::new(0));
         let flushing = Arc::new(AtomicBool::new(true));
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             9,
             vec![
                 Box::new(Source::new(EndlessSource)),
@@ -2636,7 +2636,7 @@ mod tests {
         let pending = Arc::new(AtomicBool::new(true));
         let rows = Arc::new(AtomicUsize::new(0));
         let runtime_state = Arc::new(RuntimeState::default());
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             8,
             vec![
                 Box::new(crate::exec::pipeline::shape::Source::new(DrainedSource)),
@@ -2702,7 +2702,7 @@ mod tests {
         let terminal_ready = Arc::new(AtomicBool::new(true));
         let terminal_observable = Arc::new(Observable::new());
         let runtime_state = Arc::new(RuntimeState::default());
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             8,
             vec![
                 Box::new(Source::new(ControlledDynamicSource {
@@ -2889,7 +2889,7 @@ mod tests {
         let terminal_ready = Arc::new(AtomicBool::new(false));
         let terminal_observable = Arc::new(Observable::new());
         let runtime_state = Arc::new(RuntimeState::default());
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             19,
             vec![
                 Box::new(Source::new(DeadlineSource {
@@ -3022,7 +3022,7 @@ mod tests {
     fn shutdown_interrupts_a_far_future_deadline_wait() {
         let source_ready = Arc::new(AtomicBool::new(false));
         let runtime_state = Arc::new(RuntimeState::default());
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             20,
             vec![Box::new(Source::new(DeadlineSource {
                 ready: source_ready,

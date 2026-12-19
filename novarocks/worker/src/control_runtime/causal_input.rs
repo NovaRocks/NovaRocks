@@ -30,7 +30,7 @@ use novarocks_control_runtime::{
 use novarocks_control_runtime_core::{completion::Consumption, identity::ConsumerId};
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 use novarocks_execution_types::{TaskFailurePhase, TaskIdentity, failure::FailureFact};
-use novarocks_worker_decisions::{participation::ParticipationInput, proposal_summary::CutId};
+use novarocks_worker_decisions::{node_execution::NodeExecutionInput, proposal_summary::CutId};
 use std::sync::{Arc, Mutex};
 
 pub(crate) struct CausalInputBinding {
@@ -50,7 +50,7 @@ struct Custody {
     sender: Mutex<Option<TaskCausalSender>>,
     // A refused handoff retains its exact neutral input in this same prepaid
     // responsibility. It cannot be reconstructed as a consumed Core event.
-    rejected: Mutex<Option<ParticipationInput>>,
+    rejected: Mutex<Option<NodeExecutionInput>>,
     pending: Arc<dyn TaskPendingNotice>,
     health: Arc<ExecutionHealth>,
     unresolved: FailureFact,
@@ -312,7 +312,7 @@ impl CausalInputCustody {
     /// Failure takeover can transfer the precise refused payload. Taking it
     /// supplies no positive action exit or input-consumption observation.
     #[cfg(test)]
-    pub(crate) fn take_rejected(&self) -> Option<ParticipationInput> {
+    pub(crate) fn take_rejected(&self) -> Option<NodeExecutionInput> {
         self.0
             .rejected
             .lock()
@@ -367,7 +367,7 @@ impl InputAuthor {
     }
     /// A typed owner rejected its own exact neutral input before transfer.
     /// Retain it and the original sender without inventing an unused exit.
-    pub(crate) fn reject(mut self, input: ParticipationInput) {
+    pub(crate) fn reject(mut self, input: NodeExecutionInput) {
         *self
             .custody
             .0
@@ -388,7 +388,7 @@ impl InputAuthor {
     }
     /// The issuer has already chosen this author's exact neutral lifecycle
     /// input. Seal it synchronously at the same Task proposal-prefix fence.
-    pub(crate) fn publish(mut self, input: ParticipationInput) -> Result<(), CausalInputError> {
+    pub(crate) fn publish(mut self, input: NodeExecutionInput) -> Result<(), CausalInputError> {
         let sender = self.take_sender();
         if let Err(input) = sender.send_input(input) {
             *self
@@ -408,7 +408,7 @@ impl InputAuthor {
     pub(crate) fn publish_close(
         mut self,
         generation: novarocks_control_runtime_core::identity::Generation,
-        intent: novarocks_worker_decisions::participation::TaskCloseIntent,
+        intent: novarocks_worker_decisions::node_execution::TaskCloseIntent,
     ) -> Result<(), CausalInputError> {
         if let Err(error) = self.take_sender().send_close(generation, intent) {
             *self
@@ -417,7 +417,7 @@ impl InputAuthor {
                 .rejected
                 .lock()
                 .expect("original rejected close event") =
-                Some(ParticipationInput::ApplyTaskClose {
+                Some(NodeExecutionInput::ApplyTaskClose {
                     task: self.task(),
                     generation: local_key(generation.get()),
                     intent,
@@ -463,7 +463,7 @@ impl Drop for InputAuthor {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_worker_decisions::participation::ParticipationCommand;
+    use novarocks_worker_decisions::node_execution::NodeExecutionCommand;
     mod generic_negative;
     mod terminal_observation;
     use super::*;
@@ -493,12 +493,12 @@ mod tests {
     use novarocks_execution_types::failure::FailureClass;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{
-        CancelReason, OperationOutcome, ParticipationRef, TaskConclusionProposal, TaskOperationId,
+        CancelReason, NodeExecutionRef, OperationOutcome, TaskConclusionProposal, TaskOperationId,
     };
     use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
-        participation::{
-            ParticipationConfig, ParticipationCore, ParticipationEffect, RequestResult,
+        node_execution::{
+            NodeExecutionConfig, NodeExecutionCore, NodeExecutionEffect, RequestResult,
         },
         retention::MonotonicInstant,
     };
@@ -514,14 +514,14 @@ mod tests {
     fn actor() -> ActorId {
         ActorId::new(1).unwrap()
     }
-    fn participation() -> ParticipationRef {
-        ParticipationRef::new(
+    fn node_execution() -> NodeExecutionRef {
+        NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(7301, 7302), AttemptId::new(1).unwrap()).unwrap(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
-    fn task(c: ParticipationRef, n: u32) -> TaskIdentity {
+    fn task(c: NodeExecutionRef, n: u32) -> TaskIdentity {
         TaskIdentity::new(
             c.query_execution_id(),
             StageId::new(1).unwrap(),
@@ -544,14 +544,14 @@ mod tests {
         scope: ScopeHandle,
         runtime: ActorRuntime<WorkerActor>,
         registration: novarocks_control_runtime::actor_turn::ActorRegistration,
-        identity: ParticipationRef,
+        identity: NodeExecutionRef,
         obligation_pairs: Vec<(WorkObligation, ReservationObligation)>,
         jobs: BTreeMap<ReservationId, (WorkObligation, ReservationObligation)>,
         loading_jobs: BTreeMap<TaskIdentity, ReservationId>,
     }
     impl RuntimeFixture {
         fn new() -> Self {
-            let turn_budget = crate::control_runtime::actors::ParticipationActor::TURN_BUDGET;
+            let turn_budget = crate::control_runtime::actors::NodeExecutionActor::TURN_BUDGET;
             let ledger = RuntimeLedger::new(ResourceVector::default());
             let scope = ledger.open_scope_next(None, generation()).unwrap();
             let mut obligation_pairs = Vec::new();
@@ -560,7 +560,7 @@ mod tests {
                 .enumerate()
             {
                 let (mut work, capacity) = scope
-                    .reserve_next(generation(), novarocks_control_runtime_core::capacity::ReservationResources::new(ResourceVector::default(), novarocks_control_runtime_core::owned_storage::OwnedSlotNeed { work_headers: 1, inputs: if index == 2 {48} else if index == 1 {1} else {0}, batches: if index == 2 {48} else if index == 1 {1} else {0}, effects: (if index == 2 {48} else if index == 1 {1} else {0}) * ParticipationActor::BATCH_SLOTS, replies: if index == 2 {48} else {0}, ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default() }), kind, WorkAdmission::External)
+                    .reserve_next(generation(), novarocks_control_runtime_core::capacity::ReservationResources::new(ResourceVector::default(), novarocks_control_runtime_core::owned_storage::OwnedSlotNeed { work_headers: 1, inputs: if index == 2 {48} else if index == 1 {1} else {0}, batches: if index == 2 {48} else if index == 1 {1} else {0}, effects: (if index == 2 {48} else if index == 1 {1} else {0}) * NodeExecutionActor::BATCH_SLOTS, replies: if index == 2 {48} else {0}, ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default() }), kind, WorkAdmission::External)
                     .unwrap()
                     .bind(kind)
                     .unwrap();
@@ -569,12 +569,12 @@ mod tests {
                 }
                 obligation_pairs.push((work, capacity));
             }
-            let identity = participation();
-            let core = ParticipationCore::new(
+            let identity = node_execution();
+            let core = NodeExecutionCore::new(
                 identity,
                 std::num::NonZeroU64::MIN,
                 crate::control_runtime::actors::tests::initial_establishment(),
-                ParticipationConfig {
+                NodeExecutionConfig {
                     client_timeout: std::time::Duration::from_secs(30),
                     info_max_age: std::time::Duration::from_secs(60),
                     metric_publish_interval: Duration::from_millis(100),
@@ -582,7 +582,7 @@ mod tests {
             )
             .unwrap();
             let runtime = ActorRuntime::new();
-            let bound = ParticipationActor::new(
+            let bound = NodeExecutionActor::new(
                 core,
                 scope.clone(),
                 AdmissionStorage {
@@ -610,7 +610,7 @@ mod tests {
                     .accepted
                     .resources()
                     .unwrap(),
-                    participation: empty(),
+                    node_execution: empty(),
                 },
                 obligation_pairs[1].0.reference(),
                 obligation_pairs[2].0.reference(),
@@ -619,21 +619,21 @@ mod tests {
                 .register_supervised_bound(
                     actor(),
                     scope.clone(),
-                    WorkerActor::Participation(Box::new(bound)),
+                    WorkerActor::NodeExecution(Box::new(bound)),
                     ActorConfig {
                         mailbox: [16, 16, 16, 1],
                         max_batches: 49,
                         max_effects_per_step:
-                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
+                            crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
                         max_dependencies_per_effect:
-                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
+                            crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
                         turn_budget,
                         max_step_work:
-                            crate::control_runtime::actors::ParticipationActor::BATCH_COST,
+                            crate::control_runtime::actors::NodeExecutionActor::BATCH_COST,
                     },
                     &obligation_pairs[0].0,
                 )
-                .unwrap_or_else(|(e, _)| panic!("participation registration: {e:?}"));
+                .unwrap_or_else(|(e, _)| panic!("node execution registration: {e:?}"));
             let mut fixture = Self {
                 ledger,
                 scope,
@@ -645,7 +645,7 @@ mod tests {
                 loading_jobs: BTreeMap::new(),
             };
             let input = fixture.send(
-                ParticipationInput::MaterializationFinished {
+                NodeExecutionInput::MaterializationFinished {
                     result: Ok(crate::control_runtime::actors::tests::initial_materialized()),
                 },
                 None,
@@ -658,7 +658,7 @@ mod tests {
         }
         fn send(
             &self,
-            command: ParticipationInput,
+            command: NodeExecutionInput,
             request: Option<TaskOperationId>,
             class: InputClass,
             source: u64,
@@ -671,8 +671,8 @@ mod tests {
                     &self.obligation_pairs[2].0,
                 )
                 .unwrap()
-                .fill(WorkerMessage::Participation(
-                    ParticipationMessage::Command {
+                .fill(WorkerMessage::NodeExecution(
+                    NodeExecutionMessage::Command {
                         work: self.obligation_pairs[2].0.reference(),
                         request: request.map(|operation| RequestMetadata {
                             operation,
@@ -685,7 +685,7 @@ mod tests {
         }
         fn run(
             &mut self,
-            command: ParticipationInput,
+            command: NodeExecutionInput,
             request: Option<TaskOperationId>,
         ) -> Vec<WorkerAction> {
             let input = self.send(command, request, InputClass::Ordinary, 2);
@@ -730,7 +730,7 @@ mod tests {
                 for action in ready {
                     let ticket = self.runtime.take_effect(target, input, action).unwrap();
                     let admitted = match &ticket.effect {
-                        WorkerAction::Participation(ParticipationEffect::EnqueuePreparation {
+                        WorkerAction::NodeExecution(NodeExecutionEffect::EnqueuePreparation {
                             reservation,
                             ..
                         }) => Some(
@@ -741,7 +741,7 @@ mod tests {
                         WorkerAction::Control { admitted, .. } => *admitted,
                         _ => None,
                     };
-                    if let WorkerAction::Participation(ParticipationEffect::LoadInput {
+                    if let WorkerAction::NodeExecution(NodeExecutionEffect::LoadInput {
                         task,
                         ..
                     }) = &ticket.effect
@@ -841,7 +841,7 @@ mod tests {
             self.scope.close_external().unwrap();
             self.runtime
                 .remove_actor(actor())
-                .unwrap_or_else(|e| panic!("participation removal: {e:?}"));
+                .unwrap_or_else(|e| panic!("node execution removal: {e:?}"));
             self.ledger.reap_scope_ready(self.scope.id(), 3).unwrap();
             self.ledger.remove_scope(self.scope.id()).unwrap();
             assert!(self.ledger.is_empty());
@@ -920,20 +920,20 @@ mod tests {
         let mut runtime = RuntimeFixture::new();
         let task = task(runtime.identity, 1);
         let created = runtime.run(
-            ParticipationInput::Request(ParticipationCommand::Create {
+            NodeExecutionInput::Request(NodeExecutionCommand::Create {
                 task,
                 payload: PayloadId(1),
             }),
             Some(operation(1)),
         );
         assert!(created.iter().any(|effect| matches!(
-            effect, WorkerAction::Participation(ParticipationEffect::LoadInput { task: elected, .. })
+            effect, WorkerAction::NodeExecution(NodeExecutionEffect::LoadInput { task: elected, .. })
                 if *elected == task
         )));
         let parent = runtime.loading_jobs[&task];
         assert_eq!(runtime.jobs[&parent].1.id(), parent);
         let accepted = runtime.run(
-            ParticipationInput::Loaded {
+            NodeExecutionInput::Loaded {
                 task,
                 result: Ok(CreationCost {
                     input_retained_bytes: 1,
@@ -957,7 +957,7 @@ mod tests {
                         inputs: 2,
                         batches: 2,
                         effects: 2
-                            * crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
+                            * crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
                         replies: 1,
                         ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default()
                     },
@@ -1155,7 +1155,7 @@ mod tests {
     fn a_running_author_uses_its_original_causal_role_without_publishing_completion_exit() {
         let mut f = fixture_with_role(true, WorkKind::Business);
         let task = f.custody.task();
-        f.runtime.run(ParticipationInput::Installed { task }, None);
+        f.runtime.run(NodeExecutionInput::Installed { task }, None);
         let start =
             crate::TaskStartPermit::from_admitted_author(f.author.take().unwrap(), generation());
         assert_eq!(start.identity(), task);
@@ -1182,10 +1182,10 @@ mod tests {
             Consumption::Consumed
         );
         assert!(effects.iter().any(|effect| matches!(effect,
-            WorkerAction::Participation(ParticipationEffect::PublishTask { state, convergence, .. })
+            WorkerAction::NodeExecution(NodeExecutionEffect::PublishTask { state, convergence, .. })
                 if *state == novarocks_execution_types::TaskState::Running && !convergence.actual_stopped())));
         assert!(!effects.iter().any(|effect| matches!(effect,
-            WorkerAction::Participation(ParticipationEffect::LocalTaskProgress { snapshot, .. })
+            WorkerAction::NodeExecution(NodeExecutionEffect::LocalTaskProgress { snapshot, .. })
                 if snapshot.actual_stopped())));
         assert!(f.custody.observe_consumers(&mut f.inbox).unwrap());
         f.ingress
@@ -1365,7 +1365,7 @@ mod tests {
         notice.bind();
         notice.completed();
         assert!(
-            matches!(f.custody.take_rejected(), Some(ParticipationInput::CompletionExited { task, .. }) if task == f.custody.0.task)
+            matches!(f.custody.take_rejected(), Some(NodeExecutionInput::CompletionExited { task, .. }) if task == f.custody.0.task)
         );
         assert!(f.custody.take_rejected().is_none());
         assert_eq!(f.custody.phase(), ExitCustodyPhase::Unresolved);

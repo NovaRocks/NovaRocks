@@ -31,7 +31,7 @@ use novarocks_attempt::port_output::{AttemptTerminal, AttemptToLogical, AttemptT
 use novarocks_attempt::{
     AttemptCore, AttemptStep, Core, InputSelection,
     effect::EffectBody,
-    error::{ParticipantObservationFailure, TaskExecutionError},
+    error::{NodeExecutionObservationFailure, TaskExecutionError},
     failure::{AttemptFailure, AttemptFailureSite},
     input::{
         AttemptInput, AttemptInputClaim, AttemptInputId, AttemptSourceCut, AttemptSourceId,
@@ -251,7 +251,7 @@ fn competing_observation(case: CompetingObservation) {
     let mut start = start();
     start.plan.coordination.status_subscription_error_budget = 1;
     let root = start.plan.graph.root;
-    let participation = *start.plan.headers.keys().next().unwrap();
+    let node_execution = *start.plan.headers.keys().next().unwrap();
     let activation = start.activation.identity;
     let cancel_while_receiving = matches!(
         case,
@@ -265,9 +265,9 @@ fn competing_observation(case: CompetingObservation) {
         &mut cut.core,
         cut.sources,
         cut.now,
-    )[&participation];
+    )[&node_execution];
     let key = StreamKey {
-        participation,
+        node_execution,
         generation,
     };
     let record = SubscriptionFailureRecord::new(open, key);
@@ -300,18 +300,18 @@ fn competing_observation(case: CompetingObservation) {
                             ))),
                         ),
                     }),
-                    ParticipantObservationFailure::ConnectionLost,
+                    NodeExecutionObservationFailure::ConnectionLost,
                 )
             } else {
                 (
                     ObservationEvent::Closed,
-                    ParticipantObservationFailure::Transport("budget_exhausted"),
+                    NodeExecutionObservationFailure::Transport("budget_exhausted"),
                 )
             };
             (
                 event,
-                TaskExecutionError::ParticipantUnobservable {
-                    backend: participation.worker_process_id(),
+                TaskExecutionError::NodeExecutionUnobservable {
+                    backend: node_execution.worker_process_id(),
                     state,
                 },
                 observation_first,
@@ -321,7 +321,7 @@ fn competing_observation(case: CompetingObservation) {
             let failure = record.conflicting(key, CoveredEventValidationError::ProcessMismatch);
             assert_eq!(
                 failure.cause.site,
-                AttemptFailureSite::Participation(participation)
+                AttemptFailureSite::NodeExecution(node_execution)
             );
             (
                 ObservationEvent::Failed(failure),
@@ -342,7 +342,7 @@ fn competing_observation(case: CompetingObservation) {
     let frames = events
         .into_iter()
         .map(|event| ReceivedObservation {
-            participation,
+            node_execution,
             generation,
             received_at: cut.now,
             opening: ObservationOpening {

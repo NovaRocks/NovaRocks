@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Check provider envelope identity and payloads directly in the private validation context.
+//! Check connector envelope identity and payloads directly in the private validation context.
 
 mod indexes;
 mod mark_join;
@@ -23,27 +23,26 @@ mod mark_join;
 use super::*;
 #[test]
 fn large_private_payloads_keep_their_original_envelope_checks() {
-    use crate::{ExactInputVersion, ProviderColumnReference, ProviderReadReference};
+    use crate::{ConnectorColumnReference, ConnectorReadReference, ExactInputVersion};
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory as Category, ConnectorEncodedPayload,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationKind,
-        ConnectorReadRelationPayload,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory as Category,
+        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding,
+        ConnectorReadRelationKind, ConnectorReadRelationPayload,
     };
-    let instance = ConnectorInstanceId::parse("fixture").unwrap();
+    let selected_catalog_name = CatalogName::parse("fixture").unwrap();
     let binding = ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(
+            selected_catalog_name.clone(),
+            CatalogVersion::from_bytes([3; 32]),
+        ),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let payload = |category, generation, size| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
+                binding.connector_name().clone(),
                 CatalogHandle::new(
-                    instance.clone(),
+                    selected_catalog_name.clone(),
                     CatalogVersion::from_bytes([generation; 32]),
                 ),
                 category,
@@ -52,7 +51,7 @@ fn large_private_payloads_keep_their_original_envelope_checks() {
         )
     };
     let size = 17 * 1024 * 1024;
-    let read = ProviderReadReference {
+    let read = ConnectorReadReference {
         binding: binding.clone(),
         input_version: ExactInputVersion::try_new(vec![9]).unwrap(),
         relation: ConnectorReadRelationPayload::new(
@@ -63,7 +62,7 @@ fn large_private_payloads_keep_their_original_envelope_checks() {
     };
     let mut valid = ValidationContext::new();
     validate_read_reference(&read, "read", &mut valid);
-    let column = |column_payload| ProviderColumnReference { column_payload };
+    let column = |column_payload| ConnectorColumnReference { column_payload };
     validate_column_reference(
         Some(&read),
         &column(payload(Category::ReadColumn, 3, size)),

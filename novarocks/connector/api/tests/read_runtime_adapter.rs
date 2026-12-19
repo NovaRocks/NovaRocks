@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use novarocks_connector_api::connector::read_stack::adapter::{
-    ProviderReadColumnBinding, ProviderReadFilterApplication, ProviderReadLimitApplication,
-    ProviderReadMetadata, ProviderReadRuntime, ReadRuntimeAdapter,
+    ReadRuntimeAdapter, TypedConnectorReadColumnBinding, TypedConnectorReadFilterApplication,
+    TypedConnectorReadLimitApplication, TypedConnectorReadMetadata, TypedConnectorReadRuntime,
 };
 use novarocks_connector_api::connector::read_stack::negotiation::{
     ReadNegotiation, ReadPushdownDisposition, ReadPushdownOp,
@@ -33,8 +33,8 @@ use novarocks_connector_api::connector::read_stack::{
 };
 use novarocks_connector_types::ConnectorReadRelationVersion;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorPinnedFileSet, ConnectorProviderId,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorError, ConnectorName,
+    ConnectorPinnedFileSet,
 };
 use novarocks_connector_types::{Constraint, TupleDomain};
 
@@ -50,9 +50,8 @@ struct BetaColumn(u8);
 impl ColumnHandle for AlphaColumn {}
 impl ColumnHandle for BetaColumn {}
 
-struct FakeProvider<T, C> {
-    descriptor: ConnectorInstanceDescriptor,
-    catalog_handle: CatalogHandle,
+struct FakeConnector<T, C> {
+    binding: novarocks_connector_types::ConnectorReadBinding,
     table: T,
     column: C,
     metadata_calls: AtomicUsize,
@@ -60,16 +59,15 @@ struct FakeProvider<T, C> {
     _marker: PhantomData<C>,
 }
 
-impl<T, C> FakeProvider<T, C> {
+impl<T, C> FakeConnector<T, C> {
     fn new(table: T, column: C) -> Self {
         Self {
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("fake").expect("provider ID"),
-                instance_id: ConnectorInstanceId::parse("catalog").expect("instance ID"),
-            },
-            catalog_handle: CatalogHandle::new(
-                ConnectorInstanceId::parse("catalog").expect("instance ID"),
-                CatalogVersion::from_bytes([7; 32]),
+            binding: novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(
+                    CatalogName::parse("catalog").expect("catalog name"),
+                    CatalogVersion::from_bytes([7; 32]),
+                ),
+                ConnectorName::parse("fake").expect("connector name"),
             ),
             table,
             column,
@@ -80,7 +78,7 @@ impl<T, C> FakeProvider<T, C> {
     }
 }
 
-impl<T, C> ProviderReadRuntime for FakeProvider<T, C>
+impl<T, C> TypedConnectorReadRuntime for FakeConnector<T, C>
 where
     T: Clone + std::fmt::Debug + Send + Sync + 'static,
     C: ColumnHandle,
@@ -91,12 +89,8 @@ where
     type Transaction = ();
     type Split = FakeSplit;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog_handle
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
 
     fn transaction(&self) -> Self::Transaction {}
@@ -111,7 +105,7 @@ impl novarocks_connector_api::connector::read_stack::ConnectorSplit for FakeSpli
     }
 }
 
-impl<T, C> ProviderReadMetadata for FakeProvider<T, C>
+impl<T, C> TypedConnectorReadMetadata for FakeConnector<T, C>
 where
     T: Clone + std::fmt::Debug + Send + Sync + 'static,
     C: ColumnHandle,
@@ -183,14 +177,14 @@ where
         prepared: Self::PreparedRelation,
     ) -> Result<
         Option<
-            novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation<
+            novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadOpenedRelation<
                 Self::Table,
             >,
         >,
         novarocks_connector_types::ConnectorError,
-    > {
+    >{
         Ok(Some(
-            novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation::new(
+            novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadOpenedRelation::new(
                 prepared.0, prepared.1,
             ),
         ))
@@ -220,9 +214,9 @@ where
         &self,
         _session: &ConnectorSession,
         _table: &Self::Table,
-    ) -> Result<Vec<ProviderReadColumnBinding<Self::Column>>, ConnectorError> {
+    ) -> Result<Vec<TypedConnectorReadColumnBinding<Self::Column>>, ConnectorError> {
         self.metadata_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(vec![ProviderReadColumnBinding::new(
+        Ok(vec![TypedConnectorReadColumnBinding::new(
             "first",
             self.column.clone(),
             false,
@@ -234,10 +228,12 @@ where
         _session: &ConnectorSession,
         _table: &Self::Table,
         constraint: &Constraint<Self::Column>,
-    ) -> Result<Option<ProviderReadFilterApplication<Self::Table, Self::Column>>, ConnectorError>
-    {
+    ) -> Result<
+        Option<TypedConnectorReadFilterApplication<Self::Table, Self::Column>>,
+        ConnectorError,
+    > {
         self.metadata_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(Some(ProviderReadFilterApplication::new(
+        Ok(Some(TypedConnectorReadFilterApplication::new(
             self.table.clone(),
             constraint.clone(),
             None,
@@ -263,9 +259,9 @@ where
         _session: &ConnectorSession,
         _table: &Self::Table,
         _limit: u64,
-    ) -> Result<Option<ProviderReadLimitApplication<Self::Table>>, ConnectorError> {
+    ) -> Result<Option<TypedConnectorReadLimitApplication<Self::Table>>, ConnectorError> {
         self.metadata_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(Some(ProviderReadLimitApplication::new(
+        Ok(Some(TypedConnectorReadLimitApplication::new(
             self.table.clone(),
             true,
         )))
@@ -277,12 +273,12 @@ where
         _name: &SchemaTableName,
     ) -> Result<
         Option<
-            novarocks_connector_api::connector::read_stack::adapter::ProviderReadSystemTablePlan<
+            novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadSystemTablePlan<
                 Self::Table,
             >,
         >,
         ConnectorError,
-    > {
+    >{
         Ok(None)
     }
 
@@ -306,10 +302,10 @@ fn name() -> SchemaTableName {
 
 #[test]
 fn one_adapter_path_keeps_residual_limit_and_assignment_order_for_two_type_families() {
-    let alpha_provider = Arc::new(FakeProvider::new(AlphaTable, AlphaColumn(1)));
-    let beta_provider = Arc::new(FakeProvider::new(BetaTable, BetaColumn(2)));
-    let alpha = ReadRuntimeAdapter::new(alpha_provider.clone());
-    let beta = ReadRuntimeAdapter::new(beta_provider.clone());
+    let alpha_connector = Arc::new(FakeConnector::new(AlphaTable, AlphaColumn(1)));
+    let beta_connector = Arc::new(FakeConnector::new(BetaTable, BetaColumn(2)));
+    let alpha = ReadRuntimeAdapter::new(alpha_connector.clone());
+    let beta = ReadRuntimeAdapter::new(beta_connector.clone());
 
     for metadata in [
         &alpha as &dyn ConnectorReadMetadata,
@@ -407,7 +403,7 @@ fn one_adapter_path_keeps_residual_limit_and_assignment_order_for_two_type_famil
     }
 
     assert_eq!(
-        alpha_provider
+        alpha_connector
             .projection_order
             .lock()
             .expect("test mutex")
@@ -415,7 +411,7 @@ fn one_adapter_path_keeps_residual_limit_and_assignment_order_for_two_type_famil
         ["second", "first"]
     );
     assert_eq!(
-        beta_provider
+        beta_connector
             .projection_order
             .lock()
             .expect("test mutex")
@@ -425,11 +421,11 @@ fn one_adapter_path_keeps_residual_limit_and_assignment_order_for_two_type_famil
 }
 
 #[test]
-fn binding_and_real_type_mismatch_are_rejected_before_provider_calls() {
-    let alpha_provider = Arc::new(FakeProvider::new(AlphaTable, AlphaColumn(1)));
-    let beta_provider = Arc::new(FakeProvider::new(BetaTable, BetaColumn(2)));
-    let alpha = ReadRuntimeAdapter::new(alpha_provider.clone());
-    let beta = ReadRuntimeAdapter::new(beta_provider.clone());
+fn binding_and_real_type_mismatch_are_rejected_before_connector_calls() {
+    let alpha_connector = Arc::new(FakeConnector::new(AlphaTable, AlphaColumn(1)));
+    let beta_connector = Arc::new(FakeConnector::new(BetaTable, BetaColumn(2)));
+    let alpha = ReadRuntimeAdapter::new(alpha_connector.clone());
+    let beta = ReadRuntimeAdapter::new(beta_connector.clone());
     let alpha_table = alpha
         .get_table_handle(
             &session(),
@@ -440,7 +436,7 @@ fn binding_and_real_type_mismatch_are_rejected_before_provider_calls() {
         .expect("table")
         .expect("handle");
 
-    let before = beta_provider.metadata_calls.load(Ordering::SeqCst);
+    let before = beta_connector.metadata_calls.load(Ordering::SeqCst);
     let error = beta
         .get_column_bindings(&session(), &alpha_table)
         .expect_err("different concrete table must fail");
@@ -448,14 +444,17 @@ fn binding_and_real_type_mismatch_are_rejected_before_provider_calls() {
         error.kind(),
         novarocks_connector_types::ConnectorErrorKind::InvalidRequest
     );
-    assert_eq!(beta_provider.metadata_calls.load(Ordering::SeqCst), before);
+    assert_eq!(beta_connector.metadata_calls.load(Ordering::SeqCst), before);
 
-    let mut other_provider = FakeProvider::new(AlphaTable, AlphaColumn(3));
-    other_provider.catalog_handle = CatalogHandle::new(
-        ConnectorInstanceId::parse("catalog").expect("instance ID"),
-        CatalogVersion::from_bytes([8; 32]),
+    let mut other_connector = FakeConnector::new(AlphaTable, AlphaColumn(3));
+    other_connector.binding = novarocks_connector_types::ConnectorReadBinding::new(
+        CatalogHandle::new(
+            CatalogName::parse("catalog").expect("catalog name"),
+            CatalogVersion::from_bytes([8; 32]),
+        ),
+        other_connector.binding.connector_name().clone(),
     );
-    let other = ReadRuntimeAdapter::new(Arc::new(other_provider));
+    let other = ReadRuntimeAdapter::new(Arc::new(other_connector));
     let error = other
         .get_column_bindings(&session(), &alpha_table)
         .expect_err("different binding must fail");
@@ -467,14 +466,14 @@ fn binding_and_real_type_mismatch_are_rejected_before_provider_calls() {
 
 /// Statistics can be asked about a negotiated read, not only about the table.
 ///
-/// Once a provider has taken a predicate on, the rows it will actually return
+/// Once a connector has taken a predicate on, the rows it will actually return
 /// are the pruned ones. A caller reasoning about cost needs to be able to ask
 /// about *that* read. This proves the question is expressible and reaches the
-/// provider distinguishably; consuming the answer is a separate concern.
+/// connector distinguishably; consuming the answer is a separate concern.
 #[test]
 fn statistics_can_be_asked_about_a_negotiated_read() {
-    let provider = Arc::new(FakeProvider::new(AlphaTable, AlphaColumn(1)));
-    let adapter = ReadRuntimeAdapter::new(provider);
+    let connector = Arc::new(FakeConnector::new(AlphaTable, AlphaColumn(1)));
+    let adapter = ReadRuntimeAdapter::new(connector);
     let metadata = &adapter as &dyn ConnectorReadMetadata;
     let table = metadata
         .get_table_handle(
@@ -512,7 +511,7 @@ fn statistics_can_be_asked_about_a_negotiated_read() {
 
     // The question a cost model needs to ask is now expressible: statistics
     // about the negotiated read rather than about the whole table. Whether a
-    // provider answers it differently is a provider fact, proven against a
+    // connector answers it differently is a connector fact, proven against a
     // real one; what this proves is that the seam exists and carries the
     // handle negotiation produced.
     let about_table = statistics_request(None);
@@ -535,7 +534,7 @@ fn statistics_request(
     };
 
     let owner =
-        novarocks_connector_types::ConnectorInstanceId::parse("lake.catalog").expect("instance id");
+        novarocks_connector_types::CatalogName::parse("lake.catalog").expect("catalog name");
     novarocks_connector_api::connector::StatisticsReadRequest {
         row_mutation_current: None,
         observed_source: None,
@@ -560,7 +559,7 @@ fn statistics_request(
 /// A freeze answers about the read it was asked to commit, or it does not
 /// answer at all.
 ///
-/// Freezing is where a read stops being negotiable. A provider answering about
+/// Freezing is where a read stops being negotiable. A connector answering about
 /// a different relation kind or a different admitted generation is not a
 /// difference to reconcile downstream - it is the wrong read - so the facts are
 /// unreachable until that has been established.
@@ -569,8 +568,8 @@ fn frozen_facts_are_unreachable_until_they_are_shown_to_answer_the_request() {
     use novarocks_connector_api::connector::read_stack::negotiation::ReadFreezeRequest;
     use novarocks_connector_types::ConnectorReadRelationKind;
 
-    let provider = Arc::new(FakeProvider::new(AlphaTable, AlphaColumn(1)));
-    let adapter = ReadRuntimeAdapter::new(provider);
+    let connector = Arc::new(FakeConnector::new(AlphaTable, AlphaColumn(1)));
+    let adapter = ReadRuntimeAdapter::new(connector);
     let metadata = &adapter as &dyn ConnectorReadMetadata;
     let handle = metadata
         .get_table_handle(
@@ -602,15 +601,15 @@ fn frozen_facts_are_unreachable_until_they_are_shown_to_answer_the_request() {
     assert!(frozen.into_verified(&request).is_ok());
 }
 
-/// A provider that has no public read-field author says so.
+/// A connector that has no public read-field author says so.
 ///
-/// The public schema is a provider fact its pure read compiler checks; a
-/// provider that cannot author it must refuse explicitly rather than let a
+/// The public schema is a connector fact its pure read compiler checks; a
+/// connector that cannot author it must refuse explicitly rather than let a
 /// caller fill the gap from SQL names or engine types.
 #[test]
-fn a_provider_without_a_public_field_author_refuses_explicitly() {
-    let provider = Arc::new(FakeProvider::new(AlphaTable, AlphaColumn(1)));
-    let adapter = ReadRuntimeAdapter::new(provider);
+fn a_connector_without_a_public_field_author_refuses_explicitly() {
+    let connector = Arc::new(FakeConnector::new(AlphaTable, AlphaColumn(1)));
+    let adapter = ReadRuntimeAdapter::new(connector);
     let metadata = &adapter as &dyn ConnectorReadMetadata;
     let table = metadata
         .get_table_handle(
@@ -648,12 +647,12 @@ fn a_provider_without_a_public_field_author_refuses_explicitly() {
         .expect_err("the owner default refuses");
     drop(creation);
     // The adapter validates and borrows the requested column before invoking
-    // the provider's unsupported default. No public Field/schema is authored.
+    // the connector's unsupported default. No public Field/schema is authored.
     let borrowed = std::alloc::Layout::array::<&AlphaColumn>(1).unwrap();
     assert_eq!(requests, [(borrowed.size(), borrowed.align())]);
     assert_eq!(steps, [1, 1]);
-    let novarocks_connector_types::PureProviderCompileError::Provider(error) = error else {
-        panic!("the original unsupported provider cause must remain nominal");
+    let novarocks_connector_types::PureConnectorCompileError::Connector(error) = error else {
+        panic!("the original unsupported connector cause must remain nominal");
     };
     assert_eq!(
         error.kind(),
@@ -661,6 +660,6 @@ fn a_provider_without_a_public_field_author_refuses_explicitly() {
     );
     assert_eq!(
         error.message(),
-        "provider read generation does not publish a public read schema"
+        "connector read generation does not publish a public read schema"
     );
 }

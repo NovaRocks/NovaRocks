@@ -23,7 +23,7 @@
 //! (2, 'b')` lowers to without statistics, built through the real physical
 //! builders: `Values -> TableWriter -> Stream` and `ExchangeSource ->
 //! TableFinish -> Result`. The session is a scripted sealing session over a
-//! minimal provider; it is not an installed Iceberg session.
+//! minimal connector; it is not an installed Iceberg session.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -31,12 +31,12 @@ use std::sync::Arc;
 use arrow::array::{Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field};
 use novarocks_connector_api::connector::write_stack::{
-    ConnectorWriteTargetPlan, ProviderWriteRuntime, WriteRuntimeAdapter,
+    ConnectorWriteTargetPlan, TypedConnectorWriteRuntime, WriteRuntimeAdapter,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    ConnectorWriteInputShape,
 };
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_physical_plan as p;
@@ -47,38 +47,32 @@ use novarocks_sql::compiler::SqlCompileControl;
 
 use super::*;
 
-/// A provider that owns nothing but a marker recipe.
-struct MarkerProvider {
-    descriptor: ConnectorInstanceDescriptor,
-    catalog_handle: CatalogHandle,
+/// A connector that owns nothing but a marker recipe.
+struct MarkerConnector {
+    binding: novarocks_connector_types::ConnectorWriteBinding,
 }
 
-impl ProviderWriteRuntime for MarkerProvider {
+impl TypedConnectorWriteRuntime for MarkerConnector {
     type CommitSession = ();
     type WriterHandle = ();
     type CommitFragment = ();
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog_handle
+    fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+        &self.binding
     }
 }
 
-fn adapter() -> WriteRuntimeAdapter<MarkerProvider> {
-    let instance = ConnectorInstanceId::parse("lake").expect("instance");
-    WriteRuntimeAdapter::new(Arc::new(MarkerProvider {
-        descriptor: ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("alpha").expect("provider"),
-            instance_id: instance.clone(),
-        },
-        catalog_handle: CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+fn adapter() -> WriteRuntimeAdapter<MarkerConnector> {
+    let selected_catalog_name = CatalogName::parse("lake").expect("instance");
+    WriteRuntimeAdapter::new(Arc::new(MarkerConnector {
+        binding: novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+            ConnectorName::parse("alpha").expect("connector"),
+        ),
     }))
 }
 
-/// The provider's own input fields: a NOT NULL `c1` and a nullable `c2`.
+/// The connector's own input fields: a NOT NULL `c1` and a nullable `c2`.
 fn input_shape() -> ConnectorWriteInputShape {
     ConnectorWriteInputShape::Data {
         fields: vec![
@@ -87,13 +81,13 @@ fn input_shape() -> ConnectorWriteInputShape {
                 Field::new("c1", DataType::Int64, false),
                 ty(DataType::Int64, false),
             )
-            .expect("provider c1 complete declaration"),
+            .expect("connector c1 complete declaration"),
             ConnectorWriteFieldBinding::try_new_typed(
                 ConnectorWriteFieldToken::from_bytes([2; 32]),
                 Field::new("c2", DataType::Utf8, true),
                 ty(DataType::Utf8, true),
             )
-            .expect("provider c2 complete declaration"),
+            .expect("connector c2 complete declaration"),
         ],
     }
 }
@@ -135,7 +129,7 @@ impl WriteRecipeSession for SealedSession {
     ) -> Result<ConnectorEncodedPayload, String> {
         Ok(ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                handle.binding().descriptor().provider_id.clone(),
+                handle.binding().connector_name().clone(),
                 self.catalog.clone(),
                 ConnectorCodecCategory::WriteHandle,
             ),
@@ -343,7 +337,7 @@ fn insert_values_plan_writing(written: u32, sealed: &[u32]) -> (p::PhysicalPlan,
                     .add_value(
                         binding
                             .execution_type()
-                            .expect("provider complete target declaration")
+                            .expect("connector complete target declaration")
                             .clone(),
                         novarocks_physical_plan::ValueOrigin::WriterDerived {
                             writer_node: writer,
@@ -356,7 +350,7 @@ fn insert_values_plan_writing(written: u32, sealed: &[u32]) -> (p::PhysicalPlan,
                 input: *value,
                 ty: binding
                     .execution_type()
-                    .expect("provider complete target declaration")
+                    .expect("connector complete target declaration")
                     .clone(),
                 hidden: false,
             })
@@ -592,7 +586,7 @@ fn extract(
 }
 
 /// Real checked writer/finish packages frozen by the production artifact author.
-/// This component fixture installs no provider runtime or application workload.
+/// This component fixture installs no connector runtime or application workload.
 pub(crate) fn frozen_write_fragments() -> (
     p::PhysicalPlan,
     crate::query_execution::static_fragment::FragmentAttachment,
@@ -760,11 +754,11 @@ fn a_handle_payload_foreign_to_its_binding_is_refused_by_the_draft_law() {
             &self,
             handle: &ConnectorWriterHandle,
         ) -> Result<ConnectorEncodedPayload, String> {
-            let instance = ConnectorInstanceId::parse("other").expect("instance");
+            let selected_catalog_name = CatalogName::parse("other").expect("instance");
             Ok(ConnectorEncodedPayload::new(
                 ConnectorEnvelopeHeader::new(
-                    handle.binding().descriptor().provider_id.clone(),
-                    CatalogHandle::new(instance, CatalogVersion::from_bytes([5; 32])),
+                    handle.binding().connector_name().clone(),
+                    CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([5; 32])),
                     ConnectorCodecCategory::WriteHandle,
                 ),
                 bytes::Bytes::from_static(b"foreign"),
@@ -812,18 +806,19 @@ fn a_compiled_root_relation_passes_the_coordinator_exact_schema_decoder() {
     let finish = packages
         .remove(&p::FragmentId::new(2))
         .expect("finish fragment package");
-    let providers = novarocks_connector_api::PureProviderProgramCatalog::<std::io::Error>::try_new(
-        &[],
-        vec![],
-        &control,
-    )
-    .expect("empty provider catalog");
-    let validated = novarocks_local_compiler::validate_fragment_providers(
+    let connectors =
+        novarocks_connector_api::PureConnectorProgramCatalog::<std::io::Error>::try_new(
+            &[],
+            vec![],
+            &control,
+        )
+        .expect("empty connector catalog");
+    let validated = novarocks_local_compiler::validate_fragment_connectors(
         Arc::new(finish),
-        &providers,
+        &connectors,
         &control,
     )
-    .expect("the finish carries no provider recipe");
+    .expect("the finish carries no connector recipe");
     let program = novarocks_local_compiler::compile_fragment(
         validated,
         &sealed_rand_subset(),

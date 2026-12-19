@@ -328,14 +328,14 @@ fn slow_exit_does_not_reduce_the_new_resident_sample() {
 async fn worker_drain_and_deadline_do_not_wait_for_reclamation() {
     use super::super::{WorkerApplicationHost, WorkerDataRuntime, supervise};
     use crate::{
-        composition, provider_manifest::ServerProviderManifest, scan_io::ScanIoRuntime,
+        composition, connector_manifest::ConnectorManifest, scan_io::ScanIoRuntime,
         static_plan::ServerStaticPlan,
     };
     let runtime = tokio::runtime::Handle::current();
     let build = crate::build_information::BuildInformation::fixture();
-    let providers = Arc::new(ServerProviderManifest::seal().unwrap());
+    let connectors = Arc::new(ConnectorManifest::seal().unwrap());
     let functions = composition::compose_process_function_set().unwrap();
-    let plan = ServerStaticPlan::compose(&functions, &providers).unwrap();
+    let plan = ServerStaticPlan::compose(&functions, &connectors).unwrap();
     for mode in ["normal", "readiness_failure", "expired"] {
         let directory = tempfile::tempdir().unwrap();
         let role = crate::launch::tests::worker_for_shutdown(directory.path());
@@ -358,7 +358,7 @@ async fn worker_drain_and_deadline_do_not_wait_for_reclamation() {
             build.node_version().unwrap(),
             &plan,
             functions.clone(),
-            providers.clone(),
+            connectors.clone(),
             resources,
             runtime.clone(),
             &scan.services(),

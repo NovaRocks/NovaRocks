@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned projections of Iceberg schema and row-lineage semantics.
+//! Connector-owned projections of Iceberg schema and row-lineage semantics.
 
 use crate::iceberg::spec::{FormatVersion, NestedField, Schema, TableMetadata, Type};
 use crate::scan_model::{IcebergSchemaDef, IcebergSchemaFieldDef};
 
-/// Converts Iceberg field-ID/default facts into the frozen provider schema
-/// representation carried inside provider-private scan and write payloads.
+/// Converts Iceberg field-ID/default facts into the frozen connector schema
+/// representation carried inside connector-private scan and write payloads.
 pub fn iceberg_schema_def(schema: &Schema) -> IcebergSchemaDef {
     IcebergSchemaDef {
         fields: schema

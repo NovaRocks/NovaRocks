@@ -21,7 +21,7 @@ use novarocks_worker_decisions::observation::{
 };
 #[test]
 fn replacing_a_stream_moves_only_the_current_bookmark() {
-    let mut source = ObservationSource::new(participation(), 1024);
+    let mut source = ObservationSource::new(node_execution(), 1024);
     let (a, b) = (SubscriptionId(1), SubscriptionId(2));
     source.begin_covered_subscription(a, 1, 0).unwrap();
     let old = source.select_next(a).unwrap().unwrap();
@@ -46,7 +46,7 @@ fn replacing_a_stream_moves_only_the_current_bookmark() {
 #[test]
 fn counters_are_immutable_across_redelivery_and_have_their_own_revision() {
     use novarocks_execution_types::{TaskExecutionCounters, TaskFinalCounters, TaskStopVersion};
-    let mut source = ObservationSource::new(participation(), 1024);
+    let mut source = ObservationSource::new(node_execution(), 1024);
     let stop = |version| {
         CoveredObservationFact::FinalCounters(TaskFinalCounters::actual_stopped(
             task(1),
@@ -80,7 +80,7 @@ mod sequences {
 
     #[test]
     fn covered_selection_is_not_delivery_and_a_newer_selected_key_remains_owed() {
-        let mut source = ObservationSource::new(participation(), 1024);
+        let mut source = ObservationSource::new(node_execution(), 1024);
         let id = SubscriptionId(1);
         source
             .publish(CoveredObservationFact::Status(status(1)), 100)
@@ -136,7 +136,7 @@ mod sequences {
     }
     #[test]
     fn catchup_preserves_the_moving_initial_key_before_fanout_visits_it() {
-        let mut source = ObservationSource::new(participation(), 1024);
+        let mut source = ObservationSource::new(node_execution(), 1024);
         source
             .publish(CoveredObservationFact::Status(status(1)), 100)
             .unwrap();
@@ -175,7 +175,7 @@ mod sequences {
     }
     #[test]
     fn reconnect_recovers_selected_fact_and_later_keys_wait_for_live_delivery() {
-        let mut source = ObservationSource::new(participation(), 1024);
+        let mut source = ObservationSource::new(node_execution(), 1024);
         let first = SubscriptionId(1);
         source.begin_covered_subscription(first, 1, 0).unwrap();
         let complete = source.select_next(first).unwrap().unwrap();
@@ -240,7 +240,7 @@ mod sequences {
     #[test]
     fn covered_reconnect_replays_only_keys_changed_after_the_applied_prefix() {
         use novarocks_execution_types::{TaskFinalCounters, TaskStopVersion};
-        let mut source = ObservationSource::new(participation(), 1024);
+        let mut source = ObservationSource::new(node_execution(), 1024);
         let convergence = TaskFinalCounters::actual_stopped(
             task(1),
             TaskStopVersion::FIRST,
@@ -306,7 +306,7 @@ fn reconnect_catches_up_the_latest_complete_queue_set_after_skipping_versions() 
         PlanNodeId, SplitProgress, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
     };
     use novarocks_worker_decisions::observation::CoveredObservationFrame;
-    let mut source = ObservationSource::new(participation(), 1024);
+    let mut source = ObservationSource::new(node_execution(), 1024);
     let mut latest = None;
     for version in 2..=4 {
         let snapshot = TaskStatus::try_new(

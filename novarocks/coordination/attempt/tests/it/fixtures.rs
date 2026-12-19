@@ -26,8 +26,8 @@ use novarocks_coordination_types::{
     AttemptActionId as Action, AttemptActivationIdentity, MonotonicInstant as Time,
 };
 use novarocks_execution_types::{
-    AttemptId, CreateTaskReceipt, ExchangeDeliveryRequirement, ExchangeEdgeId, OperationOutcome,
-    OperationWaitCaps, ParticipationRef, QueryExecutionId, QueryId, StageId, TaskId, TaskIdentity,
+    AttemptId, CreateTaskReceipt, ExchangeDeliveryRequirement, ExchangeEdgeId, NodeExecutionRef,
+    OperationOutcome, OperationWaitCaps, QueryExecutionId, QueryId, StageId, TaskId, TaskIdentity,
     TaskStatus, descriptor::FragmentNodeId,
 };
 use std::{collections::BTreeMap, num::NonZeroU64, time::Duration};
@@ -37,7 +37,7 @@ use novarocks_coordination_types::{
     AttemptActivation, AttemptCompletionPolicy, AttemptLifecyclePolicy,
 };
 use novarocks_execution_types::{
-    ParticipationReceipt, ParticipationState, operation::OperationResult,
+    NodeExecutionReceipt, NodeExecutionState, operation::OperationResult,
 };
 pub(super) fn id(value: u64) -> NonZeroU64 {
     NonZeroU64::new(value).unwrap()
@@ -48,7 +48,7 @@ pub(super) fn start() -> AttemptStart {
     let mut headers = BTreeMap::new();
     for (index, task) in graph.tasks.values().enumerate() {
         headers.insert(
-            task.participation,
+            task.node_execution,
             FrozenHeader {
                 material: PayloadRef(id(index as u64 + 20)),
                 has_runtime_filter: false,
@@ -133,15 +133,15 @@ pub(super) fn worker(
     }
 }
 pub(super) fn confirmed(op: &OperationIntent) -> OperationReply {
-    let OperationIntent::CreationHeader { participation, .. } = op else {
+    let OperationIntent::CreationHeader { node_execution, .. } = op else {
         panic!("expected header")
     };
     worker(
         op,
         OperationOutcome::Accepted,
-        AckPayload::Participation(ParticipationReceipt::new(
-            *participation,
-            ParticipationState::Active,
+        AckPayload::NodeExecution(NodeExecutionReceipt::new(
+            *node_execution,
+            NodeExecutionState::Active,
         )),
     )
 }
@@ -178,7 +178,7 @@ fn strict_graph() -> (FrozenTaskGraph, AttemptActivationIdentity) {
             id,
             FrozenTask {
                 identity,
-                participation: ParticipationRef::new(execution, coordinator, backend),
+                node_execution: NodeExecutionRef::new(execution, coordinator, backend),
                 task_key: UniqueId::new(i64::from(index), 1),
                 fragment_id: index,
                 initial_splits: Box::new([]),

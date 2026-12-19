@@ -117,9 +117,9 @@ Scope 失效和按类型分类的容量事务结果；`exhausted` 仍是普通�
 保留准确类别，该区间不输出，其它原指标仍可采集。
 Work 的 queued/started/body-exited 阶段与原 Report/owned-position 库存分别列出；
 queued 不等于实际执行器排队，body 退出也不等于报告已消费或额度已归还。
-`novarocks_protocol_retention{owner,resource}` 按 `participation`、`control` 和 `inbound`
+`novarocks_protocol_retention{owner,resource}` 按 `node_execution`、`control` 和 `inbound`
 区分记录。删除旧票据的库存和重放面板。参与目录、执行中的 Task 和实际持有的资源分别观察。
-`compact_participations` 来自同原 Core 已提交的压缩事实；`failed_custodians` 来自实际失败
+`compact_node_executions` 来自同原 Core 已提交的压缩事实；`failed_custodians` 来自实际失败
 保管者，冷 Core 后失败时二者可以重叠。失败 Core 未提供的 `decided_task_records`
 明确不可用，不从目录数或 Task 地址反推。`control{directory_records}` 仅是 Root 原目录行数，
 不等同于保留 Context 数。

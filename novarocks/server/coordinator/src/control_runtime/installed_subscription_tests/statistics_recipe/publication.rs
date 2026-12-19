@@ -16,7 +16,7 @@
 // under the License.
 
 //! One real decoded artifact enters the production publication author.
-//! The provider is a finite session, not a Worker or catalog implementation.
+//! The connector is a finite session, not a Worker or catalog implementation.
 
 use super::*;
 use crate::fixtures::recipe::ReadCloseGate;
@@ -27,8 +27,8 @@ use novarocks_connector_api::connector::{
     StatisticsPublicationReady, StatisticsSessionFuture,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorInstanceDescriptor, ConnectorMutationOperationId, ConnectorProviderId,
-    ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorError, ConnectorMutationOperationId, ConnectorName,
+    LocalConnectorBindingEpoch,
 };
 use novarocks_connector_types::{
     StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt,
@@ -44,7 +44,7 @@ struct PublicationObservation {
 }
 
 struct ArtifactSession {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     expected: Vec<StatisticsArtifactIdentity>,
     original_body: usize,
     artifacts: Option<Vec<StatisticsArtifactDraft>>,
@@ -66,11 +66,11 @@ impl ArtifactSession {
     }
 }
 impl AsyncStatisticsCollectionSession for ArtifactSession {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
-        ProviderBindingEpoch::from_bytes([31; 16])
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
+        LocalConnectorBindingEpoch::from_bytes([31; 16])
     }
     fn operation_id(&self) -> ConnectorMutationOperationId {
         ConnectorMutationOperationId::from_bytes([32; 16])
@@ -120,13 +120,13 @@ impl AsyncStatisticsCollectionSession for ArtifactSession {
         &'a mut self,
         _: &'a ConnectorRequestContext,
     ) -> StatisticsSessionFuture<'a, StatisticsPublicationClose> {
-        // This first slice never calls provider close. Production close_session
+        // This first slice never calls connector close. Production close_session
         // additionally needs its actual PlanSlot and completion custody.
         Box::pin(async move {
             self.observation.closes.fetch_add(1, Ordering::AcqRel);
             Err(ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::Unsupported,
-                "the publication-only fixture has no provider close owner",
+                "the publication-only fixture has no connector close owner",
             ))
         })
     }
@@ -190,9 +190,9 @@ pub(super) async fn publish_while_cleanup_pending(run: &mut ActualStatisticsRun)
     let (release, finish_gate) = tokio::sync::oneshot::channel();
     let ready = run.ready.take().expect("actual statistics Ready");
     let session = ArtifactSession {
-        descriptor: ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("statistics_component").unwrap(),
+        descriptor: CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("statistics_component").unwrap(),
         },
         expected: vec![ready.artifacts[0].identity().clone()],
         original_body: ready.artifacts[0].body().as_ptr() as usize,
@@ -224,7 +224,7 @@ pub(super) async fn publish_while_cleanup_pending(run: &mut ActualStatisticsRun)
     assert_eq!(observation.may_dispatch.load(Ordering::Acquire), 1);
     assert_eq!(observation.commits.load(Ordering::Acquire), 0);
     // publish_session holds the original session lock across this borrowed
-    // provider future; do not read its slot until that future has returned.
+    // connector future; do not read its slot until that future has returned.
     release.send(()).unwrap();
     run.publication_future
         .as_mut()

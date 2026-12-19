@@ -25,7 +25,7 @@ use novarocks_cluster_types::UniqueId;
 use novarocks_coordination_types::{AttemptActivation, MonotonicInstant};
 use novarocks_execution_types::descriptor::FragmentNodeId;
 use novarocks_execution_types::{
-    ExchangeDeliveryRequirement, ExchangeEdgeId, ParticipationRef, PlanNodeId, TaskIdentity,
+    ExchangeDeliveryRequirement, ExchangeEdgeId, NodeExecutionRef, PlanNodeId, TaskIdentity,
 };
 use novarocks_execution_types::{StageId, TaskId};
 use novarocks_result_types::PerKind;
@@ -46,7 +46,7 @@ pub struct FrozenCreation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FrozenTask {
     pub identity: TaskIdentity,
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     pub task_key: UniqueId,
     pub fragment_id: u32,
     pub split_plan_nodes: Box<[PlanNodeId]>,
@@ -89,7 +89,7 @@ pub struct FrozenAttemptPlan {
     /// Independent obligations per summary kind; never collapse their union.
     pub summary_sources: PerKind<BTreeSet<TaskIdentity>>,
     /// Frozen original binding material, resolved only by the host executor.
-    pub headers: BTreeMap<ParticipationRef, FrozenHeader>,
+    pub headers: BTreeMap<NodeExecutionRef, FrozenHeader>,
     pub wait_caps: novarocks_execution_types::OperationWaitCaps,
     pub max_error_duration: std::time::Duration,
     pub statement_deadline: Option<MonotonicInstant>,

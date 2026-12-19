@@ -18,7 +18,7 @@
 //! Pure coordinator RPC wire projections. No scheduling, metrics or logging.
 
 use super::*;
-use novarocks_proto::catalog::ParticipationCatalogAssignment;
+use novarocks_proto::catalog::NodeExecutionCatalogAssignment;
 
 /// Encodes one intent, projecting its own payloads back to the wire.
 ///
@@ -41,13 +41,13 @@ pub fn encode_operation(intent: &OperationIntent) -> Result<proto::TaskOperation
             let domains = encode_task_domains(request.domains())?;
             Ok(encode_update_task(request, domains))
         }
-        OperationIntent::AdvanceParticipationDomain(request) => {
-            encode_participation_operation(request)
+        OperationIntent::AdvanceNodeExecutionDomain(request) => {
+            encode_node_execution_operation(request)
         }
         OperationIntent::CancelTask(request) => Ok(encode_cancel_task(*request)),
-        OperationIntent::AbortParticipation(request) => Ok(encode_abort_participation(*request)),
-        OperationIntent::ReleaseParticipation(request) => {
-            Ok(encode_release_participation(*request))
+        OperationIntent::AbortNodeExecution(request) => Ok(encode_abort_node_execution(*request)),
+        OperationIntent::ReleaseNodeExecution(request) => {
+            Ok(encode_release_node_execution(*request))
         }
         // This read is its own RPC with its own response shape, so it has no
         // batch receipt to be answered by and can never be encoded as a batch item.
@@ -71,22 +71,22 @@ pub fn encode_task_domains(
         .collect()
 }
 
-pub fn encode_participation_operation(
-    advance: &AdvanceParticipationDomain,
+pub fn encode_node_execution_operation(
+    advance: &AdvanceNodeExecutionDomain,
 ) -> Result<proto::TaskOperation, String> {
-    let domain = codec_domain::encode_neutral_participation_domain(
+    let domain = codec_domain::encode_neutral_node_execution_domain(
         advance.domain(),
         FieldPath::root("advance_domain"),
     )
     .map_err(|error| error.to_string())?;
-    Ok(encode_advance_participation_domain(advance, domain))
+    Ok(encode_advance_node_execution_domain(advance, domain))
 }
 
 pub fn encode_header(
-    header: &ParticipationCreationHeader,
-) -> Result<proto::ParticipationCreationHeader, String> {
+    header: &NodeExecutionCreationHeader,
+) -> Result<proto::NodeExecutionCreationHeader, String> {
     let assignment =
-        stored_message::<ParticipationCatalogAssignment>(header.catalog_binding().as_ref())
+        stored_message::<NodeExecutionCatalogAssignment>(header.catalog_binding().as_ref())
             .ok_or("header catalog assignment is not codec-produced")?;
     let filter = stored_message::<proto::RuntimeFilterContribution>(
         header.initial_runtime_filter().as_ref(),
@@ -100,7 +100,7 @@ pub fn encode_header(
         header,
         assignment,
         filter.clone(),
-        proto::ParticipationCredentialDomain {
+        proto::NodeExecutionCredentialDomain {
             credential_domain_id: header.initial_credential().credential_domain_id().get(),
             epoch: header.initial_credential().epoch().get(),
             descriptors: credential.descriptors().to_vec(),
@@ -123,9 +123,9 @@ pub(super) const fn consumes_ack_body(kind: OperationKind) -> bool {
         OperationKind::CreationHeader
             | OperationKind::CreateTask
             | OperationKind::UpdateTask
-            | OperationKind::UpdateParticipation
-            | OperationKind::AbortParticipation
-            | OperationKind::ReleaseParticipation
+            | OperationKind::UpdateNodeExecution
+            | OperationKind::AbortNodeExecution
+            | OperationKind::ReleaseNodeExecution
     )
 }
 
@@ -139,22 +139,22 @@ pub(super) const fn is_applied(outcome: OperationOutcome) -> bool {
 /// Whether this exact operation result must carry its typed acknowledgement.
 ///
 /// A repeated Release or Abort can confirm closure without applying
-/// anything new. Both need the original participation's closing state.
+/// anything new. Both need the original node execution's closing state.
 pub(super) const fn consumes_ack_body_for_outcome(
     kind: OperationKind,
     outcome: OperationOutcome,
 ) -> bool {
-    if matches!(kind, OperationKind::ReleaseParticipation)
-        && matches!(outcome, OperationOutcome::ParticipationTerminalReceipt)
+    if matches!(kind, OperationKind::ReleaseNodeExecution)
+        && matches!(outcome, OperationOutcome::NodeExecutionTerminalReceipt)
     {
         return true;
     }
-    if matches!(kind, OperationKind::AbortParticipation) {
+    if matches!(kind, OperationKind::AbortNodeExecution) {
         return matches!(
             outcome,
             OperationOutcome::Accepted
                 | OperationOutcome::Idempotent
-                | OperationOutcome::ParticipationTerminalReceipt
+                | OperationOutcome::NodeExecutionTerminalReceipt
                 | OperationOutcome::Gone
         );
     }
@@ -172,12 +172,12 @@ pub struct SentOperation {
 /// What an acknowledgement body must be addressed to.
 ///
 /// A receipt that agrees with itself proves nothing. This is the address the
-/// coordinator actually sent to, so a body naming a different task or participation is
+/// coordinator actually sent to, so a body naming a different task or node execution is
 /// refused rather than read as this request's proof.
 #[derive(Clone, Copy, Debug)]
 pub enum AckAddress {
     Task(TaskIdentity),
-    Participation(ParticipationRef),
+    NodeExecution(NodeExecutionRef),
     /// The kind carries no acknowledgement body.
     None,
 }
@@ -186,19 +186,19 @@ impl AckAddress {
     pub fn of(intent: &OperationIntent) -> Self {
         match intent {
             OperationIntent::CreationHeader(request) => {
-                Self::Participation(request.participation())
+                Self::NodeExecution(request.node_execution())
             }
             OperationIntent::CreateTask(request) => Self::Task(request.identity()),
             OperationIntent::UpdateTask(request) => Self::Task(request.identity()),
             OperationIntent::CancelTask(request) => Self::Task(request.identity()),
-            OperationIntent::AdvanceParticipationDomain(request) => {
-                Self::Participation(request.participation())
+            OperationIntent::AdvanceNodeExecutionDomain(request) => {
+                Self::NodeExecution(request.node_execution())
             }
-            OperationIntent::AbortParticipation(request) => {
-                Self::Participation(request.participation())
+            OperationIntent::AbortNodeExecution(request) => {
+                Self::NodeExecution(request.node_execution())
             }
-            OperationIntent::ReleaseParticipation(request) => {
-                Self::Participation(request.participation())
+            OperationIntent::ReleaseNodeExecution(request) => {
+                Self::NodeExecution(request.node_execution())
             }
             #[cfg(test)]
             OperationIntent::FetchTaskDynamicFilters(_) => Self::None,
@@ -240,35 +240,35 @@ pub fn project_ack_payload(
             .map_err(|error| error.to_string()),
         (
             OperationKind::CreationHeader
-            | OperationKind::UpdateParticipation
-            | OperationKind::AbortParticipation,
-            proto::task_operation_verdict::Ack::Participation(ack),
-            AckAddress::Participation(participation),
-        ) => codec::decode_participation_ack(ack, participation, path())
+            | OperationKind::UpdateNodeExecution
+            | OperationKind::AbortNodeExecution,
+            proto::task_operation_verdict::Ack::NodeExecution(ack),
+            AckAddress::NodeExecution(node_execution),
+        ) => codec::decode_node_execution_ack(ack, node_execution, path())
             .map(|(receipt, cause)| {
                 termination = cause.map(|cause| AckTerminationDiagnostic {
-                    participation,
+                    node_execution,
                     cause,
                     release: false,
                 });
-                AckPayload::Participation(receipt)
+                AckPayload::NodeExecution(receipt)
             })
             .map_err(|error| error.to_string()),
         (
-            OperationKind::ReleaseParticipation,
-            proto::task_operation_verdict::Ack::ReleaseParticipation(ack),
-            AckAddress::Participation(participation),
+            OperationKind::ReleaseNodeExecution,
+            proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack),
+            AckAddress::NodeExecution(node_execution),
         ) => {
             let decoded =
                 codec::decode_release_ack(ack, path()).map_err(|error| error.to_string())?;
             termination = decoded
                 .termination_cause
                 .map(|cause| AckTerminationDiagnostic {
-                    participation,
+                    node_execution,
                     cause,
                     release: true,
                 });
-            release_payload(decoded, participation)
+            release_payload(decoded, node_execution)
         }
 
         (kind, _, _) => Err(format!(
@@ -283,15 +283,16 @@ pub fn project_ack_payload(
 
 pub(super) fn release_payload(
     decoded: codec::DecodedReleaseAck,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
 ) -> Result<AckPayload, String> {
-    if decoded.participation != participation {
+    if decoded.node_execution != node_execution {
         return Err(
-            "a release acknowledgement names a different participation than the request".to_owned(),
+            "a release acknowledgement names a different node execution than the request"
+                .to_owned(),
         );
     }
     Ok(AckPayload::Release {
-        receipt: ParticipationReceipt::new(decoded.participation, decoded.state),
+        receipt: NodeExecutionReceipt::new(decoded.node_execution, decoded.state),
         outcome: decoded.outcome,
     })
 }
@@ -519,37 +520,37 @@ impl fmt::Display for CoveredEventValidationError {
                 formatter.write_str("covered observation addresses another backend process")
             }
             Self::QueryMismatch => {
-                formatter.write_str("covered observation addresses another participation")
+                formatter.write_str("covered observation addresses another node execution")
             }
             Self::Protocol(detail) => formatter.write_str(detail),
         }
     }
 }
 
-pub(super) fn validate_covered_task_participation(
+pub(super) fn validate_covered_task_node_execution(
     identity: TaskIdentity,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
 ) -> Result<(), CoveredEventValidationError> {
-    if identity.query_execution_id() != participation.query_execution_id() {
+    if identity.query_execution_id() != node_execution.query_execution_id() {
         return Err(CoveredEventValidationError::QueryMismatch);
     }
-    if identity.worker_process_id() != participation.worker_process_id() {
+    if identity.worker_process_id() != node_execution.worker_process_id() {
         return Err(CoveredEventValidationError::ProcessMismatch);
     }
     Ok(())
 }
 
-pub fn validate_covered_event_participation(
+pub fn validate_covered_event_node_execution(
     request: &RevisionStatusSubscription,
     event: &CoveredStatusStreamEvent,
 ) -> Result<(), CoveredEventValidationError> {
-    let participation = request.participation;
+    let node_execution = request.node_execution;
     match &event.fact {
         CoveredStatusStreamFact::Status(status) => {
-            validate_covered_task_participation(status.identity(), participation)?
+            validate_covered_task_node_execution(status.identity(), node_execution)?
         }
         CoveredStatusStreamFact::FinalCounters(receipt) => {
-            validate_covered_task_participation(receipt.identity(), participation)?
+            validate_covered_task_node_execution(receipt.identity(), node_execution)?
         }
         CoveredStatusStreamFact::CatchUpComplete(_) | CoveredStatusStreamFact::Bookmark(_) => {}
     }
@@ -576,7 +577,7 @@ pub fn validate_covered_event_participation(
 /// A passive diagnostic fact; only the executor logs it.
 #[derive(Clone, Debug)]
 pub struct AckTerminationDiagnostic {
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     pub cause: novarocks_execution_types::task_execution::status::AbortCause,
     pub release: bool,
 }
@@ -654,7 +655,7 @@ pub fn project_apply_response(
             .any(|p| p.acknowledgement.is_applied())
     {
         // A positive Task receipt contradicts a rejected header. A rejection
-        // cannot clear the caller's responsibility for this participation.
+        // cannot clear the caller's responsibility for this node execution.
         projected[0] = invalid(h, "rejected creation header with an admitted Task");
     }
     if violation || projected.iter().any(|p| p.unreadable_ack.is_some()) {

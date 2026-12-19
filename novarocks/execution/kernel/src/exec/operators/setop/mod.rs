@@ -23,5 +23,5 @@ mod union_all_sink;
 mod union_all_source;
 
 pub(crate) use union_all_shared::UnionAllSharedState;
-pub use union_all_sink::UnionAllSinkFactory;
-pub use union_all_source::UnionAllSourceFactory;
+pub use union_all_sink::UnionAllSinkOperatorFactory;
+pub use union_all_source::UnionAllSourceOperatorFactory;

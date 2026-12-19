@@ -23,9 +23,9 @@ use crate::typed_read::runtime::IcebergReadProjection;
 use arrow::datatypes::{Field, Schema as ArrowSchema};
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorReadExecutionSchema, PureProviderCompileError,
+    ConnectorError, ConnectorErrorKind, ConnectorReadExecutionSchema, PureConnectorCompileError,
 };
-type Failure = PureProviderCompileError<ConnectorError>;
+type Failure = PureConnectorCompileError<ConnectorError>;
 fn bad() -> Failure {
     ConnectorError::new(
         ConnectorErrorKind::CorruptData,

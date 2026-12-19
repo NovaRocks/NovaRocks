@@ -122,14 +122,14 @@ fn assignment() -> novarocks::TaskAssignment {
 #[test]
 fn a_task_instance_is_projected_from_each_fact_owner() {
     let descriptor = descriptor();
-    let participation_options = QueryOptions {
+    let node_execution_options = QueryOptions {
         pipeline_dop: Some(8),
         ..QueryOptions::default()
     };
     let instance = project_task_instance(
         &descriptor,
         assignment(),
-        participation_options,
+        node_execution_options,
         FragmentSinkKind::DataStream,
     )
     .expect("every owner supplied its fact");
@@ -157,12 +157,12 @@ fn a_task_instance_is_projected_from_each_fact_owner() {
     assert_eq!(
         instance.pipeline_dop.get(),
         3,
-        "the descriptor's parallelism, not the participation's"
+        "the descriptor's parallelism, not the node execution's"
     );
     assert_eq!(
         instance.query_options.pipeline_dop(),
         Some(8),
-        "the participation's options are taken as installed"
+        "the node execution's options are taken as installed"
     );
     assert_eq!(
         instance

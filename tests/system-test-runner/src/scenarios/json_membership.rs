@@ -255,7 +255,7 @@ impl Scenario for JsonMembership {
                         .err()
                         .context("capacity query must fail publicly")?;
                     let error = sql::expect_error(failure, 131079, "EXCEEDED_LOCAL_MEMORY_LIMIT")?;
-                    super::execution_failure::assert_node_query_memory_error(error)?;
+                    super::execution_failure::assert_query_memory_per_node_error(error)?;
                     let fact = snapshot
                         .failure_fact
                         .context("capacity query has no original failure fact")?;
@@ -263,7 +263,7 @@ impl Scenario for JsonMembership {
                         "original capacity failure fact={fact:?} site={:?}",
                         snapshot.failure_site
                     ));
-                    super::execution_failure::assert_node_query_memory_fact(
+                    super::execution_failure::assert_query_memory_per_node_fact(
                         fact,
                         snapshot.failure_detail.as_deref(),
                         CAPACITY_BYTES,
@@ -402,14 +402,14 @@ fn assert_retained_query_memory(
                 continue;
             }
             let generation = scalar(line, "query_generation")?;
-            let node_query_limit = scalar(line, "node_query_limit")?;
+            let query_memory_limit_per_node = scalar(line, "query_memory_limit_per_node")?;
             let input_slots = scalar(line, "input_slots")?;
             ensure!(
                 generation > 0
                     && observed_generation.is_none_or(|original| original == generation)
-                    && node_query_limit == CAPACITY_BYTES
+                    && query_memory_limit_per_node == CAPACITY_BYTES
                     && input_slots == u64::from(CAPACITY_SETTINGS.pipeline_dop),
-                "retained build did not identify the original query generation and node query limit on BE[{index}]: {line}"
+                "retained build did not identify the original query generation and per-node query memory limit on BE[{index}]: {line}"
             );
             ensure!(
                 scalar(line, "retained_rows")? > 0,

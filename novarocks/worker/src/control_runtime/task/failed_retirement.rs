@@ -61,7 +61,7 @@ pub(crate) struct FailedTaskStep {
     /// Large neutral bodies must be disposed outside the metadata turn by
     /// the same original failure Work, not dropped while returning this step.
     pub neutral: Option<FailedTaskNeutral>,
-    pub root: Option<RootParticipationRetention>,
+    pub root: Option<RootNodeExecutionRetention>,
     pub detached_projection: Option<Arc<TaskProjection>>,
     pub ready_for_disposal: bool,
 }
@@ -81,7 +81,7 @@ pub(crate) enum FailedTaskNeutral {
         _original: WorkerMessage,
     },
     Loading {
-        _original: [Option<novarocks_worker_decisions::participation::ParticipationInput>; 2],
+        _original: [Option<novarocks_worker_decisions::node_execution::NodeExecutionInput>; 2],
     },
 }
 /// Each variant contains an existing unique physical permission. The queue
@@ -146,7 +146,7 @@ impl FailedTaskAction {
                 pending.pending();
             }
             Physical::ActivateStopped { preparation, owner } => {
-                // A pending provider/adoption owns its real readiness wake.
+                // A pending connector/adoption owns its real readiness wake.
                 // Returning this physical invocation is not adoption progress.
                 if owner.activate(&preparation) {
                     pending.pending();
@@ -475,7 +475,7 @@ impl TaskHostRecord {
             }
         }
         if let Some(job) = self.take_preparation_rollback_job(execution.clone()) {
-            let super::super::participation_host::task_io::TaskIoHostJob::RollbackPreparation {
+            let super::super::node_execution_host::task_io::TaskIoHostJob::RollbackPreparation {
                 preparation,
                 owner,
                 host,

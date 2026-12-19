@@ -21,9 +21,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use futures::FutureExt;
-use novarocks_connector_types::{
-    ConnectorControlRuntimeId as Runtime, ConnectorInstanceId as Catalog,
-};
+use novarocks_connector_types::{CatalogName as Catalog, ConnectorControlRuntimeId as Runtime};
 use tokio::time::{Instant, advance};
 
 use super::super::schedule::{AdmissionWake, Batch, Schedule, Update};

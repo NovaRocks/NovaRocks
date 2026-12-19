@@ -16,15 +16,15 @@
 // under the License.
 
 use crate::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorMutationOperationId,
-    ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId,
+    LocalConnectorBindingEpoch,
 };
 use arrow_schema::DataType;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
-/// Maximum size of one provider-owned data-version, evidence-revision, plan,
+/// Maximum size of one connector-owned data-version, evidence-revision, plan,
 /// result, or receipt payload. The values may cross a durable FE boundary but
 /// are never executable code or BE runtime state.
 pub const MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES: usize = 64 * 1024;
@@ -32,7 +32,7 @@ pub const MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES: usize = 64 * 1024;
 /// Maximum number of columns addressed by one statistics operation.
 pub const MAX_CONNECTOR_STATISTICS_COLUMNS: usize = 1024;
 
-/// Maximum number of independently requested column metrics in one provider
+/// Maximum number of independently requested column metrics in one connector
 /// read. Each bounded column can request every currently defined column metric;
 /// a request may additionally contain the single table-level
 /// [`StatisticsMetric::RowCount`] metric.
@@ -42,8 +42,8 @@ pub const MAX_CONNECTOR_STATISTICS_METRICS: usize = MAX_CONNECTOR_STATISTICS_COL
 /// artifact can exceed this target and occupy one batch.
 pub const MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES: usize = 32 * 1024 * 1024;
 
-/// Opaque provider token that pins a table's data state. It is deliberately
-/// distinct from `ConnectorTableMetadata::version`, whose current providers
+/// Opaque connector token that pins a table's data state. It is deliberately
+/// distinct from `ConnectorTableMetadata::version`, whose current connectors
 /// may use it for a schema-level version.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct StatisticsDataVersion(Bytes);
@@ -64,7 +64,7 @@ impl fmt::Debug for StatisticsDataVersion {
     }
 }
 
-/// Opaque provider token identifying one immutable statistics artifact/evidence
+/// Opaque connector token identifying one immutable statistics artifact/evidence
 /// revision for a pinned data version.
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct StatisticsEvidenceRevision(Bytes);
@@ -86,7 +86,7 @@ impl fmt::Debug for StatisticsEvidenceRevision {
 }
 
 /// Stable, typed metric selection. The field names identify logical table
-/// columns; providers must resolve them against the schema pinned by
+/// columns; connectors must resolve them against the schema pinned by
 /// `StatisticsDataVersion`.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum StatisticsMetric {
@@ -170,7 +170,7 @@ impl StatisticsMetricRequest {
     }
 }
 
-/// Column selection supplied to a provider-owned collection session.
+/// Column selection supplied to a connector-owned collection session.
 ///
 /// Default selection silently omits unsupported columns. Explicit selection
 /// must reject an unsupported column before distributed work or object writes.
@@ -221,9 +221,9 @@ pub enum StatisticsRowCoverage {
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum StatisticsMetricSource {
     CurrentManifest,
-    ProviderArtifact,
+    ConnectorArtifact,
     VisibleRowScan,
-    Provider(Arc<str>),
+    Connector(Arc<str>),
 }
 
 /// Per-metric fact: how the value relates to the true value **on its own
@@ -247,7 +247,7 @@ pub enum StatisticsBasisRelation {
     Identical,
     BasisIsSubset,
     BasisIsSuperset,
-    /// The provider could not prove any of the above. Providers must return
+    /// The connector could not prove any of the above. Connectors must return
     /// this rather than guessing.
     Incomparable,
 }
@@ -433,7 +433,7 @@ impl StatisticsEvidence {
     /// Rejects evidence whose per-metric facts contradict themselves.
     ///
     /// `try_new` is the only constructor and the fields are private, so no
-    /// provider — in this crate or outside it — can produce evidence that
+    /// connector — in this crate or outside it — can produce evidence that
     /// skipped this check.
     fn validate(&self) -> Result<(), ConnectorError> {
         for (metric, state) in &self.metrics {
@@ -481,7 +481,7 @@ impl StatisticsEvidence {
     }
 }
 
-/// One provider-resolved physical input column for a statistics collection.
+/// One connector-resolved physical input column for a statistics collection.
 ///
 /// A durable ANALYZE job owns only an opaque table handle and data-version.
 /// It therefore cannot ask Core to resolve the table name or schema again when
@@ -546,22 +546,22 @@ impl StatisticsScanColumn {
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct StatisticsReceipt {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     operation_id: ConnectorMutationOperationId,
     data_version: StatisticsDataVersion,
     evidence_revision: StatisticsEvidenceRevision,
-    provider_payload: Bytes,
+    connector_payload: Bytes,
 }
 
 impl StatisticsReceipt {
     pub fn try_new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         operation_id: ConnectorMutationOperationId,
         data_version: StatisticsDataVersion,
         evidence_revision: StatisticsEvidenceRevision,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
             descriptor,
@@ -569,14 +569,14 @@ impl StatisticsReceipt {
             operation_id,
             data_version,
             evidence_revision,
-            provider_payload: bounded_payload(provider_payload, "statistics receipt")?,
+            connector_payload: bounded_payload(connector_payload, "statistics receipt")?,
         })
     }
 
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    pub const fn incarnation(&self) -> ProviderBindingEpoch {
+    pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
     pub const fn operation_id(&self) -> ConnectorMutationOperationId {
@@ -588,8 +588,8 @@ impl StatisticsReceipt {
     pub fn evidence_revision(&self) -> &StatisticsEvidenceRevision {
         &self.evidence_revision
     }
-    pub fn provider_payload(&self) -> &Bytes {
-        &self.provider_payload
+    pub fn connector_payload(&self) -> &Bytes {
+        &self.connector_payload
     }
 }
 
@@ -602,12 +602,12 @@ impl fmt::Debug for StatisticsReceipt {
             .field("operation_id", &self.operation_id)
             .field("data_version", &self.data_version)
             .field("evidence_revision", &self.evidence_revision)
-            .field("provider_payload_len", &self.provider_payload.len())
+            .field("connector_payload_len", &self.connector_payload.len())
             .finish()
     }
 }
 
-/// Provider-authored statistics presentation identity. These facts come from
+/// Connector-authored statistics presentation identity. These facts come from
 /// the source declaration, not from the normalized Arrow carrier (which can
 /// intentionally erase a timestamp's time zone or a fixed binary domain).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

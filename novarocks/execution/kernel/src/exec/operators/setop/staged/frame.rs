@@ -26,7 +26,7 @@ use crate::{
         hash_table::key_index::{
             BulkBuildGraph, BulkDomain, BulkWork, CaptureWork, KeySpec, SealedCapture,
         },
-        operators::local_exchanger::LocalExchanger,
+        operators::local_exchange::LocalExchange,
         shared_stage::{
             build_collection::{BeginObligation, BuildCollection},
             funded_shared, funded_vec,
@@ -56,7 +56,7 @@ pub(crate) struct SetOpDeclaration {
     pub(super) layout: StaticLayout,
     pub(super) participants: StageParticipants,
     membership: Membership,
-    handoff: Arc<LocalExchanger>,
+    handoff: Arc<LocalExchange>,
     prepared: OnceLock<ExecutionResult<Arc<SetOpFrame>>>,
 }
 
@@ -67,7 +67,7 @@ impl SetOpDeclaration {
         kind: SetOpKind,
         probe_inputs: usize,
         participants: StageParticipants,
-        handoff: Arc<LocalExchanger>,
+        handoff: Arc<LocalExchange>,
     ) -> Self {
         Self {
             node,

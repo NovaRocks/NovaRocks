@@ -67,7 +67,7 @@ fn governed_channel_with_send(
         Some(&binding),
     )
     .unwrap();
-    channel.mark_participation_owned().unwrap();
+    channel.mark_node_execution_owned().unwrap();
     (channel, budget, binding)
 }
 
@@ -164,7 +164,7 @@ async fn governed_root_blocked_and_late_ack_keep_the_same_segment_position() {
     assert_eq!(scope.accounted_bytes(), 0);
     assert!(scope.check_limit().is_ok());
 
-    channel.close(RootRetentionClose::ParticipationReleased);
+    channel.close(RootRetentionClose::NodeExecutionReleased);
     let late = admitted.read().await.unwrap();
     assert_eq!(late.reply().accepted_consumed, 1);
     drop(late);
@@ -185,7 +185,7 @@ async fn full_pool_does_not_block_the_original_root_window() {
     let (first, budget, binding) = governed_channel_with_send(fixed + segment, 32 << 20, 512);
     let spec = first.spec().clone();
     let limits = first.limits;
-    first.close(RootRetentionClose::ParticipationReleased);
+    first.close(RootRetentionClose::NodeExecutionReleased);
     drop(first);
     let task_scope = binding.memory_context();
     let pool = task_scope.query().pool();
@@ -203,7 +203,7 @@ async fn full_pool_does_not_block_the_original_root_window() {
         Some(&binding),
     )
     .expect("a full pool does not deny a retained window");
-    channel.mark_participation_owned().unwrap();
+    channel.mark_node_execution_owned().unwrap();
     publish(&channel, b"a", false);
     let fetch = channel.begin_read(&read(&channel, Some(1), 0)).unwrap();
     let send = fetch.try_reserve_send_metadata(512).unwrap();
@@ -215,7 +215,7 @@ async fn full_pool_does_not_block_the_original_root_window() {
     drop(ack);
     assert_eq!(pool.accounted_bytes(), 32 << 20);
     assert_eq!(task_scope.peak_bytes(), peak);
-    channel.close(RootRetentionClose::ParticipationReleased);
+    channel.close(RootRetentionClose::NodeExecutionReleased);
     drop(channel);
     assert_eq!(budget.retained_bytes_for_test(), (fixed + segment) as usize);
     drop(alias);
@@ -412,7 +412,7 @@ fn opening_the_exact_metadata_layout_does_not_preallocate_future_sends() {
             .load(Ordering::Acquire),
         fixed
     );
-    channel.mark_participation_owned().unwrap();
+    channel.mark_node_execution_owned().unwrap();
     let read = channel.begin_read(&read(&channel, None, 0)).unwrap();
     assert!(matches!(
         read.try_reserve_send_metadata(fixed / 2 + 1),

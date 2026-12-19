@@ -196,11 +196,11 @@ impl NovaRocksGrpc for ProbeService {
     ) -> Result<tonic::Response<proto::FetchTaskDynamicFiltersResponse>, tonic::Status> {
         panic!("unexpected generated handler: fetch_task_dynamic_filters")
     }
-    async fn get_final_participation_info(
+    async fn get_final_node_execution_info(
         &self,
-        _request: tonic::Request<proto::GetFinalParticipationInfoRequest>,
-    ) -> Result<tonic::Response<proto::GetFinalParticipationInfoResponse>, tonic::Status> {
-        panic!("unexpected generated handler: get_final_participation_info")
+        _request: tonic::Request<proto::GetFinalNodeExecutionInfoRequest>,
+    ) -> Result<tonic::Response<proto::GetFinalNodeExecutionInfoResponse>, tonic::Status> {
+        panic!("unexpected generated handler: get_final_node_execution_info")
     }
     async fn get_final_task_info(
         &self,

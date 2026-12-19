@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Fixed write computation. Publication and its Provider checks remain later.
+//! Fixed write computation. Publication and its Connector checks remain later.
 
 use super::{
     attempt_handoff::{AttemptHandoffClaimPort, AttemptHandoffOfferPort, attempt_handoff_mailbox},
@@ -500,7 +500,7 @@ impl InternalComputationConsumer for WriteComputationConsumer {
                         gate.wait().await;
                     }
                 }
-                // Only this successful barrier confirms the Provider's
+                // Only this successful barrier confirms the Connector's
                 // provisional receipts and the FE's final root facts.
                 holder
                     .cpu

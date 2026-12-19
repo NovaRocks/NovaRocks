@@ -237,7 +237,7 @@ impl Scenario for ClusterMemory {
             node_limits.push(
                 property("query.max-memory-per-node")?["protection"]["actual"]["bytes"]
                     .as_u64()
-                    .context("node query limit")?,
+                    .context("per-node query memory limit")?,
             );
         }
         ensure!(pools.len() == BACKENDS, "incomplete worker memory config");
@@ -484,7 +484,7 @@ impl Client {
                 assert_healthy_terminal(&terminal)?;
             }
             ensure!(
-                terminal.attempt_id == 1 && terminal.worker_participations_converged,
+                terminal.attempt_id == 1 && terminal.worker_node_executions_converged,
                 "terminal did not converge on the original attempt"
             );
             let count = if case == Case::Pressure && index == 0 {

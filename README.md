@@ -39,7 +39,7 @@ reads requires paimon-rust and its dependencies to support Arrow 60 and zstd
 [ADR-0138](docs/adr/ADR-0138-vendored-paimon-read-host-patch.md) to be satisfied
 again; see [ADR-0204](docs/adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md). The
 StarRocks connector source remains available for reference. The Server
-provider manifest exposes no StarRocks reads.
+connector manifest exposes no StarRocks reads.
 
 NovaRocks is still experimental and is not production-ready. It is useful for
 iterating on distributed execution, connector, and Iceberg semantics and for
@@ -114,7 +114,7 @@ SQL client / Trino CLI
 - **Fail fast on unsupported semantics.** Ambiguous or unsupported plan/SQL
   behavior should return explicit errors instead of silently falling back.
 - **Connector-backed storage semantics.** DDL/DML routes through
-  external catalog/provider and Iceberg write contracts instead of hard-coding storage
+  external catalog/connector and Iceberg write contracts instead of hard-coding storage
   behavior into the SQL server.
 - **Match the industry balance.** Prefer proven solutions from mature engines
   such as Trino, Databend and RisingWave. Do not build guarantees, accounting

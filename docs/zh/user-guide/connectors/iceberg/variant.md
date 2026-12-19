@@ -21,7 +21,7 @@ under the License.
 
 [Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
 
-Iceberg `variant` 是逻辑类型。NovaRocks 读取其他引擎写出的顶层 Variant，包括未 shred 的 `metadata/value` group 与包含 `typed_value` 的 shredded group；Provider 在读取边界合并为执行层的 `LargeBinary` 值。普通 `STRUCT<metadata BINARY, value BINARY>` 仍按 STRUCT 读取，字段名与物理形状不赋予 Variant 语义。
+Iceberg `variant` 是逻辑类型。NovaRocks 读取其他引擎写出的顶层 Variant，包括未 shred 的 `metadata/value` group 与包含 `typed_value` 的 shredded group；Connector 在读取边界合并为执行层的 `LargeBinary` 值。普通 `STRUCT<metadata BINARY, value BINARY>` 仍按 STRUCT 读取，字段名与物理形状不赋予 Variant 语义。
 
 | 操作 | 支持边界 |
 | --- | --- |
@@ -54,7 +54,7 @@ WHERE id < 1000;
 
 ## Manifest 统计限制
 
-当前 SDK 不能读取其他引擎写入的 Variant 列 bounds。Provider 的本地错误链保留加载失败的原始错误；表的任一历史 schema 出现过 Variant，就追加以下本地诊断：
+当前 SDK 不能读取其他引擎写入的 Variant 列 bounds。Connector 的本地错误链保留加载失败的原始错误；表的任一历史 schema 出现过 Variant，就追加以下本地诊断：
 
 ```text
 hint: this table has had Variant columns, and NovaRocks cannot read Variant column statistics written by other engines yet, which may be related (docs/guides/iceberg-v3/variant.md)
@@ -62,14 +62,14 @@ hint: this table has had Variant columns, and NovaRocks cannot read Variant colu
 
 SQL 客户端接收安全的错误描述，不能依赖这段本地提示。ConnectorUnavailable 在 split 准备阶段投影为 `query.execution.dependency`、`Execution` 和 `reason 4:8`；这个 reason 不专属于 Variant，不能单凭它确定根因。
 
-提示只表示可能相关。权限、网络与文件损坏错误也可能带此提示；它不改变 Provider 已产生的错误类别、重试资格与清理事实。删除 Variant 列不抹去历史 schema，也不保证旧 manifest 已可读。不忽略统计、不跳过失败的 manifest。
+提示只表示可能相关。权限、网络与文件损坏错误也可能带此提示；它不改变 Connector 已产生的错误类别、重试资格与清理事实。删除 Variant 列不抹去历史 schema，也不保证旧 manifest 已可读。不忽略统计、不跳过失败的 manifest。
 
 ## 写入限制与恢复条件
 
-新 Variant 列由外部引擎创建，NovaRocks 读取这些外部表。CREATE 与 ALTER ADD 的新列定义在 Provider 纯准入阶段递归拒绝，早于目标 metadata 读取或创建副作用；ALTER 保留同一代 planning / mutation lease，准入成功后才执行原 MV 与 DROP 依赖保护。仅检查本次新增定义，已有表含 Variant 不会阻止普通 metadata 修改、DELETE、合法等值键的 equality delete 或 TRUNCATE。CAST、parse_json 与读取类型词汇保持可用。
+新 Variant 列由外部引擎创建，NovaRocks 读取这些外部表。CREATE 与 ALTER ADD 的新列定义在 Connector 纯准入阶段递归拒绝，早于目标 metadata 读取或创建副作用；ALTER 保留同一代 planning / mutation lease，准入成功后才执行原 MV 与 DROP 依赖保护。仅检查本次新增定义，已有表含 Variant 不会阻止普通 metadata 修改、DELETE、合法等值键的 equality delete 或 TRUNCATE。CAST、parse_json 与读取类型词汇保持可用。
 
-NovaRocks 当前不写出 Variant Parquet 数据文件。SDK 写出类型仍不支持 Variant，执行载体不能代替 Parquet `LogicalType::Variant`、extension 与统计语义。写入在 provider 准入处返回 `Unsupported`，拒绝时不产生数据文件、暂存请求或提交。
+NovaRocks 当前不写出 Variant Parquet 数据文件。SDK 写出类型仍不支持 Variant，执行载体不能代替 Parquet `LogicalType::Variant`、extension 与统计语义。写入在 connector 准入处返回 `Unsupported`，拒绝时不产生数据文件、暂存请求或提交。
 
-恢复写入需由 Provider 拥有正式的 Variant writer：正确输出 Variant logical annotation、metadata/value 与可选 typed_value，生成规范的统计，保留 field ID、required 与 NULL 语义，并完成独立实现互读及真实 1FE+3BE 数据正确性验证。不能靠 schema override 或仅改 Arrow metadata 恢复。
+恢复写入需由 Connector 拥有正式的 Variant writer：正确输出 Variant logical annotation、metadata/value 与可选 typed_value，生成规范的统计，保留 field ID、required 与 NULL 语义，并完成独立实现互读及真实 1FE+3BE 数据正确性验证。不能靠 schema override 或仅改 Arrow metadata 恢复。
 
 输入适配与所有权规则见 [ADR-0178](../../../../adr/ADR-0178-iceberg-write-type-boundary-and-variant-layering.md)。读取功能与写入能力分别验收；完整独立 footer / 跨引擎类型矩阵的跳过不构成互读通过证据。

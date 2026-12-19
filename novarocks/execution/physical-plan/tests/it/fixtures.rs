@@ -295,7 +295,7 @@ pub(super) fn int64() -> ValueType {
 pub(super) fn gather(
     producer: FragmentBuilder,
     producer_root: NodeId,
-    provider: [ValueId; 2],
+    connector: [ValueId; 2],
     constants: ConstantPools,
     fields: [(&str, Option<&str>); 2],
     append: impl FnOnce(&mut FragmentBuilder, &[ValueId]) -> NodeId,
@@ -315,7 +315,7 @@ pub(super) fn gather(
         .unwrap();
 
     let mut consumer = FragmentBuilder::new(CONSUMER);
-    let imports = provider
+    let imports = connector
         .iter()
         .map(|&source| {
             let imported = consumer
@@ -369,7 +369,7 @@ pub(super) fn gather(
         source: EdgeSource {
             port: FragmentOutputPort::Root,
             fragment: PRODUCER,
-            projection: Box::from(provider),
+            projection: Box::from(connector),
         },
         destination: EdgeDestination {
             fragment: CONSUMER,

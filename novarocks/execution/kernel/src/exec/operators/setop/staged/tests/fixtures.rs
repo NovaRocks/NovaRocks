@@ -16,7 +16,7 @@
 // under the License.
 
 use super::super::{
-    SetOpDeclaration, SetOpInputFactory,
+    SetOpDeclaration, SetOpInputOperatorFactory,
     finalize::FinalizeWorker,
     frame::{SetOpFrame, capture_work},
 };
@@ -29,7 +29,7 @@ use crate::{
             allocation::AggregateAllocator,
             key_index::{BulkMatch, BulkWork, EvaluatedPage, KeyInput, PreparedKeyBatch},
         },
-        operators::local_exchanger::LocalExchanger,
+        operators::local_exchange::LocalExchange,
         pipeline::{
             driver_step::{DriverTurn, WorkPages},
             operator::{
@@ -70,7 +70,7 @@ impl KernelEvaluationControl for Control {
 
 pub(super) struct Fixture {
     pub(super) frame: Arc<SetOpFrame>,
-    pub(super) handoff: Arc<LocalExchanger>,
+    pub(super) handoff: Arc<LocalExchange>,
     pub(super) tracker: Arc<LayoutProbe>,
     owner: Box<dyn InputConstructionOwner>,
     construction: Arc<dyn InputConstructionFactory>,
@@ -99,7 +99,7 @@ impl Fixture {
         );
         let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
         let owner = factory.begin_typed_construction(&schema).unwrap();
-        let handoff = LocalExchanger::new_handoff(3, 2, 4);
+        let handoff = LocalExchange::new_handoff(3, 2, 4);
         let declaration = Arc::new(SetOpDeclaration::new(
             ProgramNodeId::new(0),
             layout,
@@ -187,7 +187,7 @@ impl Fixture {
 
     pub(super) fn probe_operator(&self, lane: usize, offset: usize) -> Box<dyn Operator> {
         self.prepare_input_operator(
-            SetOpInputFactory::probe(
+            SetOpInputOperatorFactory::probe(
                 self.declaration.clone(),
                 self.runtime.error_state(),
                 lane,
@@ -200,7 +200,7 @@ impl Fixture {
 
     pub(super) fn build_operator(&self) -> Box<dyn Operator> {
         self.prepare_input_operator(
-            SetOpInputFactory::build(self.declaration.clone(), self.runtime.error_state())
+            SetOpInputOperatorFactory::build(self.declaration.clone(), self.runtime.error_state())
                 .create(2, 0),
         )
     }

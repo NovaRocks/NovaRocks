@@ -305,7 +305,7 @@ mod tests {
     use super::*;
 
     /// A simple connector-neutral assignment carrier for exercising instance
-    /// binding without exposing provider file range values.
+    /// binding without exposing connector file range values.
     fn bound_ranges() -> BoundScanRanges {
         BoundScanRanges::None
     }

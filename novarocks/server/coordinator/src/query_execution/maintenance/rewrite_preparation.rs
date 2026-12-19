@@ -19,20 +19,20 @@
 use super::*;
 use crate::query_execution::{
     completion_facts::{CompletionFactOwners, CoordinatorCompletionCustody, StatementFactScope},
-    provider_read_facts::FrozenProviderRead,
+    connector_read_facts::FrozenConnectorReadAccess,
 };
 use novarocks_connector_api::connector::{
     ConnectorRequestContext, RewriteCpuInput, RewriteCpuPort, RewritePlanCpuSource,
     SharedConnectorDistributedRewrite,
 };
-use novarocks_connector_types::{ConnectorInstanceDescriptor, ProviderBindingEpoch};
+use novarocks_connector_types::{CatalogConnectorBinding, LocalConnectorBindingEpoch};
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
     preparation::{FinalPlanRuntimeAccess, ReadAccessSink},
 };
 use std::sync::Mutex;
 
-type Access = FinalPlanRuntimeAccess<FrozenProviderRead>;
+type Access = FinalPlanRuntimeAccess<FrozenConnectorReadAccess>;
 type CompileResult<T> = Result<T, novarocks_sql::compiler::SqlCompileError>;
 enum OriginalInput {
     BeginRequest {
@@ -60,7 +60,7 @@ enum OriginalInput {
     Freeze {
         capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         recipe: Arc<RewriteCohortRecipe>,
-        fact: novarocks_sql::compiler::ProviderReadFact,
+        fact: novarocks_sql::compiler::ConnectorReadFact,
         access: Option<Access>,
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -88,10 +88,10 @@ struct CpuBody {
     result: Option<CompileResult<OriginalOutput>>,
 }
 /// Exact FE first-party input type admitted by its closed cohort factory.
-/// It cannot carry arbitrary closures or Provider-selected operations.
+/// It cannot carry arbitrary closures or Connector-selected operations.
 pub(crate) struct RewriteCohortCpuOriginal {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     body: Mutex<Option<CpuBody>>,
 }
 struct CpuLoan<'a> {
@@ -244,7 +244,7 @@ impl RewriteCohortCpuOriginal {
         Ok(())
     }
 }
-fn original_provider_error(
+fn original_connector_error(
     error: novarocks_connector_types::ConnectorError,
 ) -> novarocks_sql::compiler::SqlCompileError {
     novarocks_sql::compiler::SqlCompileError::CompilationSource(
@@ -252,10 +252,10 @@ fn original_provider_error(
     )
 }
 impl RewritePlanCpuSource for RewriteCohortCpuOriginal {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
     fn run_plan(&self) {
@@ -268,16 +268,16 @@ impl RewritePlanCpuSource for RewriteCohortCpuOriginal {
                 use crate::query_execution::distributed_rewrite::ConnectorDistributedRewriteSession as Session;
                 capture.check_active().map_err(|e| novarocks_sql::compiler::SqlCompileError::from(
                     novarocks_scalar_types::CompileControlError::from_domain(e)))?;
-                let properties=rewrite.planning_pin().binding().catalog_properties().map_err(original_provider_error)?.clone();
-                let context=crate::query_execution::write_session::context_for_write_begin(context.clone(),&properties).map_err(original_provider_error)?;
+                let properties=rewrite.planning_pin().binding().catalog_properties().map_err(original_connector_error)?.clone();
+                let context=crate::query_execution::write_session::context_for_write_begin(context.clone(),&properties).map_err(original_connector_error)?;
                 let request=Session::original_begin_request_from_identity(plan,table,context).map_err(novarocks_sql::compiler::SqlCompileError::from)?;
                 Ok(OriginalOutput::BeginRequest{request,properties})
             })(),
             OriginalInput::Seal { plan, rewrite, write } =>
                 crate::query_execution::distributed_rewrite::ConnectorDistributedRewriteSession::from_original_session(plan.clone(),rewrite.clone(),write.clone())
-                    .map(OriginalOutput::Sealed).map_err(original_provider_error),
+                    .map(OriginalOutput::Sealed).map_err(original_connector_error),
             OriginalInput::Finalize { session, receipt } => session.finalize_committed(receipt)
-                .map(OriginalOutput::Finalized).map_err(original_provider_error),
+                .map(OriginalOutput::Finalized).map_err(original_connector_error),
             OriginalInput::Recipe {
                 session,
                 cohort_id,
@@ -321,14 +321,15 @@ impl RewritePlanCpuSource for RewriteCohortCpuOriginal {
 pub(crate) struct RewritePreparationCustody {
     original: Option<Arc<RewriteCohortCpuOriginal>>,
     recipe: Option<Arc<RewriteCohortRecipe>>,
-    sink: Option<ReadAccessSink<FrozenProviderRead>>,
-    returned: Option<Vec<novarocks_query::preparation::FrozenReadAccess<FrozenProviderRead>>>,
+    sink: Option<ReadAccessSink<FrozenConnectorReadAccess>>,
+    returned:
+        Option<Vec<novarocks_query::preparation::FrozenReadAccess<FrozenConnectorReadAccess>>>,
     output: Option<CompileResult<PreparedDistributedRewriteCohort>>,
     started: bool,
     closed: bool,
 }
 impl RewritePreparationCustody {
-    // Called only after the same worker/forwarder and Provider have joined.
+    // Called only after the same worker/forwarder and Connector have joined.
     // Every capability returns to the original owner before source retirement.
     fn receive_unpaired_after_exit(&mut self) {
         if let Some(sink) = self.sink.take() {
@@ -366,11 +367,11 @@ impl RewritePreparationCustody {
         Ok(())
     }
     /// This close is driven by the same original Source even after the Product
-    /// waiter exits. The provider observer and CPU original remain affirmative.
+    /// waiter exits. The connector observer and CPU original remain affirmative.
     pub(crate) async fn close(
         &mut self,
         cpu: &dyn RewriteCpuPort,
-        provider: &CoordinatorCompletionCustody,
+        connector: &CoordinatorCompletionCustody,
     ) -> Result<(), novarocks_query::api::StatementBackendHealthFailure> {
         std::future::poll_fn(|cx| cpu.poll_closed(cx))
             .await
@@ -380,7 +381,7 @@ impl RewritePreparationCustody {
                     Arc::new(e),
                 )
             })?;
-        provider.close().await?;
+        connector.close().await?;
         self.receive_unpaired_after_exit();
         self.closed = true;
         Ok(())
@@ -394,7 +395,7 @@ pub(crate) async fn prepare_original_cohort_in(
     cohort_id: ConnectorWriteCohortId,
     rewrite: &SharedConnectorDistributedRewrite,
     cpu: &dyn RewriteCpuPort,
-    provider: &CoordinatorCompletionCustody,
+    connector: &CoordinatorCompletionCustody,
     completion: CompletionFactOwners,
     capacity: QueryResultCapacityBinding,
 ) -> Result<(), String> {
@@ -457,15 +458,15 @@ pub(crate) async fn prepare_original_cohort_in(
     )
     .map_err(|e| e.to_string())?;
     crate::query_execution::completion_facts::install_coordinator_fact_source(
-        provider,
+        connector,
         completion,
         scope,
-        crate::query_execution::compiler::typed_connector_session(&engine.connector_context)?,
+        crate::query_execution::compiler::connector_session(&engine.connector_context)?,
         Arc::clone(engine.execution.session_property_inputs()),
     )?;
     custody.sink = Some(ReadAccessSink::new());
-    let mut facts = provider
-        .resolve_provider_reads(
+    let mut facts = connector
+        .resolve_connector_reads(
             std::slice::from_ref(&recipe.need),
             custody.sink.as_ref().unwrap(),
         )
@@ -507,7 +508,7 @@ pub(crate) async fn prepare_original_cohort_in(
         .await
         .map_err(|e| e.to_string())?;
     // Exact normal F/worker/forwarder exit precedes any capability transfer.
-    provider.close().await.map_err(|e| e.detail().to_owned())?;
+    connector.close().await.map_err(|e| e.detail().to_owned())?;
     let mut loan = CpuLoan::take(&original);
     let body = loan.body.as_mut().unwrap();
     let result = body

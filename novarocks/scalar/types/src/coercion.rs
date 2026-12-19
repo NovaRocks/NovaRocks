@@ -510,7 +510,7 @@ mod tests {
         // Identical carriers retain the existing exact object shape.
         assert_eq!(wider_type(&left, &left), left);
         // MEM-1 M07 preserves a shared semantic domain across a Null carrier.
-        // This is the upstream common-type contract, not a provider metadata loan.
+        // This is the upstream common-type contract, not a connector metadata loan.
         let right = list("item", DataType::Null, true);
         assert_eq!(
             wider_type(&left, &right),

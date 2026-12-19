@@ -25,7 +25,7 @@ use super::{
 };
 use novarocks_attempt::input::ReadProgressSnapshot;
 use novarocks_coordination_types::LogicalToAttempt;
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -39,7 +39,7 @@ pub(crate) trait ObservationMetadataAuthor: Send + Sync + 'static {
     fn retain(
         &self,
         required: ObservationMetadataLayout,
-        participants: usize,
+        node_execution_count: usize,
     ) -> Result<Box<dyn ObservationMetadataObligation>, ObservationError>;
 }
 
@@ -66,7 +66,7 @@ pub(crate) struct BoundObservationSource {
 
 struct SourcePositions {
     credits: Arc<ObservationCredits>,
-    progress: Mutex<BTreeMap<ParticipationRef, ReadProgressInput>>,
+    progress: Mutex<BTreeMap<NodeExecutionRef, ReadProgressInput>>,
 }
 
 impl SourcePositions {
@@ -80,9 +80,9 @@ impl SourcePositions {
                 .lock()
                 .expect("original observation progress roster"),
         );
-        while let Some((participant, role)) = roles.pop_first() {
+        while let Some((node_execution_ref, role)) = roles.pop_first() {
             if let Err(error) = role.close_after_exit() {
-                roles.insert(participant, role);
+                roles.insert(node_execution_ref, role);
                 *self
                     .progress
                     .lock()
@@ -95,14 +95,14 @@ impl SourcePositions {
 }
 
 impl BoundObservationSource {
-    pub(super) fn backing_bytes(participants: usize) -> Result<usize, ObservationError> {
+    pub(super) fn backing_bytes(node_execution_count: usize) -> Result<usize, ObservationError> {
         backing::sum([
             backing::arc::<Self>()?.size(),
             backing::arc::<SourcePositions>()?.size(),
             std::mem::size_of::<SourceMetadata>(),
-            backing::tree::<ParticipationRef, ReadProgressInput>(participants)?,
-            ReadProgressInput::backing_bytes(participants)?,
-            backing::array::<ReadProgressInput>(participants)?,
+            backing::tree::<NodeExecutionRef, ReadProgressInput>(node_execution_count)?,
+            ReadProgressInput::backing_bytes(node_execution_count)?,
+            backing::array::<ReadProgressInput>(node_execution_count)?,
         ])
     }
 
@@ -110,7 +110,7 @@ impl BoundObservationSource {
         binding: RootControlBinding,
         requests: Arc<T>,
         credits: Arc<ObservationCredits>,
-        progress: BTreeMap<ParticipationRef, ReadProgressInput>,
+        progress: BTreeMap<NodeExecutionRef, ReadProgressInput>,
         metadata: Arc<dyn ObservationMetadataAuthor>,
     ) -> Arc<Self> {
         assert!(requests.matches(&binding));
@@ -189,13 +189,13 @@ impl ObservationSourcePool for BoundObservationSource {
         &self,
         required: ObservationMetadataLayout,
     ) -> Result<Box<dyn ObservationMetadataObligation>, ObservationError> {
-        let participants = self
+        let node_execution_count = self
             .original
             .progress
             .lock()
             .expect("original observation progress roster")
             .len();
-        let original = self.metadata.retain(required, participants)?;
+        let original = self.metadata.retain(required, node_execution_count)?;
         Ok(Box::new(SourceMetadata {
             source: self.original.clone(),
             original: Some(original),
@@ -235,7 +235,7 @@ impl ObservationSourcePool for BoundObservationSource {
             .progress
             .lock()
             .expect("original observation progress roster")
-            .get(&progress.participation)
+            .get(&progress.node_execution)
             .cloned()
             .ok_or(ObservationError::UnknownStream)?;
         self.original.credits.read_resumed(&role, progress)

@@ -17,8 +17,8 @@
 
 //! Writer-family fragments (`Values -> TableWriter -> Stream` and
 //! `ExchangeSource -> TableFinish -> Result`) built through the real physical
-//! builders, package extraction and pure provider validation, then compiled
-//! into the final LocalProgram owner. The provider compiler is a pure
+//! builders, package extraction and pure connector validation, then compiled
+//! into the final LocalProgram owner. The connector compiler is a pure
 //! contract fixture that keeps the draft; it is not the installed Iceberg port.
 
 use super::*;
@@ -26,7 +26,7 @@ use crate::writer::admit_writer_family;
 use arrow_schema::{DataType, Field};
 use bytes::Bytes;
 use novarocks_connector_api::{
-    ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramDefinition,
+    ConnectorWriteRecipeCompiler, PureConnectorManifestEntry, PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::*;
 use novarocks_expression_types::{
@@ -62,17 +62,14 @@ fn ty(data_type: DataType, nullable: bool) -> ValueType {
 }
 
 fn binding() -> ConnectorWriteBinding {
-    let instance = ConnectorInstanceId::parse("lake").unwrap();
+    let selected_catalog_name = CatalogName::parse("lake").unwrap();
     ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("alpha").unwrap(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("alpha").unwrap(),
     )
 }
 
-/// Provider source fields keep their attributes on the write recipe. Its
+/// Connector source fields keep their attributes on the write recipe. Its
 /// separately authored execution bindings determine the static projection.
 fn target_fields() -> Vec<Field> {
     vec![
@@ -97,7 +94,7 @@ fn draft_with_types(declared: [FunctionValueType; 2]) -> ConnectorWriteRecipeDra
     let binding = binding();
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             ConnectorCodecCategory::WriteHandle,
         ),
@@ -366,7 +363,7 @@ fn fixture_with_types(
                 .add_value(
                     binding
                         .execution_type()
-                        .expect("provider complete target declaration")
+                        .expect("connector complete target declaration")
                         .clone(),
                     novarocks_physical_plan::ValueOrigin::WriterDerived {
                         writer_node: writer,
@@ -379,7 +376,7 @@ fn fixture_with_types(
             input: *value,
             ty: binding
                 .execution_type()
-                .expect("provider complete target declaration")
+                .expect("connector complete target declaration")
                 .clone(),
             hidden: false,
         })
@@ -711,21 +708,21 @@ impl ConnectorWriteRecipeCompiler for Port {
         &self,
         draft: &ConnectorWriteRecipeDraft,
         _: &dyn PureCompileControl,
-    ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<ConnectorError>> {
         Ok(draft.clone())
     }
 }
 
-fn providers() -> PureProviderProgramCatalog<ConnectorError> {
-    let provider = ConnectorProviderId::parse("alpha").unwrap();
-    PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+fn connectors() -> PureConnectorProgramCatalog<ConnectorError> {
+    let connector = ConnectorName::parse("alpha").unwrap();
+    PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             false,
             true,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             None,
             Some(Arc::new(Port)
                 as Arc<
@@ -771,7 +768,7 @@ fn compile(
     root_sink_dop: Option<usize>,
 ) -> Result<LocalProgram, FragmentCompileError> {
     let validated =
-        validate_fragment_providers(Arc::clone(package), &providers(), &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::clone(package), &connectors(), &FixtureControl).unwrap();
     compile_fragment(
         validated,
         &functions(),
@@ -822,7 +819,7 @@ fn writer_fragment_compiles_a_positional_relation_over_synthetic_slot_reads() {
             graph.nodes()[input.index()].kind(),
             ProgramNodeKind::Values { .. }
         ));
-        // The successful projection declares the provider's complete W:
+        // The successful projection declares the connector's complete W:
         // c1 is required and c2 remains optional even for this non-NULL source.
         // The synthetic reads below keep their original source declarations.
         let fields = projection.layout.schema().fields();
@@ -1030,7 +1027,7 @@ fn a_partitioned_writer_input_is_refused_at_more_than_one_driver() {
     let mut control =
         CompileCheckpoints::try_new(&FixtureControl, CompilePhase::LowerProgram).unwrap();
     let recipe =
-        validate_fragment_providers(Arc::clone(&fixture.writer), &providers(), &FixtureControl)
+        validate_fragment_connectors(Arc::clone(&fixture.writer), &connectors(), &FixtureControl)
             .unwrap();
     let recipe = recipe.writes().get(&fixture.writer_node).cloned();
     let mut writer = fixture.writer.fragment().nodes()[&fixture.writer_node].clone();
@@ -1083,7 +1080,7 @@ fn a_writer_family_node_below_its_fragment_root_is_refused() {
     let mut control =
         CompileCheckpoints::try_new(&FixtureControl, CompilePhase::LowerProgram).unwrap();
     let recipe =
-        validate_fragment_providers(Arc::clone(&fixture.writer), &providers(), &FixtureControl)
+        validate_fragment_connectors(Arc::clone(&fixture.writer), &connectors(), &FixtureControl)
             .unwrap();
     let recipe = recipe.writes().get(&fixture.writer_node).cloned();
     let mut writer = fixture.writer.fragment().nodes()[&fixture.writer_node].clone();
@@ -1439,7 +1436,7 @@ fn statistics_fixture() -> StatisticsFixture {
         });
     }
     // Aggregate arguments describe materialized W, independently of the
-    // non-NULL source literals above. The provider declares c2 optional.
+    // non-NULL source literals above. The connector declares c2 optional.
     let inputs = [ty(DataType::Int64, false), ty(DataType::Utf8, true)];
     let partial = AggregatePhase::Partial {
         sequence: AggregateSequenceId::new(1),
@@ -1461,7 +1458,7 @@ fn statistics_fixture() -> StatisticsFixture {
                 .add_value(
                     binding
                         .execution_type()
-                        .expect("provider complete target declaration")
+                        .expect("connector complete target declaration")
                         .clone(),
                     novarocks_physical_plan::ValueOrigin::WriterDerived {
                         writer_node: writer,
@@ -1474,7 +1471,7 @@ fn statistics_fixture() -> StatisticsFixture {
             input: *value,
             ty: binding
                 .execution_type()
-                .expect("provider complete target declaration")
+                .expect("connector complete target declaration")
                 .clone(),
             hidden: false,
         })
@@ -1937,7 +1934,7 @@ fn compile_with(
     root_sink_dop: Option<usize>,
 ) -> Result<LocalProgram, FragmentCompileError> {
     let validated =
-        validate_fragment_providers(Arc::clone(package), &providers(), &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::clone(package), &connectors(), &FixtureControl).unwrap();
     compile_fragment(
         validated,
         catalog,
@@ -2176,7 +2173,7 @@ fn unsupported_writer_statistics_shapes_are_refused_by_name() {
         CompileCheckpoints::try_new(&FixtureControl, CompilePhase::LowerProgram).unwrap();
     let dop = NonZeroUsize::new(1).unwrap();
     let recipe =
-        validate_fragment_providers(Arc::clone(&fixture.writer), &providers(), &FixtureControl)
+        validate_fragment_connectors(Arc::clone(&fixture.writer), &connectors(), &FixtureControl)
             .unwrap();
     let recipe = recipe.writes().get(&fixture.writer_node).cloned();
     let writer = fixture.writer.fragment().nodes()[&fixture.writer_node].clone();
@@ -2404,7 +2401,7 @@ fn writer_statistics_read_projected_values_and_reject_the_original_source_port()
     };
     target.partial_aggregates[0].input = target.target_fields[0].input;
     let recipe =
-        validate_fragment_providers(Arc::clone(&fixture.writer), &providers(), &FixtureControl)
+        validate_fragment_connectors(Arc::clone(&fixture.writer), &connectors(), &FixtureControl)
             .unwrap();
     assert_eq!(
         unsupported(

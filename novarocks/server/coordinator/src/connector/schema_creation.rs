@@ -17,7 +17,7 @@
 
 //! FE schema authors observe the original operation without memory admission.
 //!
-//! FE has no byte quota, grant, or capacity wait. The shared provider interface
+//! FE has no byte quota, grant, or capacity wait. The shared connector interface
 //! observes construction before allocations and bounded work while constructing;
 //! here those observations check only the original cancellation and deadline.
 //! Immutable returned objects own their backing through ordinary references.
@@ -30,7 +30,7 @@ use novarocks_connector_api::connector::{
     ConnectorMetadata, ConnectorOperationControl, ConnectorOperationControlView,
     ConnectorRequestContext, ConnectorTableMetadata, ConnectorTableRequest,
 };
-use novarocks_connector_types::PureProviderCompileError;
+use novarocks_connector_types::PureConnectorCompileError;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
 
@@ -38,8 +38,8 @@ pub(crate) fn with_schema_creation<T>(
     context: &ConnectorRequestContext,
     author: impl FnOnce(
         &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<T, PureProviderCompileError<ConnectorError>>,
-) -> Result<T, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<T, PureConnectorCompileError<ConnectorError>>,
+) -> Result<T, PureConnectorCompileError<ConnectorError>> {
     with_original_control(context.original_operation_control(), author)
 }
 
@@ -57,8 +57,8 @@ fn with_original_control<T>(
     control: ConnectorOperationControlView,
     author: impl FnOnce(
         &mut ConnectorReadSchemaCreation<'_>,
-    ) -> Result<T, PureProviderCompileError<ConnectorError>>,
-) -> Result<T, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<T, PureConnectorCompileError<ConnectorError>>,
+) -> Result<T, PureConnectorCompileError<ConnectorError>> {
     let observe = || observe_schema_control(&control);
     observe()?;
     let mut construction = |_: Layout| observe();
@@ -69,7 +69,7 @@ fn with_original_control<T>(
         &mut work,
     );
     let result = author(&mut creation);
-    // The author's first refusal is final, including its original provider
+    // The author's first refusal is final, including its original connector
     // classification and retry evidence. Only success observes the tail.
     let value = result?;
     observe()?;
@@ -97,7 +97,7 @@ impl<T: ConnectorMetadata + ?Sized> CoordinatorSchemaLoad for T {
     }
 }
 
-/// The async control path awaits only provider I/O. Synchronous creation
+/// The async control path awaits only connector I/O. Synchronous creation
 /// observers are installed afterwards, at the same original schema author.
 pub(crate) async fn load_coordinator_table_async(
     metadata: &dyn ConnectorMetadata,
@@ -162,18 +162,18 @@ pub(crate) async fn load_coordinator_view_async(
 }
 
 /// Project a typed preparation refusal at an existing ConnectorError boundary.
-/// Provider classifications and retry evidence survive unchanged.
+/// Connector classifications and retry evidence survive unchanged.
 pub(crate) fn connector_schema_error(
-    error: PureProviderCompileError<ConnectorError>,
+    error: PureConnectorCompileError<ConnectorError>,
 ) -> ConnectorError {
     match error {
-        PureProviderCompileError::Provider(error) => error,
-        PureProviderCompileError::Control(cause) => ConnectorError::compile_interruption(cause),
+        PureConnectorCompileError::Connector(error) => error,
+        PureConnectorCompileError::Control(cause) => ConnectorError::compile_interruption(cause),
     }
 }
 
-/// Test provider authors supply complete declarations; source Fields carry
-/// only the provider's physical/attribute facts, never semantic defaults.
+/// Test connector authors supply complete declarations; source Fields carry
+/// only the connector's physical/attribute facts, never semantic defaults.
 #[cfg(test)]
 pub(crate) fn declared_test_metadata(
     header: novarocks_connector_api::connector::ConnectorTableMetadataHeader,
@@ -184,7 +184,7 @@ pub(crate) fn declared_test_metadata(
     with_schema_creation(&context, |creation| {
         declared_test_metadata_with_creation(header, source, bindings, creation)
     })
-    .expect("explicit complete test provider metadata")
+    .expect("explicit complete test connector metadata")
 }
 
 #[cfg(test)]
@@ -193,7 +193,7 @@ pub(crate) fn declared_test_metadata_with_creation(
     source: arrow::datatypes::SchemaRef,
     bindings: Vec<novarocks_scalar_types::FunctionValueType>,
     creation: &mut ConnectorReadSchemaCreation<'_>,
-) -> Result<ConnectorTableMetadata, PureProviderCompileError<ConnectorError>> {
+) -> Result<ConnectorTableMetadata, PureConnectorCompileError<ConnectorError>> {
     assert_eq!(source.fields().len(), bindings.len());
     let schema = creation.arc(arrow::datatypes::Schema::new(
         source
@@ -216,8 +216,8 @@ pub(crate) fn declared_test_metadata_with_creation(
             schema,
             bindings.into_boxed_slice(),
             storage,
-            |layout| request(layout).map_err(PureProviderCompileError::Control),
-            |units| work(units).map_err(PureProviderCompileError::Control),
+            |layout| request(layout).map_err(PureConnectorCompileError::Control),
+            |units| work(units).map_err(PureConnectorCompileError::Control),
         )?
     };
     ConnectorTableMetadata::try_new_typed(header, source, execution, creation)
@@ -235,27 +235,27 @@ mod tests {
         let raw = LayoutResourceError::SourceModel;
         let expected = raw.failure_fact();
         let cause = CompileControlError::from_domain(raw);
-        let error = connector_schema_error(PureProviderCompileError::Control(cause.clone()));
+        let error = connector_schema_error(PureConnectorCompileError::Control(cause.clone()));
         assert_eq!(error.kind(), ConnectorErrorKind::Interrupted);
         assert_eq!(error.failure_fact(), expected);
         assert!(!error.retryable_before_progress());
     }
 
     #[test]
-    fn a_provider_refusal_keeps_its_original_classification_when_stop_arrives_at_return() {
+    fn a_connector_refusal_keeps_its_original_classification_when_stop_arrives_at_return() {
         let stop = ConnectorStopOwner::new();
         let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let failure = with_schema_creation::<()>(&context, |_| {
             stop.request_stop();
-            Err(PureProviderCompileError::Provider(ConnectorError::new(
+            Err(PureConnectorCompileError::Connector(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "original provider schema refusal",
+                "original connector schema refusal",
             )))
         })
         .unwrap_err();
         let failure = connector_schema_error(failure);
         assert_eq!(failure.kind(), ConnectorErrorKind::InvalidRequest);
-        assert_eq!(failure.message(), "original provider schema refusal");
+        assert_eq!(failure.message(), "original connector schema refusal");
     }
 
     #[test]
@@ -269,17 +269,17 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             failure,
-            PureProviderCompileError::Control(CompileControlError::Cancelled,)
+            PureConnectorCompileError::Control(CompileControlError::Cancelled,)
         ));
     }
     struct AsyncTableMetadata {
-        owner: novarocks_connector_types::ConnectorInstanceId,
+        owner: novarocks_connector_types::CatalogName,
         release: tokio::sync::Notify,
         prepared: std::sync::atomic::AtomicUsize,
         created: std::sync::atomic::AtomicUsize,
     }
     impl ConnectorMetadata for AsyncTableMetadata {
-        fn instance_id(&self) -> &novarocks_connector_types::ConnectorInstanceId {
+        fn catalog_name(&self) -> &novarocks_connector_types::CatalogName {
             &self.owner
         }
         fn namespace_exists(
@@ -302,7 +302,7 @@ mod tests {
             &self,
             _: ConnectorTableRequest,
             _: &mut ConnectorReadSchemaCreation<'_>,
-        ) -> Result<ConnectorTableMetadata, PureProviderCompileError<ConnectorError>> {
+        ) -> Result<ConnectorTableMetadata, PureConnectorCompileError<ConnectorError>> {
             panic!("async table preparation must not call the legacy joining load")
         }
         fn prepare_table(
@@ -325,7 +325,7 @@ mod tests {
             &self,
             preparation: novarocks_connector_api::connector::ConnectorTablePreparation,
             creation: &mut ConnectorReadSchemaCreation<'_>,
-        ) -> Result<ConnectorTableMetadata, PureProviderCompileError<ConnectorError>> {
+        ) -> Result<ConnectorTableMetadata, PureConnectorCompileError<ConnectorError>> {
             let identity = preparation
                 .into_facts::<novarocks_connector_types::ConnectorTableIdentity>(&self.owner)?;
             self.created
@@ -354,15 +354,15 @@ mod tests {
     async fn async_load_waits_for_observation_before_installing_sync_creation() {
         use futures::FutureExt;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        let owner = novarocks_connector_types::ConnectorInstanceId::parse("two-phase").unwrap();
-        let provider = AsyncTableMetadata {
+        let owner = novarocks_connector_types::CatalogName::parse("two-phase").unwrap();
+        let connector = AsyncTableMetadata {
             owner: owner.clone(),
             release: tokio::sync::Notify::new(),
             prepared: AtomicUsize::new(0),
             created: AtomicUsize::new(0),
         };
         let identity = novarocks_connector_types::ConnectorTableIdentity {
-            instance_id: owner,
+            catalog_name: owner,
             namespace: "db".into(),
             table: "t".into(),
         };
@@ -373,16 +373,16 @@ mod tests {
             context: crate::connector::connector_request_context(ConnectorStopOwner::new().view())
                 .unwrap(),
         };
-        let mut load = Box::pin(load_coordinator_table_async(&provider, request));
+        let mut load = Box::pin(load_coordinator_table_async(&connector, request));
         fn assert_send<T: Send>(_: &T) {}
         assert_send(&load);
         assert!(load.as_mut().now_or_never().is_none());
-        assert_eq!(provider.prepared.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.created.load(Ordering::SeqCst), 0);
-        provider.release.notify_one();
+        assert_eq!(connector.prepared.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.created.load(Ordering::SeqCst), 0);
+        connector.release.notify_one();
         let table = load.await.unwrap();
         assert_eq!(table.identity, identity);
         assert_eq!(table.table.payload().as_ref(), b"same observed table");
-        assert_eq!(provider.created.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.created.load(Ordering::SeqCst), 1);
     }
 }

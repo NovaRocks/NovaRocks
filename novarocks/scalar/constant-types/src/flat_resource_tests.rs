@@ -545,7 +545,7 @@ fn wide_real_flat_field_metadata_reaches_quantum_and_keeps_every_primary_prefix(
     let input = resource_input(&array, 0);
     let field = Field::new("source", DataType::Int64, true).with_metadata(
         (0..320)
-            .map(|i| (format!("provider_{i}"), format!("fact_{i}")))
+            .map(|i| (format!("connector_{i}"), format!("fact_{i}")))
             .collect::<std::collections::HashMap<String, String>>(),
     );
     let ty = FunctionValueType::new(DataType::Int64, true);

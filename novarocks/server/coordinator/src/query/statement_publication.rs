@@ -278,7 +278,7 @@ impl StatementPublication {
     }
 
     #[cfg(test)]
-    /// Borrow the original Provider's already-received finite context. This
+    /// Borrow the original Connector's already-received finite context. This
     /// observation grants no work and does not extend its absolute deadline.
     pub(crate) fn existing_finalization_context(
         &self,
@@ -396,7 +396,7 @@ impl StatementPublication {
             })
         };
         let Some(verdict) = verdict else {
-            // A refusal before any provider publication call has an exact
+            // A refusal before any connector publication call has an exact
             // initial verdict, even after local preparation was observed.
             if self.call.is_none() && self.finished {
                 self.attempt
@@ -406,7 +406,7 @@ impl StatementPublication {
             }
             return Ok(());
         };
-        let provider_finalization = self
+        let connector_finalization = self
             .needed
             .as_ref()
             .map(|needed| needed.finalization())
@@ -422,7 +422,7 @@ impl StatementPublication {
                 }
                 _ => None,
             });
-        let finalized = if provider_finalization
+        let finalized = if connector_finalization
             .is_some_and(|f| matches!(f, ExternalMutationFinalization::Failed(_)))
             || self.local_finalization.as_ref().is_some_and(Result::is_err)
         {
@@ -773,7 +773,7 @@ mod tests {
     }
 
     #[test]
-    fn direct_provider_release_keeps_pending_until_same_original_gc_exits() {
+    fn direct_connector_release_keeps_pending_until_same_original_gc_exits() {
         use crate::query_execution::write_result::DecodedPreparedWriteSet;
         use novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState;
         use novarocks_connector_api::connector::{
@@ -834,13 +834,13 @@ mod tests {
                 fixture.session.cleanup_responsibility().unwrap(),
                 ConnectorMetadataCleanupResponsibility::Retained
             );
-            let mut release = std::pin::pin!(fixture.release_provider_direct(context.clone()));
+            let mut release = std::pin::pin!(fixture.release_connector_direct(context.clone()));
             let Poll::Ready(Ok(ConnectorWriteAbortOutcome::KnownCommitted {
                 needed: released,
                 cleanup,
             })) = release.as_mut().poll(&mut cx)
             else {
-                panic!("actual provider release result");
+                panic!("actual connector release result");
             };
             assert!(Arc::ptr_eq(&needed, &released));
             assert!(matches!(cleanup, ConnectorWriteCleanupState::Pending));
@@ -848,13 +848,13 @@ mod tests {
             assert_eq!(fixture.recorded.lock().unwrap().finish, 1);
             fixture.recorded.lock().unwrap().allow_cleanup_exit = true;
             assert!(publication.poll_retirement(&mut cx).is_ready());
-            let mut release = std::pin::pin!(fixture.release_provider_direct(context.clone()));
+            let mut release = std::pin::pin!(fixture.release_connector_direct(context.clone()));
             let Poll::Ready(Ok(ConnectorWriteAbortOutcome::KnownCommitted {
                 needed: released,
                 cleanup,
             })) = release.as_mut().poll(&mut cx)
             else {
-                panic!("actual provider release result");
+                panic!("actual connector release result");
             };
             assert!(Arc::ptr_eq(&needed, &released));
             assert!(matches!(

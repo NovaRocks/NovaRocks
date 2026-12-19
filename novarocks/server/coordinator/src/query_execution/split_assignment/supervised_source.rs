@@ -21,8 +21,8 @@ use crate::task_execution::blocking_io::{
     ConnectorBlockingIoJoinPin, ConnectorBlockingIoResponsibility, ConnectorSourceCloseResult,
 };
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorReadSplitSource,
-    ConnectorSplitBatch, SplitSourceProfile,
+    ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorSplitBatch,
+    ConnectorSplitSource, SplitSourceProfile,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::sync::{
@@ -43,7 +43,7 @@ pub(crate) struct ContentTargetEarlyClose {
     pub(crate) fault: crate::mv::test_controls::ContentTargetEnumerationClose,
 }
 struct SourceCell {
-    source: Mutex<Option<Box<dyn ConnectorReadSplitSource>>>,
+    source: Mutex<Option<Box<dyn ConnectorSplitSource>>>,
     closed: AtomicBool,
     requested: AtomicBool,
     poisoned: AtomicBool,
@@ -60,7 +60,7 @@ enum SourceOwner {
 }
 struct SplitSourceLoan<'a> {
     cell: &'a SourceCell,
-    source: Option<Box<dyn ConnectorReadSplitSource>>,
+    source: Option<Box<dyn ConnectorSplitSource>>,
 }
 impl SourceCell {
     fn borrow(&self) -> Result<SplitSourceLoan<'_>, ConnectorError> {
@@ -107,7 +107,7 @@ fn invalid(detail: &'static str) -> ConnectorError {
 }
 impl SupervisedSplitSource {
     pub(crate) fn new(
-        source: Box<dyn ConnectorReadSplitSource>,
+        source: Box<dyn ConnectorSplitSource>,
         plan_node_id: i32,
         responsibility: ConnectorBlockingIoResponsibility,
     ) -> Self {
@@ -126,7 +126,7 @@ impl SupervisedSplitSource {
         }
     }
     #[cfg(test)]
-    pub(crate) fn fixture(source: Box<dyn ConnectorReadSplitSource>) -> Self {
+    pub(crate) fn fixture(source: Box<dyn ConnectorSplitSource>) -> Self {
         Self {
             #[cfg(novarocks_dev_controls)]
             early_close: None,
@@ -161,7 +161,7 @@ impl SupervisedSplitSource {
         }
     }
     /// Call close once, install its typed Err in the SAME stable header, then
-    /// retire the actual original Box and Adapter/provider backing lock-free.
+    /// retire the actual original Box and Adapter/connector backing lock-free.
     /// The caller is the source's already retained CPU/retirement author, not
     /// a new task started by Drop. A callback unwind poisons the same cell.
     pub(crate) fn retire_in(
@@ -184,7 +184,7 @@ impl SupervisedSplitSource {
             .expect("retiring the original source Box");
         let dropped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(raw)));
         // This observes the SAME Box's destructor returning normally or by
-        // unwind. It proves no successful Provider close; the original raw
+        // unwind. It proves no successful Connector close; the original raw
         // cause remains in the header and still prevents healthy convergence.
         if let Err(cause) = dropped {
             result.record_source_drop_panic(cause);
@@ -224,7 +224,7 @@ impl SupervisedSplitSource {
     }
 }
 
-impl ConnectorReadSplitSource for SupervisedSplitSource {
+impl ConnectorSplitSource for SupervisedSplitSource {
     fn profile_snapshot(&self) -> SplitSourceProfile {
         self.cell()
             .borrow()
@@ -305,7 +305,7 @@ impl Drop for SupervisedSplitSource {
         };
         if !cell.retired.load(Ordering::Acquire) {
             // No detached cleanup. An invalid whole-source owner Drop cannot
-            // claim that the still-owned Provider/credential backing exited.
+            // claim that the still-owned Connector/credential backing exited.
             // Original finite Work custody remains charged and stops drain.
             cell.requested.store(true, Ordering::Release);
             std::mem::forget(cell);

@@ -345,7 +345,7 @@ fn diagnostic_and_convergence_publications_are_independent_and_never_delay_ready
     assert_eq!(accepted.cut.diagnostic_deadline, now(120));
     assert_eq!(accepted.cut.convergence_deadline, now(190));
     let unknown = ConvergenceSnapshot {
-        all_participations_closed: false,
+        all_node_executions_closed: false,
         remote_tracking_ended: false,
         local_resources_exited: false,
     };
@@ -368,7 +368,7 @@ fn complete_convergence_can_publish_before_diagnostics_without_waiting_its_deadl
     assert!(state.begin_convergence(
         now(101),
         ConvergenceSnapshot {
-            all_participations_closed: true,
+            all_node_executions_closed: true,
             remote_tracking_ended: false,
             local_resources_exited: true
         }

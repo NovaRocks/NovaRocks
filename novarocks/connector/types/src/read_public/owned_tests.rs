@@ -45,9 +45,9 @@ fn invoke(
     source_bytes: usize,
     control: &Control,
     admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
-) -> Result<ConnectorReadPublicFacts, PureProviderCompileError<ConnectorError>> {
+) -> Result<ConnectorReadPublicFacts, PureConnectorCompileError<ConnectorError>> {
     let source = super::tests::source();
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
     let result = ConnectorReadPublicFacts::try_new_from_borrowed_schema_observed(
         source,
         None,
@@ -58,8 +58,8 @@ fn invoke(
         &mut work,
     );
     match result {
-        Err(PureProviderCompileError::Control(cause)) => {
-            Err(PureProviderCompileError::Control(cause))
+        Err(PureConnectorCompileError::Control(cause)) => {
+            Err(PureConnectorCompileError::Control(cause))
         }
         other => {
             work.finish()?;
@@ -165,7 +165,7 @@ fn borrowed_read_preserves_original_logical_and_structural_error_categories() {
             &mut |_| Ok(()),
         )
         .unwrap_err();
-        let PureProviderCompileError::Provider(actual) = actual else {
+        let PureConnectorCompileError::Connector(actual) = actual else {
             panic!()
         };
         assert_eq!(actual.kind(), expected.kind());
@@ -252,7 +252,7 @@ fn borrowed_read_each_request_work_and_coexistence_gate_accepts_exact_and_refuse
             } else {
                 assert!(matches!(
                     result,
-                    Err(PureProviderCompileError::Control(
+                    Err(PureConnectorCompileError::Control(
                         CompileControlError::ResourceExhausted
                     ))
                 ));
@@ -280,7 +280,10 @@ fn borrowed_read_small_success_and_ordinary_failures_preserve_every_control_pref
         if is_valid {
             assert!(result.is_ok());
         } else {
-            assert!(matches!(result, Err(PureProviderCompileError::Provider(_))));
+            assert!(matches!(
+                result,
+                Err(PureConnectorCompileError::Connector(_))
+            ));
         }
         let trace = baseline.trace.lock().unwrap().clone();
         assert!(!trace.is_empty());
@@ -302,7 +305,7 @@ fn borrowed_read_small_success_and_ordinary_failures_preserve_every_control_pref
                     &mut |_| Ok(()),
                 );
                 assert!(
-                    matches!(result, Err(PureProviderCompileError::Control(actual)) if actual == cause)
+                    matches!(result, Err(PureConnectorCompileError::Control(actual)) if actual == cause)
                 );
                 assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
             }
@@ -319,7 +322,7 @@ fn borrowed_read_understated_source_invoice_is_not_an_allocation_grant() {
         &control,
         &mut |_| Ok(()),
     );
-    let Err(PureProviderCompileError::Provider(error)) = result else {
+    let Err(PureConnectorCompileError::Connector(error)) = result else {
         panic!()
     };
     assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
@@ -342,7 +345,7 @@ fn borrowed_read_known_request_refusal_precedes_pending_255_late_control() {
             stop: Some((1, cause)),
         };
         let mut work =
-            CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+            CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
         for _ in 0..255 {
             work.step().unwrap();
         }
@@ -363,7 +366,7 @@ fn borrowed_read_known_request_refusal_precedes_pending_255_late_control() {
         );
         assert!(matches!(
             result,
-            Err(PureProviderCompileError::Control(
+            Err(PureConnectorCompileError::Control(
                 CompileControlError::ResourceExhausted
             ))
         ));
@@ -408,7 +411,7 @@ fn borrowed_read_wide_real_string_copy_observes_quantum_without_schema_retagging
                 &mut |_| Ok(()),
             );
             assert!(
-                matches!(result, Err(PureProviderCompileError::Control(actual)) if actual == cause)
+                matches!(result, Err(PureConnectorCompileError::Control(actual)) if actual == cause)
             );
             assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
         }

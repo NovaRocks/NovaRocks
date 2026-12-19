@@ -19,7 +19,7 @@
 
 use super::read_action::io_source::ReadMetadataIoSource;
 use super::read_action::{
-    ProviderClose, ReadServices, ReadStageTail, ReadTail, close_provider, poll_provider_close,
+    ConnectorClose, ReadServices, ReadStageTail, ReadTail, close_connector, poll_connector_close,
 };
 use super::statement_computation::StatementStageAdmission;
 use super::*;
@@ -68,12 +68,12 @@ use super::{
 pub(super) enum DeleteExplainPlan<'a> {
     Empty,
     Metadata {
-        target: &'a crate::catalog_application::resolver::TargetBackend,
+        target: &'a crate::catalog_application::resolver::ResolvedTableTarget,
         snapshot_id: Option<i64>,
         constrained_columns: &'a [String],
     },
     RowLevel {
-        target: &'a crate::catalog_application::resolver::TargetBackend,
+        target: &'a crate::catalog_application::resolver::ResolvedTableTarget,
         snapshot_id: Option<i64>,
         strategy: novarocks_connector_api::connector::ConnectorRowMutationStrategy,
         matching_read: Vec<String>,
@@ -149,7 +149,7 @@ pub(super) fn render_delete_plan(
 }
 
 fn delete_target_label(
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
     snapshot_id: Option<i64>,
 ) -> String {
     use std::fmt::Write;
@@ -183,13 +183,13 @@ pub(super) fn explain_lines_result(
 #[cfg(test)]
 mod delete_explain_tests {
     use super::*;
-    use crate::catalog_application::resolver::TargetBackend;
+    use crate::catalog_application::resolver::ResolvedTableTarget;
     use novarocks_connector_api::connector::ConnectorRowMutationStrategy;
-    use novarocks_connector_types::ConnectorProviderId;
+    use novarocks_connector_types::ConnectorName;
 
-    fn target() -> TargetBackend {
-        TargetBackend {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+    fn target() -> ResolvedTableTarget {
+        ResolvedTableTarget {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
             catalog: "lake".into(),
             namespace: "schema.with.dot".into(),
             table: "source_table".into(),
@@ -240,7 +240,7 @@ mod delete_explain_tests {
     }
 
     #[test]
-    fn explain_delete_preserves_the_read_plan_and_provider_format() {
+    fn explain_delete_preserves_the_read_plan_and_connector_format() {
         let target = target();
         let read = vec!["SCAN t".to_owned(), "  Filter: data > 5".to_owned()];
         for (strategy, label) in [
@@ -286,7 +286,7 @@ struct ExplainPreparationInput {
     cancellation: QueryCancellationView,
     scope: novarocks_workload_control::WorkScope,
     window: ResultWindowAlias,
-    provider_source: Arc<crate::query_execution::completion_facts::CoordinatorCompletionCustody>,
+    connector_source: Arc<crate::query_execution::completion_facts::CoordinatorCompletionCustody>,
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
     io: Arc<ReadMetadataIoSource>,
     #[cfg(novarocks_dev_controls)]
@@ -375,7 +375,7 @@ async fn make_explain_preparation(
             Some(options),
             &input.scope,
             ExplainPreparationPorts {
-                provider: &input.provider_source,
+                connector: &input.connector_source,
                 cpu: &input.planning_cpu,
                 io: input.io,
                 timing: input.timing,
@@ -405,12 +405,12 @@ async fn make_profile_diagnostics(
 struct ExplainStatementAction {
     family: novarocks_result_types::ClientPresentationFamily,
     // Outside the polled preparation F: async unwind may destroy its fields.
-    provider_source: Arc<crate::query_execution::completion_facts::CoordinatorCompletionCustody>,
+    connector_source: Arc<crate::query_execution::completion_facts::CoordinatorCompletionCustody>,
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
     prefix: Option<Arc<CoordinatorCompletionCustody>>,
     preparation_health: Option<StatementBackendHealthFailure>,
-    provider_close: Option<ProviderClose>,
-    provider_close_result: Option<Result<(), StatementBackendHealthFailure>>,
+    connector_close: Option<ConnectorClose>,
+    connector_close_result: Option<Result<(), StatementBackendHealthFailure>>,
     tail: Option<Box<ReadTail>>,
     bootstrap_ready: bool,
     result_transferred: bool,
@@ -434,14 +434,14 @@ impl GovernedStatementAction for ExplainStatementAction {
         self.preparation_health
             .clone()
             .or_else(|| self.planning_cpu.local_health_failure())
-            .or_else(|| self.provider_source.local_health_failure())
+            .or_else(|| self.connector_source.local_health_failure())
             .or_else(|| {
                 self.prefix
                     .as_ref()
                     .and_then(|prefix| prefix.local_health_failure())
             })
             .or_else(|| {
-                self.provider_close_result
+                self.connector_close_result
                     .as_ref()
                     .and_then(|result| result.as_ref().err().cloned())
             })
@@ -555,14 +555,14 @@ impl ExplainStatementAction {
                     return Poll::Pending;
                 }
             }
-            if self.provider_source.local_health_failure().is_some() {
+            if self.connector_source.local_health_failure().is_some() {
                 return Poll::Pending;
             }
             drop(self.preparation.take());
         }
-        match poll_provider_close(
-            &mut self.provider_close,
-            &mut self.provider_close_result,
+        match poll_connector_close(
+            &mut self.connector_close,
+            &mut self.connector_close_result,
             cx,
         ) {
             Poll::Pending | Poll::Ready(Err(_)) => return Poll::Pending,
@@ -831,7 +831,7 @@ pub(super) fn build_explain_action(
                 cancellation,
                 scope,
                 window,
-                provider_source: services.provider.clone(),
+                connector_source: services.connector.clone(),
                 planning_cpu: services.cpu.clone(),
                 io: services.io.clone(),
                 #[cfg(novarocks_dev_controls)]
@@ -844,7 +844,7 @@ pub(super) fn build_explain_action(
 
 struct DeleteExplainPreparation {
     kernel: DmlExecutionKernel,
-    target: crate::catalog_application::resolver::TargetBackend,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
     planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     input: DeleteExplainStatementInput,
     prefix: Arc<CoordinatorCompletionCustody>,
@@ -959,8 +959,8 @@ async fn make_delete_explain_preparation(
         }),
         DeletePath::RowLevel => {
             let (snapshot_id, strategy) = if let Some(reference) = &reference {
-                match crate::query_execution::provider_read_facts::observe_delete_target_on_ref(
-                    kernel.typed_connector_control(),
+                match crate::query_execution::connector_read_facts::observe_delete_target_on_ref(
+                    kernel.connector_control_host(),
                     &original,
                     &connector,
                     Some(reference),
@@ -1036,7 +1036,7 @@ async fn make_delete_explain_preparation(
                     Some(input.query_options),
                     input.command.scope(),
                     ExplainPreparationPorts {
-                        provider: &sources.provider,
+                        connector: &sources.connector,
                         cpu: &sources.cpu,
                         io: sources.io,
                         timing: input.timing,
@@ -1082,7 +1082,7 @@ struct ExplainActionAdmission {
 }
 
 struct ExplainActionSources {
-    provider: Arc<CoordinatorCompletionCustody>,
+    connector: Arc<CoordinatorCompletionCustody>,
     cpu: Arc<CoordinatorPlanningCpuSource>,
     io: Arc<ReadMetadataIoSource>,
 }
@@ -1111,34 +1111,34 @@ fn build_scoped_explain(
     io.configure_read_source(&profile)
         .map_err(|error| internal_error(error.to_string()))?;
     let stage = StatementStageAdmission::new(scope.clone());
-    let provider_source =
+    let connector_source =
         crate::query_execution::completion_facts::CoordinatorCompletionCustody::new();
     let planning_cpu =
         planning_cpu.unwrap_or_else(|| environment.compiler.new_planning_cpu_source());
     let close_prefix = prefix.clone();
-    let close_provider_source = provider_source.clone();
+    let close_connector_source = connector_source.clone();
     let close_cpu = planning_cpu.clone();
-    let provider_close = Some(Box::pin(async move {
+    let connector_close = Some(Box::pin(async move {
         let prefix_closed = match close_prefix {
             Some(prefix) => prefix.close().await,
             None => Ok(()),
         };
-        let provider_closed = close_provider(close_provider_source, close_cpu).await;
-        prefix_closed.and(provider_closed)
-    }) as ProviderClose);
+        let connector_closed = close_connector(close_connector_source, close_cpu).await;
+        prefix_closed.and(connector_closed)
+    }) as ConnectorClose);
     let preparation = make_preparation(ExplainActionSources {
-        provider: provider_source.clone(),
+        connector: connector_source.clone(),
         cpu: planning_cpu.clone(),
         io: io.clone(),
     });
     Ok(Box::new(ExplainStatementAction {
         family,
-        provider_source,
+        connector_source,
         prefix,
         planning_cpu,
         preparation_health: None,
-        provider_close,
-        provider_close_result: None,
+        connector_close,
+        connector_close_result: None,
         tail: Some(Box::new(ReadTail {
             services: ReadServices::new(io),
             read_stage: ReadStageTail::new(stage),
@@ -1288,13 +1288,13 @@ mod tests {
                     number: false,
                 },
             ),
-            provider_source:
+            connector_source:
                 crate::query_execution::completion_facts::CoordinatorCompletionCustody::new(),
             planning_cpu: CoordinatorPlanningCpuSource::new(dispatcher.executor()),
             preparation_health: None,
             prefix: None,
-            provider_close: None,
-            provider_close_result: Some(Ok(())),
+            connector_close: None,
+            connector_close_result: Some(Ok(())),
             tail: None,
             bootstrap_ready: true,
             result_transferred: false,

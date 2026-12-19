@@ -15,40 +15,43 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pure provider-issued input identities and role-preserving field shapes.
+//! Pure connector-issued input identities and role-preserving field shapes.
 use crate::owned_copy::{OwnedCopy, PlainCopy};
 use crate::{
-    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorWriteFieldToken,
+    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorName, ConnectorWriteFieldToken,
 };
 use arrow_schema::Field;
 use novarocks_scalar_types::owned_resources::hashmap;
 use std::collections::HashSet;
 
-/// The exact provider generation a write value belongs to.
+/// The exact connector generation a write value belongs to.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorWriteBinding {
-    descriptor: ConnectorInstanceDescriptor,
-    catalog_handle: CatalogHandle,
+    catalog: CatalogHandle,
+    connector_name: ConnectorName,
 }
 
 impl ConnectorWriteBinding {
-    pub const fn new(
-        descriptor: ConnectorInstanceDescriptor,
-        catalog_handle: CatalogHandle,
-    ) -> Self {
+    pub const fn new(catalog: CatalogHandle, connector_name: ConnectorName) -> Self {
         Self {
-            descriptor,
-            catalog_handle,
+            catalog,
+            connector_name,
         }
     }
 
-    pub const fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-        &self.descriptor
+    pub const fn connector_name(&self) -> &ConnectorName {
+        &self.connector_name
+    }
+
+    pub fn catalog_binding(&self) -> crate::CatalogConnectorBinding {
+        crate::CatalogConnectorBinding {
+            catalog_name: self.catalog.catalog_name().clone(),
+            connector_name: self.connector_name.clone(),
+        }
     }
 
     pub const fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog_handle
+        &self.catalog
     }
 }
 
@@ -126,7 +129,7 @@ impl ConnectorWriteFieldBinding {
             storage_type:None,
         }
     }
-    /// Pair provider-owned source facts with their explicitly authored execution
+    /// Pair connector-owned source facts with their explicitly authored execution
     /// projection. An absent projection belongs only to the expansion adapter.
     pub fn try_new_typed(
         token: ConnectorWriteFieldToken,
@@ -227,7 +230,7 @@ pub fn write_input_projection_identity_observed<E>(
 }
 
 /// Validate the closed input W / storage T declaration using the neutral
-/// type author. Provider Field attributes remain a separate namespace.
+/// type author. Connector Field attributes remain a separate namespace.
 pub fn validate_write_input_projection_observed<E: From<ConnectorError>>(
     input: &novarocks_scalar_types::FunctionValueType,
     storage: Option<&novarocks_scalar_types::FunctionValueType>,
@@ -253,7 +256,7 @@ pub fn validate_write_input_projection_observed<E: From<ConnectorError>>(
 }
 
 /// Validate the physical part of an explicitly authored writer input. The
-/// provider's Field remains a source fact, and contributes no inferred logical
+/// connector's Field remains a source fact, and contributes no inferred logical
 /// domain. Ownership and allocation admission remain with the real author.
 pub fn write_field_matches_execution_type_observed<
     E: From<novarocks_scalar_types::ValueTypeError>,
@@ -273,8 +276,8 @@ pub fn write_field_matches_execution_type_observed<
     )
 }
 
-/// One original field loan and its exact provider token. Constructing a loan
-/// neither copies the Arrow field nor validates or seals provider semantics.
+/// One original field loan and its exact connector token. Constructing a loan
+/// neither copies the Arrow field nor validates or seals connector semantics.
 #[derive(Clone, Copy, Debug)]
 pub struct ConnectorWriteFieldRef<'a> {
     token: ConnectorWriteFieldToken,
@@ -345,7 +348,7 @@ impl<'a> ConnectorWriteFieldRef<'a> {
     }
 }
 
-/// Provider-signed counterpart to the SQL admission input request.
+/// Connector-signed counterpart to the SQL admission input request.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorWriteInput<Fields> {
     Data {
@@ -368,7 +371,7 @@ pub enum ConnectorWriteInput<Fields> {
     },
 }
 
-/// Owned provider input with the original concrete construction/inference API.
+/// Owned connector input with the original concrete construction/inference API.
 pub type ConnectorWriteInputShape = ConnectorWriteInput<Vec<ConnectorWriteFieldBinding>>;
 
 impl ConnectorWriteInputShape {
@@ -489,7 +492,7 @@ impl ConnectorWriteInputShape {
 pub type ConnectorWriteInputRef<'a> = ConnectorWriteInput<&'a [ConnectorWriteFieldRef<'a>]>;
 
 // Only the two original source carriers enter the common law/copy body. This
-// private trait is not a provider extension point or a schema grammar.
+// private trait is not a connector extension point or a schema grammar.
 pub(crate) trait WriteInputFields {
     fn len(&self) -> usize;
     fn field_refs(&self) -> impl Iterator<Item = ConnectorWriteFieldRef<'_>>;

@@ -45,7 +45,7 @@ fn admit_original(h: &Harness) -> (RpcAuthorAdmission, ReportSlot) {
                     captures: 1,
                     inputs: 2,
                     batches: 2,
-                    effects: 2 * crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
+                    effects: 2 * crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
                     replies: 1,
                     ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default()
                 },
@@ -170,7 +170,7 @@ fn rpc_sender_return_and_core_receipt_do_not_exit_or_consume_the_long_lived_main
     authority.start().unwrap();
     let no_token_before_fill = h.inbox.lock().unwrap().rpc_delivery(cut).unwrap().is_none();
     let returned = sender
-        .send_input(ParticipationInput::Request(ParticipationCommand::Cancel {
+        .send_input(NodeExecutionInput::Request(NodeExecutionCommand::Cancel {
             task: h.task,
             reason: CancelReason::UpstreamNoLongerNeeded,
         }))
@@ -469,7 +469,7 @@ fn admitted_rpc_sender_can_fill_after_original_producer_storage_physically_exits
         report.consumption(ConsumerId::new(1).unwrap()).unwrap() == Consumption::Pending;
 
     let (sender_registered, original_input_returned, original_r_retired, core_replied) =
-        match sender.send_input(ParticipationInput::Request(ParticipationCommand::Cancel {
+        match sender.send_input(NodeExecutionInput::Request(NodeExecutionCommand::Cancel {
             task: h.task,
             reason: CancelReason::UpstreamNoLongerNeeded,
         })) {
@@ -512,7 +512,7 @@ fn admitted_rpc_sender_can_fill_after_original_producer_storage_physically_exits
             }
             Err(RpcInputRefusal { input, returned }) => {
                 let original_input_returned = matches!(&input,
-                    ParticipationInput::Request(ParticipationCommand::Cancel { task, reason })
+                    NodeExecutionInput::Request(NodeExecutionCommand::Cancel { task, reason })
                         if *task == h.task && *reason == CancelReason::UpstreamNoLongerNeeded);
                 // The failed send retained the same input and unique return.
                 // No publication occurred, so the original holder explicitly

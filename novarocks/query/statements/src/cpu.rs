@@ -728,7 +728,7 @@ impl InternalCpuFactoryBinding {
 }
 
 /// The process owner for bounded synchronous command edges that have not yet
-/// acquired an asynchronous provider contract.
+/// acquired an asynchronous connector contract.
 pub struct CoordinatorCpuExecutorOwner {
     owner: BoundedWorkerOwner<CpuResult>,
     executor: CoordinatorCpuExecutor,
@@ -813,8 +813,8 @@ impl<F> std::fmt::Debug for CpuQueuePrepareRefusal<F> {
 
 /// A named, concrete blocking source. Its business input/result must already
 /// reside in the caller's stable original custody; this borrowed call is never
-/// the unique owner. Implement on the provider's private purpose type, not a
-/// caller-supplied closure. This trait grants no workload or provider authority.
+/// the unique owner. Implement on the connector's private purpose type, not a
+/// caller-supplied closure. This trait grants no workload or connector authority.
 pub trait ExecutorOriginalJob: Send + Sync + 'static {
     fn run_original(&self);
 }
@@ -890,7 +890,7 @@ fn original_call<O: ExecutorOriginalJob>(original: Arc<O>) -> impl FnOnce() -> C
 #[cfg(test)]
 fn original_call_type<O: ExecutorOriginalJob>() -> std::any::TypeId {
     // Name the same opaque call type without constructing an input or
-    // invoking provider code.
+    // invoking connector code.
     fn returned_type<A, F: 'static>(_: fn(A) -> F) -> std::any::TypeId {
         std::any::TypeId::of::<F>()
     }
@@ -1361,7 +1361,7 @@ impl CoordinatorCpuExecutor {
 
     /// Selects a named original on this ordinary executor. This is a typed
     /// call/pool check only; the role/Action must first install its stable
-    /// strong receiver and validate the selected provider/purpose separately.
+    /// strong receiver and validate the selected connector/purpose separately.
     #[cfg(test)]
     pub fn original_executor<O: ExecutorOriginalJob>(
         &self,

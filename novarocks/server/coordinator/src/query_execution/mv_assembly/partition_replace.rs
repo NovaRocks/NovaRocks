@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Complete replacement scope and its provider-verified source predicates.
+//! Complete replacement scope and its connector-verified source predicates.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -425,7 +425,7 @@ pub(crate) async fn prepare_partition_replacement(
         };
         let volume = read
             .exact_partition_slice_volume()
-            .ok_or("provider did not report the exact MV replacement source volume")?;
+            .ok_or("connector did not report the exact MV replacement source volume")?;
         volumes.insert(base.occurrence_id, volume);
         selected.push(PreparedPartitionReplacementRead {
             occurrence: base.occurrence_id,

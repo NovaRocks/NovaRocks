@@ -24,7 +24,7 @@
 use super::{SessionSettingError, SessionSqlState};
 use crate::session_error::QueryServiceError;
 use novarocks_config_value::{DurationValue, parse_data_size, parse_duration};
-use novarocks_connector_types::ConnectorProviderId;
+use novarocks_connector_types::ConnectorName;
 use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
 
 mod catalog;
@@ -124,7 +124,7 @@ pub enum SessionPropertyError {
     UnsupportedValue { name: String, detail: String },
     CatalogNotFound { catalog: String },
     DuplicateProperty { name: String },
-    DuplicateProvider { provider: String },
+    DuplicateConnector { connector: String },
     InvalidDeclaration { detail: &'static str },
     CatalogIdentityMismatch,
     Source(QueryServiceError),
@@ -148,8 +148,8 @@ impl fmt::Display for SessionPropertyError {
             }
             Self::CatalogNotFound { catalog } => write!(f, "Catalog '{catalog}' not found"),
             Self::DuplicateProperty { name } => write!(f, "Duplicate session property '{name}'"),
-            Self::DuplicateProvider { provider } => {
-                write!(f, "Duplicate session property provider '{provider}'")
+            Self::DuplicateConnector { connector } => {
+                write!(f, "Duplicate session property connector '{connector}'")
             }
             Self::InvalidDeclaration { detail } => f.write_str(detail),
             Self::CatalogIdentityMismatch => {
@@ -486,7 +486,7 @@ pub struct SessionPropertyRegistry {
 }
 
 struct CatalogPropertySources {
-    provider: Arc<dyn CatalogPropertyDeclarationFactory>,
+    connector: Arc<dyn CatalogPropertyDeclarationFactory>,
     application: BTreeMap<String, Arc<PropertyDeclaration>>,
 }
 impl SessionPropertyRegistry {
@@ -525,13 +525,13 @@ impl SessionPropertyRegistry {
         let system = compose_declarations(system)?;
         let mut catalog_sources = BTreeMap::new();
         for factory in factories {
-            let provider = factory.provider_id().as_str().to_owned();
+            let connector = factory.connector_name().as_str().to_owned();
             let sources = CatalogPropertySources {
-                provider: factory,
+                connector: factory,
                 application: BTreeMap::new(),
             };
-            if catalog_sources.insert(provider.clone(), sources).is_some() {
-                return Err(SessionPropertyError::DuplicateProvider { provider });
+            if catalog_sources.insert(connector.clone(), sources).is_some() {
+                return Err(SessionPropertyError::DuplicateConnector { connector });
             }
         }
         Ok(Self {
@@ -542,17 +542,17 @@ impl SessionPropertyRegistry {
         })
     }
 
-    /// Add declarations from applications for already registered providers.
-    /// Providers still supply the declarations for each admitted catalog
+    /// Add declarations from applications for already registered connectors.
+    /// Connectors still supply the declarations for each admitted catalog
     /// instance. Their names are checked against these declarations at binding.
     pub fn with_catalog_application_declarations(
         mut self,
-        declarations: impl IntoIterator<Item = (ConnectorProviderId, PropertyDeclaration)>,
+        declarations: impl IntoIterator<Item = (ConnectorName, PropertyDeclaration)>,
     ) -> Result<Self, SessionPropertyError> {
-        for (provider, declaration) in declarations {
-            let sources = self.catalog_sources.get_mut(provider.as_str()).ok_or(
+        for (connector, declaration) in declarations {
+            let sources = self.catalog_sources.get_mut(connector.as_str()).ok_or(
                 SessionPropertyError::InvalidDeclaration {
-                    detail: "Catalog application declarations require a provider declaration factory",
+                    detail: "Catalog application declarations require a connector declaration factory",
                 },
             )?;
             if declaration.project.is_some() {

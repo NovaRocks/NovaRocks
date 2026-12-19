@@ -16,7 +16,7 @@
 // under the License.
 
 //! White-box checks for original-position precision, lexical bindings and
-//! representability before a provider can answer a negotiation request.
+//! representability before a connector can answer a negotiation request.
 
 use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 
@@ -105,12 +105,12 @@ fn translate(expr: &TypedExpr, work: &mut CompileCheckpoints<'_>) -> Translation
     let mut columns = columns();
     columns.insert(
         ColumnId(2),
-        ProviderPredicateColumn {
+        ConnectorPredicateColumn {
             ordinal: 1,
             value_type: ConnectorValueType::Integer,
         },
     );
-    translate_provider(&scan, &columns, expr, false, work)
+    translate_connector(&scan, &columns, expr, false, work)
 }
 
 fn run(expr: &TypedExpr) -> TranslationOutcome<Extraction> {
@@ -504,7 +504,7 @@ fn signed_widening_and_boolean_points_have_exact_non_null_complements() {
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let mut check = |expr: TypedExpr| {
         let Translated(result) =
-            translate_provider(&scan, &columns, &expr, false, &mut work).unwrap()
+            translate_connector(&scan, &columns, &expr, false, &mut work).unwrap()
         else {
             panic!("boolean points fit")
         };
@@ -698,7 +698,7 @@ fn endpoint_capacity_is_separate_from_an_unknown_literal() {
                 value_type: FunctionValueType::new(DataType::Utf8, false),
             },
         );
-        match translate_provider(&scan, &columns, &expr, false, &mut work).unwrap() {
+        match translate_connector(&scan, &columns, &expr, false, &mut work).unwrap() {
             Capacity => assert!(n > MAX_CONNECTOR_VALUE_BYTES),
             Translated(result) => {
                 assert!(n <= MAX_CONNECTOR_VALUE_BYTES && result.exact);
@@ -837,7 +837,7 @@ fn temporal_widening_keeps_the_selected_cast_and_promotes_exact_bounds_before_co
     scan.columns[0].value_type = column.value_type.clone();
     let columns = BTreeMap::from([(
         *column_id,
-        ProviderPredicateColumn {
+        ConnectorPredicateColumn {
             ordinal: 0,
             value_type: ConnectorValueType::Temporal(TemporalType::Timestamp(
                 TemporalPrecision::MICROSECONDS,
@@ -884,7 +884,7 @@ fn temporal_widening_keeps_the_selected_cast_and_promotes_exact_bounds_before_co
     let control = SqlCompileControl::unbounded();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let Translated(result) =
-        translate_provider(&scan, &columns, &and(lower, upper), false, &mut work).unwrap()
+        translate_connector(&scan, &columns, &and(lower, upper), false, &mut work).unwrap()
     else {
         panic!("two temporal bounds fit");
     };

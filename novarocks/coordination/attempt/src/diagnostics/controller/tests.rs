@@ -21,7 +21,7 @@ use super::*;
 use crate::{failure::HostFailureRef, publication::SplitDiagnosticObservation, start::PayloadRef};
 
 use novarocks_execution_types::{
-    OperationOutcome, ParticipationRef, TaskExecutionCounters, TaskStopVersion,
+    NodeExecutionRef, OperationOutcome, TaskExecutionCounters, TaskStopVersion,
     root_result::RootResultEnd,
 };
 use std::{num::NonZeroU64, time::Duration};
@@ -55,7 +55,7 @@ fn setup(
     DiagnosticCollector,
     DiagnosticSourcesState,
     Vec<TaskIdentity>,
-    Vec<ParticipationRef>,
+    Vec<NodeExecutionRef>,
     AttemptComputationCut,
 ) {
     let remotes = (1..=tasks as u32)
@@ -67,7 +67,7 @@ fn setup(
         .collect::<Vec<_>>();
     let parts = remotes
         .iter()
-        .map(|task| task.participation())
+        .map(|task| task.node_execution())
         .collect::<Vec<_>>();
     let root = ids[0];
     let activation = AttemptActivationIdentity::from_parts(1, root.query_execution_id(), 1);

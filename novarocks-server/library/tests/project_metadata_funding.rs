@@ -76,8 +76,8 @@ fn binding(bytes: u64) -> QueryMemoryBinding {
     QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap()
 }
 fn interpreter() -> CompiledPackageInterpreter<std::convert::Infallible> {
-    let providers =
-        novarocks_connector_api::PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
+    let connectors =
+        novarocks_connector_api::PureConnectorProgramCatalog::<std::convert::Infallible>::try_new(
             &[],
             vec![],
             &Control,
@@ -87,7 +87,7 @@ fn interpreter() -> CompiledPackageInterpreter<std::convert::Infallible> {
         FragmentDecodeResourceModel::try_new(&Control).unwrap(),
         decode_limits(),
         Arc::new(functions()),
-        Arc::new(providers),
+        Arc::new(connectors),
     )
 }
 fn json() -> FunctionValueType {

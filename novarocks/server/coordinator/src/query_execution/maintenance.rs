@@ -123,8 +123,8 @@ pub trait TableMaintenanceEngine: Send + Sync {
     ) -> Result<MaintenanceActionOutcome, TerminalError>;
 
     /// Automatic metadata effects retain the MV owner's exact identity and
-    /// the provider's typed terminal state. A missing implementation closes
-    /// management before a provider call.
+    /// the connector's typed terminal state. A missing implementation closes
+    /// management before a connector call.
     async fn execute_automatic_metadata_action(
         &self,
         _state: &MaintenanceActionState,
@@ -186,16 +186,13 @@ pub(crate) struct RequestScopedMaintenanceEngine {
 }
 
 impl RequestScopedMaintenanceEngine {
-    /// Retain the selected provider fact from the same original target gate.
-    pub(crate) fn resolve_target_with_provider(
+    /// Retain the selected connector fact from the same original target gate.
+    pub(crate) fn resolve_target_with_connector(
         &self,
         name_parts: &[String],
         context: MaintenanceRequestContext<'_>,
     ) -> Result<
-        (
-            MaintenanceTarget,
-            novarocks_connector_types::ConnectorProviderId,
-        ),
+        (MaintenanceTarget, novarocks_connector_types::ConnectorName),
         crate::catalog_application::resolver::TargetResolutionError,
     > {
         let target = crate::catalog_application::resolver::resolve_existing_table_target(
@@ -206,11 +203,11 @@ impl RequestScopedMaintenanceEngine {
             context.current_catalog,
             context.current_database,
         )?;
-        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
+        let catalog_name = novarocks_connector_types::CatalogName::parse(&target.catalog)
             .map_err(|error| error.to_string())?;
         self.kernel
             .connector_control()
-            .acquire_current_metadata_maintenance(&instance_id)
+            .acquire_current_metadata_maintenance(&catalog_name)
             .map_err(|error| error.to_string())?;
         Ok((
             MaintenanceTarget {
@@ -218,7 +215,7 @@ impl RequestScopedMaintenanceEngine {
                 namespace: target.namespace,
                 table: target.table,
             },
-            target.provider_id,
+            target.connector_name,
         ))
     }
 
@@ -230,9 +227,9 @@ impl RequestScopedMaintenanceEngine {
         crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
             self.kernel.mv_storage_observation().as_ref(),
             exact_lease,
-            &crate::catalog_application::resolver::TargetBackend {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                    .expect("static Iceberg provider ID"),
+            &crate::catalog_application::resolver::ResolvedTableTarget {
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+                    .expect("static Iceberg connector name"),
                 catalog: target.catalog.clone(),
                 namespace: target.namespace.clone(),
                 table: target.table.clone(),
@@ -246,14 +243,14 @@ impl RequestScopedMaintenanceEngine {
         &self,
         target: &MaintenanceTarget,
         exact_lease: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
-        cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
         crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async(
             self.kernel.mv_storage_observation().as_ref(),
             exact_lease,
-            &crate::catalog_application::resolver::TargetBackend {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                    .expect("static Iceberg provider ID"),
+            &crate::catalog_application::resolver::ResolvedTableTarget {
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+                    .expect("static Iceberg connector name"),
                 catalog: target.catalog.clone(),
                 namespace: target.namespace.clone(),
                 table: target.table.clone(),
@@ -289,10 +286,10 @@ impl RequestScopedMaintenanceEngine {
     fn target_identity(
         target: &MaintenanceTarget,
     ) -> Result<novarocks_connector_types::ConnectorTableIdentity, String> {
-        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
+        let catalog_name = novarocks_connector_types::CatalogName::parse(&target.catalog)
             .map_err(|error| error.to_string())?;
         Ok(novarocks_connector_types::ConnectorTableIdentity {
-            instance_id,
+            catalog_name,
             namespace: target.namespace.clone().into(),
             table: target.table.clone().into(),
         })
@@ -342,8 +339,8 @@ impl TableMaintenanceEngine for RequestScopedMaintenanceEngine {
             }
             return Ok(target.clone());
         }
-        self.resolve_target_with_provider(name_parts, context)
-            .map(|(target, _provider)| target)
+        self.resolve_target_with_connector(name_parts, context)
+            .map(|(target, _connector)| target)
     }
 
     async fn reject_user_action_on_mv(
@@ -351,7 +348,7 @@ impl TableMaintenanceEngine for RequestScopedMaintenanceEngine {
         target: &MaintenanceTarget,
     ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
         use novarocks_connector_api::connector::ConnectorControlResolver;
-        use novarocks_connector_types::ConnectorInstanceId;
+        use novarocks_connector_types::CatalogName;
         if let Some((original, planning)) = &self.metadata_target {
             if original != target {
                 return Err(crate::mv::domain::application::application_error(
@@ -360,14 +357,14 @@ impl TableMaintenanceEngine for RequestScopedMaintenanceEngine {
             }
             return self.reject_direct_rewrite_on_mv(target, planning).await;
         }
-        let instance_id = ConnectorInstanceId::parse(&target.catalog).map_err(|error| {
+        let catalog_name = CatalogName::parse(&target.catalog).map_err(|error| {
             crate::mv::domain::application::application_error(format!(
                 "parse Iceberg catalog identity for MV guard: {error}"
             ))
         })?;
         let exact_lease = ConnectorControlResolver::acquire_current(
             self.kernel.connector_control().as_ref(),
-            &instance_id,
+            &catalog_name,
         )
         .map_err(crate::mv::domain::application::connector_application_error)?;
         self.reject_direct_rewrite_on_mv(target, &exact_lease).await
@@ -399,7 +396,7 @@ pub(super) struct RewriteCohortRecipe {
     bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
     physical_plan: novarocks_sql::planning::query_execution::FrozenConnectorScanPlan,
     sink: novarocks_sql::planning::dml::DmlWritePlanInput,
-    need: novarocks_sql::compiler::ProviderReadNeed,
+    need: novarocks_sql::compiler::ConnectorReadNeed,
     session: crate::query_execution::distributed_rewrite::ConnectorDistributedRewriteSession,
     cohort_id: ConnectorWriteCohortId,
     execution: novarocks_query::admitted_query_context::QueryExecutionContext,
@@ -479,7 +476,7 @@ fn prepare_rewrite_cohort_recipe(
 
     // Freeze the read. The capability it leaves is deposited as it is taken,
     // so the plan and what performs its read are accounted for together.
-    let need = crate::query_execution::distributed_rewrite::rewrite_cohort_provider_read_need(
+    let need = crate::query_execution::distributed_rewrite::rewrite_cohort_connector_read_need(
         source_binding,
         cohort.scan_execution_schema(),
         &cohort_read,
@@ -497,9 +494,9 @@ fn prepare_rewrite_cohort_recipe(
 
 fn freeze_rewrite_cohort_recipe(
     recipe: &RewriteCohortRecipe,
-    read_fact: novarocks_sql::compiler::ProviderReadFact,
+    read_fact: novarocks_sql::compiler::ConnectorReadFact,
     access: &novarocks_query::preparation::FinalPlanRuntimeAccess<
-        crate::query_execution::provider_read_facts::FrozenProviderRead,
+        crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
     >,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -527,8 +524,8 @@ fn freeze_rewrite_cohort_recipe(
     let write_handle = write_session
         .encode_writer_handle_payload(write_target.handle())
         .map_err(|error| format!("encode distributed rewrite writer handle: {error}"))?;
-    // The plan names each written field by the token the provider issued, and
-    // the provider matches its own schema by name, so the names travel beside
+    // The plan names each written field by the token the connector issued, and
+    // the connector matches its own schema by name, so the names travel beside
     // the sealed handle -- from the very bindings the tokens came from.
     let write_target_facts = crate::query_execution::physical_encoding::WriteTargetFacts {
         session: write_session.as_ref(),
@@ -546,7 +543,7 @@ fn freeze_rewrite_cohort_recipe(
             novarocks_sql::planning::dml::DmlFinalPlanContext::new(
                 crate::query_execution::physical_encoding::mint_plan_version(),
                 crate::query_execution::contract::completed_plan_dop_domain(None)?,
-                novarocks_sql::planning::dml::DmlFinalizedProviderReadSet::try_new([read_fact])?,
+                novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new([read_fact])?,
             ),
             novarocks_sql::planning::dml::DmlFinalizedWriteTargetSet::try_new([
                 novarocks_sql::planning::dml::DmlFinalizedWriteTarget {
@@ -616,7 +613,7 @@ fn finish_rewrite_cohort_recipe(
     recipe: &RewriteCohortRecipe,
     parts: RewriteCohortPlanParts,
     access: novarocks_query::preparation::FinalPlanRuntimeAccess<
-        crate::query_execution::provider_read_facts::FrozenProviderRead,
+        crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
     >,
 ) -> Result<PreparedDistributedRewriteCohort, novarocks_sql::compiler::SqlCompileError> {
     // Same access was already checked by prepare_access; bind is infallible.
@@ -647,7 +644,7 @@ fn rewrite_target_identity(
         session
             .rewrite()
             .descriptor()
-            .instance_id
+            .catalog_name
             .as_str()
             .to_string(),
         "__connector_rewrite",
@@ -691,7 +688,7 @@ mod maintenance_target_rebind_tests {
     fn rebind_classifies_replacement_without_reading_the_error_message() {
         let error = ConnectorError::table_object_binding(
             ConnectorTableObjectBindingFailure::Replaced,
-            "unrelated provider wording",
+            "unrelated connector wording",
         );
 
         assert_eq!(
@@ -704,7 +701,7 @@ mod maintenance_target_rebind_tests {
     fn rebind_classifies_missing_without_reading_the_error_message() {
         let error = ConnectorError::table_object_binding(
             ConnectorTableObjectBindingFailure::Missing,
-            "unrelated provider wording",
+            "unrelated connector wording",
         );
 
         assert_eq!(
@@ -714,10 +711,10 @@ mod maintenance_target_rebind_tests {
     }
 
     #[test]
-    fn rebind_keeps_provider_unsupported_as_an_error() {
+    fn rebind_keeps_connector_unsupported_as_an_error() {
         let error = ConnectorError::new(
             ConnectorErrorKind::Unsupported,
-            "provider does not implement target rebinding",
+            "connector does not implement target rebinding",
         );
 
         let error = maintenance_target_rebind_from_connector_result(Err(error))
@@ -770,7 +767,7 @@ mod rewrite_selected_failure_tests {
     }
 
     #[test]
-    fn rewrite_guard_preserves_original_provider_cause_and_fact_through_service_projection() {
+    fn rewrite_guard_preserves_original_connector_cause_and_fact_through_service_projection() {
         let source = novarocks_failure_types::SharedFailureCause::new(
             novarocks_connector_types::ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::Unavailable,

@@ -20,16 +20,20 @@
 //! funded by its actual creator, without a whole-DTO size quota.
 
 use super::binding_sources::collect_binding_sources_in;
+use super::connector_sources::{ConnectorSourceError, collect_connector_sources_in};
 use super::definition_sources::collect_definition_sources_in;
 use super::nodes::{NodeDispatchLimits, NodeEncodeContext, prepare_node_encode_in};
-use super::provider_sources::{ProviderSourceError, collect_provider_sources_in};
 use super::type_views::{TypeViewBudget, TypeViewError, collect_package_type_views_in};
 use crate::physical_aggregate_binding_v2::encode_aggregate_bindings_in;
 use crate::physical_binding_v2::{BindingCodecError, encode_function_bindings_in};
 use crate::physical_call_requests_v2::{CallRequestCodecError, prepare_call_requests_encode_in};
+use crate::physical_connector_binding_v2::{
+    ConnectorBindingCodecError, encode_joint_connector_bindings_in,
+};
 use crate::physical_connector_payload_v2::{
     ConnectorPayloadCodecError, encode_connector_payloads_in,
 };
+use crate::physical_connector_read_v2::{PlanConnectorReadCodecError, encode_connector_reads_in};
 use crate::physical_constant_v2::{
     ConstantWriteRequest, PhysicalConstantCodecError, encode_constant_namespace_input_derived_in,
 };
@@ -43,10 +47,6 @@ use crate::physical_node_v2::NodeCodecError;
 use crate::physical_package_metadata_v2::{
     PackageMetadataCodecError, encode_package_metadata_observed,
 };
-use crate::physical_provider_binding_v2::{
-    ProviderBindingCodecError, encode_joint_provider_bindings_in,
-};
-use crate::physical_provider_read_v2::{ProviderReadCodecError, encode_provider_reads_in};
 use crate::physical_public_source_schema_v2::{
     PublicSourceSchemaCodecError, encode_public_source_schemas_pure_in,
     encoded_public_source_schemas_backing_bytes,
@@ -80,13 +80,13 @@ pub enum PackageEncodeError {
     Control(CompileControlError),
     SystemRelation(super::system_relation::SystemRelationError),
     Source(TypeViewError),
-    Provider(ProviderSourceError),
+    Connector(ConnectorSourceError),
     Metadata(PackageMetadataCodecError),
     Type(TypeCodecError),
     Binding(BindingCodecError),
-    ProviderBinding(ProviderBindingCodecError),
+    ConnectorBinding(ConnectorBindingCodecError),
     Payload(ConnectorPayloadCodecError),
-    Read(ProviderReadCodecError),
+    Read(PlanConnectorReadCodecError),
     Relation(RelationCodecError),
     Schema(SchemaCodecError),
     PublicSourceSchema(PublicSourceSchemaCodecError),
@@ -128,13 +128,13 @@ macro_rules! component_error {
 }
 component_error!(
     Source(TypeViewError),
-    Provider(ProviderSourceError),
+    Connector(ConnectorSourceError),
     Metadata(PackageMetadataCodecError),
     Type(TypeCodecError),
     Binding(BindingCodecError),
-    ProviderBinding(ProviderBindingCodecError),
+    ConnectorBinding(ConnectorBindingCodecError),
     Payload(ConnectorPayloadCodecError),
-    Read(ProviderReadCodecError),
+    Read(PlanConnectorReadCodecError),
     Relation(RelationCodecError),
     Schema(SchemaCodecError),
     PublicSourceSchema(PublicSourceSchemaCodecError),
@@ -154,11 +154,11 @@ impl fmt::Display for PackageEncodeError {
             Self::Control(e) => e.fmt(f),
             Self::SystemRelation(e) => e.fmt(f),
             Self::Source(e) => e.fmt(f),
-            Self::Provider(e) => write!(f, "{e:?}"),
+            Self::Connector(e) => write!(f, "{e:?}"),
             Self::Metadata(e) => e.fmt(f),
             Self::Type(e) => e.fmt(f),
             Self::Binding(e) => e.fmt(f),
-            Self::ProviderBinding(e) => e.fmt(f),
+            Self::ConnectorBinding(e) => e.fmt(f),
             Self::Payload(e) => e.fmt(f),
             Self::Read(e) => e.fmt(f),
             Self::Relation(e) => e.fmt(f),
@@ -182,11 +182,11 @@ impl std::error::Error for PackageEncodeError {
             Self::Control(source) => Some(source),
             Self::SystemRelation(source) => Some(source),
             Self::Source(source) => Some(source),
-            Self::Provider(source) => Some(source),
+            Self::Connector(source) => Some(source),
             Self::Metadata(source) => Some(source),
             Self::Type(source) => Some(source),
             Self::Binding(source) => Some(source),
-            Self::ProviderBinding(source) => Some(source),
+            Self::ConnectorBinding(source) => Some(source),
             Self::Payload(source) => Some(source),
             Self::Read(source) => Some(source),
             Self::Relation(source) => Some(source),
@@ -294,14 +294,14 @@ fn encode_fragment_package_structural_in<'s>(
     let views = collect_package_type_views_in(&mut budget, work)?;
     let writer_types = views.writer_sources_in(&mut budget, work)?;
     let bindings = collect_binding_sources_in(package, &views, None, &mut budget, work)?;
-    let providers =
-        collect_provider_sources_in(package, &views, &writer_types, None, &mut budget, work)?;
+    let connectors =
+        collect_connector_sources_in(package, &views, &writer_types, None, &mut budget, work)?;
     let definitions =
         collect_definition_sources_in(package, &views, &bindings, None, &mut budget, work)?;
     let arguments = bindings.argument_inputs_in(&mut budget, work)?;
     let function_inputs = arguments.function_inputs_in(&mut budget, work)?;
     let aggregate_inputs = bindings.aggregate_inputs_in(&mut budget, work)?;
-    let provider_inputs = providers.prepare_inputs_in(&mut budget, work)?;
+    let connector_inputs = connectors.prepare_inputs_in(&mut budget, work)?;
     let request_arguments = definitions.request_arguments_in(&mut budget, work)?;
     let request_ids = request_arguments.request_type_ids_in(&mut budget, work)?;
     let mut writer_ids = Vec::new();
@@ -386,25 +386,25 @@ fn encode_fragment_package_structural_in<'s>(
         work,
     )?;
     source = grow(source, &requested, &aggregates)?;
-    let provider_bindings = encode_joint_provider_bindings_in(
-        providers.provider_inputs(),
+    let connector_bindings = encode_joint_connector_bindings_in(
+        connectors.connector_inputs(),
         source,
         None,
         seen!(allocation_request_bytes_upper_bound, funded),
         work,
     )?;
-    source = grow(source, &requested, &provider_bindings)?;
+    source = grow(source, &requested, &connector_bindings)?;
     let payloads = encode_connector_payloads_in(
-        providers.payload_inputs(),
+        connectors.payload_inputs(),
         source,
         None,
         seen!(allocation_request_bytes_upper_bound, funded),
         work,
     )?;
     source = grow(source, &requested, &payloads)?;
-    let reads = encode_provider_reads_in(
-        providers.read_inputs(),
-        &provider_bindings,
+    let reads = encode_connector_reads_in(
+        connectors.read_inputs(),
+        &connector_bindings,
         &payloads,
         source,
         None,
@@ -413,7 +413,7 @@ fn encode_fragment_package_structural_in<'s>(
     )?;
     source = grow(source, &requested, &reads)?;
     let relations = encode_relations_in(
-        provider_inputs.relations(),
+        connector_inputs.relations(),
         &reads,
         &types,
         source,
@@ -423,7 +423,7 @@ fn encode_fragment_package_structural_in<'s>(
     )?;
     source = grow(source, &requested, &relations)?;
     let schemas = prepare_schemas_encode_observed_in(
-        provider_inputs.schemas(),
+        connector_inputs.schemas(),
         &types,
         source,
         None,
@@ -433,7 +433,7 @@ fn encode_fragment_package_structural_in<'s>(
     .emit_observed_in(seen!(allocation_request_bytes_upper_bound), work)?;
     source = grow(source, &requested, &schemas)?;
     let public_source_schemas =
-        encode_public_source_schemas_pure_in(provider_inputs.source_schemas(), work)?;
+        encode_public_source_schemas_pure_in(connector_inputs.source_schemas(), work)?;
     source = source
         .checked_add(encoded_public_source_schemas_backing_bytes(
             &public_source_schemas,
@@ -759,12 +759,12 @@ fn encode_fragment_package_structural_in<'s>(
     .emit_in(seen!(allocation_request_bytes_upper_bound), work)?;
     source = grow(source, &requested, &result)?;
     let (scans, connector_expressions, _) = encode_read_scans_observed(
-        provider_inputs.scans(),
+        connector_inputs.scans(),
         ReadScanEncodeContext {
-            bindings: &provider_bindings,
+            bindings: &connector_bindings,
             payloads: &payloads,
             schemas: &schemas,
-            source_schemas: provider_inputs.source_schemas(),
+            source_schemas: connector_inputs.source_schemas(),
         },
         source,
         None,
@@ -773,9 +773,9 @@ fn encode_fragment_package_structural_in<'s>(
     )?;
     source = grow(source, &requested, &scans)?;
     let (writes, _) = encode_writer_recipes_observed(
-        provider_inputs.writers(),
+        connector_inputs.writers(),
         WriterRecipeEncodeContext {
-            bindings: &provider_bindings,
+            bindings: &connector_bindings,
             payloads: &payloads,
             types: &types,
         },
@@ -791,7 +791,7 @@ fn encode_fragment_package_structural_in<'s>(
         let source = grow(source, &requested, &writes)?;
         crate::physical_writer_recipe_v2::encode_write_layouts_in(
             package.layouts(),
-            &provider_bindings,
+            &connector_bindings,
             &payloads,
             source,
             None,
@@ -813,8 +813,8 @@ fn encode_fragment_package_structural_in<'s>(
     let relations = relations.into_wire();
     let read_references = reads.into_wire();
     let schemas = schemas.into_wire();
-    let provider_bindings = provider_bindings.into_wire();
-    let provider_payloads = payloads.into_wire();
+    let connector_bindings = connector_bindings.into_wire();
+    let connector_payloads = payloads.into_wire();
     let (types, source_fields) = types.into_namespaces();
     let output = wire::FragmentPackage {
         public_source_schemas,
@@ -838,8 +838,8 @@ fn encode_fragment_package_structural_in<'s>(
         constants,
         function_bindings,
         aggregate_bindings,
-        provider_bindings,
-        provider_payloads,
+        connector_bindings,
+        connector_payloads,
         read_references,
         relations,
         calls: Some(calls),

@@ -139,7 +139,7 @@ fn column_type_source_domains_and_scope_keep_complete_authored_fields() {
         }
     }
 
-    let item = Field::new("provider_item", DataType::LargeBinary, false).with_metadata(
+    let item = Field::new("connector_item", DataType::LargeBinary, false).with_metadata(
         std::collections::HashMap::<String, String>::from([(
             "provider".into(),
             "kept-exactly".into(),
@@ -164,7 +164,7 @@ fn column_type_source_domains_and_scope_keep_complete_authored_fields() {
     let DataType::LargeList(source_item) = &source.data_type else {
         panic!("source List")
     };
-    assert_eq!(source_item.name(), "provider_item");
+    assert_eq!(source_item.name(), "connector_item");
     assert_eq!(source_item.metadata()["provider"], "kept-exactly");
     assert_eq!(result.logical_type(), ValueLogicalType::Physical);
     assert!(result.nullable());

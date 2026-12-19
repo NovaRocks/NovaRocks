@@ -458,7 +458,7 @@ fn run_phase(
             "query_id":result.query_id, "pages":result.pages, "columns":result.columns,
             "rows":format!("{:?}",result.rows),
             "edges":edges, "observed":observed,
-            "participations_converged":terminal.worker_participations_converged,
+            "node_executions_converged":terminal.worker_node_executions_converged,
         }),
     )?;
 
@@ -533,7 +533,7 @@ fn observed_query(
                 .handle()
                 .await_query_lifecycle_statement_observation(&observation, true, deadline)?;
             ensure!(
-                terminal.worker_participations_converged && terminal.failure_fact.is_none(),
+                terminal.worker_node_executions_converged && terminal.failure_fact.is_none(),
                 "original physical attempt did not converge successfully: {terminal:?}"
             );
             Ok((result, terminal))
@@ -1046,7 +1046,7 @@ mod tests {
             failure_fact: None,
             failure_detail: None,
             failure_site: None,
-            worker_participations_converged: true,
+            worker_node_executions_converged: true,
             runtime_filter: novarocks_cluster_harness::RuntimeFilterTerminalRollup::Unavailable {
                 reason: novarocks_cluster_harness::RuntimeFilterTerminalRollupUnavailable::TerminalOutcomesIncomplete,
             },

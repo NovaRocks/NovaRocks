@@ -16,8 +16,8 @@
 // under the License.
 
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName,
 };
 use novarocks_execution_types::{
     AttemptId, MaxWait, OperationKind, PlanNodeId, QueryExecutionId, QueryId,
@@ -48,9 +48,9 @@ fn task() -> TaskIdentity {
 fn item(sequence_id: u64) -> dto::ScheduledSplit {
     let payload = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             ConnectorCodecCategory::ReadSplit,
@@ -66,7 +66,7 @@ fn item(sequence_id: u64) -> dto::ScheduledSplit {
             affinity_key: Some("x".repeat(129)),
             retained_size_in_bytes: 16384,
             category: Some(dto::connector_split::Category::Data(dto::DataSplit {
-                provider_payload: Some(encode_connector_payload_message(&payload)),
+                connector_payload: Some(encode_connector_payload_message(&payload)),
             })),
             ..Default::default()
         }),

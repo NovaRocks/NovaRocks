@@ -16,12 +16,12 @@
 // under the License.
 
 use novarocks_connector_types::{
-    ConnectorErrorKind, IcebergSourcePrimitive as Primitive, IcebergSourceType as Iceberg,
-    IcebergSourceTypeNode as Node, ProviderSourceType,
+    ConnectorErrorKind, ConnectorSourceType, IcebergSourcePrimitive as Primitive,
+    IcebergSourceType as Iceberg, IcebergSourceTypeNode as Node,
 };
 
-fn source(nodes: Vec<Node>) -> ProviderSourceType {
-    ProviderSourceType::Iceberg(Iceberg::try_new(nodes).unwrap())
+fn source(nodes: Vec<Node>) -> ConnectorSourceType {
+    ConnectorSourceType::Iceberg(Iceberg::try_new(nodes).unwrap())
 }
 
 #[test]
@@ -104,7 +104,7 @@ fn unfamiliar_source_type_domain_and_version_are_unsupported() {
     let source_type = source(vec![Node::Primitive(Primitive::Uuid)]);
     let known = source_type.canonical_bytes();
     assert_eq!(
-        ProviderSourceType::from_canonical_bytes(&known).unwrap(),
+        ConnectorSourceType::from_canonical_bytes(&known).unwrap(),
         source_type
     );
 
@@ -113,7 +113,7 @@ fn unfamiliar_source_type_domain_and_version_are_unsupported() {
         let mut unknown = known.clone();
         unknown[unsupported_byte] ^= 0x01;
         assert_eq!(
-            ProviderSourceType::from_canonical_bytes(&unknown)
+            ConnectorSourceType::from_canonical_bytes(&unknown)
                 .unwrap_err()
                 .kind(),
             ConnectorErrorKind::Unsupported,

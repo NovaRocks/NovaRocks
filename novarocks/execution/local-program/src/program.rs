@@ -1075,7 +1075,7 @@ impl ProgramNodeKind {
     }
 }
 
-/// Each scan shares the complete provider-compiled recipe.
+/// Each scan shares the complete connector-compiled recipe.
 pub type ProgramScanSource = Arc<ConnectorReadProgramRecipe>;
 
 #[derive(Clone, Debug)]
@@ -1251,23 +1251,23 @@ impl ProgramWork<'_> {
     fn writer_projection_matches(
         &mut self,
         execution: &StaticLayout,
-        provider: &StaticLayout,
+        connector: &StaticLayout,
     ) -> Result<bool, ProgramCompileError> {
-        if !execution.is_typed() || !provider.is_typed() {
+        if !execution.is_typed() || !connector.is_typed() {
             // Explicit expansion fixtures retain their original exact law.
-            return Ok(self.identity(execution)? == self.identity(provider)?);
+            return Ok(self.identity(execution)? == self.identity(connector)?);
         }
         self.flush()?;
         let result = if let Some(work) = &self.0 {
             execution
-                .writer_projection_matches_for_compile(provider, work.control())
+                .writer_projection_matches_for_compile(connector, work.control())
                 .map_err(|error| match error {
                     LayoutCompileError::Control(cause) => ProgramCompileError::Control(cause),
                     LayoutCompileError::Layout(source) => LocalProgramError::Layout(source).into(),
                 })
         } else {
             execution
-                .writer_projection_matches(provider)
+                .writer_projection_matches(connector)
                 .map_err(|source| LocalProgramError::Layout(source).into())
         };
         if matches!(&result, Err(ProgramCompileError::Control(_))) {
@@ -1593,7 +1593,7 @@ impl LocalProgramGraph {
                     else {
                         return Err(LocalProgramError::InvalidRequirement.into());
                     };
-                    let ScanSourceKind::TypedConnector { relation } = kind else {
+                    let ScanSourceKind::Connector { relation } = kind else {
                         return Err(LocalProgramError::InvalidRequirement.into());
                     };
                     let same_header = work.opaque(|| relation == source.relation_header())?;
@@ -1903,7 +1903,7 @@ impl LocalProgramGraph {
                 for branch in sink.branches() {
                     if matches!(
                         branch.contract().role,
-                        crate::ProgramOutputRole::ProviderRoute { .. }
+                        crate::ProgramOutputRole::ConnectorRoute { .. }
                             | crate::ProgramOutputRole::PositionContribution { .. }
                     ) {
                         let mut includes_effect = branch.output_columns().is_empty();

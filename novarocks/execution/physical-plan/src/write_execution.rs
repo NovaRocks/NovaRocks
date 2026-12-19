@@ -32,7 +32,7 @@ pub enum DeliveryRequirement {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OutputRole {
     Relational,
-    ProviderRoute {
+    ConnectorRoute {
         target: WriteTargetOrdinal,
     },
     PositionShards {
@@ -114,11 +114,11 @@ impl SummaryCut {
 }
 
 /// Mutually exclusive payload proofs. The payload is the sole cut-role author;
-/// summary counters cannot be accepted as a provider writer relation.
+/// summary counters cannot be accepted as a connector writer relation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ExchangePayloadContract {
     Relational,
-    ProviderRoute(ChangeStreamWriterCut),
+    ConnectorRoute(ChangeStreamWriterCut),
     PositionContribution {
         group: novarocks_connector_types::ConnectorMutationContributionGroupId,
         route: ChangeStreamWriterCut,
@@ -132,9 +132,9 @@ pub enum ExchangePayloadContract {
 }
 
 impl ExchangePayloadContract {
-    pub fn provider_route(&self) -> Option<&ChangeStreamWriterCut> {
+    pub fn connector_route(&self) -> Option<&ChangeStreamWriterCut> {
         match self {
-            Self::ProviderRoute(proof) => Some(proof),
+            Self::ConnectorRoute(proof) => Some(proof),
             _ => None,
         }
     }
@@ -147,8 +147,8 @@ impl ExchangePayloadContract {
     pub fn role(&self) -> OutputRole {
         match self {
             Self::Relational => OutputRole::Relational,
-            Self::ProviderRoute(proof) | Self::PositionContribution { route: proof, .. } => {
-                OutputRole::ProviderRoute {
+            Self::ConnectorRoute(proof) | Self::PositionContribution { route: proof, .. } => {
+                OutputRole::ConnectorRoute {
                     target: proof.write_target_ordinal,
                 }
             }
@@ -164,7 +164,7 @@ impl ExchangePayloadContract {
 
 impl crate::InboundFragmentCut {
     pub fn change_stream_writer(&self) -> Option<&ChangeStreamWriterCut> {
-        self.payload.provider_route()
+        self.payload.connector_route()
     }
     pub fn writer_result(&self) -> Option<&WriterResultCut> {
         self.payload.writer_results()
@@ -174,7 +174,7 @@ impl crate::OutboundFragmentCut {
     pub fn change_stream_writer(&self) -> Option<&ChangeStreamWriterCut> {
         match &self.payload {
             ExchangePayloadContract::PositionContribution { route, .. } => Some(route),
-            payload => payload.provider_route(),
+            payload => payload.connector_route(),
         }
     }
     pub fn writer_result(&self) -> Option<&WriterResultCut> {

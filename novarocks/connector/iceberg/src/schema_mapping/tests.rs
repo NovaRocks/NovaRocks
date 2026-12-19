@@ -31,7 +31,7 @@ use crate::iceberg::spec::{
 use crate::scan_model::IcebergSchemaFieldDef;
 
 #[test]
-fn canonical_name_mapping_is_strict_and_provider_owned() {
+fn canonical_name_mapping_is_strict_and_connector_owned() {
     assert_eq!(
         canonical_name_mapping(r#"[{"names":["legacy_id"],"field-id":1}]"#)
             .expect("canonical mapping"),
@@ -366,7 +366,7 @@ fn authored_logical_metadata_conflicts_and_wrong_uuid_carriers_fail() {
 
 #[test]
 #[allow(deprecated)]
-fn read_field_projection_preserves_provider_metadata_and_dictionary_facts() {
+fn read_field_projection_preserves_connector_metadata_and_dictionary_facts() {
     use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, arrow_fields_exact};
     let source = Field::new("u", DataType::FixedSizeBinary(16), false).with_metadata(
         std::collections::HashMap::<String, String>::from([

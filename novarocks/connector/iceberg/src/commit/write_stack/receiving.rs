@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider custody of root write records before the publication handoff.
+//! Connector custody of root write records before the publication handoff.
 
 // Design: ADR-0239 (docs/adr/ADR-0239-iceberg-compact-receiving-and-rolling-manifests.md)
 
@@ -31,7 +31,7 @@ use novarocks_connector_api::connector::write_stack::{
     validate_query_target_ordinals, validate_write_fragment_targets,
 };
 use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LocalConnectorBindingKey};
 
 use crate::commit::conflict_scope::{
     ConflictScope, IcebergRewrittenTargetFact, RewrittenTargetBinding, WrittenPartitionCollector,
@@ -51,7 +51,7 @@ pub(crate) mod compact;
 
 type WriteFragment = (WriteTargetOrdinal, ConnectorCommitFragment);
 
-/// Provider-owned receiving state for the frozen write flavor.
+/// Connector-owned receiving state for the frozen write flavor.
 #[derive(Debug, Default)]
 pub(crate) struct IcebergReceiving {
     queries: BTreeMap<ConnectorWriteQueryIdentity, QueryReceiving>,
@@ -62,7 +62,7 @@ pub(crate) struct IcebergReceiving {
 
 #[derive(Debug)]
 struct RewrittenTargetReceiving {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     binding: RewrittenTargetBinding,
     metadata_digest: [u8; 32],
     collector: WrittenPartitionCollector,
@@ -196,7 +196,7 @@ impl IcebergReceiving {
 
     pub(crate) fn bind_rewritten_target(
         &mut self,
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         binding: RewrittenTargetBinding,
         metadata: &TableMetadata,
     ) -> Result<(), ConnectorError> {
@@ -426,11 +426,11 @@ impl IcebergReceiving {
                 }
                 fact.validate_owner(&expected.owner).map_err(|_| {
                     rewritten_target_error(
-                        "Iceberg rewritten target fact belongs to another provider generation",
+                        "Iceberg rewritten target fact belongs to another connector generation",
                     )
                 })?;
                 let fact = fact
-                    .value::<IcebergRewrittenTargetFact>(expected.owner.instance_id())
+                    .value::<IcebergRewrittenTargetFact>(expected.owner.catalog_name())
                     .cloned()?;
                 if fact.binding != expected.binding {
                     return Err(rewritten_target_error(

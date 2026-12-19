@@ -17,13 +17,13 @@
 
 //! One prepaid coalescing RF source. Rich values have unique store owners;
 //! only real publisher/host threads dispose them. Reporter clones issue no RF
-//! capability, and a Participation-held feedback sink keeps only a weak writer.
+//! capability, and a NodeExecution-held feedback sink keeps only a weak writer.
 
 mod read;
 pub(crate) use read::TaskDynamicFilterLoan;
 
 use super::{
-    actors::{ParticipationMessage, WorkerActor, WorkerMessage},
+    actors::{NodeExecutionMessage, WorkerActor, WorkerMessage},
     reported_work_admission::adopt_reported_work,
 };
 use crate::{task_completion_set::AdmittedCompletionTransfer, task_port::TaskPendingNotice};
@@ -41,7 +41,7 @@ use novarocks_control_runtime_core::{
 use novarocks_execution_types::task_execution::domain::CodecOwnedContent;
 use novarocks_execution_types::{DomainVersion, TaskIdentity};
 use novarocks_worker_decisions::creation::PayloadId;
-use novarocks_worker_decisions::participation::ParticipationInput;
+use novarocks_worker_decisions::node_execution::NodeExecutionInput;
 use std::{
     any::Any,
     mem::ManuallyDrop,
@@ -663,13 +663,13 @@ impl TaskDynamicFilterInbox {
             return Ok(result);
         }
         if let Some(snapshot) = state.pending_value.take() {
-            let command = WorkerMessage::Participation(ParticipationMessage::Command {
+            let command = WorkerMessage::NodeExecution(NodeExecutionMessage::Command {
                 work: novarocks_control_runtime_core::identity::ScopedWorkRef {
                     scope: self.custody.scope.id(),
                     work: self.work,
                 },
                 request: None,
-                command: ParticipationInput::DynamicFilterPublished {
+                command: NodeExecutionInput::DynamicFilterPublished {
                     task: self.custody.task,
                     version: snapshot.version,
                     payload: PayloadId(snapshot.row.id().get()),

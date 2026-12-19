@@ -52,7 +52,7 @@ fn source() -> (SchemaMetadataMaterializations, Arc<Field>) {
         .into_shared();
     let child_ref = child.field().clone();
     let namespace = MaterializedFieldNamespace::from_original_loans(Arc::from([child.loan()]));
-    // Provider metadata belongs to its actual source Field, independently of
+    // Connector metadata belongs to its actual source Field, independently of
     // the normalized execution value layout used by FunctionValueType.
     let root = MaterializedMetadataMap::new_for_original_reserve().into_field(Field::new(
         "payload",

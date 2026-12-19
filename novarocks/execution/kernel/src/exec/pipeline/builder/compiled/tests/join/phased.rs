@@ -30,8 +30,8 @@ use crate::exec::{
         hashjoin::{
             JoinParticipants,
             compiled_hash_join::{
-                CompiledJoinFinalizeSourceFactory, CompiledJoinInputSinkFactory,
-                CompiledJoinProbeProcessorFactory,
+                JoinFinalizeSourceOperatorFactory, JoinInputSinkOperatorFactory,
+                JoinProbeOperatorFactory,
             },
         },
     },
@@ -134,10 +134,10 @@ fn inner_nested_loop_resumes_with_and_without_matches() {
     let tracker = LayoutProbe::new("nested-loop candidate pages");
     let construction = runtime_construction_factory(tracker.clone(), error.clone());
     let mut build =
-        CompiledJoinInputSinkFactory::new(frame.clone(), error.clone(), None).create(1, 0);
+        JoinInputSinkOperatorFactory::new(frame.clone(), error.clone(), None).create(1, 0);
     let mut finalizer =
-        CompiledJoinFinalizeSourceFactory::new(frame.clone(), error.clone()).create(1, 0);
-    let mut probe = CompiledJoinProbeProcessorFactory::new(frame, error).create(1, 0);
+        JoinFinalizeSourceOperatorFactory::new(frame.clone(), error.clone()).create(1, 0);
+    let mut probe = JoinProbeOperatorFactory::new(frame, error).create(1, 0);
     for operator in [&mut build, &mut finalizer, &mut probe] {
         bind(operator.as_mut(), &runtime, &tracker, &construction);
     }

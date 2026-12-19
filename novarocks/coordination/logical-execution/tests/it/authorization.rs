@@ -19,11 +19,11 @@ use super::support::*;
 use crate::fixtures::attempt::{AttemptFixture, operation, participant};
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::AttemptIssueSettlement as Dispatch;
-use novarocks_execution_types::{OperationOutcome, ParticipationRef};
+use novarocks_execution_types::{NodeExecutionRef, OperationOutcome};
 use novarocks_logical_execution::{CoreFault, cancel::LogicalCancellationReason};
 use std::time::Duration;
-fn participation(index: u128) -> ParticipationRef {
-    ParticipationRef::new(
+fn node_execution(index: u128) -> NodeExecutionRef {
+    NodeExecutionRef::new(
         activation(1).execution(),
         CoordinatorProcessId::try_from_bytes(
             OperationIds::new(IdSeed::new(900, 100)).issue().to_bytes(),
@@ -37,8 +37,8 @@ fn participation(index: u128) -> ParticipationRef {
         .unwrap(),
     )
 }
-fn aborted(r: &AttemptFixture, p: ParticipationRef) -> bool {
-    r.f.effects.iter().any(|e| matches!(&e.body,LogicalEffectBody::AttemptPort(m) if matches!(&m.body, LogicalToAttemptBody::Abort{request,..} if request.participation()==p)))
+fn aborted(r: &AttemptFixture, p: NodeExecutionRef) -> bool {
+    r.f.effects.iter().any(|e| matches!(&e.body,LogicalEffectBody::AttemptPort(m) if matches!(&m.body, LogicalToAttemptBody::Abort{request,..} if request.node_execution()==p)))
 }
 
 #[test]
@@ -114,13 +114,13 @@ fn unconfirmed_required_header_prevents_completion() {
 }
 
 #[test]
-fn lost_attempt_preserves_unknown_participations_and_unsettled_sends() {
+fn lost_attempt_preserves_unknown_node_executions_and_unsettled_sends() {
     let mut r = AttemptFixture::new(LogicalOutputMode::CompletionOnly);
     let first = r.issue(activation(1), participant(1, 1), 41);
     let failure = crate::fixtures::attempt::backend_failure(1, "lost original attempt");
     r.f.port(AttemptToLogicalBody::AttemptLost {
         failure: failure.clone(),
-        unknown_participations: Box::new([participant(1, 2)]),
+        unknown_node_executions: Box::new([participant(1, 2)]),
         unresolved_actions: Box::new([first.send]),
     });
     assert!(aborted(&r, participant(1, 1)) && aborted(&r, participant(1, 2)));
@@ -131,8 +131,8 @@ fn lost_attempt_preserves_unknown_participations_and_unsettled_sends() {
 #[test]
 fn a_large_uncontacted_roster_closes_and_idle_does_not_self_wake() {
     let mut s = start(LogicalOutputMode::CompletionOnly);
-    s.first_attempt.participations = (1..=257)
-        .map(participation)
+    s.first_attempt.node_executions = (1..=257)
+        .map(node_execution)
         .collect::<Vec<_>>()
         .into_boxed_slice();
     let mut f = Fixture::with_start(s);
@@ -144,15 +144,15 @@ fn a_large_uncontacted_roster_closes_and_idle_does_not_self_wake() {
         f.core.facts().conclusion(),
         Some(LogicalConclusion::Cancelled)
     );
-    assert!(f.core.facts().attempt().all_participations_closed);
+    assert!(f.core.facts().attempt().all_node_executions_closed);
     assert!(!f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p)if matches!(p.body,LogicalToAttemptBody::Abort{..}))));
     assert_eq!(f.core.next_deadline(), None);
 }
 
-fn contacted() -> (Fixture, ParticipationRef) {
-    let p = participation(1);
+fn contacted() -> (Fixture, NodeExecutionRef) {
+    let p = node_execution(1);
     let mut s = start(LogicalOutputMode::CompletionOnly);
-    s.first_attempt.participations = vec![p].into_boxed_slice();
+    s.first_attempt.node_executions = vec![p].into_boxed_slice();
     let mut f = Fixture::with_start(s);
     f.begin();
     part3_support::header(&mut f, p, 1, Dispatch::TransportOwned);
@@ -171,7 +171,7 @@ fn registry_close_shortens_the_existing_remote_bound_without_claiming_local_exit
     let attempt = f.core.facts().attempt();
     assert_eq!(attempt.remote_deadline, Some(f.now));
     assert!(attempt.remote_tracking_ended);
-    assert!(!attempt.all_participations_closed);
+    assert!(!attempt.all_node_executions_closed);
     assert!(!attempt.cleanup_complete);
     assert!(
         f.effects.iter().any(|e| matches!(
@@ -202,26 +202,26 @@ fn buffered_positive_closure_is_not_overwritten_by_end_of_tracking() {
     f.send(LogicalInput::Cancelled(
         novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
     ));
-    f.send(LogicalInput::RegistryParticipation {
+    f.send(LogicalInput::RegistryNodeExecution {
         activation: activation(1),
-        participation: p,
-        convergence: RegistryParticipationConvergence::ClosureAcknowledged,
+        node_execution: p,
+        convergence: RegistryNodeExecutionConvergence::ClosureAcknowledged,
     });
     f.now = MonotonicInstant::from_origin(Duration::from_millis(100));
-    f.send(LogicalInput::RegistryParticipation {
+    f.send(LogicalInput::RegistryNodeExecution {
         activation: activation(1),
-        participation: p,
-        convergence: RegistryParticipationConvergence::RemoteTrackingEnded,
+        node_execution: p,
+        convergence: RegistryNodeExecutionConvergence::RemoteTrackingEnded,
     });
     f.send(LogicalInput::Timer);
-    assert!(f.core.facts().attempt().all_participations_closed);
+    assert!(f.core.facts().attempt().all_node_executions_closed);
     assert_eq!(
         f.core
             .facts()
-            .participation(activation(1), p)
+            .node_execution(activation(1), p)
             .unwrap()
             .closure,
-        novarocks_logical_execution::facts::ParticipationClosureState::ClosureAcknowledged
+        novarocks_logical_execution::facts::NodeExecutionClosureState::ClosureAcknowledged
     );
     assert!(f.effects.iter().any(|e| matches!(
         e.body,
@@ -241,7 +241,7 @@ fn late_header_acknowledgement_survives_unsent_replay_and_duplicates() {
     let mut r = AttemptFixture::new(LogicalOutputMode::CompletionOnly);
     let first = r.issue(activation(1), participant(1, 1), 1);
     r.settle(first, Dispatch::TransportUnknown).unwrap();
-    let replay = r.issue(activation(1), first.participation, 1);
+    let replay = r.issue(activation(1), first.node_execution, 1);
     r.settle(first, Dispatch::Worker(OperationOutcome::Accepted))
         .unwrap();
     r.settle(replay, Dispatch::DefinitelyUnsent).unwrap();
@@ -257,19 +257,19 @@ fn late_header_acknowledgement_survives_unsent_replay_and_duplicates() {
         r.f.core.facts().conclusion(),
         Some(LogicalConclusion::Succeeded)
     );
-    assert!(!r.f.core.facts().attempt().all_participations_closed);
+    assert!(!r.f.core.facts().attempt().all_node_executions_closed);
 }
 
 #[test]
 fn a_false_never_established_row_cannot_partially_close_a_live_roster() {
-    use novarocks_coordination_types::AttemptParticipationConvergence as C;
+    use novarocks_coordination_types::AttemptNodeExecutionConvergence as C;
     let mut r = AttemptFixture::new(LogicalOutputMode::CompletionOnly);
     r.dispatch_initial(Dispatch::TransportUnknown);
     r.f.send(LogicalInput::Cancelled(
         LogicalCancellationReason::Requested,
     ));
     let first = participant(1, 1);
-    let before = r.f.core.facts().participation(activation(1), first);
+    let before = r.f.core.facts().node_execution(activation(1), first);
     let rows = vec![
         (first, C::ClosureAcknowledged),
         (participant(1, 2), C::NeverEstablished),
@@ -297,7 +297,10 @@ fn a_false_never_established_row_cannot_partially_close_a_live_roster() {
         ),
         Err(CoreFault::UnexpectedInput)
     );
-    assert_eq!(r.f.core.facts().participation(activation(1), first), before);
+    assert_eq!(
+        r.f.core.facts().node_execution(activation(1), first),
+        before
+    );
 }
 
 #[test]
@@ -306,10 +309,10 @@ fn original_worker_failures_never_authorize_success_or_erase_prior_unknown() {
         OperationOutcome::OwnerFailed,
         OperationOutcome::OperationTimedOut,
         OperationOutcome::IdentityMismatch,
-        OperationOutcome::ParticipationNotEstablished,
-        OperationOutcome::ParticipationConflict,
+        OperationOutcome::NodeExecutionNotEstablished,
+        OperationOutcome::NodeExecutionConflict,
         OperationOutcome::DomainConflict,
-        OperationOutcome::ParticipationTerminalReceipt,
+        OperationOutcome::NodeExecutionTerminalReceipt,
         OperationOutcome::InvalidStateOrRequest,
         OperationOutcome::TerminalRejected,
         OperationOutcome::Gone,

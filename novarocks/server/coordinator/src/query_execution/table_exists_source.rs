@@ -209,7 +209,7 @@ impl TableExistsSource {
             self.in_foreign = false;
             match progress {
                 Ok(ready) => self.bootstrapped |= ready,
-                // A provider future already started still owns its I/O. Drive
+                // A connector future already started still owns its I/O. Drive
                 // it and retain its actual result before observing closure.
                 Err(error) if self.call.is_none() => self.outcome = Some(Err(work(error))),
                 Err(error) => {

@@ -17,7 +17,7 @@
 
 //! Compiled writer statistics (collect-on-write aggregates).
 //!
-//! * A writer's partial processor owns one state per prepared partial call
+//! * A writer's partial operator owns one state per prepared partial call
 //!   for its one driver: it updates each state from the call's projected
 //!   column of every page and emits exactly one intermediate row at finish,
 //!   even on empty input. The writer packs that row into sparse
@@ -481,7 +481,7 @@ impl PartialCallSource {
 }
 
 /// Each driver's partial statistics of one compiled writer.
-pub(crate) struct CompiledWriterPartialFactory {
+pub(crate) struct WriterPartialOperatorFactory {
     name: String,
     calls: PartialCallSource,
     /// Immutable source declarations; runtime schema storage is created by prepare.
@@ -489,11 +489,11 @@ pub(crate) struct CompiledWriterPartialFactory {
     error: Arc<RuntimeErrorState>,
 }
 
-impl CompiledWriterPartialFactory {
+impl WriterPartialOperatorFactory {
     #[cfg(test)]
     /// The PlanTree/local host already prepared its independent frozen calls.
     /// Create only this runtime header under the actual installed preparation
-    /// owner, retaining that finite responsibility through the last processor.
+    /// owner, retaining that finite responsibility through the last operator.
     pub(crate) fn create_prepared_in(
         calls: novarocks_local_program::PreparedWriterAggregateCalls,
         input_layout: StaticLayout,
@@ -518,23 +518,21 @@ impl CompiledWriterPartialFactory {
         })?)?;
         let name = NAME.to_owned();
         owner.request(Layout::new::<WriterPartialStep>())?;
-        Ok(Box::new(Transform::hydrating(
-            CompiledWriterPartialProcessor {
-                name,
-                calls: PartialCallSource::Prepared(calls),
-                output_layout,
-                #[cfg(test)]
-                input_layout: Some(input_layout),
-                _creation: Some(owner.storage_lifetime()),
-                output: None,
-                construction: None,
-                control: RuntimeKernelControl::new(error),
+        Ok(Box::new(Transform::hydrating(WriterPartialOperator {
+            name,
+            calls: PartialCallSource::Prepared(calls),
+            output_layout,
+            #[cfg(test)]
+            input_layout: Some(input_layout),
+            _creation: Some(owner.storage_lifetime()),
+            output: None,
+            construction: None,
+            control: RuntimeKernelControl::new(error),
 
-                states: None,
-                input: None,
-                finishing: false,
-            },
-        )))
+            states: None,
+            input: None,
+            finishing: false,
+        })))
     }
 
     /// The partial statistics of local writer `node`, or `None` when it
@@ -624,13 +622,13 @@ impl CompiledWriterPartialFactory {
     }
 }
 
-impl OperatorFactory for CompiledWriterPartialFactory {
+impl OperatorFactory for WriterPartialOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(CompiledWriterPartialProcessor {
+        Box::new(Transform::hydrating(WriterPartialOperator {
             name: self.name.clone(),
             calls: self.calls.clone(),
             output_layout: self.output_layout.clone(),
@@ -649,10 +647,10 @@ impl OperatorFactory for CompiledWriterPartialFactory {
 }
 
 #[cfg(test)]
-type WriterPartialStep = Transform<CompiledWriterPartialProcessor, HydrateInput>;
+type WriterPartialStep = Transform<WriterPartialOperator, HydrateInput>;
 
 /// One driver's partial statistics: one state per call, all in one group.
-struct CompiledWriterPartialProcessor {
+struct WriterPartialOperator {
     name: String,
     calls: PartialCallSource,
     output_layout: StaticLayout,
@@ -669,7 +667,7 @@ struct CompiledWriterPartialProcessor {
     finishing: bool,
 }
 
-impl CompiledWriterPartialProcessor {
+impl WriterPartialOperator {
     fn ensure_states(&mut self) -> ExecutionResult<()> {
         if self.output.is_none() {
             return Err(ConstructionFailure::MissingOwner.into());
@@ -696,7 +694,7 @@ impl CompiledWriterPartialProcessor {
     fn consume(&mut self, chunk: &Chunk) -> ExecutionResult<()> {
         self.ensure_states()?;
         // Preparation has already adapted this receiver's declared demands.
-        // The writer keeps its independently prepared provider view.
+        // The writer keeps its independently prepared connector view.
         let rows = chunk.len();
         let mapping = vec![0usize; rows];
         let states = self.states.as_mut().expect("states were created");
@@ -771,7 +769,7 @@ impl CompiledWriterPartialProcessor {
     }
 }
 
-impl OperatorLifecycle for CompiledWriterPartialProcessor {
+impl OperatorLifecycle for WriterPartialOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -887,7 +885,7 @@ impl OperatorLifecycle for CompiledWriterPartialProcessor {
     }
 }
 
-impl InputEncodingPolicy for CompiledWriterPartialProcessor {
+impl InputEncodingPolicy for WriterPartialOperator {
     fn retains_encoded_path(
         &self,
         occurrence: crate::exec::pipeline::operator::EncodedValueOccurrence<'_>,
@@ -903,7 +901,7 @@ impl InputEncodingPolicy for CompiledWriterPartialProcessor {
             })
     }
 }
-impl TransformKernel for CompiledWriterPartialProcessor {
+impl TransformKernel for WriterPartialOperator {
     fn apply(
         &mut self,
         ctx: &mut DriverStep<'_>,
@@ -1254,9 +1252,9 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
             self.node.index()
         )
         .expect("String formatting cannot fail");
-        owner.request(Layout::new::<WriterFinalStep>())?;
+        owner.request(Layout::new::<WriterFinalAggregationStep>())?;
         Ok(Box::new(Transform::hydrating(
-            CompiledWriterFinalAggregate {
+            WriterFinalAggregationOperator {
                 name,
                 calls: FinalCallSource::Compiled(Arc::clone(&self.calls)),
                 grouping: self.plan.grouping_input_slot_id,
@@ -1568,8 +1566,8 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
                 ),
             });
         }
-        owner.request(Layout::new::<CompiledGroupedStep>())?;
-        Ok(Box::new(Source::new(CompiledGroupedUnpivot {
+        owner.request(Layout::new::<WriterGroupedUnpivotStep>())?;
+        Ok(Box::new(Source::new(WriterGroupedUnpivotOperator {
             final_chunk,
             constants,
             root_schema,
@@ -1669,7 +1667,7 @@ fn prepared_final_in(
     input_schema: ChunkSchemaRef,
     error: Arc<RuntimeErrorState>,
     owner: &dyn InputConstructionOwner,
-) -> ExecutionResult<Box<WriterFinalStep>> {
+) -> ExecutionResult<Box<WriterFinalAggregationStep>> {
     if calls.phase() != AggregateKernelPhase::Final || !input_schema.is_typed() {
         return Err(ConstructionFailure::InvalidSource(
             "writer final preparation is not complete".into(),
@@ -1683,9 +1681,9 @@ fn prepared_final_in(
     name.try_reserve_exact(NAME.len())
         .map_err(|_| KernelFailure::ResourceExhausted)?;
     name.push_str(NAME);
-    owner.request(Layout::new::<WriterFinalStep>())?;
+    owner.request(Layout::new::<WriterFinalAggregationStep>())?;
     Ok(Box::new(Transform::hydrating(
-        CompiledWriterFinalAggregate {
+        WriterFinalAggregationOperator {
             name,
             output_slots: FinalOutputSlots::Prepared {
                 grouping: grouping_output,
@@ -1706,10 +1704,10 @@ fn prepared_final_in(
     )))
 }
 
-type WriterFinalStep = Transform<CompiledWriterFinalAggregate, HydrateInput>;
+type WriterFinalAggregationStep = Transform<WriterFinalAggregationOperator, HydrateInput>;
 
 /// The finish's final aggregate: one state per call of each target group.
-struct CompiledWriterFinalAggregate {
+struct WriterFinalAggregationOperator {
     name: String,
     calls: FinalCallSource,
     grouping: SlotId,
@@ -1727,7 +1725,7 @@ struct CompiledWriterFinalAggregate {
     groups: BTreeMap<u32, usize>,
 }
 
-impl CompiledWriterFinalAggregate {
+impl WriterFinalAggregationOperator {
     fn ensure_states(&mut self) -> ExecutionResult<()> {
         if self.output.is_none() {
             return Err(ConstructionFailure::MissingOwner.into());
@@ -1954,7 +1952,7 @@ impl CompiledWriterFinalAggregate {
     }
 }
 
-impl OperatorLifecycle for CompiledWriterFinalAggregate {
+impl OperatorLifecycle for WriterFinalAggregationOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -2048,8 +2046,8 @@ impl OperatorLifecycle for CompiledWriterFinalAggregate {
     }
 }
 
-impl InputEncodingPolicy for CompiledWriterFinalAggregate {}
-impl TransformKernel for CompiledWriterFinalAggregate {
+impl InputEncodingPolicy for WriterFinalAggregationOperator {}
+impl TransformKernel for WriterFinalAggregationOperator {
     fn apply(
         &mut self,
         _: &mut DriverStep<'_>,
@@ -2150,9 +2148,9 @@ struct GroupedTarget {
 
 /// The Root artifact rows of one final batch, target by target in the
 /// batch's row order.
-type CompiledGroupedStep = Source<CompiledGroupedUnpivot>;
+type WriterGroupedUnpivotStep = Source<WriterGroupedUnpivotOperator>;
 
-struct CompiledGroupedUnpivot {
+struct WriterGroupedUnpivotOperator {
     final_chunk: Chunk,
     constants: GroupedConstants,
     root_schema: ChunkSchemaRef,
@@ -2165,7 +2163,7 @@ struct CompiledGroupedUnpivot {
     _storage: ValueTypeStorageLifetime,
 }
 
-impl GroupedUnpivotKernel for CompiledGroupedUnpivot {
+impl GroupedUnpivotKernel for WriterGroupedUnpivotOperator {
     fn visit_targets(
         &self,
         visit: &mut dyn FnMut(u32) -> ExecutionResult<()>,
@@ -2176,7 +2174,7 @@ impl GroupedUnpivotKernel for CompiledGroupedUnpivot {
         Ok(())
     }
 }
-impl SourceKernel for CompiledGroupedUnpivot {
+impl SourceKernel for WriterGroupedUnpivotOperator {
     fn poll_output(&mut self, _ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         if self.next == self.targets.len() {
             return Ok(StepResult::new(None, NextStep::Finished, 0));
@@ -2249,7 +2247,7 @@ impl SourceKernel for CompiledGroupedUnpivot {
         Ok(StepResult::new(output, next, 0))
     }
 }
-impl OperatorLifecycle for CompiledGroupedUnpivot {
+impl OperatorLifecycle for WriterGroupedUnpivotOperator {
     fn name(&self) -> &str {
         "COMPILED_GROUPED_WRITER_UNPIVOT"
     }

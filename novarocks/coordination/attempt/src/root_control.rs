@@ -19,9 +19,9 @@
 
 use crate::{error::TaskExecutionError, graph::TaskGraph};
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, AttemptRequestToken, ResultParticipationWithdrawal,
+    AttemptActivationIdentity, AttemptRequestToken, ResultNodeExecutionWithdrawal,
 };
-use novarocks_execution_types::{ExchangeDeliveryRequirement, ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{ExchangeDeliveryRequirement, NodeExecutionRef, TaskIdentity};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,7 +84,7 @@ pub struct SealFacts {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SealSettlement {
     pub token: AttemptRequestToken,
-    pub result: Result<Arc<[ResultParticipationWithdrawal]>, RootSealRefusal>,
+    pub result: Result<Arc<[ResultNodeExecutionWithdrawal]>, RootSealRefusal>,
 }
 
 /// One pending request and the original root publisher's consumed state.
@@ -94,8 +94,8 @@ pub struct SealSettlement {
 pub struct RootControl {
     pending: Option<AttemptRequestToken>,
     sealed: bool,
-    withdrawals: Arc<[ResultParticipationWithdrawal]>,
-    empty: Arc<[ResultParticipationWithdrawal]>,
+    withdrawals: Arc<[ResultNodeExecutionWithdrawal]>,
+    empty: Arc<[ResultNodeExecutionWithdrawal]>,
 }
 
 impl RootControl {
@@ -118,22 +118,22 @@ impl RootControl {
                     .or_insert(ordinary);
             }
         }
-        let mut participation = BTreeMap::<ParticipationRef, bool>::new();
+        let mut node_execution = BTreeMap::<NodeExecutionRef, bool>::new();
         for task in graph.tasks() {
             let withdrawn = output.get(&task.identity()) == Some(&true);
-            participation
-                .entry(task.participation())
+            node_execution
+                .entry(task.node_execution())
                 .and_modify(|all| *all &= withdrawn)
                 .or_insert(withdrawn);
         }
         let root = graph.root_identity();
         let withdrawals = graph
-            .participations()
+            .node_executions()
             .filter(|p| {
                 p.worker_process_id() != root.worker_process_id()
-                    && participation.get(p) == Some(&true)
+                    && node_execution.get(p) == Some(&true)
             })
-            .map(|&p| ResultParticipationWithdrawal::new(activation, root, p))
+            .map(|&p| ResultNodeExecutionWithdrawal::new(activation, root, p))
             .collect::<Arc<[_]>>();
         Ok(Self {
             pending: None,
@@ -245,7 +245,7 @@ mod tests {
         let result = control.evaluate(ready(true)).unwrap().result.unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(
-            result[0].participation().worker_process_id(),
+            result[0].node_execution().worker_process_id(),
             crate::test_support::backend(2)
         );
         assert_eq!(result[0].root(), graph.root_identity());
@@ -253,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn every_task_in_participation_needs_real_output_withdrawal() {
+    fn every_task_in_node_execution_needs_real_output_withdrawal() {
         let (graph, activation) = graph(true);
         let mut control = RootControl::new(activation, &graph).unwrap();
         control.request(token(1)).unwrap();

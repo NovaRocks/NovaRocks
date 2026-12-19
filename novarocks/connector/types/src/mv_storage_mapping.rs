@@ -6,7 +6,7 @@
 use bytes::Bytes;
 use novarocks_scalar_types::ValueTypeRef;
 
-use crate::{ConnectorCommittedVersion, ConnectorTableObjectId, ProviderSourceType};
+use crate::{ConnectorCommittedVersion, ConnectorSourceType, ConnectorTableObjectId};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvStorageColumnRequest {
@@ -16,12 +16,12 @@ pub struct MvStorageColumnRequest {
 }
 
 /// Immutable declarations issued by the ordinary reader and writer for an
-/// exact staged or current field. Logical mappings are checked by the provider.
+/// exact staged or current field. Logical mappings are checked by the connector.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvStorageColumnDeclaration {
     pub read_type: ValueTypeRef,
     pub write_type: ValueTypeRef,
-    pub provider_declaration: Bytes,
+    pub connector_declaration: Bytes,
     pub storage_format_version: u32,
     pub encode_identity: Bytes,
     pub decode_identity: Bytes,
@@ -29,10 +29,10 @@ pub struct MvStorageColumnDeclaration {
 }
 
 impl MvStorageColumnDeclaration {
-    /// Counts the retained bytes of the provider declaration and format identities.
+    /// Counts the retained bytes of the connector declaration and format identities.
     pub fn retained_identity_bytes(&self) -> usize {
         [
-            &self.provider_declaration,
+            &self.connector_declaration,
             &self.encode_identity,
             &self.decode_identity,
             &self.content_contract,
@@ -54,7 +54,7 @@ pub struct MvObservedStorageMapping {
     pub output_ordinal: u32,
     pub field_id: Bytes,
     pub logical_type: ValueTypeRef,
-    pub storage_type: ProviderSourceType,
+    pub storage_type: ConnectorSourceType,
     pub storage_nullable: bool,
     pub declaration: MvStorageColumnDeclaration,
     pub pushdown: MvStoragePushdownClass,

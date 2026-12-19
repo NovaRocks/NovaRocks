@@ -50,7 +50,7 @@ pub enum EffectDisposition {
     CommitUnknown,
 }
 
-/// Local send state. The original provider call owns any passive
+/// Local send state. The original connector call owns any passive
 /// evidence until actual exit. Nothing is carried into another statement.
 #[derive(Debug)]
 pub struct StatementMutation {

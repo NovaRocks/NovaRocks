@@ -49,7 +49,7 @@ pub use input_construction::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// The execution engine uses cooperative scheduling.
 ///
-/// Operators are driven by a [`PipelineDriver`](crate::exec::pipeline::driver::PipelineDriver)
+/// Operators are driven by a [`Driver`](crate::exec::pipeline::driver::Driver)
 /// which repeatedly tries to move data from upstream to downstream.
 /// When a driver cannot make progress without blocking, it records a [`BlockedReason`]
 /// and yields.
@@ -190,7 +190,7 @@ impl ExitObservation {
 pub trait OperatorLifecycle: Send {
     fn name(&self) -> &str;
 
-    /// Install the provider's cooperation handle and the host's observation
+    /// Install the connector's cooperation handle and the host's observation
     /// before activation. Only the driver can begin a new turn.
     fn bind_connector_turn(
         &mut self,
@@ -247,7 +247,7 @@ pub trait OperatorLifecycle: Send {
     }
 
     /// Start task-owned activity after the driver has been admitted for execution.
-    /// Preparation and binding must leave providers and subscriptions dormant.
+    /// Preparation and binding must leave connectors and subscriptions dormant.
     fn activate(&mut self, _state: &RuntimeState) -> ExecutionResult<()> {
         Ok(())
     }

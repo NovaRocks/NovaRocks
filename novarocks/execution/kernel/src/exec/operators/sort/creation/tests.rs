@@ -472,7 +472,7 @@ fn assert_sorted_list_output(chunks: &[Chunk], declared: &crate::exec::chunk::Ch
 }
 
 fn run_name_sort(chunks: &[Chunk], construction: Arc<dyn InputConstructionFactory>) -> Vec<Chunk> {
-    use crate::exec::operators::compiled_sort::CompiledSortProcessorFactory;
+    use crate::exec::operators::compiled_sort::SortOperatorFactory;
     use crate::exec::pipeline::{operator_factory::OperatorFactory, test_driver::TestDriver};
     use crate::runtime::runtime_state::RuntimeState;
     use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
@@ -492,12 +492,9 @@ fn run_name_sort(chunks: &[Chunk], construction: Arc<dyn InputConstructionFactor
         None,
         Some(crate::runtime::execution_runtime::test_execution_runtime()),
     );
-    let factory = CompiledSortProcessorFactory::try_new(
-        program,
-        ProgramNodeId::new(sort),
-        state.error_state(),
-    )
-    .unwrap();
+    let factory =
+        SortOperatorFactory::try_new(program, ProgramNodeId::new(sort), state.error_state())
+            .unwrap();
     let mut operator = factory.create(1, 0);
 
     operator.set_construction_factory(construction);

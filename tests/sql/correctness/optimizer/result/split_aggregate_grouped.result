@@ -32,6 +32,6 @@ PLAN FRAGMENT 2
   aggregations: sum(v)
   6:SCAN ${case_db}.t_split_agg_grouped stats={rows=12}
        TABLE: ${case_db}.t_split_agg_grouped
-       provider-filter scan=pr0 disposition=not-offered
+       connector-filter scan=cr0 disposition=not-offered
        columns: k, v
        min-max stats

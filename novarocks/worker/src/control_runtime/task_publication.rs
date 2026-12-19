@@ -24,7 +24,7 @@ use crate::task_port::{ProjectionError, TaskProjection, TaskRuntimePort};
 use novarocks_control_runtime::actor_turn::{ActorRuntime, ActorTurnError, EffectTicket};
 use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution_types::AcceptedTaskConclusion;
-use novarocks_worker_decisions::participation::ParticipationEffect;
+use novarocks_worker_decisions::node_execution::NodeExecutionEffect;
 use std::{num::NonZeroU64, sync::Arc};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,18 +73,18 @@ pub(crate) fn commit_task_projection(
     ticket: &EffectTicket<WorkerAction>,
     port: &TaskRuntimePort,
 ) -> Result<Arc<TaskProjection>, TaskPublicationRefusal> {
-    let WorkerAction::Participation(effect) = &ticket.effect else {
+    let WorkerAction::NodeExecution(effect) = &ticket.effect else {
         return Err(TaskPublicationRefusal::metadata(
             TaskPublicationError::WrongEffect,
         ));
     };
     let task = match effect {
-        ParticipationEffect::PublishTask { task, .. }
-        | ParticipationEffect::PublishMetrics { task, .. }
-        | ParticipationEffect::LocalTaskProgress { task, .. }
-        | ParticipationEffect::SummaryConsumed { task, .. }
-        | ParticipationEffect::PublishConclusion { task, .. }
-        | ParticipationEffect::RetireTask { task, .. } => *task,
+        NodeExecutionEffect::PublishTask { task, .. }
+        | NodeExecutionEffect::PublishMetrics { task, .. }
+        | NodeExecutionEffect::LocalTaskProgress { task, .. }
+        | NodeExecutionEffect::SummaryConsumed { task, .. }
+        | NodeExecutionEffect::PublishConclusion { task, .. }
+        | NodeExecutionEffect::RetireTask { task, .. } => *task,
         _ => {
             return Err(TaskPublicationRefusal::metadata(
                 TaskPublicationError::WrongEffect,
@@ -98,26 +98,26 @@ pub(crate) fn commit_task_projection(
     }
     let current = port.publication().read();
     let projection = match effect {
-        ParticipationEffect::PublishTask {
+        NodeExecutionEffect::PublishTask {
             snapshot,
             convergence,
             ..
         } => current
             .with_status(snapshot.clone())
             .and_then(|next| next.with_convergence(*convergence)),
-        ParticipationEffect::PublishMetrics { snapshot, .. } => {
+        NodeExecutionEffect::PublishMetrics { snapshot, .. } => {
             current.with_status(snapshot.clone())
         }
-        ParticipationEffect::LocalTaskProgress { snapshot, .. } => {
+        NodeExecutionEffect::LocalTaskProgress { snapshot, .. } => {
             current.with_convergence(*snapshot)
         }
-        ParticipationEffect::SummaryConsumed { diagnostics, .. } => {
+        NodeExecutionEffect::SummaryConsumed { diagnostics, .. } => {
             current.with_diagnostics(diagnostics)
         }
-        ParticipationEffect::RetireTask { convergence, .. } => {
+        NodeExecutionEffect::RetireTask { convergence, .. } => {
             current.with_convergence(*convergence)
         }
-        ParticipationEffect::PublishConclusion {
+        NodeExecutionEffect::PublishConclusion {
             generation,
             conclusion,
             source,
@@ -178,7 +178,7 @@ mod tests {
     use crate::{
         control_admission::AdmissionStorage,
         control_runtime::{
-            actors::{ParticipationActor, ParticipationMessage, RequestMetadata, WorkerMessage},
+            actors::{NodeExecutionActor, NodeExecutionMessage, RequestMetadata, WorkerMessage},
             effect_dispatch::EffectDispatch,
             task::{TaskHostBinding, TaskHostRecord, TaskHostResources},
         },
@@ -202,14 +202,14 @@ mod tests {
     use novarocks_execution::runtime::execution_health::ExecutionHealth;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{
-        CancelReason, ParticipationRef, SafeDetail, TaskConclusionProposal, TaskFailurePhase,
+        CancelReason, NodeExecutionRef, SafeDetail, TaskConclusionProposal, TaskFailurePhase,
         TaskIdentity, TaskOperationId,
         failure::{FailureClass, FailureFact, FailureProjection},
     };
-    use novarocks_worker_decisions::participation::ParticipationCommand;
+    use novarocks_worker_decisions::node_execution::NodeExecutionCommand;
     use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
-        participation::{ParticipationConfig, ParticipationCore, ParticipationInput},
+        node_execution::{NodeExecutionConfig, NodeExecutionCore, NodeExecutionInput},
         proposal_summary::{Diagnostic, ProposalSummary, SourceId},
         retention::MonotonicInstant,
     };
@@ -245,7 +245,7 @@ mod tests {
         registration: novarocks_control_runtime::actor_turn::ActorRegistration,
         port: Option<Arc<TaskRuntimePort>>,
         host: Option<TaskHostRecord>,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         // Exact SourceIds from the actual prefix, observed Committed before
         // its input record is retired. No failed-owner receipt is fabricated.
         core_consumed: Mutex<BTreeMap<SourceId, InputId>>,
@@ -265,7 +265,7 @@ mod tests {
                 let (mut work, capacity) = scope
                     .reserve_next(
                         generation(),
-                        novarocks_control_runtime_core::capacity::ReservationResources::new(ResourceVector::default(), novarocks_control_runtime_core::owned_storage::OwnedSlotNeed { work_headers: 1, inputs: if index == 2 {48} else if index == 1 {1} else {0}, batches: if index == 2 {48} else if index == 1 {1} else {0}, effects: (if index == 2 {48} else if index == 1 {1} else {0}) * ParticipationActor::BATCH_SLOTS, replies: if index == 2 {48} else {0}, ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default() }),
+                        novarocks_control_runtime_core::capacity::ReservationResources::new(ResourceVector::default(), novarocks_control_runtime_core::owned_storage::OwnedSlotNeed { work_headers: 1, inputs: if index == 2 {48} else if index == 1 {1} else {0}, batches: if index == 2 {48} else if index == 1 {1} else {0}, effects: (if index == 2 {48} else if index == 1 {1} else {0}) * NodeExecutionActor::BATCH_SLOTS, replies: if index == 2 {48} else {0}, ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default() }),
                         kind,
                         WorkAdmission::External,
                     )
@@ -277,24 +277,24 @@ mod tests {
                 }
                 obligation_pairs.push((work, capacity));
             }
-            let participation = ParticipationRef::new(
+            let node_execution = NodeExecutionRef::new(
                 QueryExecutionId::new(QueryId::new(551, 552), AttemptId::new(1).unwrap()).unwrap(),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 novarocks_cluster_types::testkit::worker_process_id(),
             );
             let task = TaskIdentity::new(
-                participation.query_execution_id(),
+                node_execution.query_execution_id(),
                 StageId::new(1).unwrap(),
                 TaskId::new(1).unwrap(),
-                participation.worker_process_id(),
+                node_execution.worker_process_id(),
             );
-            let config = ParticipationConfig {
+            let config = NodeExecutionConfig {
                 client_timeout: std::time::Duration::from_secs(30),
                 info_max_age: std::time::Duration::from_secs(60),
                 metric_publish_interval: Duration::from_millis(100),
             };
-            let core = ParticipationCore::new(
-                participation,
+            let core = NodeExecutionCore::new(
+                node_execution,
                 std::num::NonZeroU64::MIN,
                 crate::control_runtime::actors::tests::initial_establishment(),
                 config,
@@ -304,13 +304,13 @@ mod tests {
             let registration = runtime.register_supervised_bound(
                     actor(),
                     scope.clone(),
-                    WorkerActor::Participation(Box::new(ParticipationActor::new(
+                    WorkerActor::NodeExecution(Box::new(NodeExecutionActor::new(
                         core,
                         scope.clone(),
                         AdmissionStorage {
                             loading: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0,  root_read_holders: 1 }).unwrap()).loading.resources().unwrap(),
                             accepted: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0,  root_read_holders: 1 }).unwrap()).accepted.resources().unwrap(),
-                            participation: novarocks_control_runtime_core::capacity::ReservationResources::work_only(),
+                            node_execution: novarocks_control_runtime_core::capacity::ReservationResources::work_only(),
                         },
                         obligation_pairs[1].0.reference(),
                         obligation_pairs[2].0.reference(),
@@ -319,11 +319,11 @@ mod tests {
                         mailbox: [16, 16, 16, 1],
                         max_batches: 49,
                         max_effects_per_step:
-                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
+                            crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
                         max_dependencies_per_effect:
-                            crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
-                        turn_budget: crate::control_runtime::actors::ParticipationActor::TURN_BUDGET,
-                        max_step_work: crate::control_runtime::actors::ParticipationActor::BATCH_COST,
+                            crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
+                        turn_budget: crate::control_runtime::actors::NodeExecutionActor::TURN_BUDGET,
+                        max_step_work: crate::control_runtime::actors::NodeExecutionActor::BATCH_COST,
                     },
                     &obligation_pairs[0].0,
                 )
@@ -335,7 +335,7 @@ mod tests {
                 registration,
                 port: None,
                 host: None,
-                participation,
+                node_execution,
                 core_consumed: Mutex::new(BTreeMap::new()),
                 obligation_pairs,
                 jobs: BTreeMap::new(),
@@ -343,20 +343,20 @@ mod tests {
             };
             for (command, request) in [
                 (
-                    ParticipationInput::MaterializationFinished {
+                    NodeExecutionInput::MaterializationFinished {
                         result: Ok(crate::control_runtime::actors::tests::initial_materialized()),
                     },
                     None,
                 ),
                 (
-                    ParticipationInput::Request(ParticipationCommand::Create {
+                    NodeExecutionInput::Request(NodeExecutionCommand::Create {
                         task,
                         payload: PayloadId(1),
                     }),
                     Some(operation(1)),
                 ),
                 (
-                    ParticipationInput::Loaded {
+                    NodeExecutionInput::Loaded {
                         task,
                         result: Ok(CreationCost {
                             input_retained_bytes: 1,
@@ -366,7 +366,7 @@ mod tests {
                     },
                     None,
                 ),
-                (ParticipationInput::Installed { task }, None),
+                (NodeExecutionInput::Installed { task }, None),
             ] {
                 let input = f.send(command, request);
                 f.drain();
@@ -379,9 +379,9 @@ mod tests {
                 .as_ref()
                 .expect("the actual LoadInput elected this Task")
         }
-        fn send(&self, command: ParticipationInput, request: Option<TaskOperationId>) -> InputId {
+        fn send(&self, command: NodeExecutionInput, request: Option<TaskOperationId>) -> InputId {
             let sources: Vec<_> = match &command {
-                ParticipationInput::Summary { summary, .. } => {
+                NodeExecutionInput::Summary { summary, .. } => {
                     summary.candidate_sources().collect()
                 }
                 _ => Vec::new(),
@@ -395,8 +395,8 @@ mod tests {
                     &self.obligation_pairs[2].0,
                 )
                 .unwrap()
-                .fill(WorkerMessage::Participation(
-                    ParticipationMessage::Command {
+                .fill(WorkerMessage::NodeExecution(
+                    NodeExecutionMessage::Command {
                         work: self.obligation_pairs[2].0.reference(),
                         command,
                         request: request.map(|operation| RequestMetadata {
@@ -466,25 +466,25 @@ mod tests {
             while let Some(ticket) = self.next() {
                 let publication = matches!(
                     ticket.effect,
-                    WorkerAction::Participation(
-                        ParticipationEffect::PublishTask { .. }
-                            | ParticipationEffect::PublishMetrics { .. }
-                            | ParticipationEffect::LocalTaskProgress { .. }
-                            | ParticipationEffect::SummaryConsumed { .. }
-                            | ParticipationEffect::PublishConclusion { .. }
-                            | ParticipationEffect::RetireTask { .. }
+                    WorkerAction::NodeExecution(
+                        NodeExecutionEffect::PublishTask { .. }
+                            | NodeExecutionEffect::PublishMetrics { .. }
+                            | NodeExecutionEffect::LocalTaskProgress { .. }
+                            | NodeExecutionEffect::SummaryConsumed { .. }
+                            | NodeExecutionEffect::PublishConclusion { .. }
+                            | NodeExecutionEffect::RetireTask { .. }
                     )
                 );
                 if publication {
                     self.commit(&ticket);
                 }
                 match &ticket.effect {
-                    WorkerAction::Participation(ParticipationEffect::LoadInput { .. }) => {
+                    WorkerAction::NodeExecution(NodeExecutionEffect::LoadInput { .. }) => {
                         let host = TaskHostRecord::adopt_loading(
                             &self.runtime,
                             &ticket,
                             &TaskHostBinding {
-                                participation: self.participation,
+                                node_execution: self.node_execution,
                                 task_source: ActorId::new(2).unwrap(),
                                 protocol_generation: generation(),
                                 registration: self.registration.clone(),
@@ -498,7 +498,7 @@ mod tests {
                         assert!(self.port.replace(host.port()).is_none());
                         assert!(self.host.replace(host).is_none());
                     }
-                    WorkerAction::Participation(ParticipationEffect::EnqueuePreparation {
+                    WorkerAction::NodeExecution(NodeExecutionEffect::EnqueuePreparation {
                         reservation,
                         ..
                     }) => {
@@ -751,7 +751,7 @@ mod tests {
         let mut f = Fixture::new();
         let task = f.port().identity();
         let canceled = f.send(
-            ParticipationInput::Request(ParticipationCommand::Cancel {
+            NodeExecutionInput::Request(NodeExecutionCommand::Cancel {
                 task,
                 reason: CancelReason::UpstreamNoLongerNeeded,
             }),
@@ -763,11 +763,11 @@ mod tests {
         assert!(!before.status().is_terminal());
         assert!(!before.convergence().conclusion_stable());
         let input = f.send(
-            ParticipationInput::FinishWithOutput { task, output: None },
+            NodeExecutionInput::FinishWithOutput { task, output: None },
             None,
         );
         let ticket = f.next().unwrap();
-        let WorkerAction::Participation(ParticipationEffect::PublishTask {
+        let WorkerAction::NodeExecution(NodeExecutionEffect::PublishTask {
             snapshot,
             convergence,
             ..
@@ -807,7 +807,7 @@ mod tests {
         let mut f = Fixture::new();
         let task = f.port().identity();
         let first = f.send(
-            ParticipationInput::Summary {
+            NodeExecutionInput::Summary {
                 task,
                 generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
                 cut: None,
@@ -816,7 +816,7 @@ mod tests {
             None,
         );
         let second = f.send(
-            ParticipationInput::Summary {
+            NodeExecutionInput::Summary {
                 task,
                 generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
                 cut: None,
@@ -828,7 +828,7 @@ mod tests {
         assert_eq!(first_ticket.input, first);
         assert!(matches!(
             first_ticket.effect,
-            WorkerAction::Participation(ParticipationEffect::SummaryConsumed { .. })
+            WorkerAction::NodeExecution(NodeExecutionEffect::SummaryConsumed { .. })
         ));
         assert!(
             f.next().is_none(),
@@ -941,7 +941,7 @@ mod tests {
             let source_id = summary.summary.candidate_sources().next().unwrap();
             *source.lock().unwrap() = Some(source_id);
             let summary_input = f.send(
-                ParticipationInput::Summary {
+                NodeExecutionInput::Summary {
                     task,
                     generation: crate::control_runtime::request_endpoint::local_key(
                         generation().get(),
@@ -958,7 +958,7 @@ mod tests {
                 f.port().ingress().summary_consumed(summary.cut).unwrap();
                 f.runtime.retire_input(actor(), summary_input).unwrap();
                 f.send(
-                    ParticipationInput::FinishWithOutput { task, output: None },
+                    NodeExecutionInput::FinishWithOutput { task, output: None },
                     None,
                 )
             } else {
@@ -968,10 +968,10 @@ mod tests {
             assert!(matches!(
                 (&ticket.effect, stale),
                 (
-                    WorkerAction::Participation(ParticipationEffect::PublishTask { .. }),
+                    WorkerAction::NodeExecution(NodeExecutionEffect::PublishTask { .. }),
                     true
                 ) | (
-                    WorkerAction::Participation(ParticipationEffect::PublishConclusion { .. }),
+                    WorkerAction::NodeExecution(NodeExecutionEffect::PublishConclusion { .. }),
                     false
                 )
             ));
@@ -984,12 +984,12 @@ mod tests {
             // the old batch's explicit abandonment and actual cleanup.
             let failed_input = stale.then(|| {
                 let unknown_task = TaskIdentity::new(
-                    f.participation.query_execution_id(),
+                    f.node_execution.query_execution_id(),
                     StageId::new(1).unwrap(),
                     TaskId::new(999).unwrap(),
-                    f.participation.worker_process_id(),
+                    f.node_execution.worker_process_id(),
                 );
-                let original = f.send(ParticipationInput::Installed { task: unknown_task }, None);
+                let original = f.send(NodeExecutionInput::Installed { task: unknown_task }, None);
                 assert!(f.runtime.snapshot(actor()).unwrap().failed);
                 assert_eq!(
                     f.runtime

@@ -16,7 +16,7 @@
 // under the License.
 
 //! Complete writer/finisher representation with original sealed namespaces.
-//! Provider recipes, placement, writer schema roles and aggregate compatibility
+//! Connector recipes, placement, writer schema roles and aggregate compatibility
 //! remain the original Fragment/Package owners. Source invoices are not grants.
 
 pub use crate::physical_node_v2::{

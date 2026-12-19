@@ -18,7 +18,7 @@
 //! Pure projection from attempt-owned failure facts to shared passive values.
 
 use crate::{
-    error::{ParticipantObservationFailure, TaskExecutionError as ProtocolError},
+    error::{NodeExecutionObservationFailure, TaskExecutionError as ProtocolError},
     failure::{AttemptFailure, AttemptFailureSite, HostFailureRef, ProtocolFailure},
     operation::OperationDispatchResult,
 };
@@ -27,7 +27,7 @@ use novarocks_coordination_types::{
     QueryFailureReason,
 };
 use novarocks_execution_types::{
-    OperationKind, OperationOutcome, ParticipationRef, SafeDetail, TaskOperationId,
+    NodeExecutionRef, OperationKind, OperationOutcome, SafeDetail, TaskOperationId,
     failure::{FailureFact, FailureProjection},
     operation::OperationResult,
 };
@@ -46,13 +46,13 @@ pub fn operation_failure_fact(outcome: OperationOutcome) -> FailureFact {
 
 /// Preserve the producer fact, safe detail and exact original operation identity.
 pub fn operation_failure_input(
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     operation_id: TaskOperationId,
     kind: OperationKind,
     rejection: &OperationResult<std::convert::Infallible>,
 ) -> ExecutionFailureInput {
     let site = ExecutionFailureSite::Operation {
-        participation,
+        node_execution,
         operation_id,
         kind,
     };
@@ -121,23 +121,23 @@ fn project_task_failure(
         )?,
         E::Execution(original) => protocol_failure(original),
         E::PreReadyHeaderRejected {
-            participation,
+            node_execution,
             operation_id,
             rejection,
             ..
         } => operation_failure_input(
-            *participation,
+            *node_execution,
             *operation_id,
             OperationKind::CreationHeader,
             rejection,
         ),
         E::OperationFailed {
-            participation,
+            node_execution,
             operation_id,
             kind,
             rejection,
             ..
-        } => operation_failure_input(*participation, *operation_id, *kind, rejection),
+        } => operation_failure_input(*node_execution, *operation_id, *kind, rejection),
         E::Descriptor(error) => ExecutionFailureInput::new(
             error.failure_fact(),
             SafeDetail::truncating("task descriptor violates its frozen contract"),
@@ -159,17 +159,17 @@ fn project_task_failure(
             ExecutionFailureSite::Coordinator,
         ),
         E::PreReadyHeaderTransportUnknown { backend }
-        | E::ParticipantUnobservable {
+        | E::NodeExecutionUnobservable {
             backend,
-            state: ParticipantObservationFailure::Transport(_),
+            state: NodeExecutionObservationFailure::Transport(_),
         } => failure_input(
             QueryFailureReason::ObservationLost,
             DETAIL,
             ExecutionFailureSite::Backend { process: *backend },
         ),
-        E::ParticipantUnobservable {
+        E::NodeExecutionUnobservable {
             backend,
-            state: ParticipantObservationFailure::ConnectionLost,
+            state: NodeExecutionObservationFailure::ConnectionLost,
         } => failure_input(
             QueryFailureReason::BackendLost,
             DETAIL,
@@ -212,8 +212,8 @@ fn project_task_failure(
         | E::EdgeAlreadyOpened(_)
         | E::Observation(_)
         | E::IllegalTaskTransition { .. }
-        | E::ParticipantUnobservable {
-            state: ParticipantObservationFailure::IdentityViolation(_),
+        | E::NodeExecutionUnobservable {
+            state: NodeExecutionObservationFailure::IdentityViolation(_),
             ..
         }
         | E::DispatchRejected {
@@ -234,19 +234,19 @@ fn protocol_failure(original: &ProtocolFailure) -> ExecutionFailureInput {
     use AttemptFailureSite as S;
     let site = match original.site {
         S::Attempt => ExecutionFailureSite::Coordinator,
-        S::Participation(participation) => ExecutionFailureSite::Backend {
-            process: participation.worker_process_id(),
+        S::NodeExecution(node_execution) => ExecutionFailureSite::Backend {
+            process: node_execution.worker_process_id(),
         },
         S::Task { identity, phase } => ExecutionFailureSite::Task { identity, phase },
         S::TaskControl { identity } => ExecutionFailureSite::TaskControl { identity },
         S::RootRead { root } => ExecutionFailureSite::RootRead { root },
         S::Backend { process } => ExecutionFailureSite::Backend { process },
         S::Operation {
-            participation,
+            node_execution,
             operation_id,
             kind,
         } => ExecutionFailureSite::Operation {
-            participation,
+            node_execution,
             operation_id,
             kind,
         },
@@ -275,10 +275,10 @@ enum TaskProtocolFailureReason {
     OwnerFailed,
     OperationTimedOut,
     IdentityMismatch,
-    ParticipationNotEstablished,
-    ParticipationConflict,
+    NodeExecutionNotEstablished,
+    NodeExecutionConflict,
     DomainConflict,
-    ParticipationTerminalReceipt,
+    NodeExecutionTerminalReceipt,
     InvalidStateOrRequest,
     TerminalRejected,
     Gone,
@@ -292,10 +292,10 @@ impl TaskProtocolFailureReason {
             OperationOutcome::OwnerFailed => Self::OwnerFailed,
             OperationOutcome::OperationTimedOut => Self::OperationTimedOut,
             OperationOutcome::IdentityMismatch => Self::IdentityMismatch,
-            OperationOutcome::ParticipationNotEstablished => Self::ParticipationNotEstablished,
-            OperationOutcome::ParticipationConflict => Self::ParticipationConflict,
+            OperationOutcome::NodeExecutionNotEstablished => Self::NodeExecutionNotEstablished,
+            OperationOutcome::NodeExecutionConflict => Self::NodeExecutionConflict,
             OperationOutcome::DomainConflict => Self::DomainConflict,
-            OperationOutcome::ParticipationTerminalReceipt => Self::ParticipationTerminalReceipt,
+            OperationOutcome::NodeExecutionTerminalReceipt => Self::NodeExecutionTerminalReceipt,
             OperationOutcome::InvalidStateOrRequest => Self::InvalidStateOrRequest,
             OperationOutcome::TerminalRejected => Self::TerminalRejected,
             OperationOutcome::Gone => Self::Gone,
@@ -324,10 +324,10 @@ impl novarocks_execution_types::failure::FailureProjection for TaskProtocolFailu
                     novarocks_coordination_types::TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
                 );
             }
-            Self::ParticipationNotEstablished => (FailureClass::Invariant, 17),
-            Self::ParticipationConflict => (FailureClass::Invariant, 18),
+            Self::NodeExecutionNotEstablished => (FailureClass::Invariant, 17),
+            Self::NodeExecutionConflict => (FailureClass::Invariant, 18),
             Self::DomainConflict => (FailureClass::Invariant, 19),
-            Self::ParticipationTerminalReceipt => (FailureClass::Control, 21),
+            Self::NodeExecutionTerminalReceipt => (FailureClass::Control, 21),
             Self::InvalidStateOrRequest => (FailureClass::Invariant, 22),
             Self::TerminalRejected => (FailureClass::Control, 23),
             Self::Gone => (FailureClass::Control, 24),
@@ -365,7 +365,7 @@ pub struct AbortReceiptFact {
     pub operation_id: TaskOperationId,
     pub kind: OperationKind,
     pub outcome: OperationOutcome,
-    pub receipt: Option<novarocks_execution_types::ParticipationReceipt>,
+    pub receipt: Option<novarocks_execution_types::NodeExecutionReceipt>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AbortProjectionError {
@@ -375,29 +375,29 @@ pub enum AbortProjectionError {
     WrongOperation,
     WrongKind,
     WrongOutcome,
-    MissingParticipationReceipt,
-    WrongParticipation,
+    MissingNodeExecutionReceipt,
+    WrongNodeExecution,
     NonClosingReceipt,
     NonClosingOutcome,
     UnexpectedReceiptGeneration,
 }
 /// Only the original closing Worker receipt supplies isolation evidence.
 pub fn abort_worker_closure(
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     outcome: OperationOutcome,
-    receipt: &novarocks_execution_types::ParticipationReceipt,
+    receipt: &novarocks_execution_types::NodeExecutionReceipt,
 ) -> Result<novarocks_coordination_types::logical_port::AbortWorkerClosure, AbortProjectionError> {
     if !matches!(
         outcome,
         OperationOutcome::Accepted
             | OperationOutcome::Idempotent
-            | OperationOutcome::ParticipationTerminalReceipt
+            | OperationOutcome::NodeExecutionTerminalReceipt
             | OperationOutcome::Gone
     ) {
         return Err(AbortProjectionError::NonClosingOutcome);
     }
-    if receipt.participation() != participation {
-        return Err(AbortProjectionError::WrongParticipation);
+    if receipt.node_execution() != node_execution {
+        return Err(AbortProjectionError::WrongNodeExecution);
     }
     receipt
         .state()
@@ -407,7 +407,7 @@ pub fn abort_worker_closure(
 pub fn project_abort_settlement(
     message: &crate::port_output::AttemptToLogical<AttemptFailure>,
     resolve: &mut impl FnMut(
-        ParticipationRef,
+        NodeExecutionRef,
         TaskOperationId,
         novarocks_coordination_types::AttemptActionId,
     ) -> Option<AbortReceiptFact>,
@@ -420,7 +420,7 @@ pub fn project_abort_settlement(
     let Body::AbortSettlement {
         abort_action,
         receipt_generation,
-        participation,
+        node_execution,
         operation_id,
         settlement,
         ..
@@ -432,7 +432,7 @@ pub fn project_abort_settlement(
         In::Worker(outcome) => {
             let generation =
                 receipt_generation.ok_or(AbortProjectionError::MissingOriginalReceipt)?;
-            let original = resolve(*participation, *operation_id, generation)
+            let original = resolve(*node_execution, *operation_id, generation)
                 .ok_or(AbortProjectionError::MissingOriginalReceipt)?;
             if original.generation != generation {
                 return Err(AbortProjectionError::WrongReceiptGeneration);
@@ -440,7 +440,7 @@ pub fn project_abort_settlement(
             if original.operation_id != *operation_id {
                 return Err(AbortProjectionError::WrongOperation);
             }
-            if original.kind != OperationKind::AbortParticipation {
+            if original.kind != OperationKind::AbortNodeExecution {
                 return Err(AbortProjectionError::WrongKind);
             }
             if original.outcome != *outcome {
@@ -449,10 +449,10 @@ pub fn project_abort_settlement(
             let receipt = original
                 .receipt
                 .as_ref()
-                .ok_or(AbortProjectionError::MissingParticipationReceipt)?;
+                .ok_or(AbortProjectionError::MissingNodeExecutionReceipt)?;
             Out::Worker {
                 outcome: *outcome,
-                closure: abort_worker_closure(*participation, *outcome, receipt)?,
+                closure: abort_worker_closure(*node_execution, *outcome, receipt)?,
             }
         }
         original => {
@@ -469,7 +469,7 @@ pub fn project_abort_settlement(
     };
     Ok(Projected::AbortSettlement {
         abort_action: *abort_action,
-        participation: *participation,
+        node_execution: *node_execution,
         operation_id: *operation_id,
         settlement,
     })
@@ -490,7 +490,7 @@ pub fn project_attempt_message(
     message: &crate::port_output::AttemptToLogical<AttemptFailure>,
     resolve_host: &mut impl FnMut(HostFailureRef) -> Option<ExecutionFailureInput>,
     resolve_abort: &mut impl FnMut(
-        ParticipationRef,
+        NodeExecutionRef,
         TaskOperationId,
         novarocks_coordination_types::AttemptActionId,
     ) -> Option<AbortReceiptFact>,
@@ -503,12 +503,12 @@ pub fn project_attempt_message(
     let body = match &message.body {
         In::HeaderDispatch {
             send,
-            participation,
+            node_execution,
             operation_id,
             settlement,
         } => lp::AttemptToLogicalBody::HeaderDispatch {
             send: *send,
-            participation: *participation,
+            node_execution: *node_execution,
             operation_id: *operation_id,
             settlement: *settlement,
         },
@@ -548,11 +548,11 @@ pub fn project_attempt_message(
         }
         In::AttemptLost {
             failure: original,
-            unknown_participations,
+            unknown_node_executions,
             unresolved_actions,
         } => lp::AttemptToLogicalBody::AttemptLost {
             failure: failure(original)?,
-            unknown_participations: unknown_participations.clone(),
+            unknown_node_executions: unknown_node_executions.clone(),
             unresolved_actions: unresolved_actions.clone(),
         },
         In::ConvergenceProgress {

@@ -76,12 +76,12 @@ pub(crate) fn task_sink_edge_ids_path() -> FieldPath {
 /// |---|---|
 /// | query id | the exact query execution the task identity names |
 /// | backend process id | the exact process the admitted task identity names |
-/// | fragment instance id | the descriptor's kernel key |
+/// | fragment catalog name | the descriptor's kernel key |
 /// | backend num | the assignment's instance ordinal |
 /// | per-node scan ranges | the assignment's initial scan ranges |
 /// | per-exchange sender counts | the descriptor's inbound topology |
 /// | pipeline parallelism | the descriptor |
-/// | query options | the established participation |
+/// | query options | the established node execution |
 /// | typed result sink | the validated static sink |
 /// | sink edge ids | the assignment, in static sink order |
 ///

@@ -19,17 +19,17 @@ use super::*;
 use crate::control_runtime::actors::tests::{Fixture, actor, initial_establishment, operation};
 use novarocks_control_runtime_core::{identity::Tick, mailbox::InputClass};
 use novarocks_worker_decisions::{
-    participation::{HeaderReplayRequest, HeaderReplayResult, ParticipationInput},
+    node_execution::{HeaderReplayRequest, HeaderReplayResult, NodeExecutionInput},
     retention::MonotonicInstant,
 };
 use std::time::Duration;
 
 #[test]
-fn participation_control_handoffs_keep_core_order_across_batches_and_reverse_request_tokens() {
+fn node_execution_control_handoffs_keep_core_order_across_batches_and_reverse_request_tokens() {
     let f = Fixture::new();
     let initial = initial_establishment();
-    // These are correlation values from the requesting actor, not Participation
-    // inputs or Participation Work authority. Their numeric order is irrelevant.
+    // These are correlation values from the requesting actor, not NodeExecution
+    // inputs or NodeExecution Work authority. Their numeric order is irrelevant.
     let requests = [900, 100].map(|token| HeaderReplayRequest {
         request: novarocks_worker_decisions::creation::RequestReplyTag {
             token: std::num::NonZeroU64::new(token).unwrap(),
@@ -41,8 +41,8 @@ fn participation_control_handoffs_keep_core_order_across_batches_and_reverse_req
     });
     let inputs = requests.map(|request| {
         f.send(
-            ParticipationInput::ProbeHeader {
-                participation: f.identity,
+            NodeExecutionInput::ProbeHeader {
+                node_execution: f.identity,
                 request,
                 comparison: None,
             },
@@ -52,12 +52,12 @@ fn participation_control_handoffs_keep_core_order_across_batches_and_reverse_req
         )
     });
     f.runtime.poll_one(Tick(2)).unwrap();
-    let mut fixed = EffectDispatch::participation(f.runtime.clone(), actor(), 1);
+    let mut fixed = EffectDispatch::node_execution(f.runtime.clone(), actor(), 1);
     let fixed_capped = matches!(
         fixed.index_committed(&f.runtime, 32),
         Err(DispatchError::Capacity)
     );
-    let mut dispatch = EffectDispatch::runtime_owned_participation(f.runtime.clone(), actor());
+    let mut dispatch = EffectDispatch::runtime_owned_node_execution(f.runtime.clone(), actor());
     let indexed = dispatch.index_committed(&f.runtime, 32).unwrap();
     let first = dispatch.take_ready(&f.runtime, 8).unwrap().unwrap();
     let first_ref = EffectRef {
@@ -65,12 +65,12 @@ fn participation_control_handoffs_keep_core_order_across_batches_and_reverse_req
         action: first.descriptor.id,
     };
     let first_request = match &first.effect {
-        WorkerAction::Participation(ParticipationEffect::HeaderProbed {
+        WorkerAction::NodeExecution(NodeExecutionEffect::HeaderProbed {
             request,
             result: HeaderReplayResult::Decided(_),
             ..
         }) => *request,
-        _ => panic!("actual first Participation owner verdict"),
+        _ => panic!("actual first NodeExecution owner verdict"),
     };
     let premature = dispatch.completion_observed(first_ref);
     let overtaken = dispatch.take_ready(&f.runtime, 8).unwrap();
@@ -79,15 +79,15 @@ fn participation_control_handoffs_keep_core_order_across_batches_and_reverse_req
     let first_completed = dispatch.completion_observed(first_ref);
     let second = overtaken
         .or_else(|| dispatch.take_ready(&f.runtime, 8).unwrap())
-        .expect("second original Participation handoff");
+        .expect("second original NodeExecution handoff");
     let stale = dispatch.completion_observed(first_ref);
     let second_ref = EffectRef {
         input: second.input,
         action: second.descriptor.id,
     };
     let second_request = match &second.effect {
-        WorkerAction::Participation(ParticipationEffect::HeaderProbed { request, .. }) => *request,
-        _ => panic!("actual second Participation owner verdict"),
+        WorkerAction::NodeExecution(NodeExecutionEffect::HeaderProbed { request, .. }) => *request,
+        _ => panic!("actual second NodeExecution owner verdict"),
     };
     f.runtime.effect_completed(second).unwrap();
     let second_completed = dispatch.completion_observed(second_ref);
@@ -108,7 +108,7 @@ fn participation_control_handoffs_keep_core_order_across_batches_and_reverse_req
     assert_eq!(second_request, requests[1].request);
     assert!(
         blocked,
-        "later Participation metadata cannot overtake its handoff"
+        "later NodeExecution metadata cannot overtake its handoff"
     );
     assert!(premature.is_err());
     assert!(first_completed.is_ok());
@@ -125,7 +125,7 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
     use novarocks_execution_types::TaskStatus;
     use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
-        participation::ParticipationCommand,
+        node_execution::NodeExecutionCommand,
     };
     use std::sync::Arc;
 
@@ -134,7 +134,7 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
     let mut f = Fixture::new();
     let task = task(f.identity, 1);
     let create = f.send(
-        ParticipationInput::Request(ParticipationCommand::Create {
+        NodeExecutionInput::Request(NodeExecutionCommand::Create {
             task,
             payload: PayloadId(71),
         }),
@@ -145,7 +145,7 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
     f.runtime.poll_one(Tick(1)).unwrap();
     f.drain(create);
     let loaded = f.send(
-        ParticipationInput::Loaded {
+        NodeExecutionInput::Loaded {
             task,
             result: Ok(CreationCost {
                 input_retained_bytes: 1,
@@ -161,14 +161,14 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
     f.drain(loaded);
 
     let publishing = f.send(
-        ParticipationInput::Installed { task },
+        NodeExecutionInput::Installed { task },
         None,
         InputClass::Lifecycle,
         2,
     );
     f.runtime.poll_one(Tick(2)).unwrap();
     let request = f.send(
-        ParticipationInput::Request(ParticipationCommand::GetDynamicFilters {
+        NodeExecutionInput::Request(NodeExecutionCommand::GetDynamicFilters {
             task,
             acknowledged: None,
         }),
@@ -178,11 +178,11 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
     );
     f.runtime.poll_one(Tick(2)).unwrap();
     let request_effects = f.runtime.committed_effects(actor(), request).unwrap().len();
-    let mut dispatch = EffectDispatch::runtime_owned_participation(f.runtime.clone(), actor());
+    let mut dispatch = EffectDispatch::runtime_owned_node_execution(f.runtime.clone(), actor());
     dispatch.index_committed(&f.runtime, 64).unwrap();
     let publication = dispatch.take_ready(&f.runtime, 16).unwrap().unwrap();
     let snapshot = match &publication.effect {
-        WorkerAction::Participation(ParticipationEffect::PublishTask {
+        WorkerAction::NodeExecution(NodeExecutionEffect::PublishTask {
             task: actual,
             snapshot,
             ..
@@ -242,8 +242,8 @@ fn a_later_request_waits_for_actual_task_publication_but_not_its_capture_exit() 
             &ticket.effect,
             WorkerAction::Reply(reply)
                 if matches!(reply.body.as_ref(),
-                    novarocks_worker_decisions::participation::ParticipationReplyBody::Verdict(
-                        novarocks_worker_decisions::participation::RequestResult::Outcome(
+                    novarocks_worker_decisions::node_execution::NodeExecutionReplyBody::Verdict(
+                        novarocks_worker_decisions::node_execution::RequestResult::Outcome(
                             novarocks_execution_types::OperationOutcome::Idempotent)))
         )
     });
@@ -320,7 +320,7 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
     };
     use novarocks_worker_decisions::{
         creation::{CreationCost, PayloadId},
-        participation::{ParticipationCommand, ParticipationReplyBody},
+        node_execution::{NodeExecutionCommand, NodeExecutionReplyBody},
     };
     use std::sync::Arc;
 
@@ -332,7 +332,7 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
     let task = task(f.identity, 1);
     for (command, request, class) in [
         (
-            ParticipationInput::Request(ParticipationCommand::Create {
+            NodeExecutionInput::Request(NodeExecutionCommand::Create {
                 task,
                 payload: PayloadId(81),
             }),
@@ -340,7 +340,7 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
             InputClass::Ordinary,
         ),
         (
-            ParticipationInput::Loaded {
+            NodeExecutionInput::Loaded {
                 task,
                 result: Ok(CreationCost {
                     input_retained_bytes: 1,
@@ -352,12 +352,12 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
             InputClass::Lifecycle,
         ),
         (
-            ParticipationInput::Installed { task },
+            NodeExecutionInput::Installed { task },
             None,
             InputClass::Lifecycle,
         ),
         (
-            ParticipationInput::DynamicFilterPublished {
+            NodeExecutionInput::DynamicFilterPublished {
                 task,
                 version: DomainVersion::FIRST,
                 payload: PayloadId(82),
@@ -372,7 +372,7 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
         f.drain(input);
     }
     let read = f.send(
-        ParticipationInput::Request(ParticipationCommand::GetDynamicFilters {
+        NodeExecutionInput::Request(NodeExecutionCommand::GetDynamicFilters {
             task,
             acknowledged: None,
         }),
@@ -382,7 +382,7 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
     );
     f.runtime.poll_one(Tick(2)).unwrap();
     let newer = f.send(
-        ParticipationInput::DynamicFilterPublished {
+        NodeExecutionInput::DynamicFilterPublished {
             task,
             version: DomainVersion::new(2).unwrap(),
             payload: PayloadId(83),
@@ -394,7 +394,7 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
     );
     f.runtime.poll_one(Tick(2)).unwrap();
     let cancel = f.send(
-        ParticipationInput::Request(ParticipationCommand::Cancel {
+        NodeExecutionInput::Request(NodeExecutionCommand::Cancel {
             task,
             reason: CancelReason::UpstreamNoLongerNeeded,
         }),
@@ -405,11 +405,11 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
     f.runtime.poll_one(Tick(2)).unwrap();
 
     let read_effects = f.runtime.committed_effects(actor(), read).unwrap().len();
-    let mut dispatch = EffectDispatch::runtime_owned_participation(f.runtime.clone(), actor());
+    let mut dispatch = EffectDispatch::runtime_owned_node_execution(f.runtime.clone(), actor());
     dispatch.index_committed(&f.runtime, 64).unwrap();
     let prepare = dispatch.take_ready(&f.runtime, 16).unwrap().unwrap();
     let exact_prepare = matches!(&prepare.effect,
-        WorkerAction::Participation(ParticipationEffect::PrepareReadPayload {
+        WorkerAction::NodeExecution(NodeExecutionEffect::PrepareReadPayload {
             request, task: same_task, version, payload,
         }) if request.get() == read.get() && *same_task == task
             && *version == DomainVersion::FIRST && *payload == PayloadId(82));
@@ -446,14 +446,14 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
         match &ticket.effect {
             WorkerAction::Reply(reply) if reply.request.token == read => {
                 read_replies += 1;
-                exact_body = matches!(reply.body.as_ref(), ParticipationReplyBody::ReadPayload {
+                exact_body = matches!(reply.body.as_ref(), NodeExecutionReplyBody::ReadPayload {
                     version, payload, outcome: OperationOutcome::Accepted,
                 } if *version == DomainVersion::FIRST && *payload == PayloadId(82));
             }
             WorkerAction::Reply(reply) if reply.request.token == cancel => {
                 cancel_replied = read_replies == 1;
             }
-            WorkerAction::Participation(ParticipationEffect::PublishTask { snapshot, .. }) => {
+            WorkerAction::NodeExecution(NodeExecutionEffect::PublishTask { snapshot, .. }) => {
                 if ticket.input == newer {
                     newer_after_started_reply = read_replies == 1;
                 }
@@ -464,7 +464,7 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
                 );
                 dispatch.publication_committed(&f.runtime, &ticket).unwrap();
             }
-            WorkerAction::Participation(ParticipationEffect::PublishConclusion {
+            WorkerAction::NodeExecution(NodeExecutionEffect::PublishConclusion {
                 conclusion: value,
                 ..
             }) => {
@@ -475,7 +475,7 @@ fn original_read_preparation_gates_task_order_until_actual_completion_only() {
                 );
                 dispatch.publication_committed(&f.runtime, &ticket).unwrap();
             }
-            WorkerAction::Participation(ParticipationEffect::StopTask { .. }) => {
+            WorkerAction::NodeExecution(NodeExecutionEffect::StopTask { .. }) => {
                 stopped_after_started_reply = read_replies == 1;
             }
             _ => {}

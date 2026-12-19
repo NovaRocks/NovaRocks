@@ -66,7 +66,7 @@ Evidence is saved under `tests/sql/.runtime/hms-evidence/<namespace>/`.
 
 Cleanup executes Spark PURGE/DROP, then deletes remaining objects only in those
 unique namespace prefixes and verifies that they are empty. Shared HMS services,
-other namespaces and other worktrees are retained. Provider entry tests cover
+other namespaces and other worktrees are retained. Connector entry tests cover
 operations that cannot be reached through SQL on an HMS-managed MV, as HMS
 cannot create that target.
 

@@ -331,7 +331,7 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
     run_validation_stage!(validate_annotations(plan, &mut errors));
     run_validation_stage!(validate_cross_fragment_value_origins(plan, &mut errors));
     run_validation_stage!(validate_json_join_key_lineage(plan, &mut errors));
-    run_validation_stage!(validate_provider_read_occurrences(plan, &mut errors));
+    run_validation_stage!(validate_connector_read_occurrences(plan, &mut errors));
     run_validation_stage!(validate_partition_identities(plan, &mut errors));
     run_validation_stage!(validate_aggregate_sequences(plan, &mut errors));
     run_validation_stage!(validate_topn_reductions(plan, &mut errors));
@@ -392,7 +392,7 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
     }
 }
 
-pub(crate) fn validate_provider_read_occurrences(
+pub(crate) fn validate_connector_read_occurrences(
     plan: &PhysicalPlan,
     errors: &mut ValidationContext,
 ) {
@@ -412,7 +412,7 @@ pub(crate) fn validate_provider_read_occurrences(
                         node.id.get()
                     ),
                     format!(
-                        "provider read occurrence {} is already owned by fragment {} node {}",
+                        "connector read occurrence {} is already owned by fragment {} node {}",
                         occurrence.get(),
                         first_fragment.get(),
                         first_node.get()

@@ -375,7 +375,7 @@ fn compiled_ordered_partial_uses_checked_scan_and_preserves_all_group_contributi
     let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
     let mut control = RuntimeKernelControl::new(state.error_state());
     control.observe_allocations(tracker.clone());
-    let factory = CompiledAggregateProcessorFactory::try_new_ordered(
+    let factory = AggregationOperatorFactory::try_new_ordered(
         f.program.clone(),
         f.partial,
         state.error_state(),
@@ -456,25 +456,19 @@ fn compiled_ordered_partial_uses_checked_scan_and_preserves_all_group_contributi
         }
         assert!(!events.iter().any(|e| matches!(e, Event::Fail(_))));
     }
-    let grouped_factory = CompiledGroupedTopNProcessorFactory::try_new(
-        f.program.clone(),
-        f.grouped,
-        state.error_state(),
-    )
-    .unwrap();
-    let mut grouped_operator = grouped_factory.processor();
+    let grouped_factory =
+        GroupedTopNOperatorFactory::try_new(f.program.clone(), f.grouped, state.error_state())
+            .unwrap();
+    let mut grouped_operator = grouped_factory.create_operator();
     initialize(&mut grouped_operator, &tracker, &creation, &state);
     let mut grouped = TestDriver::new(&mut grouped_operator, &state);
     for chunk in partials {
         grouped.input_without_output(chunk).unwrap();
     }
     let intermediate = drain(&mut grouped, &state);
-    let final_factory = CompiledAggregateProcessorFactory::try_new(
-        f.program.clone(),
-        f.final_node,
-        state.error_state(),
-    )
-    .unwrap();
+    let final_factory =
+        AggregationOperatorFactory::try_new(f.program.clone(), f.final_node, state.error_state())
+            .unwrap();
     let mut final_operator = final_factory.create(1, 0);
     initialize(final_operator.as_mut(), &tracker, &creation, &state);
     let mut final_processor = TestDriver::new(final_operator.as_mut(), &state);
@@ -535,7 +529,7 @@ fn compiled_ordered_partial_keeps_the_first_failure_and_releases_actual_groups()
     let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
     let mut control = RuntimeKernelControl::new(state.error_state());
     control.observe_allocations(tracker.clone());
-    let factory = CompiledAggregateProcessorFactory::try_new_ordered(
+    let factory = AggregationOperatorFactory::try_new_ordered(
         f.program.clone(),
         f.partial,
         state.error_state(),

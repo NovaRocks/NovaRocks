@@ -79,7 +79,7 @@ pub(crate) fn occurrence_window(
 }
 
 /// Assemble the one canonical rewrite value from already frozen D/L/P/C and
-/// provider facts. The caller lends its original target and schema observation.
+/// connector facts. The caller lends its original target and schema observation.
 pub(crate) fn build_neutral_refresh_rewrite_context(
     functions: &novarocks_functions::EngineFunctionCatalog,
     projection: Arc<MvKeyedDocumentProjection>,
@@ -261,11 +261,10 @@ fn freeze_sql_source_fields(
                         .ok_or("MV prepared SQL source lost an admitted field identity")?;
                     let ordinal = usize::try_from(exact.ordinal)
                         .map_err(|_| "MV prepared SQL field ordinal is out of range")?;
-                    let arrow = metadata
-                        .schema()
-                        .fields()
-                        .get(ordinal)
-                        .ok_or("MV prepared SQL source has no field at its Provider ordinal")?;
+                    let arrow =
+                        metadata.schema().fields().get(ordinal).ok_or(
+                            "MV prepared SQL source has no field at its Connector ordinal",
+                        )?;
                     let declaration = metadata
                         .execution_schema()
                         .binding(ordinal)

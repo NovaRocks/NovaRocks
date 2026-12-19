@@ -992,7 +992,7 @@ fn zero_width_project_carries_its_row_count_into_count_star() {
     assert_eq!(int64_rows(&chunks), [vec![Some(3)]]);
 }
 
-/// A singleton provider work unit may be assigned to only one of several
+/// A singleton connector work unit may be assigned to only one of several
 /// instances. Empty siblings still send their initial aggregate states and EOS.
 #[test]
 fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two() {
@@ -1000,14 +1000,14 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
     let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     use super::aggregate_fixture::{
-        aggregate_catalog, compile_with_providers, packages_with_reads, try_run_with_scans,
+        aggregate_catalog, compile_with_connectors, packages_with_reads, try_run_with_scans,
     };
     use crate::exec::pipeline::binding::ScanBindings;
     use crate::runtime::task::scan::compiled_fixture::{
-        FixtureScanOp, add_typed_scan, providers, scan_chunk,
+        FixtureScanOp, add_connector_scan, connectors, scan_chunk,
     };
     use novarocks_connector_types::FrozenConnectorRead;
-    use novarocks_physical_plan::ProviderReadOccurrenceId;
+    use novarocks_physical_plan::ConnectorReadOccurrenceId;
     let catalog = aggregate_catalog(&[
         (
             "count",
@@ -1028,7 +1028,7 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 );
             let scan = partial.reserve_node_id().unwrap();
             let (columns, read): (_, FrozenConnectorRead) =
-                add_typed_scan(&mut partial, scan, &[int64(false), int64(false)], vec![]);
+                add_connector_scan(&mut partial, scan, &[int64(false), int64(false)], vec![]);
             let (aggregate, states) = add_aggregate(
                 &mut partial,
                 scan,
@@ -1101,14 +1101,14 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 .expect("scan aggregate plan");
             let mut packages = packages_with_reads(
                 &plan,
-                &BTreeMap::from([(ProviderReadOccurrenceId::new(0), read)]),
+                &BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]),
             );
-            let partial = compile_with_providers(
+            let partial = compile_with_connectors(
                 packages.remove(&PARTIAL).unwrap(),
                 &catalog,
                 dop as usize,
                 false,
-                &providers(),
+                &connectors(),
             );
             let last = compile(
                 packages.remove(&FINAL).unwrap(),

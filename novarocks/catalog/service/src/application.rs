@@ -19,14 +19,12 @@
 
 use std::{fmt, sync::Arc};
 
-use novarocks_connector_types::{
-    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
-};
+use novarocks_connector_types::{CatalogName, ConnectorName, LocalConnectorBindingKey};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogCreateCommand {
-    pub instance_id: ConnectorInstanceId,
+    pub catalog_name: CatalogName,
     pub display_name: String,
     /// Exact connector from USING.
     pub connector_name: String,
@@ -36,7 +34,7 @@ pub struct CatalogCreateCommand {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogDropCommand {
-    pub instance_id: ConnectorInstanceId,
+    pub catalog_name: CatalogName,
     pub if_exists: bool,
 }
 
@@ -44,22 +42,22 @@ pub struct CatalogDropCommand {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogRuntimeObservation {
     pub source_entry_id: Uuid,
-    pub instance_id: ConnectorInstanceId,
-    pub provider_id: ConnectorProviderId,
+    pub catalog_name: CatalogName,
+    pub connector_name: ConnectorName,
     pub generation: u64,
 }
 
 /// One immutable read of a locally admitted runtime and the exact logical
 /// configuration whose successful installation published that generation.
-/// This fact grants no Provider I/O, generation lease or mutation permission.
+/// This fact grants no Connector I/O, generation lease or mutation permission.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogConfigurationObservation {
     pub runtime: CatalogRuntimeObservation,
     pub control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId,
     pub configuration: Arc<crate::CatalogLogicalConfig>,
     pub session_defaults: Arc<novarocks_connector_api::connector::ConnectorSessionDefaults>,
-    /// The locally installed provider binding verified in this observation.
-    pub binding_key: ConnectorProviderBindingKey,
+    /// The locally installed connector binding verified in this observation.
+    pub binding_key: LocalConnectorBindingKey,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -72,19 +70,19 @@ pub enum CatalogConfigurationAdmission {
 impl CatalogConfigurationAdmission {
     pub fn require_ready(
         self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<CatalogConfigurationObservation, CatalogApplicationError> {
         match self {
             Self::Ready(observation) => Ok(observation),
             Self::Absent => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::NotFound,
-                format!("unknown catalog `{}`", instance_id.as_str()),
+                format!("unknown catalog `{}`", catalog_name.as_str()),
             )),
             Self::Unavailable { reason } => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Unavailable,
                 format!(
                     "catalog `{}` is unavailable on this coordinator: {reason}",
-                    instance_id.as_str()
+                    catalog_name.as_str()
                 ),
             )),
         }
@@ -101,19 +99,19 @@ pub enum CatalogAdmission {
 impl CatalogAdmission {
     pub fn require_ready(
         self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
         match self {
             Self::Ready(observation) => Ok(observation),
             Self::Absent => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::NotFound,
-                format!("unknown catalog `{}`", instance_id.as_str()),
+                format!("unknown catalog `{}`", catalog_name.as_str()),
             )),
             Self::Unavailable { reason } => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Unavailable,
                 format!(
                     "catalog `{}` is unavailable on this coordinator: {reason}",
-                    instance_id.as_str()
+                    catalog_name.as_str()
                 ),
             )),
         }
@@ -212,9 +210,9 @@ impl novarocks_failure_types::FailureProjection for CatalogApplicationError {
 /// These pure checks are reused before process admission and by the domain
 /// mutation author, so source mode or malformed properties cannot hide them.
 pub fn validate_catalog_create_name(
-    instance: &novarocks_connector_types::ConnectorInstanceId,
+    selected_catalog_name: &novarocks_connector_types::CatalogName,
 ) -> Result<(), CatalogApplicationError> {
-    if instance
+    if selected_catalog_name
         .as_str()
         .eq_ignore_ascii_case(novarocks_catalog_types::naming::SYSTEM_CATALOG)
     {
@@ -226,9 +224,9 @@ pub fn validate_catalog_create_name(
     Ok(())
 }
 pub fn validate_catalog_drop_name(
-    instance: &novarocks_connector_types::ConnectorInstanceId,
+    selected_catalog_name: &novarocks_connector_types::CatalogName,
 ) -> Result<(), CatalogApplicationError> {
-    if instance
+    if selected_catalog_name
         .as_str()
         .eq_ignore_ascii_case(novarocks_catalog_types::naming::SYSTEM_CATALOG)
     {
@@ -341,14 +339,14 @@ pub trait CatalogApplicationPort: Send + Sync {
         Box::pin(async { Err(memory_mutation_unsupported()) })
     }
 
-    fn admit_catalog(&self, instance_id: &ConnectorInstanceId) -> CatalogAdmission;
+    fn admit_catalog(&self, catalog_name: &CatalogName) -> CatalogAdmission;
 
     /// Read-only admission and installed configuration from the same local
     /// generation. Implementations may not synthesize an empty configuration
     /// or combine an admission with a later desired-state/configuration read.
     fn admit_catalog_configuration(
         &self,
-        _instance_id: &ConnectorInstanceId,
+        _catalog_name: &CatalogName,
     ) -> CatalogConfigurationAdmission {
         CatalogConfigurationAdmission::Unavailable {
             reason: "catalog admission configuration observation is unavailable".to_owned(),
@@ -368,7 +366,7 @@ pub trait CatalogRuntimePublisherSink: Send + Sync {
 
     fn unpublish_catalog_runtime(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
         generation: u64,
     ) -> Result<(), CatalogApplicationError>;
 
@@ -384,7 +382,7 @@ pub trait CatalogRuntimePublisherSink: Send + Sync {
     /// Admission has already happened when this is called, so it returns
     /// nothing: a consumer cannot refuse it, and a consumer that fails must
     /// not be able to unadmit the catalog.
-    fn catalog_runtime_admitted(&self, instance_id: &ConnectorInstanceId) {
-        let _ = instance_id;
+    fn catalog_runtime_admitted(&self, catalog_name: &CatalogName) {
+        let _ = catalog_name;
     }
 }

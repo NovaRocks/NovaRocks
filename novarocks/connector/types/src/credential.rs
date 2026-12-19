@@ -25,9 +25,7 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use super::{
-    CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderId,
-};
+use super::{CatalogHandle, CatalogName, ConnectorError, ConnectorErrorKind, ConnectorName};
 
 pub const MAX_CATALOG_CREDENTIAL_REFERENCE_BYTES: usize = 128;
 pub const MAX_CATALOG_CREDENTIAL_BINDINGS: usize = 16;
@@ -42,7 +40,7 @@ const STORAGE_ACCESS_DOMAIN: &[u8] = b"novarocks.storage.access-domain.v2\0";
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum CatalogCredentialPurpose {
-    /// Coordinator access to a provider's catalog control API.
+    /// Coordinator access to a connector's catalog control API.
     CatalogControl,
     /// Backend access to table data for one execution attempt.
     ObjectStoreData,
@@ -295,7 +293,7 @@ pub fn canonical_catalog_credential_binding_bytes(
     Ok(output)
 }
 
-/// Provider-declared catalog property that is safe to persist and hash.
+/// Connector-declared catalog property that is safe to persist and hash.
 ///
 /// The constructor deliberately accepts string slices rather than a generic
 /// string conversion, so redacted secret wrappers cannot be passed by accident.
@@ -336,7 +334,7 @@ impl CatalogNonSecretProperty {
     }
 }
 
-/// Provider-normalized non-secret prefix scope for a vended credential.
+/// Connector-normalized non-secret prefix scope for a vended credential.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct StorageCredentialScopePrefix(Arc<str>);
 
@@ -376,8 +374,8 @@ impl StorageCredentialScopePrefix {
 /// Complete, source-neutral input for one stable storage authorization domain.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogStorageAccessDomainInput {
-    provider_id: ConnectorProviderId,
-    catalog_name: ConnectorInstanceId,
+    connector_name: ConnectorName,
+    catalog_name: CatalogName,
     config_format_version: u32,
     non_secret_properties: Vec<CatalogNonSecretProperty>,
     storage_scope: StorageAccessScope,
@@ -418,8 +416,8 @@ enum StorageAccessScope {
 
 impl CatalogStorageAccessDomainInput {
     pub fn try_new(
-        provider_id: ConnectorProviderId,
-        catalog_name: ConnectorInstanceId,
+        connector_name: ConnectorName,
+        catalog_name: CatalogName,
         config_format_version: u32,
         non_secret_properties: Vec<CatalogNonSecretProperty>,
         storage_binding: CatalogCredentialBinding,
@@ -482,7 +480,7 @@ impl CatalogStorageAccessDomainInput {
         };
 
         let mut input = Self::try_new_common(
-            provider_id,
+            connector_name,
             catalog_name,
             config_format_version,
             non_secret_properties,
@@ -492,8 +490,8 @@ impl CatalogStorageAccessDomainInput {
     }
 
     pub fn try_new_uncredentialed(
-        provider_id: ConnectorProviderId,
-        catalog_name: ConnectorInstanceId,
+        connector_name: ConnectorName,
+        catalog_name: CatalogName,
         config_format_version: u32,
         non_secret_properties: Vec<CatalogNonSecretProperty>,
         kind: CatalogUncredentialedStorageKind,
@@ -510,7 +508,7 @@ impl CatalogStorageAccessDomainInput {
             CatalogUncredentialedStorageKind::Local | CatalogUncredentialedStorageKind::Hdfs => {}
         }
         let mut input = Self::try_new_common(
-            provider_id,
+            connector_name,
             catalog_name,
             config_format_version,
             non_secret_properties,
@@ -520,13 +518,13 @@ impl CatalogStorageAccessDomainInput {
     }
 
     pub fn try_new_deployment_vended(
-        provider_id: ConnectorProviderId,
+        connector_name: ConnectorName,
         owner: &CatalogHandle,
         config_format_version: u32,
         prefix: StorageCredentialScopePrefix,
     ) -> Result<Self, ConnectorError> {
         let mut input = Self::try_new_common(
-            provider_id,
+            connector_name,
             owner.catalog_name().clone(),
             config_format_version,
             vec![],
@@ -539,8 +537,8 @@ impl CatalogStorageAccessDomainInput {
     }
 
     fn try_new_common(
-        provider_id: ConnectorProviderId,
-        catalog_name: ConnectorInstanceId,
+        connector_name: ConnectorName,
+        catalog_name: CatalogName,
         config_format_version: u32,
         mut non_secret_properties: Vec<CatalogNonSecretProperty>,
     ) -> Result<Self, ConnectorError> {
@@ -558,7 +556,7 @@ impl CatalogStorageAccessDomainInput {
             return Err(invalid("duplicate catalog non-secret property key"));
         }
         Ok(Self {
-            provider_id,
+            connector_name,
             catalog_name,
             config_format_version,
             non_secret_properties,
@@ -572,7 +570,7 @@ impl CatalogStorageAccessDomainInput {
     pub fn derive_access_domain(&self) -> StorageAccessDomainId {
         let mut digest = Sha256::new();
         digest.update(STORAGE_ACCESS_DOMAIN);
-        hash_bytes(&mut digest, self.provider_id.as_str().as_bytes());
+        hash_bytes(&mut digest, self.connector_name.as_str().as_bytes());
         hash_bytes(&mut digest, self.catalog_name.as_str().as_bytes());
         digest.update(self.config_format_version.to_le_bytes());
         hash_count(&mut digest, self.non_secret_properties.len());
@@ -844,8 +842,8 @@ mod tests {
         assert_ne!(node_bytes, fixed_bytes);
         let domain = |binding| {
             CatalogStorageAccessDomainInput::try_new(
-                ConnectorProviderId::parse("iceberg").unwrap(),
-                ConnectorInstanceId::try_from_canonical("analytics").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
+                CatalogName::try_from_canonical("analytics").unwrap(),
                 3,
                 vec![],
                 binding,
@@ -861,8 +859,8 @@ mod tests {
         );
         assert!(
             CatalogStorageAccessDomainInput::try_new(
-                ConnectorProviderId::parse("iceberg").unwrap(),
-                ConnectorInstanceId::try_from_canonical("analytics").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
+                CatalogName::try_from_canonical("analytics").unwrap(),
                 3,
                 vec![],
                 node,
@@ -915,8 +913,8 @@ mod tests {
         properties: Vec<CatalogNonSecretProperty>,
     ) -> CatalogStorageAccessDomainInput {
         CatalogStorageAccessDomainInput::try_new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
-            ConnectorInstanceId::try_from_canonical("analytics").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
+            CatalogName::try_from_canonical("analytics").unwrap(),
             2,
             properties,
             static_data_binding(generation),
@@ -1135,8 +1133,8 @@ mod tests {
         )
         .derive_access_domain();
         let reformatted = CatalogStorageAccessDomainInput::try_new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
-            ConnectorInstanceId::try_from_canonical("analytics").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
+            CatalogName::try_from_canonical("analytics").unwrap(),
             3,
             vec![
                 CatalogNonSecretProperty::try_new("uri", "https://catalog.example/v1").unwrap(),
@@ -1163,8 +1161,8 @@ mod tests {
     fn access_domain_retains_the_exact_storage_purpose_and_consumer_role() {
         let data = access_input("blue", vec![]).derive_access_domain();
         let metadata = CatalogStorageAccessDomainInput::try_new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
-            ConnectorInstanceId::try_from_canonical("analytics").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
+            CatalogName::try_from_canonical("analytics").unwrap(),
             2,
             vec![],
             CatalogCredentialBinding::try_new(
@@ -1192,8 +1190,8 @@ mod tests {
         )
         .unwrap();
         let input = CatalogStorageAccessDomainInput::try_new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
-            ConnectorInstanceId::try_from_canonical("analytics").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
+            CatalogName::try_from_canonical("analytics").unwrap(),
             2,
             vec![],
             vended,
@@ -1201,8 +1199,8 @@ mod tests {
         )
         .unwrap();
         let reversed = CatalogStorageAccessDomainInput::try_new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
-            ConnectorInstanceId::try_from_canonical("analytics").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
+            CatalogName::try_from_canonical("analytics").unwrap(),
             2,
             vec![],
             CatalogCredentialBinding::try_new(
@@ -1223,8 +1221,8 @@ mod tests {
         );
         assert!(
             CatalogStorageAccessDomainInput::try_new(
-                ConnectorProviderId::parse("iceberg").unwrap(),
-                ConnectorInstanceId::try_from_canonical("analytics").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
+                CatalogName::try_from_canonical("analytics").unwrap(),
                 2,
                 vec![],
                 static_data_binding("blue"),
@@ -1260,12 +1258,12 @@ mod tests {
 
     #[test]
     fn local_and_hdfs_catalogs_mint_explicit_binding_free_domains() {
-        let provider = ConnectorProviderId::parse("iceberg").unwrap();
-        let catalog = ConnectorInstanceId::try_from_canonical("analytics").unwrap();
+        let connector = ConnectorName::parse("iceberg").unwrap();
+        let catalog = CatalogName::try_from_canonical("analytics").unwrap();
         let properties =
             vec![CatalogNonSecretProperty::try_new("warehouse", "file:///warehouse").unwrap()];
         let local = CatalogStorageAccessDomainInput::try_new_uncredentialed(
-            provider.clone(),
+            connector.clone(),
             catalog.clone(),
             2,
             properties,
@@ -1275,7 +1273,7 @@ mod tests {
         .unwrap()
         .derive_access_domain();
         let hdfs = CatalogStorageAccessDomainInput::try_new_uncredentialed(
-            provider,
+            connector,
             catalog,
             2,
             vec![
@@ -1290,8 +1288,8 @@ mod tests {
         assert_ne!(local, hdfs);
         assert!(
             CatalogStorageAccessDomainInput::try_new_uncredentialed(
-                ConnectorProviderId::parse("iceberg").unwrap(),
-                ConnectorInstanceId::try_from_canonical("analytics").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
+                CatalogName::try_from_canonical("analytics").unwrap(),
                 2,
                 vec![],
                 CatalogUncredentialedStorageKind::Hdfs,

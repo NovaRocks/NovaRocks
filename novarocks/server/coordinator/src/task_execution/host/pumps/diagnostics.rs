@@ -20,7 +20,7 @@
 
 use super::{OriginalJobRecord, PumpRecordError};
 use crate::rpc::task_result_transport::{
-    FinalParticipationInfoRead, FinalTaskInfoRead, TaskResultTransport,
+    FinalNodeExecutionInfoRead, FinalTaskInfoRead, TaskResultTransport,
 };
 use crate::task_execution::host::publication::AttemptDiagnosticSources;
 use novarocks_attempt::{
@@ -33,7 +33,7 @@ use novarocks_control_runtime::exit_custody::ExitCustody;
 use novarocks_control_runtime_core::identity::InputId;
 use novarocks_coordination_types::AttemptRequestToken;
 use novarocks_coordination_types::{MonotonicClock, MonotonicInstant};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_execution_types::{FinalTaskInfo, FinalTaskInfoKey, TaskIdentity};
 use std::sync::OnceLock;
 use std::{
@@ -77,7 +77,7 @@ struct Records {
 struct ReadBinding {
     clock: Arc<dyn MonotonicClock>,
     diagnostics: Arc<AttemptDiagnosticSources>,
-    references: BTreeMap<ParticipationRef, (usize, PayloadRef)>,
+    references: BTreeMap<NodeExecutionRef, (usize, PayloadRef)>,
 }
 
 pub(crate) struct DiagnosticRecords {
@@ -145,7 +145,7 @@ impl DiagnosticRecords {
         &self,
         clock: Arc<dyn MonotonicClock>,
         diagnostics: Arc<AttemptDiagnosticSources>,
-        references: BTreeMap<ParticipationRef, PayloadRef>,
+        references: BTreeMap<NodeExecutionRef, PayloadRef>,
     ) {
         assert!(
             self.binding
@@ -162,13 +162,13 @@ impl DiagnosticRecords {
         );
     }
 
-    pub(super) fn participation_lanes(&self) -> usize {
+    pub(super) fn node_execution_lanes(&self) -> usize {
         self.binding
             .get()
             .map_or(0, |binding| binding.references.len())
     }
-    pub(super) fn participation_lane(&self, participation: ParticipationRef) -> Option<usize> {
-        Some(self.binding.get()?.references.get(&participation)?.0)
+    pub(super) fn node_execution_lane(&self, node_execution: NodeExecutionRef) -> Option<usize> {
+        Some(self.binding.get()?.references.get(&node_execution)?.0)
     }
     fn deadline(&self, end: MonotonicInstant) -> tokio::time::Instant {
         let remaining = end.saturating_duration_since(
@@ -181,55 +181,55 @@ impl DiagnosticRecords {
         tokio::time::Instant::now() + remaining
     }
 
-    pub(super) async fn run_participation_read(
+    pub(super) async fn run_node_execution_read(
         &self,
         request: AttemptRequestToken,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         deadline: MonotonicInstant,
         failure: HostFailureRef,
     ) -> Result<ExecutorFact, PumpRecordError> {
         let binding = self.binding.get().ok_or(PumpRecordError::MissingRecord)?;
         let (_, reference) = *binding
             .references
-            .get(&participation)
+            .get(&node_execution)
             .ok_or(PumpRecordError::WrongIdentity)?;
         let report = binding
             .diagnostics
-            .participation_report(participation, reference)
+            .node_execution_report(node_execution, reference)
             .ok_or(PumpRecordError::WrongIdentity)?;
         let deadline = self.deadline(deadline);
         let result = if deadline <= tokio::time::Instant::now() {
-            Err("participation diagnostic deadline reached".into())
+            Err("node execution diagnostic deadline reached".into())
         } else {
             tokio::time::timeout_at(
                 deadline,
                 self.transport
-                    .final_participation_info(participation, deadline),
+                    .final_node_execution_info(node_execution, deadline),
             )
             .await
-            .unwrap_or_else(|_| Err("participation diagnostic deadline reached".into()))
+            .unwrap_or_else(|_| Err("node execution diagnostic deadline reached".into()))
         };
         let result = match result {
-            Ok(FinalParticipationInfoRead::Available(info)) => {
+            Ok(FinalNodeExecutionInfoRead::Available(info)) => {
                 if !report.record(&info) {
                     return Err(PumpRecordError::DuplicateRecord);
                 }
                 Ok(reference)
             }
-            Ok(FinalParticipationInfoRead::Unavailable(outcome)) => {
+            Ok(FinalNodeExecutionInfoRead::Unavailable(outcome)) => {
                 Err(DiagnosticReadFailure::Unavailable(outcome))
             }
             Err(error) => {
                 self.failures
                     .lock()
-                    .expect("original participation read errors")
+                    .expect("original node execution read errors")
                     .insert(failure, error);
                 Err(DiagnosticReadFailure::Failed(failure))
             }
         };
-        Ok(ExecutorFact::ParticipationInfoFinished {
+        Ok(ExecutorFact::NodeExecutionInfoFinished {
             request,
-            participation,
+            node_execution,
             result,
         })
     }

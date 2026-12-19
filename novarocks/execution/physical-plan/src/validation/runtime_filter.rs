@@ -1398,7 +1398,7 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
         // survive, so it is applied to the rows as they come, a batch at a
         // time, by the scan reading them just as by the join probing them. An
         // ordered bound decides what is worth reading at all, so at a scan it
-        // reaches the units a provider reads in.
+        // reaches the units a connector reads in.
         let supported = match domain {
             crate::RuntimeFilterDomain::Membership { .. } => matches!(
                 late_apply,
@@ -1461,7 +1461,7 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
                     .get(&consumer.endpoint.node)
                     .is_some_and(|node| {
                         consumer.endpoint.values.len() == 1
-                            && indexes.scan_provider_contains(
+                            && indexes.scan_connector_contains(
                                 fragment,
                                 node,
                                 consumer.endpoint.values[0],
@@ -1481,7 +1481,7 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
                     .get(&consumer.endpoint.node)
                     .is_some_and(|node| {
                         consumer.endpoint.values.len() == 1
-                            && indexes.scan_provider_contains(
+                            && indexes.scan_connector_contains(
                                 fragment,
                                 node,
                                 consumer.endpoint.values[0],
@@ -1507,7 +1507,7 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
                     .is_some_and(|node| {
                         consumer.endpoint.node == fragment.root()
                             && consumer.endpoint.values.len() == 1
-                            && indexes.scan_provider_contains(
+                            && indexes.scan_connector_contains(
                                 fragment,
                                 node,
                                 consumer.endpoint.values[0],
@@ -1773,7 +1773,7 @@ fn validate_runtime_filter_local_segments(
         }
         let node = fragment.nodes().get(&position.1)?;
         indexes
-            .scan_provider_contains(fragment, node, position.2)
+            .scan_connector_contains(fragment, node, position.2)
             .then_some(())
     } else {
         (local.is_none() && known_remote.is_none_or(|peer| peer == consumer.endpoint.fragment))
@@ -1904,7 +1904,7 @@ fn runtime_filter_scan_lineage_from<'a>(
     let fragment = get_fragment(position.0)?;
     let node = fragment.nodes().get(&position.1)?;
     indexes
-        .scan_provider_contains(fragment, node, position.2)
+        .scan_connector_contains(fragment, node, position.2)
         .then_some(())
 }
 

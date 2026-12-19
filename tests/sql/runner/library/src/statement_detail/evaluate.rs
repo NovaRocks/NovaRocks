@@ -117,7 +117,7 @@ struct Task {
 #[serde(rename_all = "camelCase")]
 struct TaskNova {
     task_id: u64,
-    backend_process_id: Option<String>,
+    worker_process_id: Option<String>,
     acceptance: Option<Acceptance>,
     operator_summaries: Option<Vec<Operator>>,
     observation: Observation,
@@ -236,7 +236,7 @@ impl ObservationScope {
 #[derive(Debug, Serialize)]
 struct Contribution {
     scope: ObservationScope,
-    backend_process_id: String,
+    worker_process_id: String,
     value: u64,
 }
 
@@ -559,7 +559,7 @@ fn read_attempt(
         };
         let observations = &[&detail.nova.observation, &task.observation];
         let Some(backend) = task
-            .backend_process_id
+            .worker_process_id
             .as_ref()
             .filter(|backend| !backend.is_empty())
         else {
@@ -612,7 +612,7 @@ fn read_attempt(
         }
         observed.contributions.push(Contribution {
             scope,
-            backend_process_id: backend.clone(),
+            worker_process_id: backend.clone(),
             value,
         });
     }

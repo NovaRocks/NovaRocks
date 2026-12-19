@@ -1068,7 +1068,7 @@ mod tests {
         let error =
             visible_mv_view_dependencies(&catalog).expect_err("exact MV dependency required");
         assert_eq!(error.kind(), AnalyzeErrorKind::UnsupportedExpression);
-        assert!(error.message().contains("no exact Provider view identity"));
+        assert!(error.message().contains("no exact Connector view identity"));
     }
 
     fn analyze_and_plan(

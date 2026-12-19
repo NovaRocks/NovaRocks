@@ -21,7 +21,7 @@ use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_connector_types::{ConnectorReadSelector, ConnectorTablePlanningFacts};
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
-    CatalogRelationFact, ProviderReadFact, SqlFactBatch, SqlNeedBatch, StatisticsFact,
+    CatalogRelationFact, ConnectorReadFact, SqlFactBatch, SqlNeedBatch, StatisticsFact,
 };
 use novarocks_sql::planning::catalog::{
     ConnectorReadTableFacts, catalog_table, materialize_connector_read_table,
@@ -177,11 +177,12 @@ fn approx_sql_source_with_semantics(
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
             ),
-            SqlNeedBatch::ProviderReads(needs) => SqlFactBatch::ProviderReads(
+            SqlNeedBatch::ConnectorReads(needs) => SqlFactBatch::ConnectorReads(
                 needs
                     .iter()
                     .map(|need| {
-                        ProviderReadFact::negotiated(need, crate::provider_contract(need)).unwrap()
+                        ConnectorReadFact::negotiated(need, crate::connector_contract(need))
+                            .unwrap()
                     })
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),

@@ -188,7 +188,7 @@ mod tests {
                 StatisticsMetricState::Available(StatisticsMetricObservation::new(
                     StatisticsMetricValue::F64(value),
                     basis,
-                    StatisticsMetricSource::ProviderArtifact,
+                    StatisticsMetricSource::ConnectorArtifact,
                     StatisticsNumericNature::TwoSidedApproximate,
                     relation,
                 )),

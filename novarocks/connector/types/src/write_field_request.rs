@@ -43,8 +43,8 @@ impl ConnectorWriteFieldRequest {
         }
     }
 
-    /// Carry the SQL/provider author's complete value binding separately from
-    /// the original provider field. The legacy constructor remains only while
+    /// Carry the SQL/connector author's complete value binding separately from
+    /// the original connector field. The legacy constructor remains only while
     /// production request authors migrate to this explicit projection.
     pub fn try_new_typed(
         field: Field,
@@ -69,7 +69,7 @@ impl ConnectorWriteFieldRequest {
         })
     }
 
-    /// Preserve the provider's complete independent storage declaration.
+    /// Preserve the connector's complete independent storage declaration.
     pub fn with_storage_type(
         mut self,
         storage_type: novarocks_scalar_types::FunctionValueType,

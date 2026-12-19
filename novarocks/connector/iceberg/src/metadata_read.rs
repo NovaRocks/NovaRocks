@@ -33,10 +33,10 @@ use crate::iceberg::spec::{
 use crate::iceberg::table::Table;
 use serde_json::{Value, json};
 
-/// Metadata table flavors for which the provider materializes manifest rows.
+/// Metadata table flavors for which the connector materializes manifest rows.
 ///
 /// The planner-facing metadata enum remains in Core because it also describes
-/// SQL-only table variants. This narrower provider contract carries only the
+/// SQL-only table variants. This narrower connector contract carries only the
 /// manifest walk formats that need external Iceberg I/O.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MetadataTableType {

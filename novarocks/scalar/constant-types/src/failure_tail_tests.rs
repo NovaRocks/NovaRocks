@@ -182,7 +182,7 @@ fn successful_sliced_pool_preserves_exact_source_and_every_control_prefix() {
     let mut input = Input::new(Arc::new(backing.slice(1, 3)), true);
     input.field = Arc::new(
         Field::new("selected_constant", DataType::Int64, true).with_metadata(HashMap::from([
-            ("provider_field_id".to_owned(), "71".to_owned()),
+            ("connector_field_id".to_owned(), "71".to_owned()),
             ("source_note".to_owned(), "preserved".to_owned()),
         ])),
     );
@@ -213,7 +213,7 @@ fn lawful_wide_metadata_reaches_actual_quantum_and_preserves_control_causes() {
             let field = Arc::new(
                 Field::new(format!("source_{ordinal}"), DataType::Int64, false).with_metadata(
                     HashMap::from([
-                        ("provider_field_id".to_owned(), ordinal.to_string()),
+                        ("connector_field_id".to_owned(), ordinal.to_string()),
                         ("source_note".to_owned(), "retained".to_owned()),
                     ]),
                 ),
@@ -242,7 +242,7 @@ fn lawful_wide_metadata_reaches_actual_quantum_and_preserves_control_causes() {
             &[ordinal as i64, -(ordinal as i64)]
         );
         assert_eq!(
-            values.fields()[ordinal].metadata()["provider_field_id"],
+            values.fields()[ordinal].metadata()["connector_field_id"],
             ordinal.to_string()
         );
     }

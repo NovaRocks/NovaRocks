@@ -199,7 +199,7 @@ enum Shortage {
     ClusterMemory(novarocks_failure_types::ClusterMemoryFailure),
     Capacity,
     ProcessLimit,
-    ProviderUnavailable,
+    ConnectorUnavailable,
 }
 struct Refresh {
     phase: Option<rpc::MvPhase>,
@@ -240,9 +240,9 @@ fn shortage(case: Shortage) -> QueryServiceError {
             error
         }
         Shortage::Capacity => original_error(WorkError::Capacity("original MV phase")),
-        Shortage::ProviderUnavailable => original_error(ConnectorError::new(
+        Shortage::ConnectorUnavailable => original_error(ConnectorError::new(
             ConnectorErrorKind::Unavailable,
-            "original refresh provider unavailable",
+            "original refresh connector unavailable",
         )),
         Shortage::ProcessLimit => {
             let fact = WorkError::Capacity("process memory")
@@ -275,7 +275,7 @@ async fn run(case: Shortage) {
     );
     runtime
         .0
-        .install_provider_creator_cpu(cpu.runtime())
+        .install_connector_creator_cpu(cpu.runtime())
         .unwrap();
     let mut peer = Loopback::start().await;
     let mut process = crate::fixtures::recipe::prepare_original_recipe_process_with_budgets(
@@ -332,7 +332,7 @@ async fn run(case: Shortage) {
                     Ok(Refresh::new(request))
                 },
                 |refresh| {
-                    if case != Shortage::ProviderUnavailable {
+                    if case != Shortage::ConnectorUnavailable {
                         let phase = refresh.phase.get_or_insert_with(|| {
                             let initial = InitialComputationReservation::new(
                                 launcher.reserve_identity().unwrap(),
@@ -384,7 +384,7 @@ async fn run(case: Shortage) {
             .await;
         tokio::task::yield_now().await;
     }
-    let issued = usize::from(case != Shortage::ProviderUnavailable);
+    let issued = usize::from(case != Shortage::ConnectorUnavailable);
     assert_eq!(
         sequence
             .selected
@@ -523,7 +523,7 @@ async fn process_limit_after_launch_does_not_restart_the_step() {
 }
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn unavailable_before_assembly_does_not_restart_the_step() {
-    run(Shortage::ProviderUnavailable).await;
+    run(Shortage::ConnectorUnavailable).await;
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

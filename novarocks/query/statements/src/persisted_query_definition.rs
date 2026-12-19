@@ -23,7 +23,7 @@
 //! facts.
 
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
-use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::CatalogName;
 use serde::{Deserialize, Serialize};
 
 pub const PERSISTED_QUERY_DEFINITION_FORMAT_VERSION: u16 = 1;
@@ -84,7 +84,7 @@ impl FrozenQueryResolutionContext {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        ConnectorInstanceId::try_from_canonical(&self.default_catalog).map_err(|error| {
+        CatalogName::try_from_canonical(&self.default_catalog).map_err(|error| {
             format!("invalid persisted query definition default catalog: {error}")
         })?;
         validate_normalized_identifier("default database", &self.default_database)

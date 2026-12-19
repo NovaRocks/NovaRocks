@@ -74,7 +74,7 @@ impl AttemptEffectEnvelope {
             | EffectBody::CloseSubscription { .. }
             | EffectBody::ConfirmReadState { .. }
             | EffectBody::ReadDynamicFilters { .. }
-            | EffectBody::CollectParticipationInfo { .. }
+            | EffectBody::CollectNodeExecutionInfo { .. }
             | EffectBody::CollectDiagnostics { .. }
             | EffectBody::DisposeDiagnosticInfo { .. }
             | EffectBody::StartPump {
@@ -111,7 +111,7 @@ impl AttemptEffectEnvelope {
                 | EffectBody::PumpOperationSettled { .. }
                 | EffectBody::ReadDynamicFilters { .. }
                 | EffectBody::AdmitDynamicFilterFeedback { .. }
-                | EffectBody::CollectParticipationInfo { .. }
+                | EffectBody::CollectNodeExecutionInfo { .. }
                 | EffectBody::CollectDiagnostics { .. }
                 | EffectBody::DisposeDiagnosticInfo { .. }
         )

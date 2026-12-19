@@ -29,7 +29,7 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_types::{OperationOutcome, ParticipationRef};
+use novarocks_execution_types::{NodeExecutionRef, OperationOutcome};
 use novarocks_worker_decisions::creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal};
 use std::collections::BTreeMap;
 
@@ -58,13 +58,13 @@ impl StorageNeed {
 pub(crate) struct AdmissionStorage {
     pub loading: ReservationResources,
     pub accepted: ReservationResources,
-    pub participation: ReservationResources,
+    pub node_execution: ReservationResources,
 }
 impl AdmissionStorage {
     fn request(&self, need: AdmissionNeed) -> ReservationResources {
         match need {
             AdmissionNeed::Preparation { .. } => self.accepted.clone(),
-            AdmissionNeed::Participation { .. } => self.participation.clone(),
+            AdmissionNeed::NodeExecution { .. } => self.node_execution.clone(),
         }
     }
 }
@@ -74,7 +74,7 @@ impl AdmissionStorage {
 pub(crate) struct ScopeAdmissionPort {
     scope: ScopeHandle,
     generation: Generation,
-    participation: Option<ParticipationRef>,
+    node_execution: Option<NodeExecutionRef>,
     storage: AdmissionStorage,
     guards: BTreeMap<ReservationId, StepRegistration>,
     admission: WorkAdmission,
@@ -83,19 +83,19 @@ impl ScopeAdmissionPort {
     pub(crate) fn new(
         scope: ScopeHandle,
         generation: Generation,
-        participation: Option<ParticipationRef>,
+        node_execution: Option<NodeExecutionRef>,
         storage: AdmissionStorage,
     ) -> Self {
         Self {
             scope,
             generation,
-            participation,
+            node_execution,
             storage,
             guards: BTreeMap::new(),
             admission: WorkAdmission::External,
         }
     }
-    /// Existing participation responsibility admits its drain work even after the
+    /// Existing node execution responsibility admits its drain work even after the
     /// process closes external intake. The actual ledger validates this parent.
     pub(crate) fn with_parent(mut self, parent: WorkId) -> Self {
         self.admission = WorkAdmission::Derived(parent);
@@ -113,14 +113,14 @@ impl AdmissionPort for ScopeAdmissionPort {
         &mut self,
         need: AdmissionNeed,
     ) -> Result<std::num::NonZeroU64, AdmissionRefusal> {
-        let participation = match need {
-            AdmissionNeed::Preparation { participation, .. }
-            | AdmissionNeed::Participation { participation, .. } => participation,
+        let node_execution = match need {
+            AdmissionNeed::Preparation { node_execution, .. }
+            | AdmissionNeed::NodeExecution { node_execution, .. } => node_execution,
         };
-        if let Some(bound) = self.participation {
+        if let Some(bound) = self.node_execution {
             assert_eq!(
-                bound, participation,
-                "scope admission exact participation binding"
+                bound, node_execution,
+                "scope admission exact node execution binding"
             );
         }
         let resources = self.storage.request(need);
@@ -160,19 +160,19 @@ mod tests {
     use novarocks_execution_types::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
-    fn participation() -> ParticipationRef {
-        ParticipationRef::new(
+    fn node_execution() -> NodeExecutionRef {
+        NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(391, 392), AttemptId::new(1).unwrap()).unwrap(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
-    fn task(participation: ParticipationRef) -> TaskIdentity {
+    fn task(node_execution: NodeExecutionRef) -> TaskIdentity {
         TaskIdentity::new(
-            participation.query_execution_id(),
+            node_execution.query_execution_id(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            participation.worker_process_id(),
+            node_execution.worker_process_id(),
         )
     }
     fn generation() -> Generation {
@@ -183,21 +183,21 @@ mod tests {
         AdmissionStorage {
             loading: resource.clone(),
             accepted: resource.clone(),
-            participation: resource,
+            node_execution: resource,
         }
     }
-    fn port(ledger: &RuntimeLedger, participation: ParticipationRef) -> ScopeAdmissionPort {
+    fn port(ledger: &RuntimeLedger, node_execution: NodeExecutionRef) -> ScopeAdmissionPort {
         ScopeAdmissionPort::new(
             ledger.open_scope_next(None, generation()).unwrap(),
             generation(),
-            Some(participation),
+            Some(node_execution),
             storage(),
         )
     }
-    fn preparing(participation: ParticipationRef) -> AdmissionNeed {
+    fn preparing(node_execution: NodeExecutionRef) -> AdmissionNeed {
         AdmissionNeed::Preparation {
-            participation,
-            task: task(participation),
+            node_execution,
+            task: task(node_execution),
             generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
             bytes: 14,
         }
@@ -206,9 +206,9 @@ mod tests {
     #[test]
     fn a_successful_guard_is_scope_visible_before_return_and_bound_storage_waits_for_real_exit() {
         let ledger = RuntimeLedger::new(ResourceVector::default());
-        let participation = participation();
-        let mut port = port(&ledger, participation);
-        port.try_reserve(preparing(participation)).unwrap();
+        let node_execution = node_execution();
+        let mut port = port(&ledger, node_execution);
+        port.try_reserve(preparing(node_execution)).unwrap();
         assert_eq!(port.scope.snapshot().unwrap().work, 1);
         let mut guards = port.take_guards();
         let (mut work, mut bundle) = guards.pop().unwrap().bind(WorkKind::Business).unwrap();
@@ -228,10 +228,10 @@ mod tests {
     }
 
     #[test]
-    fn competing_participations_take_independent_original_work() {
+    fn competing_node_executions_take_independent_original_work() {
         let ledger = RuntimeLedger::new(ResourceVector::default());
-        let first = participation();
-        let second = ParticipationRef::new(
+        let first = node_execution();
+        let second = NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(393, 394), AttemptId::new(1).unwrap()).unwrap(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             first.worker_process_id(),

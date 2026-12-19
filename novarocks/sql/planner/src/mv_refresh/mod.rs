@@ -93,7 +93,7 @@ mod aggregate_vocabulary_tests {
 }
 
 /// SQL facts that the coordinator needs to atomically finalize the MV definition
-/// after provider publication. The values are observed during preparation;
+/// after connector publication. The values are observed during preparation;
 /// the coordinator never resolves catalog metadata itself.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvRefreshFinalizeFacts {

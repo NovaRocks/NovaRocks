@@ -36,7 +36,7 @@ use novarocks_control_runtime_core::{
 use novarocks_coordination_types::logical_port::AbortWorkerClosure;
 use novarocks_coordination_types::{IdSeed, OperationIds, logical_port as lp};
 use novarocks_execution_types::{
-    AbortCause, AbortParticipation, OperationOutcome, ParticipationReceipt, ParticipationState,
+    AbortCause, AbortNodeExecution, NodeExecutionReceipt, NodeExecutionState, OperationOutcome,
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_logical_execution::{LogicalActionId, effect::LogicalEffect};
@@ -47,8 +47,8 @@ fn action(n: u64) -> AttemptActionId {
 fn operation(n: u128) -> TaskOperationId {
     OperationIds::new(IdSeed::new(n, 17)).issue()
 }
-fn part(n: u128) -> ParticipationRef {
-    ParticipationRef::new(
+fn part(n: u128) -> NodeExecutionRef {
+    NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(41, 43), AttemptId::new(1).unwrap()).unwrap(),
         CoordinatorProcessId::try_from_bytes(operation(10).to_bytes()).unwrap(),
         WorkerProcessId::try_from_bytes(operation(n).to_bytes()).unwrap(),
@@ -57,8 +57,8 @@ fn part(n: u128) -> ParticipationRef {
 fn activation() -> AttemptActivationIdentity {
     AttemptActivationIdentity::from_parts(71, part(11).query_execution_id(), 8)
 }
-fn request() -> AbortParticipation {
-    AbortParticipation::new(operation(21), part(11), AbortCause::QueryFailed)
+fn request() -> AbortNodeExecution {
+    AbortNodeExecution::new(operation(21), part(11), AbortCause::QueryFailed)
 }
 fn key(n: u64) -> SendKey {
     SendKey {
@@ -68,13 +68,13 @@ fn key(n: u64) -> SendKey {
 }
 fn acknowledgement(
     outcome: OperationOutcome,
-    state: ParticipationState,
+    state: NodeExecutionState,
 ) -> OperationAcknowledgement {
     OperationAcknowledgement::worker_receipt(
         key(5).operation,
-        OperationKind::AbortParticipation,
+        OperationKind::AbortNodeExecution,
         outcome,
-        AckPayload::Participation(ParticipationReceipt::new(part(11), state)),
+        AckPayload::NodeExecution(NodeExecutionReceipt::new(part(11), state)),
     )
 }
 type Received = Arc<Mutex<Vec<novarocks_coordination_types::LogicalToAttempt>>>;
@@ -507,8 +507,8 @@ fn source_failure_fences_the_current_ticket_without_filling_a_control_input() {
 #[test]
 fn original_worker_receipts_are_retained_and_unknown_is_not_a_receipt() {
     for (outcome, state) in [
-        (OperationOutcome::Accepted, ParticipationState::Active),
-        (OperationOutcome::OwnerFailed, ParticipationState::Aborting),
+        (OperationOutcome::Accepted, NodeExecutionState::Active),
+        (OperationOutcome::OwnerFailed, NodeExecutionState::Aborting),
     ] {
         let slot = AbortReceiptSlot::new(key(5), part(11));
         slot.record(&acknowledgement(outcome, state)).unwrap();
@@ -521,7 +521,7 @@ fn original_worker_receipts_are_retained_and_unknown_is_not_a_receipt() {
     unknown
         .record(&OperationAcknowledgement::from_dispatch_result(
             key(6).operation,
-            OperationKind::AbortParticipation,
+            OperationKind::AbortNodeExecution,
             OperationDispatchResult::TransportUnknown,
             AckPayload::None,
         ))
@@ -531,7 +531,7 @@ fn original_worker_receipts_are_retained_and_unknown_is_not_a_receipt() {
     original
         .record(&acknowledgement(
             OperationOutcome::Accepted,
-            ParticipationState::TerminalRetained,
+            NodeExecutionState::TerminalRetained,
         ))
         .unwrap();
     assert_eq!(
@@ -549,7 +549,7 @@ fn exact_physical_generation_can_project_old_worker_closure_without_losing_newer
     newer
         .record(&OperationAcknowledgement::from_dispatch_result(
             key(6).operation,
-            OperationKind::AbortParticipation,
+            OperationKind::AbortNodeExecution,
             OperationDispatchResult::TransportUnknown,
             AckPayload::None,
         ))
@@ -557,7 +557,7 @@ fn exact_physical_generation_can_project_old_worker_closure_without_losing_newer
     older
         .record(&acknowledgement(
             OperationOutcome::Accepted,
-            ParticipationState::Aborting,
+            NodeExecutionState::Aborting,
         ))
         .unwrap();
     let port = novarocks_attempt::port_output::AttemptToLogical {
@@ -567,7 +567,7 @@ fn exact_physical_generation_can_project_old_worker_closure_without_losing_newer
             abort_action: action(21),
             generation: action(6),
             receipt_generation: Some(action(5)),
-            participation: part(11),
+            node_execution: part(11),
             operation_id: key(5).operation,
             settlement: novarocks_attempt::port_output::AbortIssueSettlement::Worker(
                 OperationOutcome::Accepted,

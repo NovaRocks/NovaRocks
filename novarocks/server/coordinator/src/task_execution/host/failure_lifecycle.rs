@@ -19,7 +19,7 @@
 
 use futures::task::AtomicWaker;
 use novarocks_execution_types::{
-    AbortCause, AbortParticipation, ParticipationRef, TaskOperationId,
+    AbortCause, AbortNodeExecution, NodeExecutionRef, TaskOperationId,
 };
 use std::{
     sync::{
@@ -30,7 +30,7 @@ use std::{
 };
 
 struct Member {
-    abort: AbortParticipation,
+    abort: AbortNodeExecution,
     started: AtomicBool,
 }
 
@@ -48,23 +48,23 @@ pub(crate) struct FailureLifecycle(Arc<LifecycleState>);
 pub(crate) struct LifecycleStarts(Arc<LifecycleState>);
 
 impl FailureLifecycle {
-    pub(crate) fn freeze(participations: impl ExactSizeIterator<Item = ParticipationRef>) -> Self {
-        let mut members = participations
-            .map(|participation| Member {
-                abort: AbortParticipation::new(
+    pub(crate) fn freeze(node_executions: impl ExactSizeIterator<Item = NodeExecutionRef>) -> Self {
+        let mut members = node_executions
+            .map(|node_execution| Member {
+                abort: AbortNodeExecution::new(
                     TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
                         .expect("fresh UUIDv7 is a valid TaskOperationId"),
-                    participation,
+                    node_execution,
                     AbortCause::QueryFailed,
                 ),
                 started: AtomicBool::new(false),
             })
             .collect::<Box<[_]>>();
-        members.sort_unstable_by_key(|member| member.abort.participation());
+        members.sort_unstable_by_key(|member| member.abort.node_execution());
         assert!(
             members
                 .windows(2)
-                .all(|pair| pair[0].abort.participation() != pair[1].abort.participation())
+                .all(|pair| pair[0].abort.node_execution() != pair[1].abort.node_execution())
         );
         Self(Arc::new(LifecycleState {
             members,
@@ -78,7 +78,7 @@ impl FailureLifecycle {
         LifecycleStarts(self.0.clone())
     }
 
-    pub(crate) fn started_participations(&self) -> Box<[ParticipationRef]> {
+    pub(crate) fn started_node_executions(&self) -> Box<[NodeExecutionRef]> {
         self.0
             .members
             .iter()
@@ -86,7 +86,7 @@ impl FailureLifecycle {
                 member
                     .started
                     .load(Ordering::Acquire)
-                    .then_some(member.abort.participation())
+                    .then_some(member.abort.node_execution())
             })
             .collect()
     }
@@ -94,7 +94,7 @@ impl FailureLifecycle {
     /// A delayed sender may reach its first poll after the Core failed. Wait
     /// for all original start authors to leave before finalizing the roster.
     /// Ownership moves once, so exact replays still yield a single abort.
-    pub(crate) async fn started_aborts(self) -> Box<[AbortParticipation]> {
+    pub(crate) async fn started_aborts(self) -> Box<[AbortNodeExecution]> {
         std::future::poll_fn(|cx| {
             self.0.quiesced.register(cx.waker());
             if self.0.authors.load(Ordering::Acquire) == 0 {
@@ -119,24 +119,24 @@ impl FailureLifecycle {
 }
 
 impl LifecycleStarts {
-    fn member(&self, participation: ParticipationRef) -> &Member {
+    fn member(&self, node_execution: NodeExecutionRef) -> &Member {
         let index = self
             .0
             .members
-            .binary_search_by_key(&participation, |row| row.abort.participation())
+            .binary_search_by_key(&node_execution, |row| row.abort.node_execution())
             .expect("backend lifecycle operation belongs to the original frozen roster");
         &self.0.members[index]
     }
 
-    pub(crate) fn record(&self, participation: ParticipationRef) {
-        self.member(participation)
+    pub(crate) fn record(&self, node_execution: NodeExecutionRef) {
+        self.member(node_execution)
             .started
             .store(true, Ordering::Release);
     }
 
     #[cfg(test)]
-    pub(crate) fn was_started(&self, participation: ParticipationRef) -> bool {
-        self.member(participation).started.load(Ordering::Acquire)
+    pub(crate) fn was_started(&self, node_execution: NodeExecutionRef) -> bool {
+        self.member(node_execution).started.load(Ordering::Acquire)
     }
 }
 
@@ -158,12 +158,12 @@ mod tests {
         let execution =
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
-        let sent = ParticipationRef::new(
+        let sent = NodeExecutionRef::new(
             execution,
             coordinator,
             novarocks_cluster_types::testkit::worker_process_id(),
         );
-        let untouched = ParticipationRef::new(
+        let untouched = NodeExecutionRef::new(
             execution,
             coordinator,
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -185,7 +185,7 @@ mod tests {
         let [abort] = &*aborts else {
             panic!("one original abort")
         };
-        assert_eq!(abort.participation(), sent);
+        assert_eq!(abort.node_execution(), sent);
         assert_eq!(abort.envelope().operation_id(), expected);
         assert_eq!(abort.cause(), AbortCause::QueryFailed);
     }

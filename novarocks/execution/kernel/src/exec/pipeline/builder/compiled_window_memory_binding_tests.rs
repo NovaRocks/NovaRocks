@@ -71,12 +71,9 @@ fn by_runtime_memory_ready_actual_compiled_window_operator_borrows_prepared_task
         .iter()
         .position(|node| matches!(node.kind(), ProgramNodeKind::Analytic { .. }))
         .unwrap();
-    let factory = CompiledWindowProcessorFactory::try_new(
-        program,
-        ProgramNodeId::new(node),
-        state.error_state(),
-    )
-    .unwrap();
+    let factory =
+        WindowOperatorFactory::try_new(program, ProgramNodeId::new(node), state.error_state())
+            .unwrap();
     // This bridge verifies the original runtime memory binding only.
     // Schema preparation is checked separately with its actual creator.
     let before = binding.memory_context().query().accounted_bytes();

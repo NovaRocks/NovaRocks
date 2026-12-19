@@ -201,7 +201,7 @@ impl MvRefreshTurnCustody {
                 self.waiting_io = false;
             }
             if self.job.is_none() {
-                let source = match self.cpu.provider_creator_source(&self.root) {
+                let source = match self.cpu.connector_creator_source(&self.root) {
                     Ok(source) => source,
                     Err(error) => return self.fail(MvTurnFailure::Admission(error)),
                 };
@@ -264,7 +264,7 @@ impl MvRefreshTurnCustody {
                 Original::Preparation(_) => self.waiting_io = true,
             }
             // A completed named I/O edge makes one subsequent pure turn
-            // eligible. It never executes Provider work on the CPU worker.
+            // eligible. It never executes Connector work on the CPU worker.
         }
     }
     pub(crate) fn preparation_original(&self) -> &Arc<MvRefreshPreparationOriginal> {

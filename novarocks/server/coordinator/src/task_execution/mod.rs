@@ -18,7 +18,7 @@
 //! Frozen task graphs, Backend intents, accepted protocol facts and original
 //! coordinator Sources hosted by the shared control runtime.
 //!
-//! Attempt Protocol owns Task and Participation decisions. Logical Execution
+//! Attempt Protocol owns Task and NodeExecution decisions. Logical Execution
 //! Protocol owns whole-execution decisions. Their final passive ports carry
 //! complete facts, while these application owners retain the original RPC
 //! I/O, payloads, Work, reports, joins and actual exit obligations.

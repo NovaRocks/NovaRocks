@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::PureProviderCompileError;
+use crate::PureConnectorCompileError;
 use crate::owned_copy::{ObservedCopy, WriterOwnedResourceFacts};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{
@@ -24,7 +24,7 @@ use novarocks_scalar_types::{
 };
 use std::{alloc::Layout, collections::TryReserveError, sync::Mutex};
 
-type Failure = PureProviderCompileError<ConnectorError>;
+type Failure = PureConnectorCompileError<ConnectorError>;
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
     CompileControlError::DeadlineExceeded,
@@ -48,7 +48,7 @@ impl Control {
 }
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert_eq!(phase, CompilePhase::ProviderValidation);
+        assert_eq!(phase, CompilePhase::ConnectorValidation);
         assert!(units <= 256);
         let mut trace = self.trace.lock().unwrap();
         let at = trace.len();
@@ -71,7 +71,7 @@ fn invoke(
     shape: &ConnectorWriteInputShape,
     control: &Control,
 ) -> Result<ConnectorWriteInputShape, Failure> {
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
     let mut admit = |_: &WriterOwnedResourceFacts| Ok(());
     let result = (|| {
         let mut context = ObservedCopy::new(16 << 20, &mut admit, &mut work)?;
@@ -289,7 +289,7 @@ fn known_role_and_table_resource_refusals_precede_pending_255_late_controls() {
         for role_preflight in [false, true] {
             let control = Control::refusing(1, cause.clone());
             let mut work =
-                CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+                CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
             let source = [11_u8; 255];
             let mut copied = [0_u8; 255];
             for (source, target) in source.iter().zip(&mut copied) {
@@ -334,7 +334,7 @@ fn actual_validation_and_copy_callbacks_keep_all_three_causes_and_ordinary_tail(
         if is_success {
             assert_eq!(outcome.unwrap(), *shape);
         } else {
-            assert!(matches!(outcome, Err(Failure::Provider(ref error))
+            assert!(matches!(outcome, Err(Failure::Connector(ref error))
                 if error.kind() == ConnectorErrorKind::InvalidRequest
                 && error.message() == "connector write input shape contains a duplicate field token or name"));
         }

@@ -17,7 +17,7 @@
 
 //! Exercise private read waiters and the original host exit barrier.
 
-use novarocks_worker_decisions::participation::ParticipationCommand;
+use novarocks_worker_decisions::node_execution::NodeExecutionCommand;
 mod reporter;
 use super::super::actors::{WorkerAction, WorkerActor};
 use super::super::task_publication::commit_task_projection;
@@ -25,7 +25,7 @@ use super::*;
 use crate::{
     control_admission::AdmissionStorage,
     control_runtime::{
-        actors::{ParticipationActor, ParticipationMessage, RequestMetadata, WorkerMessage},
+        actors::{NodeExecutionActor, NodeExecutionMessage, RequestMetadata, WorkerMessage},
         effect_dispatch::EffectDispatch,
         task::{TaskHostBinding, TaskHostRecord, TaskHostResources},
     },
@@ -49,14 +49,14 @@ use novarocks_control_runtime_core::{
 use novarocks_execution::runtime::execution_health::ExecutionHealth;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
-    ParticipationRef, SafeDetail, TaskConclusionProposal, TaskFailurePhase, TaskIdentity,
+    NodeExecutionRef, SafeDetail, TaskConclusionProposal, TaskFailurePhase, TaskIdentity,
     TaskOperationId,
     failure::{FailureClass, FailureFact, FailureProjection},
 };
-use novarocks_worker_decisions::participation::{ParticipationEffect, PhysicalFact};
+use novarocks_worker_decisions::node_execution::{NodeExecutionEffect, PhysicalFact};
 use novarocks_worker_decisions::{
     creation::{CreationCost, PayloadId},
-    participation::{ParticipationConfig, ParticipationCore, ParticipationInput},
+    node_execution::{NodeExecutionConfig, NodeExecutionCore, NodeExecutionInput},
     proposal_summary::{Diagnostic, ProposalSummary, SourceId},
     retention::MonotonicInstant,
 };
@@ -92,7 +92,7 @@ struct Fixture {
     host_port: Option<Arc<TaskRuntimePort>>,
     causal: Option<super::super::causal::TaskCausalInbox>,
     sources_retired: bool,
-    participation: ParticipationRef,
+    node_execution: NodeExecutionRef,
     // Exact SourceIds from the actual prefix, observed Committed before
     // its input record is retired. No failed-owner receipt is fabricated.
     core_consumed: Mutex<BTreeMap<SourceId, InputId>>,
@@ -138,7 +138,7 @@ impl Fixture {
                                 1
                             } else {
                                 0
-                            }) * ParticipationActor::BATCH_SLOTS,
+                            }) * NodeExecutionActor::BATCH_SLOTS,
                             replies: if index == 2 { 48 } else { 0 },
                             ..novarocks_control_runtime_core::owned_storage::OwnedSlotNeed::default(
                             )
@@ -155,24 +155,24 @@ impl Fixture {
             }
             obligation_pairs.push((work, capacity));
         }
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             QueryExecutionId::new(QueryId::new(551, 552), AttemptId::new(1).unwrap()).unwrap(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
         );
         let task = TaskIdentity::new(
-            participation.query_execution_id(),
+            node_execution.query_execution_id(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            participation.worker_process_id(),
+            node_execution.worker_process_id(),
         );
-        let config = ParticipationConfig {
+        let config = NodeExecutionConfig {
             client_timeout: std::time::Duration::from_secs(30),
             info_max_age: std::time::Duration::from_secs(60),
             metric_publish_interval: Duration::from_millis(100),
         };
-        let core = ParticipationCore::new(
-            participation,
+        let core = NodeExecutionCore::new(
+            node_execution,
             std::num::NonZeroU64::MIN,
             crate::control_runtime::actors::tests::initial_establishment(),
             config,
@@ -182,13 +182,13 @@ impl Fixture {
         let registration = runtime.register_supervised_bound(
                 actor(),
                 scope.clone(),
-                WorkerActor::Participation(Box::new(ParticipationActor::new(
+                WorkerActor::NodeExecution(Box::new(NodeExecutionActor::new(
                     core,
                     scope.clone(),
                     AdmissionStorage {
                         loading: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0,  root_read_holders: 1 }).unwrap()).loading.resources().unwrap(),
                         accepted: (crate::control_runtime_policy::ControlRuntimePolicy::try_new(crate::control_runtime_policy::IngressPositionLimits { ordinary_running: 1, ordinary_waiting: 0,  root_read_holders: 1 }).unwrap()).accepted.resources().unwrap(),
-                        participation: novarocks_control_runtime_core::capacity::ReservationResources::work_only(),
+                        node_execution: novarocks_control_runtime_core::capacity::ReservationResources::work_only(),
                     },
                     obligation_pairs[1].0.reference(),
                     obligation_pairs[2].0.reference(),
@@ -197,16 +197,16 @@ impl Fixture {
                     mailbox: [16, 16, 16, 1],
                     max_batches: 49,
                     max_effects_per_step:
-                        crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
+                        crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
                     max_dependencies_per_effect:
-                        crate::control_runtime::actors::ParticipationActor::BATCH_SLOTS,
-                    turn_budget: crate::control_runtime::actors::ParticipationActor::TURN_BUDGET,
-                    max_step_work: crate::control_runtime::actors::ParticipationActor::BATCH_COST,
+                        crate::control_runtime::actors::NodeExecutionActor::BATCH_SLOTS,
+                    turn_budget: crate::control_runtime::actors::NodeExecutionActor::TURN_BUDGET,
+                    max_step_work: crate::control_runtime::actors::NodeExecutionActor::BATCH_COST,
                 },
                 &obligation_pairs[0].0,
             )
             .unwrap_or_else(|(error, _)| panic!("actual actor admission: {error:?}"));
-        let dispatch = EffectDispatch::participation(runtime.clone(), actor(), 64);
+        let dispatch = EffectDispatch::node_execution(runtime.clone(), actor(), 64);
         let mut f = Self {
             ledger,
             scope,
@@ -217,7 +217,7 @@ impl Fixture {
             host_port: None,
             causal: None,
             sources_retired: false,
-            participation,
+            node_execution,
             core_consumed: Mutex::new(BTreeMap::new()),
             obligation_pairs,
             jobs: BTreeMap::new(),
@@ -227,20 +227,20 @@ impl Fixture {
         };
         for (command, request) in [
             (
-                ParticipationInput::MaterializationFinished {
+                NodeExecutionInput::MaterializationFinished {
                     result: Ok(crate::control_runtime::actors::tests::initial_materialized()),
                 },
                 None,
             ),
             (
-                ParticipationInput::Request(ParticipationCommand::Create {
+                NodeExecutionInput::Request(NodeExecutionCommand::Create {
                     task,
                     payload: PayloadId(1),
                 }),
                 Some(operation(1)),
             ),
             (
-                ParticipationInput::Loaded {
+                NodeExecutionInput::Loaded {
                     task,
                     result: Ok(CreationCost {
                         input_retained_bytes: 1,
@@ -250,7 +250,7 @@ impl Fixture {
                 },
                 None,
             ),
-            (ParticipationInput::Installed { task }, None),
+            (NodeExecutionInput::Installed { task }, None),
         ] {
             let input = f.send(command, request);
             f.drain();
@@ -263,9 +263,9 @@ impl Fixture {
             .as_ref()
             .expect("the actual LoadInput elected this Task")
     }
-    fn send(&self, command: ParticipationInput, request: Option<TaskOperationId>) -> InputId {
+    fn send(&self, command: NodeExecutionInput, request: Option<TaskOperationId>) -> InputId {
         let sources: Vec<_> = match &command {
-            ParticipationInput::Summary { summary, .. } => summary.candidate_sources().collect(),
+            NodeExecutionInput::Summary { summary, .. } => summary.candidate_sources().collect(),
             _ => Vec::new(),
         };
         let input = self
@@ -277,8 +277,8 @@ impl Fixture {
                 &self.obligation_pairs[2].0,
             )
             .unwrap()
-            .fill(WorkerMessage::Participation(
-                ParticipationMessage::Command {
+            .fill(WorkerMessage::NodeExecution(
+                NodeExecutionMessage::Command {
                     work: self.obligation_pairs[2].0.reference(),
                     command,
                     request: request.map(|operation| RequestMetadata {
@@ -343,32 +343,32 @@ impl Fixture {
         while let Some(ticket) = self.next() {
             if matches!(
                 &ticket.effect,
-                WorkerAction::Participation(ParticipationEffect::FinalizeTaskExecution { .. })
+                WorkerAction::NodeExecution(NodeExecutionEffect::FinalizeTaskExecution { .. })
             ) {
                 assert!(self.finalization.replace(ticket).is_none());
                 continue;
             }
             let publication = matches!(
                 ticket.effect,
-                WorkerAction::Participation(
-                    ParticipationEffect::PublishTask { .. }
-                        | ParticipationEffect::PublishMetrics { .. }
-                        | ParticipationEffect::LocalTaskProgress { .. }
-                        | ParticipationEffect::SummaryConsumed { .. }
-                        | ParticipationEffect::PublishConclusion { .. }
-                        | ParticipationEffect::RetireTask { .. }
+                WorkerAction::NodeExecution(
+                    NodeExecutionEffect::PublishTask { .. }
+                        | NodeExecutionEffect::PublishMetrics { .. }
+                        | NodeExecutionEffect::LocalTaskProgress { .. }
+                        | NodeExecutionEffect::SummaryConsumed { .. }
+                        | NodeExecutionEffect::PublishConclusion { .. }
+                        | NodeExecutionEffect::RetireTask { .. }
                 )
             );
             if publication {
                 self.commit(&ticket);
             }
             match &ticket.effect {
-                WorkerAction::Participation(ParticipationEffect::LoadInput { .. }) => {
+                WorkerAction::NodeExecution(NodeExecutionEffect::LoadInput { .. }) => {
                     let host = TaskHostRecord::adopt_loading(
                         &self.runtime,
                         &ticket,
                         &TaskHostBinding {
-                            participation: self.participation,
+                            node_execution: self.node_execution,
                             task_source: ActorId::new(2).unwrap(),
                             protocol_generation: generation(),
                             registration: self.registration.clone(),
@@ -382,7 +382,7 @@ impl Fixture {
                     assert!(self.port.replace(host.port()).is_none());
                     assert!(self.host.replace(host).is_none());
                 }
-                WorkerAction::Participation(ParticipationEffect::EnqueuePreparation {
+                WorkerAction::NodeExecution(NodeExecutionEffect::EnqueuePreparation {
                     reservation,
                     ..
                 }) => {
@@ -414,17 +414,17 @@ impl Fixture {
                 _ => {}
             }
             let counter = match &ticket.effect {
-                WorkerAction::Participation(ParticipationEffect::PublishFinalCounters(
+                WorkerAction::NodeExecution(NodeExecutionEffect::PublishFinalCounters(
                     counters,
                 )) => Some(counters.identity()),
                 _ => None,
             };
             let completion = matches!(
                 &ticket.effect,
-                WorkerAction::Participation(
-                    ParticipationEffect::HeaderProbed { .. }
-                        | ParticipationEffect::HeaderDecided { .. }
-                        | ParticipationEffect::RetainParticipation { .. }
+                WorkerAction::NodeExecution(
+                    NodeExecutionEffect::HeaderProbed { .. }
+                        | NodeExecutionEffect::HeaderDecided { .. }
+                        | NodeExecutionEffect::RetainNodeExecution { .. }
                 )
             );
             let reference = super::super::effect_dispatch::EffectRef {
@@ -564,7 +564,7 @@ impl Fixture {
 }
 
 impl Fixture {
-    fn command(&mut self, command: ParticipationInput) {
+    fn command(&mut self, command: NodeExecutionInput) {
         let input = self.send(command, None);
         assert!(self.pending_inputs.insert(input));
         self.drain();
@@ -676,11 +676,11 @@ impl Fixture {
     }
     fn retire_task(&mut self) {
         let task = self.port().identity();
-        self.command(ParticipationInput::CompletionIntent {
+        self.command(NodeExecutionInput::CompletionIntent {
             task,
             completed_output: Some(novarocks_execution_types::TaskOutputFacts::new(true)),
         });
-        self.command(ParticipationInput::CompletionExited {
+        self.command(NodeExecutionInput::CompletionExited {
             task,
             operators: None,
             counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -692,7 +692,7 @@ impl Fixture {
             PhysicalFact::OutputReleased,
             PhysicalFact::RootIdle,
         ] {
-            self.command(ParticipationInput::Physical { task, fact });
+            self.command(NodeExecutionInput::Physical { task, fact });
         }
         assert!(
             self.finalization.is_some(),
@@ -701,7 +701,7 @@ impl Fixture {
     }
     fn publish_ingress(&mut self) {
         let input = self.port().ingress().take_next_summary().unwrap();
-        self.command(ParticipationInput::Summary {
+        self.command(NodeExecutionInput::Summary {
             task: self.port().identity(),
             generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
             cut: input.cut,
@@ -715,7 +715,7 @@ impl Fixture {
         // authority and leaves its accepted status unchanged.
         assert!(self.finalization.is_none());
         let input = self.send(
-            ParticipationInput::Summary {
+            NodeExecutionInput::Summary {
                 task: self.port().identity(),
                 generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
                 cut: None,
@@ -726,7 +726,7 @@ impl Fixture {
         let ticket = self.next().unwrap();
         assert!(matches!(
             &ticket.effect,
-            WorkerAction::Participation(ParticipationEffect::SummaryConsumed { .. })
+            WorkerAction::NodeExecution(NodeExecutionEffect::SummaryConsumed { .. })
         ));
         self.commit_source_detachment(ticket);
         self.drain();
@@ -755,7 +755,7 @@ impl Fixture {
             .take()
             .expect("the original Core finalization");
         assert!(
-            matches!(&ticket.effect, WorkerAction::Participation(ParticipationEffect::FinalizeTaskExecution { task, .. }) if *task == self.port().identity())
+            matches!(&ticket.effect, WorkerAction::NodeExecution(NodeExecutionEffect::FinalizeTaskExecution { task, .. }) if *task == self.port().identity())
         );
         self.commit_source_detachment(ticket);
         self.drain();
@@ -873,7 +873,7 @@ fn a_sealed_observer_outlives_the_actual_port_and_scope_without_recreating_eithe
         detail: SafeDetail::truncating("actual final neutral diagnostic"),
         cleanup: true,
     });
-    f.command(ParticipationInput::Summary {
+    f.command(NodeExecutionInput::Summary {
         task: f.port().identity(),
         generation: crate::control_runtime::request_endpoint::local_key(generation().get()),
         cut: None,
@@ -1208,24 +1208,24 @@ fn missing_live_owner_is_an_error_and_never_a_created_fallback() {
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn an_early_participation_read_keeps_only_its_wakeup_until_sealing() {
+async fn an_early_node_execution_read_keeps_only_its_wakeup_until_sealing() {
     let (publisher, read) = tokio::sync::watch::channel(None);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let early = tokio::spawn(await_final_participation(read, deadline));
+    let early = tokio::spawn(await_final_node_execution(read, deadline));
     tokio::task::yield_now().await;
     assert!(!early.is_finished());
     assert_eq!(publisher.receiver_count(), 1);
-    assert!(publish_final_participation(
+    assert!(publish_final_node_execution(
         &publisher,
-        Ok(crate::FinalParticipationEvidence::none())
+        Ok(crate::FinalNodeExecutionEvidence::none())
     ));
-    assert!(!publish_final_participation(
+    assert!(!publish_final_node_execution(
         &publisher,
         Err(novarocks_execution_types::OperationOutcome::OwnerFailed)
     ));
     assert!(early.await.unwrap().unwrap().runtime_filter().is_none());
     assert_eq!(publisher.receiver_count(), 0);
-    let late = await_final_participation(publisher.subscribe(), deadline)
+    let late = await_final_node_execution(publisher.subscribe(), deadline)
         .await
         .unwrap();
     assert!(late.runtime_filter().is_none());
@@ -1237,12 +1237,12 @@ async fn cancel_timeout_and_owner_loss_retire_only_the_diagnostic_waiter() {
     use novarocks_execution_types::OperationOutcome;
     let (publisher, read) = tokio::sync::watch::channel(None);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let canceled = tokio::spawn(await_final_participation(read, deadline));
+    let canceled = tokio::spawn(await_final_node_execution(read, deadline));
     tokio::task::yield_now().await;
     canceled.abort();
     assert!(canceled.await.unwrap_err().is_cancelled());
     assert_eq!(publisher.receiver_count(), 0);
-    let timeout = await_final_participation(
+    let timeout = await_final_node_execution(
         publisher.subscribe(),
         std::time::Instant::now() + std::time::Duration::from_millis(1),
     )
@@ -1252,7 +1252,7 @@ async fn cancel_timeout_and_owner_loss_retire_only_the_diagnostic_waiter() {
     let waiting = publisher.subscribe();
     drop(publisher);
     assert_eq!(
-        await_final_participation(waiting, deadline)
+        await_final_node_execution(waiting, deadline)
             .await
             .unwrap_err(),
         OperationOutcome::Gone
@@ -1264,23 +1264,23 @@ async fn failed_owner_preserves_one_decision_when_the_sealing_worker_returns_lat
     use novarocks_execution_types::OperationOutcome;
     let (publisher, read) = tokio::sync::watch::channel(None);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let early = tokio::spawn(await_final_participation(read, deadline));
+    let early = tokio::spawn(await_final_node_execution(read, deadline));
     tokio::task::yield_now().await;
     assert!(!early.is_finished());
-    assert!(publish_final_participation(
+    assert!(publish_final_node_execution(
         &publisher,
         Err(OperationOutcome::OwnerFailed)
     ));
-    assert!(!publish_final_participation(
+    assert!(!publish_final_node_execution(
         &publisher,
-        Ok(crate::FinalParticipationEvidence::none())
+        Ok(crate::FinalNodeExecutionEvidence::none())
     ));
     assert_eq!(
         early.await.unwrap().unwrap_err(),
         OperationOutcome::OwnerFailed
     );
     assert_eq!(
-        await_final_participation(publisher.subscribe(), deadline)
+        await_final_node_execution(publisher.subscribe(), deadline)
             .await
             .unwrap_err(),
         OperationOutcome::OwnerFailed

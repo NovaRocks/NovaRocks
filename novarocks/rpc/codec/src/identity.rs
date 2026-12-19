@@ -19,7 +19,7 @@
 
 use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_execution_types::task_execution::identity::{
-    ParticipationRef, TaskIdentity, TaskOperationId,
+    NodeExecutionRef, TaskIdentity, TaskOperationId,
 };
 use novarocks_execution_types::{StageId, TaskId};
 use novarocks_proto::novarocks;
@@ -115,21 +115,21 @@ pub fn encode_task_identity(value: TaskIdentity) -> novarocks::TaskIdentity {
 }
 
 /// Decodes an exact query context reference.
-pub fn decode_participation_ref(
-    src: &novarocks::ParticipationRef,
+pub fn decode_node_execution_ref(
+    src: &novarocks::NodeExecutionRef,
     path: FieldPath,
-) -> Result<ParticipationRef, ProtocolError> {
+) -> Result<NodeExecutionRef, ProtocolError> {
     let execution = src.query_execution_id.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("query_execution_id"),
-            "participation requires a query execution id",
+            "node execution requires a query execution id",
         )
     })?;
     let execution = decode_query_execution_id(execution)?;
     let coordinator = src.coordinator_process_id.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("coordinator_process_id"),
-            "participation requires a coordinator process id",
+            "node execution requires a coordinator process id",
         )
     })?;
     let coordinator =
@@ -137,7 +137,7 @@ pub fn decode_participation_ref(
     let backend = src.worker_process_id.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("worker_process_id"),
-            "participation requires a backend process id",
+            "node execution requires a backend process id",
         )
     })?;
     let backend = decode_worker_process_id(
@@ -145,11 +145,11 @@ pub fn decode_participation_ref(
         path.field("worker_process_id"),
         "identity must be exactly 16 bytes",
     )?;
-    Ok(ParticipationRef::new(execution, coordinator, backend))
+    Ok(NodeExecutionRef::new(execution, coordinator, backend))
 }
 
-pub fn encode_participation_ref(value: ParticipationRef) -> novarocks::ParticipationRef {
-    novarocks::ParticipationRef {
+pub fn encode_node_execution_ref(value: NodeExecutionRef) -> novarocks::NodeExecutionRef {
+    novarocks::NodeExecutionRef {
         query_execution_id: Some(encode_query_execution_id(value.query_execution_id())),
         coordinator_process_id: Some(encode_coordinator_process_id(
             value.coordinator_process_id(),

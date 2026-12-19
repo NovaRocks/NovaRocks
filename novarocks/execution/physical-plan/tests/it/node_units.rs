@@ -388,30 +388,26 @@ fn two_real_window_calls_cannot_share_a_relational_identity() {
 
 fn scan_with_guarantee(residual: bool, scope: RootScope) -> (FragmentBuilder, NodeId) {
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationKind,
-        ConnectorReadRelationPayload,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+        ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding,
+        ConnectorReadRelationKind, ConnectorReadRelationPayload,
     };
-    let instance = ConnectorInstanceId::parse("fixture").unwrap();
+    let selected_catalog_name = CatalogName::parse("fixture").unwrap();
     let binding = ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let payload = |category, byte| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),
             vec![byte].into(),
         )
     };
-    let column = ProviderColumnReference {
+    let column = ConnectorColumnReference {
         column_payload: payload(ConnectorCodecCategory::ReadColumn, 33),
     };
     let mut builder = FragmentBuilder::new(FragmentId::new(0));
@@ -419,7 +415,7 @@ fn scan_with_guarantee(residual: bool, scope: RootScope) -> (FragmentBuilder, No
     let value = builder
         .add_value(
             boolean(false),
-            ValueOrigin::ProviderField {
+            ValueOrigin::ConnectorField {
                 scan_node: node,
                 field: column.clone(),
             },
@@ -439,7 +435,7 @@ fn scan_with_guarantee(residual: bool, scope: RootScope) -> (FragmentBuilder, No
     };
     let relation = Relation::Metadata(MetadataRelation {
         kind: MetadataRelationKind::try_new("iceberg.manifest.entries").unwrap(),
-        read: ProviderReadReference {
+        read: ConnectorReadReference {
             binding: binding.clone(),
             input_version: ExactInputVersion::try_new(vec![9]).unwrap(),
             relation: ConnectorReadRelationPayload::new(
@@ -471,9 +467,9 @@ fn scan_with_guarantee(residual: bool, scope: RootScope) -> (FragmentBuilder, No
                 columns: Box::new([value]),
             },
             kind: NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(relation),
-                provider_outputs: Box::new([(column, value)]),
+                connector_outputs: Box::new([(column, value)]),
                 residuals: if residual {
                     Box::new([root])
                 } else {
@@ -522,12 +518,12 @@ fn scan_guarantee_can_reference_the_existing_residual_root() {
     assert_eq!(fragment.unit(node).unwrap().roots().len(), 1);
 }
 #[test]
-fn metadata_guarantee_root_still_requires_exact_provider_scope() {
+fn metadata_guarantee_root_still_requires_exact_connector_scope() {
     let (builder, node) = scan_with_guarantee(false, RootScope::AllPorts);
     rejects_with(
         builder,
         node,
-        "scan guarantee requires a TruthOnly root over the provider port",
+        "scan guarantee requires a TruthOnly root over the connector port",
     );
 }
 

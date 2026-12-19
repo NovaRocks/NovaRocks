@@ -395,7 +395,7 @@ impl ExecutionFailure {
     }
 
     /// Render neutral facts, typed locations and explicitly public row facts.
-    /// A provider's arbitrary Display is local source material even when bounded.
+    /// A connector's arbitrary Display is local source material even when bounded.
     pub fn safe_detail(&self) -> novarocks_execution_types::status::SafeDetail {
         use novarocks_failure_types::FailureProjection;
         self.safe_detail_for_fact(self.failure_fact())
@@ -948,10 +948,10 @@ mod tests {
     }
 
     #[test]
-    fn status_diagnostic_uses_facts_without_copying_arbitrary_provider_text() {
+    fn status_diagnostic_uses_facts_without_copying_arbitrary_connector_text() {
         use super::super::connector_failure::{ConnectorCallFailure, ConnectorOperation};
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-        let secret = "private-provider-credential-marker";
+        let secret = "private-connector-credential-marker";
         let source = ConnectorError::new(ConnectorErrorKind::PermissionDenied, secret);
         let failure: ExecutionFailure =
             ConnectorCallFailure::new(ConnectorOperation::ReadPage, source.clone()).into();
@@ -979,7 +979,7 @@ mod tests {
         struct ProducerCause(u16);
         impl std::fmt::Display for ProducerCause {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("private-provider-url-principal-credential-marker")
+                f.write_str("private-connector-url-principal-credential-marker")
             }
         }
         impl std::error::Error for ProducerCause {}
@@ -1009,12 +1009,12 @@ mod tests {
                 safe.as_str(),
                 format!("Dependency failure (reason 23:{code}) at operator 7 during Pull")
             );
-            assert!(!safe.as_str().contains("private-provider"));
+            assert!(!safe.as_str().contains("private-connector"));
             let ExecutionFailureCause::Connector(call) = failure.cause() else {
                 panic!("connector must retain its original source");
             };
             assert_eq!(call.cause(), &source);
-            assert!(call.cause().message().contains("private-provider"));
+            assert!(call.cause().message().contains("private-connector"));
         }
     }
 

@@ -19,13 +19,13 @@ PLAN FRAGMENT 1
   2:PROJECT [k] stats={rows=1000}
     3:SCAN ${case_db}.oq12_stats_set_l stats={rows=1000}
          TABLE: ${case_db}.oq12_stats_set_l
-         provider-filter scan=pr0 disposition=not-offered
+         connector-filter scan=cr0 disposition=not-offered
          columns: k
          min-max stats
   4:PROJECT [k] stats={rows=600}
     5:SCAN ${case_db}.oq12_stats_set_r stats={rows=600}
          TABLE: ${case_db}.oq12_stats_set_r
-         provider-filter scan=pr1 disposition=not-offered
+         connector-filter scan=cr1 disposition=not-offered
          columns: k
          min-max stats
 
@@ -61,13 +61,13 @@ PLAN FRAGMENT 2
     5:PROJECT [k] stats={rows=1000}
       6:SCAN ${case_db}.oq12_stats_set_l stats={rows=1000}
            TABLE: ${case_db}.oq12_stats_set_l
-           provider-filter scan=pr0 disposition=not-offered
+           connector-filter scan=cr0 disposition=not-offered
            columns: k
            min-max stats
     7:PROJECT [k] stats={rows=600}
       8:SCAN ${case_db}.oq12_stats_set_r stats={rows=600}
            TABLE: ${case_db}.oq12_stats_set_r
-           provider-filter scan=pr1 disposition=not-offered
+           connector-filter scan=cr1 disposition=not-offered
            columns: k
            min-max stats
 
@@ -102,7 +102,7 @@ PLAN FRAGMENT 2
 4:PROJECT [k] stats={rows=1000}
   5:SCAN ${case_db}.oq12_stats_set_l stats={rows=1000}
        TABLE: ${case_db}.oq12_stats_set_l
-       provider-filter scan=pr0 disposition=not-offered
+       connector-filter scan=cr0 disposition=not-offered
        columns: k
        min-max stats
 PLAN FRAGMENT 3
@@ -116,7 +116,7 @@ PLAN FRAGMENT 3
 6:PROJECT [k] stats={rows=600}
   7:SCAN ${case_db}.oq12_stats_set_r stats={rows=600}
        TABLE: ${case_db}.oq12_stats_set_r
-       provider-filter scan=pr1 disposition=not-offered
+       connector-filter scan=cr1 disposition=not-offered
        columns: k
        min-max stats
 
@@ -151,7 +151,7 @@ PLAN FRAGMENT 2
 4:PROJECT [k] stats={rows=1000}
   5:SCAN ${case_db}.oq12_stats_set_l stats={rows=1000}
        TABLE: ${case_db}.oq12_stats_set_l
-       provider-filter scan=pr0 disposition=not-offered
+       connector-filter scan=cr0 disposition=not-offered
        columns: k
        min-max stats
 PLAN FRAGMENT 3
@@ -165,6 +165,6 @@ PLAN FRAGMENT 3
 6:PROJECT [k] stats={rows=600}
   7:SCAN ${case_db}.oq12_stats_set_r stats={rows=600}
        TABLE: ${case_db}.oq12_stats_set_r
-       provider-filter scan=pr1 disposition=not-offered
+       connector-filter scan=cr1 disposition=not-offered
        columns: k
        min-max stats

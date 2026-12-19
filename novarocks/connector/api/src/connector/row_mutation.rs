@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned row-mutation admission and signed match contract.
+//! Connector-owned row-mutation admission and signed match contract.
 //! Design: ADR-0049 (docs/adr/ADR-0049-provider-row-mutation-strategy-identity-routes-and-cohorts.md)
 
 use std::collections::{HashMap, HashSet};
@@ -28,9 +28,9 @@ use sha2::{Digest, Sha256};
 use novarocks_connector_types::ConnectorRowMutationEffect;
 
 use super::{
-    ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ConnectorRequestContext,
-    ConnectorTableHandle, ConnectorWriteBaseVersion, ConnectorWriteFieldToken,
-    ConnectorWriteOperationId, ConnectorWriteTargetRef, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+    ConnectorError, ConnectorErrorKind, ConnectorRequestContext, ConnectorTableHandle,
+    ConnectorWriteBaseVersion, ConnectorWriteFieldToken, ConnectorWriteOperationId,
+    ConnectorWriteTargetRef, LocalConnectorBindingKey, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
 };
 
 #[cfg(test)]
@@ -109,7 +109,7 @@ pub struct ConnectorMutationSourceField {
 }
 
 impl ConnectorMutationSourceField {
-    /// Preserve the original provider Field and carry its independently
+    /// Preserve the original connector Field and carry its independently
     /// authored complete value binding. Source attributes decide no domain.
     pub fn try_new_typed(
         token: ConnectorWriteFieldToken,
@@ -159,7 +159,7 @@ pub struct ConnectorMutationTargetField {
 }
 
 impl ConnectorMutationTargetField {
-    /// Preserve the original provider Field and carry its independently
+    /// Preserve the original connector Field and carry its independently
     /// authored complete value binding. Source attributes decide no domain.
     pub fn try_new_typed(
         token: ConnectorWriteFieldToken,
@@ -187,7 +187,7 @@ impl ConnectorMutationTargetField {
         })
     }
 
-    /// Seal the exact provider field that supplies the same declared scalar
+    /// Seal the exact connector field that supplies the same declared scalar
     /// temporal value through its format-specific read projection.
     pub fn with_temporal_match_source(
         mut self,
@@ -293,11 +293,11 @@ impl ConnectorMutationEffectField {
     }
 }
 
-/// A provider-signed match layout. Identity and before/after values
+/// A connector-signed match layout. Identity and before/after values
 /// are token-bound, not inferred from column names.
 #[derive(Clone, Debug)]
 pub struct ConnectorMutationMatchContract {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     table: ConnectorTableHandle,
     base_version: ConnectorWriteBaseVersion,
     identity_fields: Vec<ConnectorMutationSourceField>,
@@ -308,7 +308,7 @@ pub struct ConnectorMutationMatchContract {
 
 impl ConnectorMutationMatchContract {
     pub fn try_new(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         table: ConnectorTableHandle,
         base_version: ConnectorWriteBaseVersion,
         identity_fields: Vec<ConnectorMutationSourceField>,
@@ -329,7 +329,7 @@ impl ConnectorMutationMatchContract {
     }
 
     pub fn try_new_observed(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         table: ConnectorTableHandle,
         base_version: ConnectorWriteBaseVersion,
         identity_fields: Vec<ConnectorMutationSourceField>,
@@ -339,7 +339,7 @@ impl ConnectorMutationMatchContract {
         mut check_active: impl FnMut() -> Result<(), ConnectorError>,
     ) -> Result<Self, ConnectorError> {
         check_active()?;
-        if table.owner() != &owner.instance_id || identity_fields.is_empty() {
+        if table.owner() != &owner.catalog_name || identity_fields.is_empty() {
             return Err(invalid_match(
                 "row-mutation match contract needs an exact owner and identity",
             ));
@@ -408,7 +408,7 @@ impl ConnectorMutationMatchContract {
         })
     }
 
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
     pub fn table(&self) -> &ConnectorTableHandle {
@@ -461,7 +461,7 @@ impl ConnectorMutationRouteInput {
 }
 
 /// An ordinary Current occurrence of the physical table admitted by a row mutation.
-/// The provider projects the original current schema at the signed base snapshot.
+/// The connector projects the original current schema at the signed base snapshot.
 #[derive(Clone, Debug)]
 pub struct ConnectorRowMutationCurrent {
     identity: super::ConnectorTableIdentity,
@@ -539,11 +539,11 @@ impl ConnectorRowMutationCurrent {
     }
 }
 
-/// Provider-signed, pure planning result. The payload is opaque to Core and
-/// must be consumed with this exact operation and provider generation.
+/// Connector-signed, pure planning result. The payload is opaque to Core and
+/// must be consumed with this exact operation and connector generation.
 #[derive(Clone)]
 pub struct ConnectorRowMutationPreparation {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     operation_id: ConnectorWriteOperationId,
     table: ConnectorTableHandle,
     match_source: ConnectorTableHandle,
@@ -562,10 +562,10 @@ pub struct ConnectorRowMutationPreparation {
 impl ConnectorRowMutationPreparation {
     #[expect(
         clippy::too_many_arguments,
-        reason = "The public constructor validates all frozen preparation facts together before sealing the provider payload"
+        reason = "The public constructor validates all frozen preparation facts together before sealing the connector payload"
     )]
     pub fn try_new(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation_id: ConnectorWriteOperationId,
         table: ConnectorTableHandle,
         match_source: ConnectorTableHandle,
@@ -600,7 +600,7 @@ impl ConnectorRowMutationPreparation {
         reason = "observe the original preparation facts before issuing an identity"
     )]
     pub fn try_new_observed(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation_id: ConnectorWriteOperationId,
         table: ConnectorTableHandle,
         match_source: ConnectorTableHandle,
@@ -615,8 +615,8 @@ impl ConnectorRowMutationPreparation {
         mut check_active: impl FnMut() -> Result<(), ConnectorError>,
     ) -> Result<Self, ConnectorError> {
         check_active()?;
-        if table.owner() != &owner.instance_id
-            || match_source.owner() != &owner.instance_id
+        if table.owner() != &owner.catalog_name
+            || match_source.owner() != &owner.catalog_name
             || match_contract.owner() != &owner
             || match_contract.table() != &table
             || match_contract.base_version() != &base_version
@@ -735,7 +735,7 @@ impl ConnectorRowMutationPreparation {
         &self,
         table: &super::ConnectorTableMetadata,
     ) -> Result<ConnectorRowMutationCurrent, ConnectorError> {
-        if table.table != self.table || table.identity.instance_id != self.owner.instance_id {
+        if table.table != self.table || table.identity.catalog_name != self.owner.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "Current row mutation read requires the signed original table",
@@ -756,7 +756,7 @@ impl ConnectorRowMutationPreparation {
         })
     }
 
-    /// Hand the provider its original signed preparation at write-session admission.
+    /// Hand the connector its original signed preparation at write-session admission.
     pub fn admission(&self) -> super::write_stack::session::ConnectorRowMutationAdmission {
         super::ConnectorProcessLocalPayload::new(
             self.owner.clone(),
@@ -764,7 +764,7 @@ impl ConnectorRowMutationPreparation {
         )
     }
 
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
     pub const fn operation_id(&self) -> ConnectorWriteOperationId {
@@ -773,13 +773,13 @@ impl ConnectorRowMutationPreparation {
     pub fn table(&self) -> &ConnectorTableHandle {
         &self.table
     }
-    /// Exact provider-signed source handle for the SQL match phase. This may
-    /// differ from [`Self::table`] when a named ref is not the provider's
+    /// Exact connector-signed source handle for the SQL match phase. This may
+    /// differ from [`Self::table`] when a named ref is not the connector's
     /// current/default ref.
     pub fn match_source(&self) -> &ConnectorTableHandle {
         &self.match_source
     }
-    /// Exact provider-signed Arrow schema produced when scanning [`Self::table`]
+    /// Exact connector-signed Arrow schema produced when scanning [`Self::table`]
     /// for the match phase of this admitted row mutation.
     pub fn match_source_schema(&self) -> &SchemaRef {
         &self.match_source_schema
@@ -815,11 +815,11 @@ impl ConnectorRowMutationPreparation {
     pub const fn strategy(&self) -> ConnectorRowMutationStrategy {
         self.strategy
     }
-    /// A provider-supplied identifier for the target ref's base state, meant to
+    /// A connector-supplied identifier for the target ref's base state, meant to
     /// be persisted by the application's durable DML journal and shown to
     /// operators.
     ///
-    /// Core stores and echoes this value; it never compares it against provider
+    /// Core stores and echoes this value; it never compares it against connector
     /// internals, orders two of them, or derives read authority from it. Read
     /// authority remains [`Self::base_version`], which stays opaque. `None`
     /// means the target ref has no base state yet.
@@ -844,8 +844,8 @@ pub struct ConnectorRowMutationPreparationRequest {
 }
 
 impl ConnectorRowMutationPreparationRequest {
-    pub fn validate(&self, owner: &ConnectorProviderBindingKey) -> Result<(), ConnectorError> {
-        if self.table.owner() != &owner.instance_id {
+    pub fn validate(&self, owner: &LocalConnectorBindingKey) -> Result<(), ConnectorError> {
+        if self.table.owner() != &owner.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "row-mutation request table is foreign to the exact lease",
@@ -857,7 +857,7 @@ impl ConnectorRowMutationPreparationRequest {
 
 // Boxing the prepared variant would only move the cost behind a pointer on a
 // control-plane value that is constructed once per row-mutation admission, and
-// it would change a frozen SPI shape that providers and Core both match on.
+// it would change a frozen SPI shape that connectors and Core both match on.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub enum ConnectorRowMutationPreparationOutcome {
@@ -889,7 +889,7 @@ fn validate_payload(payload: &Bytes) -> Result<(), ConnectorError> {
     if payload.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES {
         return Err(ConnectorError::new(
             ConnectorErrorKind::ResourceExhausted,
-            "row-mutation provider payload exceeds hard limit",
+            "row-mutation connector payload exceeds hard limit",
         ));
     }
     Ok(())
@@ -1184,13 +1184,12 @@ mod tests {
     fn preparation_with_base_version_ordinal(
         base_version_ordinal: Option<i64>,
     ) -> ConnectorRowMutationPreparation {
-        let instance_id =
-            super::super::ConnectorInstanceId::parse("iceberg").expect("valid instance ID");
-        let owner = ConnectorProviderBindingKey {
-            instance_id: instance_id.clone(),
-            incarnation: super::super::ProviderBindingEpoch::from_bytes([7u8; 16]),
+        let catalog_name = super::super::CatalogName::parse("iceberg").expect("valid catalog name");
+        let owner = LocalConnectorBindingKey {
+            catalog_name: catalog_name.clone(),
+            incarnation: super::super::LocalConnectorBindingEpoch::from_bytes([7u8; 16]),
         };
-        let table = ConnectorTableHandle::try_new(instance_id, Bytes::from_static(b"table"))
+        let table = ConnectorTableHandle::try_new(catalog_name, Bytes::from_static(b"table"))
             .expect("table");
         let base_version =
             ConnectorWriteBaseVersion::try_new(Bytes::from_static(b"base")).expect("base version");
@@ -1560,7 +1559,7 @@ mod typed_execution_fields_tests {
         );
         let source = Field::new("document", carrier, true).with_metadata(HashMap::from([(
             "nr.logical.type".into(),
-            "uninterpreted provider attribute".into(),
+            "uninterpreted connector attribute".into(),
         )]));
         let token = ConnectorWriteFieldToken::from_bytes([2; 32]);
         let field =
@@ -1678,15 +1677,16 @@ mod typed_match_contract_tests {
         after_type: FunctionValueType,
         after_attributes: HashMap<String, String>,
     ) -> ConnectorMutationMatchContract {
-        let instance = super::super::ConnectorInstanceId::parse("iceberg").unwrap();
-        let owner = ConnectorProviderBindingKey {
-            instance_id: instance.clone(),
-            incarnation: super::super::ProviderBindingEpoch::from_bytes([8; 16]),
+        let selected_catalog_name = super::super::CatalogName::parse("iceberg").unwrap();
+        let owner = LocalConnectorBindingKey {
+            catalog_name: selected_catalog_name.clone(),
+            incarnation: super::super::LocalConnectorBindingEpoch::from_bytes([8; 16]),
         };
         let identity = ConnectorWriteFieldToken::from_bytes([1; 32]);
         ConnectorMutationMatchContract::try_new(
             owner,
-            ConnectorTableHandle::try_new(instance, Bytes::from_static(b"table")).unwrap(),
+            ConnectorTableHandle::try_new(selected_catalog_name, Bytes::from_static(b"table"))
+                .unwrap(),
             ConnectorWriteBaseVersion::try_new(Bytes::from_static(b"base")).unwrap(),
             vec![
                 ConnectorMutationSourceField::try_new_typed(

@@ -120,9 +120,9 @@ pub(crate) struct InternalDomainEof {
 }
 
 pub(crate) enum InternalDomainSlot {
-    // Only a closed worker completion marker. Provider facts/capabilities stay
+    // Only a closed worker completion marker. Connector facts/capabilities stay
     // in its original packet, never disguised as a result domain payload.
-    ProviderCreatorFinished,
+    ConnectorCreatorFinished,
     Collecting {
         state: Box<InternalDomainState>,
         #[cfg(test)]

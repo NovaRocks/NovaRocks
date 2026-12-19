@@ -38,7 +38,7 @@ pub fn data_file_path_digest(canonical_fragment: &[u8]) -> Option<String> {
 }
 
 fn data_file_path(canonical_fragment: &[u8]) -> Option<&[u8]> {
-    // ConnectorCommitFragment.provider_payload and the public provider header.
+    // ConnectorCommitFragment.connector_payload and the public connector header.
     let envelope = borrowed_message_field(canonical_fragment, 1)?;
     let header = borrowed_message_field(envelope, 1)?;
     if borrowed_message_field(header, 1)? != b"iceberg" {
@@ -575,7 +575,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn data_file_diagnostic_borrows_the_canonical_path_and_checks_the_provider() {
+    fn data_file_diagnostic_borrows_the_canonical_path_and_checks_the_connector() {
         use crate::wire::dto::{IcebergCommitFragment, IcebergDataFileArtifact};
         use novarocks_proto::{connector_common, connector_write};
         use prost::Message;
@@ -593,11 +593,11 @@ mod tests {
             ),
             ..Default::default()
         };
-        let encode = |provider| {
+        let encode = |connector| {
             connector_write::ConnectorCommitFragment {
-                provider_payload: Some(connector_common::ConnectorEncodedPayload {
+                connector_payload: Some(connector_common::ConnectorEncodedPayload {
                     header: Some(connector_common::ConnectorEnvelopeHeader {
-                        provider_id: provider,
+                        connector_name: connector,
                         ..Default::default()
                     }),
                     payload: private.encode_to_vec(),

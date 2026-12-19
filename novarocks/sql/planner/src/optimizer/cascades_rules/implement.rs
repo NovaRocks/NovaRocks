@@ -1713,7 +1713,7 @@ impl Rule for ValuesToPhysical {
     }
 }
 
-/// Declaration-only metadata leaf; provider completion supplies data later.
+/// Declaration-only metadata leaf; connector completion supplies data later.
 pub(crate) struct SystemTableToPhysical;
 impl Rule for SystemTableToPhysical {
     fn name(&self) -> &str {

@@ -46,7 +46,7 @@ use novarocks_coordination_types::{
     MonotonicInstant, OperationIds, QueryExecutionError,
     logical_port::{AttemptToLogical, AttemptToLogicalBody, LogicalToAttempt},
 };
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_logical_execution::{
     LogicalExecutionCore, LogicalRequestToken,
@@ -81,12 +81,12 @@ pub(super) fn activation() -> AttemptActivationIdentity {
 pub(super) fn request_token(n: u64) -> LogicalRequestToken {
     LogicalRequestToken::new(NonZeroU64::new(n).unwrap())
 }
-pub(super) fn participations(n: usize) -> Vec<ParticipationRef> {
+pub(super) fn node_executions(n: usize) -> Vec<NodeExecutionRef> {
     let mut ids = OperationIds::new(IdSeed::new(41, 1));
     let coordinator = CoordinatorProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap();
     (0..n)
         .map(|_| {
-            ParticipationRef::new(
+            NodeExecutionRef::new(
                 activation().execution(),
                 coordinator,
                 WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
@@ -116,7 +116,7 @@ pub(super) fn start() -> LogicalStart {
         },
         first_attempt: InitialAttempt {
             activation: activation(),
-            participations: Box::new([]),
+            node_executions: Box::new([]),
         },
         statement_deadline: None,
         id_seed: IdSeed::new(7, 100),

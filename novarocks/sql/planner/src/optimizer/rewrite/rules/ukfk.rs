@@ -803,7 +803,7 @@ mod tests {
     use arrow::datatypes::{Field, Schema};
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity,
+        CatalogName, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity,
         ConnectorTablePlanningFacts, ConnectorTableUniqueConstraint,
     };
 
@@ -1619,7 +1619,7 @@ mod tests {
     }
 
     #[test]
-    fn sqlx2_ukfk_facts_match_typed_connector_constraints() {
+    fn sqlx2_ukfk_facts_match_connector_constraints() {
         let schema = Arc::new(Schema::new(vec![Field::new(
             "customer_id",
             DataType::Int64,
@@ -1640,7 +1640,7 @@ mod tests {
             vec![ConnectorTableForeignKeyConstraint::new(
                 vec![0],
                 ConnectorTableIdentity {
-                    instance_id: ConnectorInstanceId::parse("iceberg").expect("valid instance ID"),
+                    catalog_name: CatalogName::parse("iceberg").expect("valid catalog name"),
                     namespace: Arc::from("sales"),
                     table: Arc::from("customers"),
                 },

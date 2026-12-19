@@ -17,23 +17,22 @@
 
 use super::*;
 use crate::{
+    physical_connector_binding_v2::{
+        ConnectorBindingProjectionLimits, decode_connector_bindings, encode_connector_bindings,
+    },
     physical_connector_payload_v2::{
         ConnectorPayloadProjectionLimits, decode_connector_payloads, encode_connector_payloads,
     },
-    physical_provider_binding_v2::{
-        ProviderBindingProjectionLimits, decode_provider_bindings, encode_provider_bindings,
-    },
-    physical_provider_read_v2::{
-        ProviderReadProjectionLimits, decode_provider_reads, encode_provider_reads,
+    physical_connector_read_v2::{
+        ConnectorReadProjectionLimits, decode_connector_reads, encode_connector_reads,
     },
     physical_type_v2::{TypeProjectionLimits, decode_type_table, encode_type_table_sources},
 };
 use arrow::datatypes::{DataType, Field};
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadBinding, ConnectorReadInputVersion, ConnectorReadRelationKind,
-    ConnectorReadRelationPayload,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadInputVersion,
+    ConnectorReadRelationKind, ConnectorReadRelationPayload,
 };
 use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::sync::{Arc, Mutex};
@@ -97,8 +96,8 @@ fn limits() -> RelationProjectionLimits {
         properties: property_limits(),
     }
 }
-fn binding_limits() -> ProviderBindingProjectionLimits {
-    ProviderBindingProjectionLimits {
+fn binding_limits() -> ConnectorBindingProjectionLimits {
+    ConnectorBindingProjectionLimits {
         max_definitions: 1024,
         max_allocation_requests: 8192,
         max_allocation_request_bytes: 4 * 1024 * 1024,
@@ -116,8 +115,8 @@ fn payload_limits() -> ConnectorPayloadProjectionLimits {
         max_work: 64 * 1024 * 1024,
     }
 }
-fn read_limits() -> ProviderReadProjectionLimits {
-    ProviderReadProjectionLimits {
+fn read_limits() -> ConnectorReadProjectionLimits {
+    ConnectorReadProjectionLimits {
         max_definitions: 1024,
         max_allocation_requests: 8192,
         max_allocation_request_bytes: 4 * 1024 * 1024,
@@ -134,22 +133,19 @@ fn type_limits() -> TypeProjectionLimits {
 }
 fn binding() -> ConnectorReadBinding {
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::try_from_canonical("lake").unwrap(),
-        },
         CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+            CatalogName::try_from_canonical("lake").unwrap(),
             CatalogVersion::from_bytes([0; 32]),
         ),
+        ConnectorName::parse("iceberg").unwrap(),
     )
 }
 fn payload(kind: ConnectorCodecCategory, body: &[u8]) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogVersion::from_bytes([0; 32]),
             ),
             kind,
@@ -157,8 +153,8 @@ fn payload(kind: ConnectorCodecCategory, body: &[u8]) -> ConnectorEncodedPayload
         body.to_vec().into(),
     )
 }
-fn read() -> p::ProviderReadReference {
-    p::ProviderReadReference {
+fn read() -> p::ConnectorReadReference {
+    p::ConnectorReadReference {
         binding: binding(),
         input_version: ConnectorReadInputVersion::try_new(Arc::<[u8]>::from([0, 255].as_slice()))
             .unwrap(),
@@ -228,7 +224,7 @@ fn fixture() -> (Vec<p::Relation>, Vec<(u32, FunctionValueType)>) {
         values
             .iter()
             .map(|(_, ty)| p::RelationField {
-                column: p::ProviderColumnReference {
+                column: p::ConnectorColumnReference {
                     column_payload: payload(ConnectorCodecCategory::ReadColumn, b"column"),
                 },
                 ty: ty.clone(),
@@ -345,7 +341,7 @@ fn with_sources(
     c: &Control,
     f: impl FnMut(
         &[p::Relation],
-        &EncodedProviderReads<'_, '_>,
+        &EncodedConnectorReads<'_, '_>,
         &EncodedTypeTable<'_>,
     ) -> Result<(), Error>,
 ) -> Result<(), Error> {
@@ -356,7 +352,7 @@ fn with_source_mode(
     wide: bool,
     mut f: impl FnMut(
         &[p::Relation],
-        &EncodedProviderReads<'_, '_>,
+        &EncodedConnectorReads<'_, '_>,
         &EncodedTypeTable<'_>,
     ) -> Result<(), Error>,
 ) -> Result<(), Error> {
@@ -384,14 +380,14 @@ fn with_source_mode(
             pis.push((100 + (i * 3 + n) as u32, &field.column.column_payload));
         }
     }
-    let bs = encode_provider_bindings(&bis, PRIOR, binding_limits(), c).unwrap();
+    let bs = encode_connector_bindings(&bis, PRIOR, binding_limits(), c).unwrap();
     let ps = encode_connector_payloads(&pis, PRIOR, payload_limits(), c).unwrap();
     let ris = relations
         .iter()
         .enumerate()
         .map(|(i, r)| (i as u32, r.read()))
         .collect::<Vec<_>>();
-    let reads = encode_provider_reads(&ris, &bs, &ps, 256 * 1024, read_limits()).unwrap();
+    let reads = encode_connector_reads(&ris, &bs, &ps, 256 * 1024, read_limits()).unwrap();
     let types = encode_type_table_sources(&values, &[], type_limits(), c).unwrap();
     f(&relations, &reads, &types)
 }
@@ -421,12 +417,12 @@ fn relation_namespace_data_metadata_independent_expected_wire_and_full_type_rece
         assert_eq!(encoded.source_id(&sources[0])?, u32::MAX);
         assert!(std::ptr::eq(encoded.reads(), reads));
         assert!(std::ptr::eq(encoded.types(), types));
-        let bs = decode_provider_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), &c)
+        let bs = decode_connector_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), &c)
             .unwrap();
         let ps = decode_connector_payloads(reads.payloads().as_wire(), PRIOR, payload_limits(), &c)
             .unwrap();
         let rs =
-            decode_provider_reads(reads.as_wire(), &bs, &ps, 256 * 1024, read_limits()).unwrap();
+            decode_connector_reads(reads.as_wire(), &bs, &ps, 256 * 1024, read_limits()).unwrap();
         let ts = decode_type_table(types.as_wire(), type_limits(), &c).unwrap();
         let raw = [expected(0), expected(1)];
         let decoded = decode_relations(&raw, &rs, &ts, SOURCE, limits())?;
@@ -525,12 +521,12 @@ fn relation_namespace_source_association_full_fvt_and_presence_never_guess_or_re
             encode_relations(&one, reads, types, SOURCE, limits()),
             Err(Error::Read(_))
         ));
-        let bs = decode_provider_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), &c)
+        let bs = decode_connector_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), &c)
             .unwrap();
         let ps = decode_connector_payloads(reads.payloads().as_wire(), PRIOR, payload_limits(), &c)
             .unwrap();
         let rs =
-            decode_provider_reads(reads.as_wire(), &bs, &ps, 256 * 1024, read_limits()).unwrap();
+            decode_connector_reads(reads.as_wire(), &bs, &ps, 256 * 1024, read_limits()).unwrap();
         let ts = decode_type_table(types.as_wire(), type_limits(), &c).unwrap();
         for which in 0..10 {
             let mut def = expected(0);
@@ -614,12 +610,12 @@ fn relation_namespace_all_nine_caps_dictionary_clone_requests_and_alias_safe_sou
                 Err(Error::InvalidShape(_))
             ));
         }
-        let bs = decode_provider_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), &c)
+        let bs = decode_connector_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), &c)
             .unwrap();
         let ps = decode_connector_payloads(reads.payloads().as_wire(), PRIOR, payload_limits(), &c)
             .unwrap();
         let rs =
-            decode_provider_reads(reads.as_wire(), &bs, &ps, 256 * 1024, read_limits()).unwrap();
+            decode_connector_reads(reads.as_wire(), &bs, &ps, 256 * 1024, read_limits()).unwrap();
         let ts = decode_type_table(types.as_wire(), type_limits(), &c).unwrap();
         let defs = [expected(0), expected(1)];
         let d = decode_relations(&defs, &rs, &ts, SOURCE, limits())?;
@@ -663,12 +659,12 @@ fn run(
     with_sources(c, |sources, reads, types| {
         if decode {
             let bs =
-                decode_provider_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), c)
+                decode_connector_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), c)
                     .unwrap();
             let ps =
                 decode_connector_payloads(reads.payloads().as_wire(), PRIOR, payload_limits(), c)
                     .unwrap();
-            let rs = decode_provider_reads(reads.as_wire(), &bs, &ps, 256 * 1024, read_limits())
+            let rs = decode_connector_reads(reads.as_wire(), &bs, &ps, 256 * 1024, read_limits())
                 .unwrap();
             let ts = decode_type_table(types.as_wire(), type_limits(), c).unwrap();
             let mut raw = expected(1);
@@ -735,9 +731,9 @@ fn relation_namespace_real_occurrences_cross_quantum_preserve_sparse_layout_with
             assert_eq!(trace(&c), positive[..=at]);
         }
         c.arm(None);
-        let bs = decode_provider_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), &c).unwrap();
+        let bs = decode_connector_bindings(reads.bindings().as_wire(), PRIOR, binding_limits(), &c).unwrap();
         let ps = decode_connector_payloads(reads.payloads().as_wire(), PRIOR, payload_limits(), &c).unwrap();
-        let rs = decode_provider_reads(reads.as_wire(), &bs, &ps, 256*1024, read_limits()).unwrap();
+        let rs = decode_connector_reads(reads.as_wire(), &bs, &ps, 256*1024, read_limits()).unwrap();
         let ts = decode_type_table(types.as_wire(), type_limits(), &c).unwrap();
         c.arm(None);
         let decoded = decode_relations(encoded.as_wire(), &rs, &ts, SOURCE, limits())?;
@@ -770,7 +766,7 @@ fn check_original_owned_backing_floor(dictionary: bool) {
         selection_digest: [7; 32],
         schema: (0..16)
             .map(|_| p::RelationField {
-                column: p::ProviderColumnReference {
+                column: p::ConnectorColumnReference {
                     column_payload: payload(ConnectorCodecCategory::ReadColumn, b"column"),
                 },
                 ty: value_type.clone(),
@@ -788,7 +784,7 @@ fn check_original_owned_backing_floor(dictionary: bool) {
         coverage_evidence: vec![255; 512 * 1024].into_boxed_slice(),
     });
     let bindings = [(0, &relation.read().binding)];
-    let bs = encode_provider_bindings(&bindings, PRIOR, binding_limits(), &c).unwrap();
+    let bs = encode_connector_bindings(&bindings, PRIOR, binding_limits(), &c).unwrap();
     let mut payloads = vec![
         (0, relation.read().relation.table()),
         (1, relation.read().relation.view()),
@@ -802,7 +798,7 @@ fn check_original_owned_backing_floor(dictionary: bool) {
     );
     let ps = encode_connector_payloads(&payloads, PRIOR, payload_limits(), &c).unwrap();
     let read_sources = [(0, relation.read())];
-    let reads = encode_provider_reads(&read_sources, &bs, &ps, 256 * 1024, read_limits()).unwrap();
+    let reads = encode_connector_reads(&read_sources, &bs, &ps, 256 * 1024, read_limits()).unwrap();
     let values = [(0, value_type)];
     let types = encode_type_table_sources(&values, &[], type_limits(), &c).unwrap();
     let ids = vec![0; relation.schema().len()];

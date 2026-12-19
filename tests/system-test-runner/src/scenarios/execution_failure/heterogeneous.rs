@@ -2,9 +2,10 @@
 
 use super::{
     BACKENDS, Context, QueryLifecycleFailureSite, Result, SelectedStatement, SqlIntentOwner,
-    SqlSession, StatementSpec, TrinoValue, assert_healthy_terminal, assert_node_query_memory_error,
-    assert_node_query_memory_terminal, await_resource_convergence, ensure, resource_snapshot,
-    run_original_pending, terminal_json, write_artifact,
+    SqlSession, StatementSpec, TrinoValue, assert_healthy_terminal,
+    assert_query_memory_per_node_error, assert_query_memory_per_node_terminal,
+    await_resource_convergence, ensure, resource_snapshot, run_original_pending, terminal_json,
+    write_artifact,
 };
 use crate::actors::sql::{PendingStatement, StatementFailure, expect_update_count};
 use crate::scenario::{
@@ -44,7 +45,7 @@ const REJECTIONS: [(usize, Option<u64>, u64); 4] = [
 ];
 
 #[derive(Default)]
-pub(super) struct NodeQueryLimits {
+pub(super) struct QueryMemoryLimitsPerNode {
     rest_catalogs: StaticRestCatalogs,
     intent: SqlIntentOwner,
 }
@@ -76,7 +77,7 @@ fn observe_sql(sql: String, backends: &[usize]) -> StatementSpec {
     }
 }
 
-impl Scenario for NodeQueryLimits {
+impl Scenario for QueryMemoryLimitsPerNode {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures {
             primary: "query.memory",
@@ -85,7 +86,7 @@ impl Scenario for NodeQueryLimits {
     }
 
     fn name(&self) -> &'static str {
-        "execution-failure/heterogeneous-node-query-limits"
+        "execution-failure/heterogeneous-query-memory-limits-per-node"
     }
 
     fn is_explicit_stage(&self) -> bool {
@@ -220,7 +221,7 @@ impl Scenario for NodeQueryLimits {
                 &[backend],
                 expected,
                 hint.map(|value| value * MIB),
-                &format!("node-query-limit-{slot}.json"),
+                &format!("query-memory-limit-per-node-{slot}.json"),
                 overlap,
             )?;
         }
@@ -238,7 +239,7 @@ impl Scenario for NodeQueryLimits {
     }
 }
 
-impl NodeQueryLimits {
+impl QueryMemoryLimitsPerNode {
     fn verify_session_limits(
         &self,
         context: &mut ScenarioContext,
@@ -258,7 +259,7 @@ impl NodeQueryLimits {
             &[DEFAULT_BACKEND],
             SESSION_LIMIT * MIB,
             Some(SESSION_LIMIT * MIB),
-            "node-query-limit-session-set.json",
+            "query-memory-limit-per-node-session-set.json",
             None,
         )?;
 
@@ -304,7 +305,7 @@ impl NodeQueryLimits {
             );
             write_artifact(
                 context,
-                "node-query-limit-session-reset.json",
+                "query-memory-limit-per-node-session-reset.json",
                 &json!({
                     "backend_index": DEFAULT_BACKEND,
                     "worker_process": process.to_string(),
@@ -337,7 +338,7 @@ impl NodeQueryLimits {
             &ALL_BACKENDS,
             0,
             Some(0),
-            "node-query-limit-http-zero.json",
+            "query-memory-limit-per-node-http-zero.json",
             None,
         )
     }
@@ -378,19 +379,19 @@ fn observe_rejection(
             Some(probe) => observe_overlapping_read(context, selected, pending, &probe)?,
             None => run_rejected_read(pending, deadline)?,
         };
-        assert_node_query_memory_error(&error)?;
+        assert_query_memory_per_node_error(&error)?;
         let terminal = context
             .handle()
             .await_query_lifecycle_statement_observation(&binding, false, deadline)?;
-        assert_node_query_memory_terminal(&terminal, expected_limit_bytes)?;
+        assert_query_memory_per_node_terminal(&terminal, expected_limit_bytes)?;
         let process = match terminal.failure_site.as_ref() {
             Some(
                 QueryLifecycleFailureSite::Task { identity, .. }
                 | QueryLifecycleFailureSite::TaskControl { identity }
                 | QueryLifecycleFailureSite::RootRead { root: identity },
             ) => identity.worker_process_id(),
-            Some(QueryLifecycleFailureSite::Operation { participation, .. }) => {
-                participation.worker_process_id()
+            Some(QueryLifecycleFailureSite::Operation { node_execution, .. }) => {
+                node_execution.worker_process_id()
             }
             Some(QueryLifecycleFailureSite::Backend { process }) => *process,
             site => anyhow::bail!("node memory failure omitted the BE process: {site:?}"),
@@ -535,7 +536,7 @@ fn observe_overlapping_read(
                 );
                 write_artifact(
                     context,
-                    "node-query-limit-overlap.json",
+                    "query-memory-limit-per-node-overlap.json",
                     &json!({
                         "pressure_query": detail.query_id(),
                         "probe_query": probe_query_id,

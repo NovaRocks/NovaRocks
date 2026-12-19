@@ -92,7 +92,7 @@ pub(crate) fn original_commit_failure(
     commit_failure(operation, kind, original, &detail)
 }
 
-/// The caller supplies public detail selected by the original Provider owner.
+/// The caller supplies public detail selected by the original Connector owner.
 pub(crate) fn commit_failure(
     operation: CommitOperation,
     kind: CommitFailureKind,
@@ -175,7 +175,7 @@ pub(crate) fn commit_failure(
     if metadata_maintenance {
         return ConnectorMutationFailure::from_connector(source);
     }
-    // Keep the kernel diagnostic separate from the Provider's public projection.
+    // Keep the kernel diagnostic separate from the Connector's public projection.
     ConnectorMutationFailure::new(disposition, body.into_owned()).with_connector_source(source)
 }
 

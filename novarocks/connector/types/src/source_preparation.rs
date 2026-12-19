@@ -109,7 +109,7 @@ pub enum ConnectorExactPartitionSliceOutcome {
 }
 
 /// The complete inverse image of affected target keys at the enclosing To pin.
-/// The provider must prove it can evaluate this predicate exactly before
+/// The connector must prove it can evaluate this predicate exactly before
 /// admitting the read. It may not turn it into an unrestricted snapshot read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorExactSourcePartitionSlice {

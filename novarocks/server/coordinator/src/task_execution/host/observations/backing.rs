@@ -71,24 +71,24 @@ pub(in crate::task_execution::host) fn tree<K, V>(
 
 pub(crate) struct ObservationBackingQuote {
     layout: ObservationMetadataLayout,
-    participants: usize,
+    node_execution_count: usize,
     quota: ResourceVector,
 }
 
 impl ObservationBackingQuote {
     pub(crate) fn new(
         budget: ObservationBudget,
-        participants: usize,
+        node_execution_count: usize,
     ) -> Result<Self, ObservationError> {
         let layout = ObservationMetadataLayout::for_actor::<CoordinatorActor>(budget)?;
         let bytes = sum([
             layout.writer_bytes()?,
-            ObservationCredits::backing_bytes(budget.total_positions, participants)?,
-            BoundObservationSource::backing_bytes(participants)?,
-            OrderedObservationHost::backing_bytes(participants)?,
+            ObservationCredits::backing_bytes(budget.total_positions, node_execution_count)?,
+            BoundObservationSource::backing_bytes(node_execution_count)?,
+            OrderedObservationHost::backing_bytes(node_execution_count)?,
             crate::task_execution::host::transport::AttemptSubscriptions::backing_bytes(
                 budget.total_positions,
-                participants,
+                node_execution_count,
             )?,
             crate::task_execution::host::transport::TransportReleases::backing_bytes()?,
             crate::task_execution::host::failure_residual::FailureResidualReceiveObligation::backing_bytes()?,
@@ -104,7 +104,7 @@ impl ObservationBackingQuote {
         .map_err(|_| ObservationError::Budget)?;
         Ok(Self {
             layout,
-            participants,
+            node_execution_count,
             quota,
         })
     }
@@ -191,7 +191,7 @@ impl ObservationMetadataObligation for ObservationBackingPin {
 
 pub(crate) struct PaidObservationMetadata {
     layout: ObservationMetadataLayout,
-    participants: usize,
+    node_execution_count: usize,
     backing: ObservationBackingPin,
 }
 
@@ -213,7 +213,7 @@ impl PaidObservationMetadata {
             .map_err(|error| ObservationError::Runtime(error.into()))?;
         Ok(Arc::new(Self {
             layout: quote.layout,
-            participants: quote.participants,
+            node_execution_count: quote.node_execution_count,
             backing: ObservationBackingPin(Arc::new(BackingCharge {
                 reservation,
                 quota: quote.quota,
@@ -236,9 +236,9 @@ impl ObservationMetadataAuthor for PaidObservationMetadata {
     fn retain(
         &self,
         required: ObservationMetadataLayout,
-        participants: usize,
+        node_execution_count: usize,
     ) -> Result<Box<dyn ObservationMetadataObligation>, ObservationError> {
-        if self.layout != required || self.participants != participants {
+        if self.layout != required || self.node_execution_count != node_execution_count {
             return Err(ObservationError::Budget);
         }
         self.backing

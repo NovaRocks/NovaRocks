@@ -18,7 +18,6 @@
 //! Query-application backend topology and lifecycle boundary.
 
 use std::fmt;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use novarocks_cluster_types::WorkerProcessId;
@@ -47,11 +46,10 @@ pub trait WorkerTopologyPort: Send + Sync + 'static {
     /// Records one successfully acknowledged Stage batch.  `fragment_count`
     /// remains separate from the batch boundary so service-only participants
     /// are visible to lifecycle accounting without inflating fragment counts.
-    fn record_successful_stage(&self, backend_idx: usize, fragment_count: usize);
+    fn record_successful_stage(&self, worker_index: usize, fragment_count: usize);
 }
 
 pub type WorkerTopologyService = Arc<dyn WorkerTopologyPort>;
-pub type BeId = u32;
 
 /// Narrow exact process-lifecycle evidence for active pre-ready observation
 /// and residual convergence.
@@ -102,7 +100,7 @@ pub enum WorkerProcessObservation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkerTopologyError {
-    DuplicateBackendId { backend_idx: usize },
+    DuplicateWorkerIndex { worker_index: usize },
     RevisionExhausted,
     Unavailable { message: String },
 }
@@ -110,10 +108,10 @@ pub enum WorkerTopologyError {
 impl fmt::Display for WorkerTopologyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::DuplicateBackendId { backend_idx } => {
+            Self::DuplicateWorkerIndex { worker_index } => {
                 write!(
                     f,
-                    "backend topology snapshot contains duplicate backend id {backend_idx}"
+                    "worker topology snapshot contains duplicate worker index {worker_index}"
                 )
             }
             Self::RevisionExhausted => write!(f, "backend topology revision space is exhausted"),
@@ -133,14 +131,14 @@ pub enum WorkerTopologyValidationError {
         current_revision: u64,
     },
     GenerationChanged {
-        backend_idx: usize,
+        worker_index: usize,
         captured_generation: WorkerProcessId,
         current_generation: WorkerProcessId,
         captured_revision: u64,
         current_revision: u64,
     },
     TargetMissing {
-        backend_idx: usize,
+        worker_index: usize,
         captured_generation: WorkerProcessId,
         captured_revision: u64,
         current_revision: u64,
@@ -162,23 +160,23 @@ impl fmt::Display for WorkerTopologyValidationError {
                 "backend topology changed: captured revision {captured_revision}, current revision {current_revision}"
             ),
             Self::GenerationChanged {
-                backend_idx,
+                worker_index,
                 captured_generation,
                 current_generation,
                 captured_revision,
                 current_revision,
             } => write!(
                 f,
-                "backend {backend_idx} generation changed: captured {captured_generation} at revision {captured_revision}, current {current_generation} at revision {current_revision}"
+                "worker {worker_index} generation changed: captured {captured_generation} at revision {captured_revision}, current {current_generation} at revision {current_revision}"
             ),
             Self::TargetMissing {
-                backend_idx,
+                worker_index,
                 captured_generation,
                 captured_revision,
                 current_revision,
             } => write!(
                 f,
-                "backend {backend_idx} generation {captured_generation} from revision {captured_revision} is no longer live at revision {current_revision}"
+                "worker {worker_index} generation {captured_generation} from revision {captured_revision} is no longer live at revision {current_revision}"
             ),
             Self::ContentChangedWithoutRevision { revision } => write!(
                 f,
@@ -190,25 +188,6 @@ impl fmt::Display for WorkerTopologyValidationError {
 }
 
 impl std::error::Error for WorkerTopologyValidationError {}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LiveBackendSnapshot {
-    entries: Vec<(usize, SocketAddr)>,
-}
-
-impl LiveBackendSnapshot {
-    pub fn new(entries: Vec<(usize, SocketAddr)>) -> Self {
-        Self { entries }
-    }
-
-    pub fn from_endpoints(backends: Vec<SocketAddr>) -> Self {
-        Self::new(backends.into_iter().enumerate().collect())
-    }
-
-    pub fn entries(&self) -> &[(usize, SocketAddr)] {
-        &self.entries
-    }
-}
 
 #[derive(Clone, Debug)]
 #[expect(
@@ -231,15 +210,15 @@ pub enum HeartbeatOutcome {
 
 #[derive(Clone, Debug)]
 pub struct LiveWorkerTarget {
-    backend_idx: usize,
+    worker_index: usize,
     descriptor: WorkerProcessDescriptor,
     catalog_manifest: Option<Arc<VerifiedCatalogManifest>>,
 }
 
 impl LiveWorkerTarget {
-    pub fn new(backend_idx: usize, descriptor: WorkerProcessDescriptor) -> Self {
+    pub fn new(worker_index: usize, descriptor: WorkerProcessDescriptor) -> Self {
         Self {
-            backend_idx,
+            worker_index,
             descriptor,
             catalog_manifest: None,
         }
@@ -280,8 +259,8 @@ impl LiveWorkerTarget {
         self.catalog_manifest.as_deref()
     }
 
-    pub const fn backend_idx(&self) -> usize {
-        self.backend_idx
+    pub const fn worker_index(&self) -> usize {
+        self.worker_index
     }
 
     pub fn descriptor(&self) -> &WorkerProcessDescriptor {
@@ -299,7 +278,7 @@ impl LiveWorkerTarget {
     /// hands out, read fresh each time and advancing as that backend's
     /// admission ledger does; a plan is not invalidated by it moving.
     pub const fn placement(&self) -> (usize, &WorkerProcessDescriptor) {
-        (self.backend_idx, &self.descriptor)
+        (self.worker_index, &self.descriptor)
     }
 
     pub fn endpoint(&self) -> Result<RuntimeEndpoint, WorkerTopologyError> {
@@ -309,7 +288,7 @@ impl LiveWorkerTarget {
 
 impl PartialEq for LiveWorkerTarget {
     fn eq(&self, other: &Self) -> bool {
-        self.backend_idx == other.backend_idx
+        self.worker_index == other.worker_index
             && self.descriptor == other.descriptor
             && self.catalog_manifest.is_some() == other.catalog_manifest.is_some()
     }
@@ -358,11 +337,11 @@ impl WorkerTopologySnapshot {
         revision: u64,
         mut targets: Vec<LiveWorkerTarget>,
     ) -> Result<Self, WorkerTopologyError> {
-        targets.sort_by_key(|target| target.backend_idx());
+        targets.sort_by_key(|target| target.worker_index());
         for pair in targets.windows(2) {
-            if pair[0].backend_idx() == pair[1].backend_idx() {
-                return Err(WorkerTopologyError::DuplicateBackendId {
-                    backend_idx: pair[0].backend_idx(),
+            if pair[0].worker_index() == pair[1].worker_index() {
+                return Err(WorkerTopologyError::DuplicateWorkerIndex {
+                    worker_index: pair[0].worker_index(),
                 });
             }
         }
@@ -411,9 +390,9 @@ impl WorkerTopologySnapshot {
         &self.targets
     }
 
-    pub fn target(&self, backend_idx: usize) -> Option<LiveWorkerTarget> {
+    pub fn target(&self, worker_index: usize) -> Option<LiveWorkerTarget> {
         self.targets
-            .binary_search_by_key(&backend_idx, |target| target.backend_idx())
+            .binary_search_by_key(&worker_index, |target| target.worker_index())
             .ok()
             .map(|index| self.targets[index].clone())
     }
@@ -455,7 +434,7 @@ impl WorkerTopologyPort for NoopWorkerTopologyPort {
         }
     }
 
-    fn record_successful_stage(&self, _backend_idx: usize, _fragment_count: usize) {}
+    fn record_successful_stage(&self, _worker_index: usize, _fragment_count: usize) {}
 }
 
 #[cfg(test)]
@@ -476,7 +455,7 @@ mod tests {
 
     use super::{LiveWorkerTarget, WorkerTopologyError, WorkerTopologySnapshot};
     use novarocks_cluster_types::WorkerProcessId;
-    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion};
     use novarocks_execution_types::{
         CatalogManagementMode, CatalogManifest, CatalogManifestCommitment, CatalogManifestProgress,
         CatalogManifestReader, CatalogManifestRoot, RuntimeEndpoint, VerifiedCatalogManifest,
@@ -530,7 +509,7 @@ mod tests {
             snapshot
                 .targets()
                 .iter()
-                .map(|target| target.backend_idx())
+                .map(|target| target.worker_index())
                 .collect::<Vec<_>>(),
             vec![2, 9]
         );
@@ -547,7 +526,7 @@ mod tests {
                     LiveWorkerTarget::new(2, descriptor(endpoint)),
                 ],
             ),
-            Err(WorkerTopologyError::DuplicateBackendId { backend_idx: 2 })
+            Err(WorkerTopologyError::DuplicateWorkerIndex { worker_index: 2 })
         );
     }
 
@@ -603,7 +582,7 @@ mod tests {
         let descriptor = descriptor(endpoint);
         let empty = CatalogManifest::try_from_handles([]).unwrap();
         let installed = CatalogManifest::try_from_handles([CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+            CatalogName::try_from_canonical("lake").unwrap(),
             CatalogVersion::from_bytes([7; 32]),
         )])
         .unwrap();

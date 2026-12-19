@@ -27,13 +27,13 @@ use std::time::{Duration, Instant};
 
 use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadColumnHandle, ConnectorReadSplitSource,
+    ConnectorReadColumnHandle, ConnectorSplitSource,
 };
 use novarocks_connector_api::connector::read_stack::{ConnectorSplitBatch, SplitSourceProfile};
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
-use super::driver::{
-    AssignmentTarget, SplitAssignmentDriver, SplitAssignmentDriverError, SplitAssignmentStop,
+use super::scheduler::{
+    AssignmentTarget, SplitAssignmentScheduler, SplitAssignmentSchedulerError, SplitAssignmentStop,
 };
 use super::transport::TaskUpdateTransport;
 use crate::runtime_filter::feedback::{InitialSplitFeedbackWait, RuntimeFilterFeedbackState};
@@ -50,7 +50,7 @@ const FEEDBACK_RECHECK: std::time::Duration = std::time::Duration::from_millis(2
 #[cfg(test)]
 pub(crate) const DEFAULT_INITIAL_DYNAMIC_FILTER_WAIT_CAP: Duration = Duration::from_secs(1);
 
-/// One typed scan's split source, with the scan it feeds.
+/// One connector scan's split source, with the scan it feeds.
 pub(crate) struct RoundSplitSource {
     pub(crate) scan: super::ScanNodeKey,
     pub(crate) source: super::SupervisedSplitSource,
@@ -68,9 +68,9 @@ pub(crate) struct RoundSplitSource {
     pub(crate) _backing: Option<crate::task_execution::blocking_io::ConnectorBlockingIoBacking>,
 }
 
-/// The per-round owner of every split source and the driver that drains them.
+/// The per-round owner of every split source and the scheduler that drains them.
 pub(crate) struct RoundSplitAssignment {
-    driver: SplitAssignmentDriver,
+    scheduler: SplitAssignmentScheduler,
     sources: Vec<Option<RoundSplitSource>>,
     stop: SplitAssignmentStop,
     /// Closing owns source cleanup. It is deliberately independent from
@@ -121,7 +121,7 @@ pub(crate) struct RoundSplitEnumerationResult {
         Option<
             ConnectorSplitBatch<novarocks_connector_api::connector::read_stack::ConnectorReadSplit>,
         >,
-        SplitAssignmentDriverError,
+        SplitAssignmentSchedulerError,
     >,
     pub(crate) source: RoundSplitSource,
     waiting: Option<Arc<SplitBatchReadiness>>,
@@ -164,7 +164,7 @@ impl RoundSplitAssignment {
     ) -> Self {
         let stop = SplitAssignmentStop::default();
         Self {
-            driver: SplitAssignmentDriver::new(
+            scheduler: SplitAssignmentScheduler::new(
                 execution_id,
                 transport,
                 tasks,
@@ -190,7 +190,7 @@ impl RoundSplitAssignment {
         mut self,
         receipts: Arc<super::SplitEnumerationReceipts>,
     ) -> Self {
-        self.driver.install_enumeration_receipts(receipts);
+        self.scheduler.install_enumeration_receipts(receipts);
         self
     }
 
@@ -199,13 +199,13 @@ impl RoundSplitAssignment {
         cover: crate::query_execution::attempt_initialization::ScopeCoverKey,
         encoder: Arc<dyn ConnectorReadWireEncoder>,
     ) {
-        self.driver.install_deferred_encoder(cover, encoder);
+        self.scheduler.install_deferred_encoder(cover, encoder);
     }
 
     pub(crate) fn adopt_deferred_source(&mut self, source: RoundSplitSource) {
         // Existing indices stay stable. One deferred leaf supplies each
         // source, even if it shares its destination Task with another leaf.
-        assert!(!self.driver.is_terminal_for(source.scan));
+        assert!(!self.scheduler.is_terminal_for(source.scan));
         assert!(
             !self
                 .sources
@@ -219,8 +219,8 @@ impl RoundSplitAssignment {
     pub(crate) fn deliver_proven_empty_scope(
         &mut self,
         proof: crate::query_execution::attempt_initialization::AuthorizedEmptyScope,
-    ) -> Result<(), SplitAssignmentDriverError> {
-        self.driver.start_proven_empty_scope_delivery(proof)
+    ) -> Result<(), SplitAssignmentSchedulerError> {
+        self.scheduler.start_proven_empty_scope_delivery(proof)
     }
 
     /// A handle that closes this round's assignment from another thread.
@@ -240,16 +240,16 @@ impl RoundSplitAssignment {
     #[cfg(test)]
     pub(crate) fn enumerate_once(
         &mut self,
-    ) -> Result<RoundSplitEnumeration, SplitAssignmentDriverError> {
+    ) -> Result<RoundSplitEnumeration, SplitAssignmentSchedulerError> {
         self.enumerate_with_wake(None)
     }
 
     pub(crate) fn enumerate_with_wake(
         &mut self,
         wake: Option<&Waker>,
-    ) -> Result<RoundSplitEnumeration, SplitAssignmentDriverError> {
+    ) -> Result<RoundSplitEnumeration, SplitAssignmentSchedulerError> {
         if self.closed || self.stop.is_stopped() {
-            return Err(SplitAssignmentDriverError::Closed);
+            return Err(SplitAssignmentSchedulerError::Closed);
         }
         let mut pending = false;
         let mut feedback_wait_deadline = None;
@@ -261,11 +261,11 @@ impl RoundSplitAssignment {
                 continue;
             };
             let scan = source.scan;
-            if self.driver.is_terminal_for(scan) {
+            if self.scheduler.is_terminal_for(scan) {
                 continue;
             }
             pending = true;
-            if self.driver.is_backpressured(scan) {
+            if self.scheduler.is_backpressured(scan) {
                 continue;
             }
             if self
@@ -325,7 +325,7 @@ impl RoundSplitAssignment {
                 return Ok(RoundSplitEnumeration::Finished);
             }
             // Source readiness and queue capacity both notify the pump. Only
-            // the initial feedback provider still needs a timed recheck.
+            // the initial feedback connector still needs a timed recheck.
             let Some(deadline) = feedback_wait_deadline else {
                 return Ok(RoundSplitEnumeration::WaitingForSource);
             };
@@ -418,7 +418,7 @@ impl RoundSplitAssignment {
             } else {
                 drop(original);
             }
-            SplitAssignmentDriverError::SourceEnumeration {
+            SplitAssignmentSchedulerError::SourceEnumeration {
                 scan,
                 fact: QueryFailureReason::SplitAssignmentFailed.failure_fact(),
                 detail: SafeDetail::truncating(
@@ -427,7 +427,7 @@ impl RoundSplitAssignment {
             }
         })
         .and_then(|batch| {
-            batch.map_err(|error| SplitAssignmentDriverError::SourceEnumeration {
+            batch.map_err(|error| SplitAssignmentSchedulerError::SourceEnumeration {
                 scan,
                 fact: error.failure_fact(),
                 detail: SafeDetail::truncating("enumerating the connector split source failed"),
@@ -441,7 +441,7 @@ impl RoundSplitAssignment {
         }
     }
 
-    /// Restores the source before the batch can change driver state.
+    /// Restores the source before the batch can change scheduler state.
     pub(crate) fn adopt_enumeration(
         &mut self,
         result: RoundSplitEnumerationResult,
@@ -450,7 +450,7 @@ impl RoundSplitAssignment {
             super::ScanNodeKey,
             ConnectorSplitBatch<novarocks_connector_api::connector::read_stack::ConnectorReadSplit>,
         )>,
-        SplitAssignmentDriverError,
+        SplitAssignmentSchedulerError,
     > {
         let scan = result.source.scan;
         let slot = self
@@ -501,7 +501,7 @@ impl RoundSplitAssignment {
         batch: ConnectorSplitBatch<
             novarocks_connector_api::connector::read_stack::ConnectorReadSplit,
         >,
-    ) -> Result<bool, SplitAssignmentDriverError> {
+    ) -> Result<bool, SplitAssignmentSchedulerError> {
         let no_more_splits = batch.no_more_splits();
         let (splits, enumeration) = batch.into_parts();
         let splits = splits
@@ -512,37 +512,38 @@ impl RoundSplitAssignment {
         if !has_work && !no_more_splits {
             return Ok(false);
         }
-        let placement = self.driver.distribute(scan, splits)?;
-        self.driver.start_delivery(scan, placement, enumeration)?;
+        let placement = self.scheduler.distribute(scan, splits)?;
+        self.scheduler
+            .start_delivery(scan, placement, enumeration)?;
         Ok(true)
     }
 
-    pub(crate) fn drive_delivery(&mut self) -> Result<bool, SplitAssignmentDriverError> {
-        self.driver.drive_delivery()
+    pub(crate) fn drive_delivery(&mut self) -> Result<bool, SplitAssignmentSchedulerError> {
+        self.scheduler.drive_delivery()
     }
 
     pub(crate) fn next_delivery_wake_at(&self) -> Option<Instant> {
-        self.driver.next_delivery_wake_at()
+        self.scheduler.next_delivery_wake_at()
     }
 
     pub(crate) fn delivery_in_progress(&self) -> bool {
-        self.driver.delivery_in_progress()
+        self.scheduler.delivery_in_progress()
     }
 
-    /// Close every source once, isolating each provider hook. Normal domain
+    /// Close every source once, isolating each connector hook. Normal domain
     /// errors are facts; only the outer original job proves physical exit.
     fn close_sources(
         &mut self,
         collect_profile: bool,
         retained: Option<&crate::task_execution::blocking_io::ConnectorSourceCloseResult<'_>>,
-    ) -> Result<SplitSourceProfile, SplitAssignmentDriverError> {
+    ) -> Result<SplitSourceProfile, SplitAssignmentSchedulerError> {
         use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
         if self.closed {
             return Ok(SplitSourceProfile::default());
         }
         self.closed = true;
         self.stop.stop();
-        self.driver.close();
+        self.scheduler.close();
         let mut total = SplitSourceProfile::default();
         let mut first_error = None;
         for entry in self.sources.iter_mut().flatten() {
@@ -577,11 +578,11 @@ impl RoundSplitAssignment {
                 }
             }
             // SupervisedSplitSource sets its once-close flag before entering
-            // the provider. Its Drop will never rerun this interrupted hook.
+            // the connector. Its Drop will never rerun this interrupted hook.
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| entry.source.close())) {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
-                    first_error.get_or_insert_with(|| SplitAssignmentDriverError::SourceClose {
+                    first_error.get_or_insert_with(|| SplitAssignmentSchedulerError::SourceClose {
                         scan: entry.scan,
                         fact: error.failure_fact(),
                         detail: SafeDetail::truncating("closing the connector split source failed"),
@@ -619,7 +620,7 @@ impl RoundSplitAssignment {
     #[cfg(test)]
     pub(crate) fn close_with_profile(
         mut self,
-    ) -> Result<SplitSourceProfile, SplitAssignmentDriverError> {
+    ) -> Result<SplitSourceProfile, SplitAssignmentSchedulerError> {
         let failure = std::sync::Mutex::new(None);
         let panic = std::sync::Mutex::new(None);
         let unproven = std::sync::atomic::AtomicBool::new(false);
@@ -634,7 +635,7 @@ impl RoundSplitAssignment {
     pub(crate) fn close_with_profile_in(
         &mut self,
         retained: &crate::task_execution::blocking_io::ConnectorSourceCloseResult<'_>,
-    ) -> Result<SplitSourceProfile, SplitAssignmentDriverError> {
+    ) -> Result<SplitSourceProfile, SplitAssignmentSchedulerError> {
         self.close_sources(true, Some(retained))
     }
 
@@ -656,7 +657,7 @@ impl RoundSplitAssignment {
 impl Drop for RoundSplitAssignment {
     fn drop(&mut self) {
         // Actual close is borrowed by the original pump/initializer. View Drop
-        // only stops production; it never invokes Provider callbacks or jobs.
+        // only stops production; it never invokes Connector callbacks or jobs.
         self.stop.stop();
     }
 }
@@ -668,13 +669,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use novarocks_connector_api::connector::read_stack::{
-        ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorReadSplitSource,
-        ConnectorSplitBatch,
+        ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorSplitBatch,
+        ConnectorSplitSource,
     };
     use novarocks_connector_types::ConnectorError;
     use novarocks_execution_types::{AttemptId, QueryId};
 
-    use crate::query_execution::connector_domain::TaskUpdateRequest;
+    use crate::query_execution::connector_domain::TaskSplitAssignments;
     use crate::query_execution::split_assignment::{
         TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransportError,
     };
@@ -695,7 +696,7 @@ mod tests {
             &self,
             _execution_id: QueryExecutionId,
             _target: &AssignmentTarget,
-            _request: &TaskUpdateRequest,
+            _request: &TaskSplitAssignments,
         ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
             panic!("closing a round must not send a task update")
         }
@@ -713,7 +714,7 @@ mod tests {
         close_calls: Arc<AtomicUsize>,
     }
 
-    impl ConnectorReadSplitSource for CloseCountingSource {
+    impl ConnectorSplitSource for CloseCountingSource {
         fn next_batch(
             &mut self,
             _max_size: usize,
@@ -796,7 +797,7 @@ mod tests {
     }
 
     fn assignment_with_source(
-        source: Box<dyn ConnectorReadSplitSource>,
+        source: Box<dyn ConnectorSplitSource>,
         initial_wait: Duration,
     ) -> RoundSplitAssignment {
         let execution_id = fixture_execution();
@@ -843,7 +844,7 @@ mod tests {
         use novarocks_proto::filter;
 
         struct TargetSource(Arc<AtomicUsize>);
-        impl ConnectorReadSplitSource for TargetSource {
+        impl ConnectorSplitSource for TargetSource {
             fn initial_dynamic_filter_wait_request(&self) -> Duration {
                 Duration::from_secs(60)
             }
@@ -1019,9 +1020,9 @@ impl novarocks_execution_types::failure::FailureProjection for SourceClosePanic 
 fn source_close_panic(
     scan: super::ScanNodeKey,
     cause: SourceClosePanic,
-) -> SplitAssignmentDriverError {
+) -> SplitAssignmentSchedulerError {
     use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-    SplitAssignmentDriverError::SourceClose {
+    SplitAssignmentSchedulerError::SourceClose {
         scan,
         fact: cause.failure_fact(),
         detail: SafeDetail::truncating(match cause {

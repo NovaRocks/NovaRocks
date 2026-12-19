@@ -35,7 +35,7 @@
 mod catalog_authority;
 mod compiled_package;
 pub(crate) mod execution_host;
-mod participation_host;
+mod node_execution_host;
 mod preparation_memory_control;
 #[cfg(novarocks_dev_controls)]
 mod prepared_exit_control;
@@ -57,8 +57,8 @@ pub use compiled_package::{
 pub use execution_host::ordinary_preparation_test_support::{
     NativePreparationMemoryObservation, observe_original_native_preparation,
 };
-pub use execution_host::{RpcTaskExecutionHost, TaskParticipationFacts};
-pub use participation_host::{RpcParticipationHost, RpcQueryExecutionResourceSnapshot};
+pub use execution_host::{RpcTaskExecutionHost, TaskNodeExecutionFacts};
+pub use node_execution_host::{RpcNodeExecutionHost, RpcQueryExecutionResourceSnapshot};
 
 #[cfg(any(test, novarocks_dev_controls))]
 #[doc(hidden)]

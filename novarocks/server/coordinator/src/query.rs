@@ -1819,7 +1819,7 @@ async fn wait_for_eligible_query_topology_after(
 /// the query-options DTO consumed at the execution boundary.
 fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> QueryOptions {
     QueryOptions::from_proto(novarocks::QueryOptions {
-        node_query_memory_limit_bytes: settings.query_mem_limit_bytes(),
+        query_memory_limit_per_node_bytes: settings.query_mem_limit_bytes(),
         query_max_run_time_ms: settings.query_max_run_time().map(|duration| {
             u64::try_from(duration.as_millis()).expect("Admitted query run time fits u64")
         }),
@@ -1832,9 +1832,9 @@ fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> Q
     })
 }
 
-fn mv_write_query_options(node_query_memory_limit_bytes: Option<i64>) -> QueryOptions {
+fn mv_write_query_options(query_memory_limit_per_node_bytes: Option<i64>) -> QueryOptions {
     let options = novarocks_execution::runtime::query_options::QueryOptions {
-        node_query_memory_limit_bytes,
+        query_memory_limit_per_node_bytes,
         ..Default::default()
     };
     QueryOptions::from_proto(crate::rpc::fragment_encoder::instance::encode_query_options(&options))
@@ -1999,7 +1999,7 @@ mod tests {
         assert_eq!(
             query_options_from_session_settings(&settings)
                 .as_proto()
-                .node_query_memory_limit_bytes,
+                .query_memory_limit_per_node_bytes,
             None
         );
         settings.set_query_mem_limit_bytes(23).unwrap();
@@ -2024,7 +2024,7 @@ mod tests {
         let proto = options.as_proto();
 
         assert_eq!(proto.query_max_run_time_ms, Some(17_000));
-        assert_eq!(proto.node_query_memory_limit_bytes, Some(23));
+        assert_eq!(proto.query_memory_limit_per_node_bytes, Some(23));
         assert_eq!(proto.pipeline_dop, 4);
         assert_eq!(proto.runtime_filter_scan_wait_time_ms, Some(0));
         assert_eq!(proto.runtime_filter_wait_timeout_ms, Some(3));
@@ -2040,11 +2040,14 @@ mod tests {
         for expected in [None, Some(7), Some(0), Some(i64::MAX)] {
             let frozen = mv_write_query_options(expected);
             let prepared = ResolvedQueryOptions::from_upstream(Some(frozen.clone()));
-            assert_eq!(frozen.as_proto().node_query_memory_limit_bytes, expected);
+            assert_eq!(
+                frozen.as_proto().query_memory_limit_per_node_bytes,
+                expected
+            );
             for _ in 0..2 {
                 let wire = encode_query_options(prepared.runtime_options());
                 let backend = novarocks_native_adapter::query_options::decode_query_options(&wire);
-                assert_eq!(backend.node_query_memory_limit_bytes, expected);
+                assert_eq!(backend.query_memory_limit_per_node_bytes, expected);
             }
         }
     }
@@ -2104,7 +2107,7 @@ mod tests {
             }
         }
 
-        fn record_successful_stage(&self, _backend_idx: usize, _fragment_count: usize) {}
+        fn record_successful_stage(&self, _worker_index: usize, _fragment_count: usize) {}
     }
 
     fn eligible_topology(revision: u64) -> WorkerTopologySnapshot {
@@ -2193,7 +2196,8 @@ mod tests {
         use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
         use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 
-        let source = ConnectorError::new(ConnectorErrorKind::Unavailable, "private provider cause");
+        let source =
+            ConnectorError::new(ConnectorErrorKind::Unavailable, "private connector cause");
         let expected = source.failure_fact();
         let service = routed_execution_service_error(routed_distributed_query_failure(
             DistributedQueryError::from_source(
@@ -2281,7 +2285,7 @@ mod tests {
                 let expected = cancellation_error(reason.clone());
                 let service = selected_execution_or_worker_fallback(
                     Err(RoutedExecutionError::Publication {
-                        message: "private provider diagnostic must not become the cause".into(),
+                        message: "private connector diagnostic must not become the cause".into(),
                         terminal: terminal.clone(),
                         compile_control: Some(control.clone()),
                     }),
@@ -2327,7 +2331,7 @@ mod tests {
             novarocks_cluster_types::testkit::worker_process_id(),
         );
         let source =
-            ConnectorError::new(ConnectorErrorKind::Internal, "private provider diagnostic");
+            ConnectorError::new(ConnectorErrorKind::Internal, "private connector diagnostic");
         let input = ExecutionFailureInput::new(
             source.failure_fact(),
             SafeDetail::new("Unexpected failure (reason 4:10)").unwrap(),
@@ -3038,7 +3042,7 @@ mod maintenance_selected_failure_tests {
         ExecutionFailureInput::new(
             novarocks_local_compiler::FragmentCompileError::Unsupported {
                 node: None,
-                feature: "provider relation other than a table",
+                feature: "connector relation other than a table",
             }
             .failure_fact(),
             SafeDetail::new("local fragment capability admission failed").unwrap(),
@@ -3244,17 +3248,17 @@ mod mv_guard_application_cause_tests {
 
     #[test]
     fn dml_guard_application_retains_original_qse_and_cause_through_late_stop() {
-        let provider = novarocks_connector_types::ConnectorError::from_domain_static(
+        let connector = novarocks_connector_types::ConnectorError::from_domain_static(
             novarocks_connector_types::ConnectorErrorKind::Interrupted,
             CompileControlError::ResourceExhausted,
-            "original guarded DML provider refusal",
+            "original guarded DML connector refusal",
         );
-        let cause = std::error::Error::source(&provider)
+        let cause = std::error::Error::source(&connector)
             .unwrap()
             .downcast_ref::<SharedFailureCause>()
             .unwrap()
             .clone();
-        let original = crate::mv::domain::application::connector_application_error(provider);
+        let original = crate::mv::domain::application::connector_application_error(connector);
         let failure =
             crate::dml::error::DmlExecutionError::from(original.clone()).into_dml_error(None);
         let routed = dml_result::<()>(Err(failure));

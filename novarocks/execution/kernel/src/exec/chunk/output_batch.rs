@@ -899,7 +899,7 @@ fn plain_window(
     let schema =
         sparse::rebind_schema(source.chunk_schema_ref(), &columns, owner.as_ref(), control)?;
     // Untransformed columns and views materialized from dictionaries can
-    // still address the original backing and its attached provider charge.
+    // still address the original backing and its attached connector charge.
     let storage = source.source_storage_lifetime_observed::<ConstructionFailure>(
         owner.storage_lifetime(),
         |layout| owner.request(layout),

@@ -17,7 +17,7 @@
 
 //! One scheduler/poller pool runs both Worker actor units. The enum only
 //! selects the protocol owner; it introduces no additional lifecycle policy.
-use super::{ControlActor, ControlMessage, ParticipationActor, ParticipationMessage, WorkerAction};
+use super::{ControlActor, ControlMessage, NodeExecutionActor, NodeExecutionMessage, WorkerAction};
 use novarocks_control_runtime::actor::{Actor, ActorStep};
 use novarocks_control_runtime_core::{
     identity::{Generation, ScopeId, Tick},
@@ -25,7 +25,7 @@ use novarocks_control_runtime_core::{
 };
 
 pub(crate) enum WorkerActor {
-    Participation(Box<ParticipationActor>),
+    NodeExecution(Box<NodeExecutionActor>),
     Control(Box<ControlActor>),
 }
 #[expect(
@@ -34,7 +34,7 @@ pub(crate) enum WorkerActor {
 )]
 #[derive(Debug)]
 pub(crate) enum WorkerMessage {
-    Participation(ParticipationMessage),
+    NodeExecution(NodeExecutionMessage),
     Control(ControlMessage),
     Timer,
 }
@@ -52,14 +52,14 @@ impl Actor for WorkerActor {
         step: &mut ActorStep<'_, WorkerAction>,
     ) {
         match (self, message) {
-            (Self::Participation(core), WorkerMessage::Participation(input)) => {
+            (Self::NodeExecution(core), WorkerMessage::NodeExecution(input)) => {
                 core.handle(now, envelope, input, step)
             }
             (Self::Control(core), WorkerMessage::Control(input)) => {
                 core.handle(now, envelope, input, step)
             }
-            (Self::Participation(core), WorkerMessage::Timer) => {
-                core.handle(now, envelope, ParticipationMessage::Timer, step)
+            (Self::NodeExecution(core), WorkerMessage::Timer) => {
+                core.handle(now, envelope, NodeExecutionMessage::Timer, step)
             }
             (Self::Control(core), WorkerMessage::Timer) => {
                 core.handle(now, envelope, ControlMessage::Timer, step)
@@ -69,7 +69,7 @@ impl Actor for WorkerActor {
     }
     fn next_deadline(&self) -> Option<Tick> {
         match self {
-            Self::Participation(core) => core.next_deadline(),
+            Self::NodeExecution(core) => core.next_deadline(),
             Self::Control(core) => core.next_deadline(),
         }
     }
@@ -79,6 +79,6 @@ impl Actor for WorkerActor {
         input: InputEnvelope,
         step: &mut ActorStep<'_, WorkerAction>,
     ) {
-        ParticipationActor::owner_failed(scope, generation, input, step);
+        NodeExecutionActor::owner_failed(scope, generation, input, step);
     }
 }

@@ -24,7 +24,7 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::RuntimeEndpoint;
 use tokio::sync::watch;
 
-use super::{ClusterWorkerService, NodeVersionStatus, Registration, WorkerNodeState};
+use super::{CoordinatorNodeManager, NodeVersionStatus, Registration, WorkerNodeState};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MemoryMember {
@@ -62,7 +62,7 @@ impl Registration {
     }
 }
 
-impl ClusterWorkerService {
+impl CoordinatorNodeManager {
     pub(crate) fn subscribe_memory_changes(&self) -> watch::Receiver<()> {
         self.memory_changes.subscribe()
     }

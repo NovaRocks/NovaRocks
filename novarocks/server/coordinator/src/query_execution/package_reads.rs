@@ -15,20 +15,20 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The frozen provider reads a compiled package carries.
+//! The frozen connector reads a compiled package carries.
 //!
 //! A package states each scan's read as one complete frozen value: the
-//! provider relation and columns the plan addresses, the assignments and
+//! connector relation and columns the plan addresses, the assignments and
 //! predicate responsibilities the freeze negotiated, and the public facts the
-//! provider published when it froze the read. The plan holds the first; the
+//! connector published when it froze the read. The plan holds the first; the
 //! freeze kept the rest, keyed by the scan occurrence it froze. This joins the
 //! two and defaults nothing: every value comes from exactly one of them, and a
 //! value neither holds is a refusal.
 //!
 //! What it authors is checked twice more by owners that do not trust it: the
 //! package validator compares the read against the physical scan, and the
-//! provider's pure compiler compares it against the private relation the
-//! provider froze.
+//! connector's pure compiler compares it against the private relation the
+//! connector froze.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -42,13 +42,13 @@ use novarocks_connector_types::{
     TupleDomain, ValueSet,
 };
 use novarocks_physical_plan::{
-    Fragment, NodeKind, PhysicalNode, PhysicalPlan, ProviderReadOccurrenceId, Relation,
+    ConnectorReadOccurrenceId, Fragment, NodeKind, PhysicalNode, PhysicalPlan, Relation,
     RuntimeFilterId, ValueId,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
+use crate::query_execution::connector_read_facts::FrozenReadEncoding;
 use crate::query_execution::package_freeze::PackageFreezeError;
-use crate::query_execution::provider_read_facts::FrozenReadEncoding;
 
 /// Every scan's complete frozen read, keyed by the occurrence the plan's scan
 /// names.
@@ -58,9 +58,9 @@ use crate::query_execution::provider_read_facts::FrozenReadEncoding;
 /// refused rather than skipped.
 pub(crate) fn author_frozen_reads(
     plan: &PhysicalPlan,
-    encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
     control: &dyn PureCompileControl,
-) -> Result<BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead>, PackageFreezeError> {
+) -> Result<BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>, PackageFreezeError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Encode)
         .map_err(PackageFreezeError::Control)?;
     let result = author_all(plan, encodings, &mut work);
@@ -75,9 +75,9 @@ pub(crate) fn author_frozen_reads(
 
 fn author_all(
     plan: &PhysicalPlan,
-    encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead>, PackageFreezeError> {
+) -> Result<BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>, PackageFreezeError> {
     let mut reads = BTreeMap::new();
     for fragment in plan.fragments().values() {
         for node in fragment.nodes().values() {
@@ -87,7 +87,7 @@ fn author_all(
             };
             let encoding = encodings.get(occurrence).ok_or_else(|| {
                 PackageFreezeError::Facts(format!(
-                    "scan node {} reads provider occurrence {} with no frozen read",
+                    "scan node {} reads connector occurrence {} with no frozen read",
                     node.id.get(),
                     occurrence.get()
                 ))
@@ -95,7 +95,7 @@ fn author_all(
             let read = author_read(plan, fragment, node, encoding, work)?;
             if reads.insert(*occurrence, read).is_some() {
                 return Err(PackageFreezeError::Facts(format!(
-                    "provider read occurrence {} is scanned by more than one node",
+                    "connector read occurrence {} is scanned by more than one node",
                     occurrence.get()
                 )));
             }
@@ -106,7 +106,7 @@ fn author_all(
         .find(|occurrence| !reads.contains_key(occurrence))
     {
         return Err(PackageFreezeError::Facts(format!(
-            "frozen provider read occurrence {} is scanned by no node",
+            "frozen connector read occurrence {} is scanned by no node",
             unscanned.get()
         )));
     }
@@ -123,7 +123,7 @@ fn author_read(
 ) -> Result<FrozenConnectorRead, PackageFreezeError> {
     let NodeKind::Scan {
         relation,
-        provider_outputs,
+        connector_outputs,
         ..
     } = &node.kind
     else {
@@ -141,7 +141,7 @@ fn author_read(
     let fields = relation.schema();
     if fields.len() != encoding.assignments.len()
         || fields.len() != encoding.columns.len()
-        || fields.len() != provider_outputs.len()
+        || fields.len() != connector_outputs.len()
     {
         return Err(refused(format!(
             "relation has {} columns but the freeze assigned {} of {} named columns and the \
@@ -149,14 +149,14 @@ fn author_read(
             fields.len(),
             encoding.assignments.len(),
             encoding.columns.len(),
-            provider_outputs.len()
+            connector_outputs.len()
         )));
     }
     for (ordinal, (field, (frozen, _))) in fields.iter().zip(encoding.columns.iter()).enumerate() {
         work.step().map_err(PackageFreezeError::Control)?;
-        if field.column != *frozen || provider_outputs[ordinal].0 != *frozen {
+        if field.column != *frozen || connector_outputs[ordinal].0 != *frozen {
             return Err(refused(format!(
-                "relation column {ordinal} is not the provider column its freeze assigned"
+                "relation column {ordinal} is not the connector column its freeze assigned"
             )));
         }
     }
@@ -173,7 +173,7 @@ fn author_read(
     )
     .map_err(|error| refused(format!("relation recipe: {error}")))?;
 
-    // A provider column assigned more than once is one column: each predicate
+    // A connector column assigned more than once is one column: each predicate
     // about it is stated once, at the first ordinal that assigns it, which
     // every later ordinal reads the same values as.
     let mut ordinals = BTreeMap::<&ConnectorReadColumnHandle, ScanColumnId>::new();
@@ -193,7 +193,7 @@ fn author_read(
     let unenforced = scan_domain(&encoding.unenforced_predicate, &ordinals, None)
         .map_err(|detail| refused(format!("unenforced predicate {detail}")))?;
     let dynamic_filters =
-        scan_dynamic_filters(plan, fragment, node, provider_outputs, encoding).map_err(refused)?;
+        scan_dynamic_filters(plan, fragment, node, connector_outputs, encoding).map_err(refused)?;
     let frozen_scan = FrozenConnectorScan::try_new(
         recipe,
         assignments,
@@ -204,15 +204,15 @@ fn author_read(
     )
     .map_err(|error| refused(error.to_string()))?;
 
-    // The public facts are the provider's own: its static facts as it froze
+    // The public facts are the connector's own: its static facts as it froze
     // them and the fields it published, re-addressed by assignment ordinal.
     let schema = encoding.public_schema.as_ref().map_err(|error| {
         refused(format!(
-            "the provider published no public read schema: {error}"
+            "the connector published no public read schema: {error}"
         ))
     })?;
     let source = scan_static_facts(&encoding.static_facts, &ordinals)
-        .map_err(|detail| refused(format!("provider static facts {detail}")))?;
+        .map_err(|detail| refused(format!("connector static facts {detail}")))?;
     let metadata_kind = match relation.as_ref() {
         Relation::Data(_) => None,
         Relation::Metadata(metadata) => Some(
@@ -223,10 +223,10 @@ fn author_read(
     work.flush().map_err(PackageFreezeError::Control)?;
     let execution = schema
         .execution_schema()
-        .ok_or_else(|| refused("the provider published no complete execution schema".into()))?;
+        .ok_or_else(|| refused("the connector published no complete execution schema".into()))?;
     let source_schema = schema
         .source_schema_facts()
-        .ok_or_else(|| refused("the provider published no frozen source schema facts".into()))?;
+        .ok_or_else(|| refused("the connector published no frozen source schema facts".into()))?;
     let public = ConnectorReadPublicFacts::try_new_typed_with_control(
         source,
         metadata_kind,
@@ -235,10 +235,10 @@ fn author_read(
         work.control(),
     )
     .map_err(|error| match error {
-        novarocks_connector_types::PureProviderCompileError::Control(cause) => {
+        novarocks_connector_types::PureConnectorCompileError::Control(cause) => {
             PackageFreezeError::Control(cause)
         }
-        novarocks_connector_types::PureProviderCompileError::Provider(error) => {
+        novarocks_connector_types::PureConnectorCompileError::Connector(error) => {
             refused(format!("public read facts: {error}"))
         }
     })?;
@@ -246,7 +246,7 @@ fn author_read(
     FrozenConnectorRead::try_new(frozen_scan, public).map_err(|error| refused(error.to_string()))
 }
 
-/// One predicate domain, addressed by assignment ordinal instead of provider
+/// One predicate domain, addressed by assignment ordinal instead of connector
 /// column. A domain over a column the read does not assign cannot be stated
 /// about any ordinal, so it is refused rather than dropped.
 fn scan_domain(
@@ -261,7 +261,7 @@ fn scan_domain(
     for (column, value) in domains {
         let ordinal = ordinals
             .get(column)
-            .ok_or_else(|| "names a provider column the read does not assign".to_string())?;
+            .ok_or_else(|| "names a connector column the read does not assign".to_string())?;
         let exact = exact_assignments
             .and_then(|assignments| assignments.get(ordinal.index()))
             .and_then(|assignment| declared_temporal_domain(value, assignment.value_type()));
@@ -317,9 +317,9 @@ fn declared_temporal_domain(domain: &Domain, declared: ConnectorValueType) -> Op
     ))
 }
 
-/// The provider's own static facts, with every column it names addressed by
+/// The connector's own static facts, with every column it names addressed by
 /// assignment ordinal. Nothing is adjusted: the distribution is the
-/// provider's answer, not the one the freeze stated to the plan.
+/// connector's answer, not the one the freeze stated to the plan.
 fn scan_static_facts(
     facts: &ConnectorReadStaticFacts<ConnectorReadColumnHandle>,
     ordinals: &BTreeMap<&ConnectorReadColumnHandle, ScanColumnId>,
@@ -328,7 +328,7 @@ fn scan_static_facts(
         ordinals
             .get(column)
             .copied()
-            .ok_or_else(|| "name a provider column the read does not assign".to_string())
+            .ok_or_else(|| "name a connector column the read does not assign".to_string())
     };
     let keys = |keys: &[ConnectorReadColumnHandle]| {
         keys.iter()
@@ -400,7 +400,7 @@ fn scan_dynamic_filters(
     plan: &PhysicalPlan,
     fragment: &Fragment,
     node: &PhysicalNode,
-    provider_outputs: &[(novarocks_physical_plan::ProviderColumnReference, ValueId)],
+    connector_outputs: &[(novarocks_physical_plan::ConnectorColumnReference, ValueId)],
     encoding: &FrozenReadEncoding,
 ) -> Result<Vec<StaticScanDynamicFilter>, String> {
     let mut values = BTreeMap::<RuntimeFilterId, BTreeSet<ValueId>>::new();
@@ -408,7 +408,7 @@ fn scan_dynamic_filters(
         for consumer in &filter.consumers {
             if consumer.endpoint.fragment != fragment.id()
                 || consumer.endpoint.node != node.id
-                || !consumer.constrains_provider_scan_value()
+                || !consumer.constrains_connector_scan_value()
             {
                 continue;
             }
@@ -432,7 +432,7 @@ fn scan_dynamic_filters(
                     filter.get()
                 ));
             };
-            let ordinal = provider_outputs
+            let ordinal = connector_outputs
                 .iter()
                 .position(|(_, output)| *output == value)
                 .ok_or_else(|| {

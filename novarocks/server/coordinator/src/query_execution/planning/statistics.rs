@@ -52,7 +52,7 @@ impl std::error::Error for StatisticsSnapshotFailure {
 
 #[derive(Clone, Default)]
 /// Query-scoped handles for the one unified statistics resolver.  This is not
-/// a provider registry: absent pins intentionally produce missing statistics
+/// a connector registry: absent pins intentionally produce missing statistics
 /// rather than a second latest-resolution path.
 pub struct QueryStatisticsContext {
     snapshot: DmlStatisticsSnapshot,
@@ -246,7 +246,7 @@ async fn project_binding_statistics_for_metrics_async(
         }
     };
     let control_binding = planning_pin.binding();
-    if control_binding.descriptor().instance_id != *pin.table.owner() {
+    if control_binding.descriptor().catalog_name != *pin.table.owner() {
         return Ok(fatal_statistics_evidence(
             binding_id,
             label,
@@ -316,7 +316,7 @@ async fn project_binding_statistics_for_metrics_async(
         .await
     {
         Ok(evidence) => evidence,
-        // A provider that cannot supply evidence remains the normal
+        // A connector that cannot supply evidence remains the normal
         // conservative path.  Only a fact that contradicts the retained
         // binding is fatal to compilation.
         Err(StatisticsResolutionFailure::Connector(error))
@@ -473,9 +473,9 @@ mod unified_tests {
         StatisticsReader,
     };
     use novarocks_connector_types::{
-        ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle,
-        ProviderBindingEpoch,
+        CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorErrorKind, ConnectorName,
+        ConnectorScanHandle, ConnectorTableHandle, LocalConnectorBinding,
+        LocalConnectorBindingEpoch,
     };
     use novarocks_connector_types::{StatisticsDataVersion, StatisticsEvidence, StatisticsMetric};
 
@@ -516,16 +516,16 @@ mod unified_tests {
         QueryTableBinding::local(resolved, binding)
     }
 
-    struct ContextObservingProvider {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+    struct ContextObservingConnector {
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         reads: AtomicUsize,
         requested_metrics: Mutex<Vec<Vec<StatisticsMetric>>>,
         async_reads: AtomicUsize,
         refusal: Mutex<Option<ConnectorError>>,
     }
 
-    impl ContextObservingProvider {
+    impl ContextObservingConnector {
         fn unsupported() -> ConnectorError {
             ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
@@ -534,9 +534,9 @@ mod unified_tests {
         }
     }
 
-    impl ConnectorMetadata for ContextObservingProvider {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.descriptor.instance_id
+    impl ConnectorMetadata for ContextObservingConnector {
+        fn catalog_name(&self) -> &CatalogName {
+            &self.descriptor.catalog_name
         }
 
         fn namespace_exists(
@@ -564,15 +564,15 @@ mod unified_tests {
             _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             Err(Self::unsupported().into())
         }
     }
 
-    impl ConnectorScanPlanning for ContextObservingProvider {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.descriptor.instance_id
+    impl ConnectorScanPlanning for ContextObservingConnector {
+        fn catalog_name(&self) -> &CatalogName {
+            &self.descriptor.catalog_name
         }
 
         fn begin_scan(
@@ -593,21 +593,21 @@ mod unified_tests {
         }
     }
 
-    impl ConnectorExecutionDistribution for ContextObservingProvider {
+    impl ConnectorExecutionDistribution for ContextObservingConnector {
         fn declaration(
             &self,
             _context: &ConnectorRequestContext,
-        ) -> Result<ConnectorProviderBinding, ConnectorError> {
+        ) -> Result<LocalConnectorBinding, ConnectorError> {
             Err(Self::unsupported())
         }
     }
 
-    impl StatisticsReader for ContextObservingProvider {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    impl StatisticsReader for ContextObservingConnector {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
 
@@ -681,19 +681,19 @@ mod unified_tests {
         }
     }
 
-    impl ConnectorStatistics for ContextObservingProvider {}
+    impl ConnectorStatistics for ContextObservingConnector {}
 
     fn connector_binding_with_statistics(
-        provider: Arc<ContextObservingProvider>,
+        connector: Arc<ContextObservingConnector>,
     ) -> QueryTableBinding {
-        let metadata: Arc<dyn ConnectorMetadata> = provider.clone();
-        let planning: Arc<dyn ConnectorScanPlanning> = provider.clone();
-        let distribution: Arc<dyn ConnectorExecutionDistribution> = provider.clone();
-        let statistics: Arc<dyn ConnectorStatistics> = provider.clone();
+        let metadata: Arc<dyn ConnectorMetadata> = connector.clone();
+        let planning: Arc<dyn ConnectorScanPlanning> = connector.clone();
+        let distribution: Arc<dyn ConnectorExecutionDistribution> = connector.clone();
+        let statistics: Arc<dyn ConnectorStatistics> = connector.clone();
         let control = Arc::new(
             ConnectorControlBinding::try_new_with_statistics(
-                provider.descriptor.clone(),
-                provider.incarnation,
+                connector.descriptor.clone(),
+                connector.incarnation,
                 novarocks_connector_types::testkit::connector_control_runtime_id(),
                 metadata,
                 planning,
@@ -707,7 +707,7 @@ mod unified_tests {
         let mut binding = local_binding("ice.main", "db", "orders", 73);
         binding.statistics_pin = Some(crate::connector::backend::ResolvedTableStatisticsPin {
             table: ConnectorTableHandle::try_new(
-                provider.descriptor.instance_id.clone(),
+                connector.descriptor.catalog_name.clone(),
                 Bytes::from_static(b"orders"),
             )
             .expect("table handle"),
@@ -718,13 +718,13 @@ mod unified_tests {
         binding
     }
 
-    fn observing_provider() -> Arc<ContextObservingProvider> {
-        Arc::new(ContextObservingProvider {
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").expect("provider ID"),
-                instance_id: ConnectorInstanceId::parse("ice.main").expect("instance ID"),
+    fn observing_connector() -> Arc<ContextObservingConnector> {
+        Arc::new(ContextObservingConnector {
+            descriptor: CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").expect("connector name"),
+                catalog_name: CatalogName::parse("ice.main").expect("catalog name"),
             },
-            incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
             reads: AtomicUsize::new(0),
             requested_metrics: Mutex::new(Vec::new()),
             async_reads: AtomicUsize::new(0),
@@ -806,13 +806,13 @@ mod unified_tests {
 
     #[tokio::test]
     async fn async_snapshot_keeps_captured_bindings_and_the_original_metric_request() {
-        let provider = observing_provider();
+        let connector = observing_connector();
         let bindings = QueryTableBindingStore::try_new().unwrap();
         bindings.insert_strict_base_binding_for_test(
             "ice.main",
             "db",
             "orders",
-            connector_binding_with_statistics(provider.clone()),
+            connector_binding_with_statistics(connector.clone()),
         );
         bindings.insert_strict_base_binding_for_test(
             "ice.main",
@@ -835,14 +835,14 @@ mod unified_tests {
             assert!(evidence.iter().any(|fact| matches!(fact,
                 DmlStatisticsEvidence::Missing { binding, .. } if *binding == binding_id)));
         }
-        assert_eq!(provider.reads.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.reads.load(Ordering::SeqCst), 1);
         assert_eq!(
-            provider.async_reads.load(Ordering::SeqCst),
+            connector.async_reads.load(Ordering::SeqCst),
             1,
             "the async snapshot must never use the synchronous statistics reader"
         );
         assert_eq!(
-            provider.requested_metrics.lock().unwrap().as_slice(),
+            connector.requested_metrics.lock().unwrap().as_slice(),
             [expected.metrics().to_vec()]
         );
     }
@@ -850,7 +850,7 @@ mod unified_tests {
     #[tokio::test]
     async fn async_snapshot_preserves_the_actual_statistics_refusal_and_shared_cause() {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        let provider = observing_provider();
+        let connector = observing_connector();
         let original = ConnectorError::from_domain(
             ConnectorErrorKind::Cancelled,
             ConnectorError::new(
@@ -858,13 +858,13 @@ mod unified_tests {
                 "original statistics reader stop",
             ),
         );
-        *provider.refusal.lock().unwrap() = Some(original.clone());
+        *connector.refusal.lock().unwrap() = Some(original.clone());
         let bindings = QueryTableBindingStore::try_new().unwrap();
         bindings.insert_strict_base_binding_for_test(
             "ice.main",
             "db",
             "orders",
-            connector_binding_with_statistics(provider.clone()),
+            connector_binding_with_statistics(connector.clone()),
         );
         let context = request_context(Instant::now() + Duration::from_secs(60), false);
         let error = project_statistics_evidence_async(
@@ -885,19 +885,19 @@ mod unified_tests {
             .downcast_ref::<SharedFailureCause>()
             .unwrap();
         assert_eq!(cause, expected);
-        assert_eq!(provider.async_reads.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.reads.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.async_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.reads.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
-    async fn freeze_statistics_provider_read_observes_caller_cancellation() {
-        let provider = observing_provider();
+    async fn freeze_statistics_connector_read_observes_caller_cancellation() {
+        let connector = observing_connector();
         let bindings = QueryTableBindingStore::try_new().expect("binding store");
         bindings.insert_strict_base_binding_for_test(
             "ice.main",
             "db",
             "orders",
-            connector_binding_with_statistics(provider.clone()),
+            connector_binding_with_statistics(connector.clone()),
         );
         let context = request_context(Instant::now() + Duration::from_secs(60), true);
 
@@ -921,19 +921,19 @@ mod unified_tests {
             ConnectorErrorKind::Cancelled.failure_fact()
         );
         assert!(std::error::Error::source(&error.error).is_none());
-        assert_eq!(provider.reads.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.async_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.reads.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.async_reads.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
-    async fn freeze_statistics_provider_read_observes_caller_deadline() {
-        let provider = observing_provider();
+    async fn freeze_statistics_connector_read_observes_caller_deadline() {
+        let connector = observing_connector();
         let bindings = QueryTableBindingStore::try_new().expect("binding store");
         bindings.insert_strict_base_binding_for_test(
             "ice.main",
             "db",
             "orders",
-            connector_binding_with_statistics(provider.clone()),
+            connector_binding_with_statistics(connector.clone()),
         );
         let context = request_context(Instant::now() - Duration::from_secs(1), false);
 
@@ -957,14 +957,14 @@ mod unified_tests {
             ConnectorErrorKind::DeadlineExceeded.failure_fact()
         );
         assert!(std::error::Error::source(&error.error).is_none());
-        assert_eq!(provider.reads.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.async_reads.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.reads.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.async_reads.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
     async fn per_need_projection_preserves_the_exact_metric_request() {
-        let provider = observing_provider();
-        let binding = connector_binding_with_statistics(provider.clone());
+        let connector = observing_connector();
+        let binding = connector_binding_with_statistics(connector.clone());
         let binding_id = novarocks_sql::planning::catalog::table_binding_id(&binding.resolved);
         let requested = vec![
             StatisticsMetric::RowCount,
@@ -984,11 +984,11 @@ mod unified_tests {
             &context,
         )
         .await
-        .expect("ordinary provider statistics failure remains Missing");
+        .expect("ordinary connector statistics failure remains Missing");
 
         assert!(matches!(evidence, DmlStatisticsEvidence::Missing { .. }));
         assert_eq!(
-            provider
+            connector
                 .requested_metrics
                 .lock()
                 .expect("statistics fixture metrics lock")

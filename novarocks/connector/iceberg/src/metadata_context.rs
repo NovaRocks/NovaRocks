@@ -53,7 +53,7 @@ fn classified_original_error(error: ConnectorError) -> (ConnectorErrorKind, Stri
 
 static NEXT_ATTEMPT_METADATA_CACHE_OWNER: AtomicU64 = AtomicU64::new(1);
 
-/// Provider-private, attempt-local successful metadata observation cache. Only
+/// Connector-private, attempt-local successful metadata observation cache. Only
 /// resource-free frozen facts may enter it: retaining a request-bound FileIO
 /// here would keep its own `ConnectorRequestScope` alive through a strong cycle.
 #[derive(Default)]
@@ -293,7 +293,7 @@ impl IcebergMetadataContext {
         self.control_state.configuration().read
     }
 
-    /// Construct one fully local provider generation.  REST and HMS client
+    /// Construct one fully local connector generation.  REST and HMS client
     /// initialization is polled only through the runtime injected by server
     /// composition, so factory construction remains deterministic in every
     /// coordinator role.
@@ -900,7 +900,7 @@ impl IcebergMetadataContext {
         Ok(scoped)
     }
 
-    /// Request-scoped variant retaining provider error classification for the
+    /// Request-scoped variant retaining connector error classification for the
     /// typed read boundary, where `NotFound` remains distinct from a control
     /// failure. Vended materialization still stays request-local and bypasses
     /// the physical-table cache.
@@ -1324,7 +1324,7 @@ impl IcebergMetadataContext {
             );
         };
         // The request cache freezes every read-only planning observation in
-        // one request scope, including the metadata/statistics/typed-scan
+        // one request scope, including the metadata/statistics/connector-scan
         // paths before an attempt collector exists. A terminal write context
         // deliberately drops that collector and retains a replacement storage
         // resolver; it must reload through that resolver rather than reuse the
@@ -2007,9 +2007,9 @@ impl std::fmt::Debug for IcebergMetadataContext {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("IcebergMetadataContext")
-            .field("control_state", &"<provider catalog state>")
+            .field("control_state", &"<connector catalog state>")
             .field("resources", &self.resources)
-            .field("catalog", &"<provider catalog client>")
+            .field("catalog", &"<connector catalog client>")
             .finish()
     }
 }
@@ -2305,7 +2305,7 @@ mod tests {
         let created = runtime.block_on(
             crate::catalog::admission_test_support::create_static_fixture_table(
                 &context,
-                novarocks_connector_types::ProviderBindingEpoch::from_bytes([9; 16]),
+                novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([9; 16]),
                 crate::catalog::CatalogNamespaceName::new("analytics"),
                 crate::iceberg::TableCreation::builder()
                     .name("frozen".to_string())

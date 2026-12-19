@@ -18,16 +18,16 @@
 //! Logical identity shared by refresh and rewrite. A public name may change
 //! independently of the view UUID, definition version and storage binding.
 
-use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::CatalogName;
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct MvIdentity {
-    pub catalog: ConnectorInstanceId,
+    pub catalog: CatalogName,
     pub view_uuid: [u8; 16],
 }
 
 impl MvIdentity {
-    pub fn new(catalog: ConnectorInstanceId, view_uuid: [u8; 16]) -> Self {
+    pub fn new(catalog: CatalogName, view_uuid: [u8; 16]) -> Self {
         Self { catalog, view_uuid }
     }
 }

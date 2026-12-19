@@ -1,9 +1,9 @@
-//! Structural validation for the typed connector read wire.
+//! Structural validation for the connector read wire.
 //!
 //! This module owns bounds, required presence, known enums, uniqueness,
 //! cross-field consistency, and closed-carrier bounds. It does
-//! not own connector semantics: a provider variant is carried and validated
-//! structurally, and only the provider that produced it interprets it.
+//! not own connector semantics: a connector variant is carried and validated
+//! structurally, and only the connector that produced it interprets it.
 // Design: ADR-0123 (docs/adr/ADR-0123-task-update-watermark-retry-delivery.md)
 
 mod domain_resources;

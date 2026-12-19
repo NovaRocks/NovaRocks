@@ -25,7 +25,7 @@ use super::{
 use novarocks_execution::{
     exec::{
         chunk::ChunkSchemaRef,
-        operators::CompiledWindowProcessorFactory,
+        operators::WindowOperatorFactory,
         pipeline::{
             binding::{ExchangeBindings, ScanBindings},
             builder::PipelineGraph,
@@ -55,7 +55,7 @@ pub struct WindowSchemaOccurrenceForTest {
 }
 pub struct PreparedWindowMetadataForTest {
     pub program: Arc<LocalProgram>,
-    pub factory: CompiledWindowProcessorFactory,
+    pub factory: WindowOperatorFactory,
     pub occurrence: WindowSchemaOccurrenceForTest,
 }
 pub struct PreparedWindowMetadataGraphForTest {

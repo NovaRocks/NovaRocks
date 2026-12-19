@@ -136,7 +136,7 @@ pub trait ScanOp: Send + Sync {
 /// produce the per-instance `ScanOp`.
 #[derive(Clone, Debug)]
 pub enum BoundScanRanges {
-    /// No frozen range: a typed scan's work arrives as splits at runtime,
+    /// No frozen range: a connector scan's work arrives as splits at runtime,
     /// and a system relation is read without any.
     None,
     /// Schema scans carry only the per-instance assignment gate.

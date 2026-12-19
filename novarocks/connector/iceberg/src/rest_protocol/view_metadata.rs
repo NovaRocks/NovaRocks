@@ -220,7 +220,7 @@ struct ViewVersionLog {
     timestamp_ms: i64,
 }
 
-/// An observed version of the Iceberg view format that this provider cannot decode.
+/// An observed version of the Iceberg view format that this connector cannot decode.
 #[derive(Debug)]
 pub(crate) struct ViewFormatVersionUnsupported {
     pub(crate) version: i64,

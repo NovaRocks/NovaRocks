@@ -223,17 +223,17 @@ impl CoordinatorRuntimeFilterDeploymentPolicy {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CoordinatorRuntimeFilterParticipant {
-    backend_idx: usize,
+    worker_index: usize,
     participant_id: u32,
     install: filter::RuntimeFilterParticipantInstall,
 }
 
 impl CoordinatorRuntimeFilterParticipant {
     pub(crate) fn active(
-        backend_idx: usize,
+        worker_index: usize,
         install: filter::RuntimeFilterParticipantInstall,
     ) -> Result<Self, RuntimeFilterDeploymentError> {
-        let participant = Self::new(backend_idx, install)?;
+        let participant = Self::new(worker_index, install)?;
         if participant.install.core_channels.is_empty()
             && participant.install.routing_channels.is_empty()
         {
@@ -253,10 +253,10 @@ impl CoordinatorRuntimeFilterParticipant {
     /// participant for a backend with no tasks — those get no participant at
     /// all, because a filter role with no execution behind it is not a role.
     pub(crate) fn without_local_role(
-        backend_idx: usize,
+        worker_index: usize,
     ) -> Result<Self, RuntimeFilterDeploymentError> {
         Self::new(
-            backend_idx,
+            worker_index,
             filter::RuntimeFilterParticipantInstall {
                 core_channels: Vec::new(),
                 routing_channels: Vec::new(),
@@ -265,20 +265,20 @@ impl CoordinatorRuntimeFilterParticipant {
     }
 
     fn new(
-        backend_idx: usize,
+        worker_index: usize,
         install: filter::RuntimeFilterParticipantInstall,
     ) -> Result<Self, RuntimeFilterDeploymentError> {
-        let participant_id = participant_id_for_backend(backend_idx)?;
+        let participant_id = participant_id_for_backend(worker_index)?;
         validate_install_keys(&install, participant_id)?;
         Ok(Self {
-            backend_idx,
+            worker_index,
             participant_id,
             install,
         })
     }
 
-    pub(crate) const fn backend_idx(&self) -> usize {
-        self.backend_idx
+    pub(crate) const fn worker_index(&self) -> usize {
+        self.worker_index
     }
 
     pub(crate) const fn participant_id(&self) -> u32 {
@@ -419,10 +419,10 @@ impl CoordinatorRuntimeFilterDeployment {
             .collect::<BTreeSet<_>>();
         let mut by_backend = BTreeMap::new();
         for participant in participants {
-            let backend_idx = participant.backend_idx();
-            if by_backend.insert(backend_idx, participant).is_some() {
+            let worker_index = participant.worker_index();
+            if by_backend.insert(worker_index, participant).is_some() {
                 return Err(RuntimeFilterDeploymentError::Invalid(format!(
-                    "runtime filter deployment repeats backend {backend_idx}"
+                    "runtime filter deployment repeats backend {worker_index}"
                 )));
             }
         }
@@ -478,8 +478,8 @@ impl CoordinatorRuntimeFilterDeployment {
     }
 }
 
-fn participant_id_for_backend(backend_idx: usize) -> Result<u32, RuntimeFilterDeploymentError> {
-    let ordinal = backend_idx.checked_add(1).ok_or_else(|| {
+fn participant_id_for_backend(worker_index: usize) -> Result<u32, RuntimeFilterDeploymentError> {
+    let ordinal = worker_index.checked_add(1).ok_or_else(|| {
         RuntimeFilterDeploymentError::Invalid(
             "runtime filter backend index overflows participant identity".to_string(),
         )

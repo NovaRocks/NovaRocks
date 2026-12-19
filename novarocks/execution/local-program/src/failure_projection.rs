@@ -164,14 +164,14 @@ enum ProgramReason {
     ProvenanceIndirectCostOwner = 351,
     ProvenanceCostMetricMismatch = 352,
     CompiledOriginsSourceMismatch = 361,
-    ProviderLinkMissingWriterRecipe = 371,
-    ProviderLinkUnexpectedWriterRecipe = 372,
-    ProviderLinkColumnCount = 373,
-    ProviderLinkSchemaMetadata = 374,
-    ProviderLinkFieldMismatch = 375,
-    ProviderLinkMissingChannel = 376,
-    ProviderLinkTypeMismatch = 377,
-    ProviderLinkOrdinalOverflow = 378,
+    ConnectorLinkMissingWriterRecipe = 371,
+    ConnectorLinkUnexpectedWriterRecipe = 372,
+    ConnectorLinkColumnCount = 373,
+    ConnectorLinkSchemaMetadata = 374,
+    ConnectorLinkFieldMismatch = 375,
+    ConnectorLinkMissingChannel = 376,
+    ConnectorLinkTypeMismatch = 377,
+    ConnectorLinkOrdinalOverflow = 378,
     LocalProgramCompileMissingSink = 390,
     LocalProgramCompileExchangeInputMismatch = 391,
     LocalProgramCompileDuplicateExchangeReceiver = 392,
@@ -513,42 +513,42 @@ impl FailureProjection for CompiledOriginsError {
     }
 }
 
-impl FailureProjection for ProviderLinkError {
+impl FailureProjection for ConnectorLinkError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::ValueType(source) => source.failure_fact(),
             Self::MissingWriterRecipe(_) => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkMissingWriterRecipe as u16,
+                ProgramReason::ConnectorLinkMissingWriterRecipe as u16,
             ),
             Self::UnexpectedWriterRecipe(_) => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkUnexpectedWriterRecipe as u16,
+                ProgramReason::ConnectorLinkUnexpectedWriterRecipe as u16,
             ),
             Self::ColumnCount(_) => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkColumnCount as u16,
+                ProgramReason::ConnectorLinkColumnCount as u16,
             ),
             Self::SchemaMetadata(_) => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkSchemaMetadata as u16,
+                ProgramReason::ConnectorLinkSchemaMetadata as u16,
             ),
             Self::FieldMismatch { .. } => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkFieldMismatch as u16,
+                ProgramReason::ConnectorLinkFieldMismatch as u16,
             ),
             Self::MissingChannel(_) => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkMissingChannel as u16,
+                ProgramReason::ConnectorLinkMissingChannel as u16,
             ),
             Self::TypeMismatch(_) => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkTypeMismatch as u16,
+                ProgramReason::ConnectorLinkTypeMismatch as u16,
             ),
             Self::OrdinalOverflow(_) => fact(
                 FailureClass::Resource,
-                ProgramReason::ProviderLinkOrdinalOverflow as u16,
+                ProgramReason::ConnectorLinkOrdinalOverflow as u16,
             ),
         }
     }
@@ -559,7 +559,7 @@ impl FailureProjection for LocalProgramCompileError {
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::Origins(source) => source.failure_fact(),
-            Self::Provider(source) => source.failure_fact(),
+            Self::Connector(source) => source.failure_fact(),
             Self::Calls(source) => source.failure_fact(),
             Self::Channels(source) => source.failure_fact(),
             Self::Sink(source) => source.failure_fact(),

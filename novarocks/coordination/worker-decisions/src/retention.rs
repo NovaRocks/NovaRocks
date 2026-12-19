@@ -45,7 +45,7 @@ impl MonotonicInstant {
     }
 }
 
-use crate::participation::{ParticipationReplyBody, RequestResult};
+use crate::node_execution::{NodeExecutionReplyBody, RequestResult};
 use novarocks_execution_types::{
     FinalTaskInfo, FinalTaskInfoKey, OperationOutcome, TaskStopVersion,
 };
@@ -64,17 +64,17 @@ impl FrozenFinalTaskInfo {
     pub(crate) fn answer(
         frozen: Option<&Self>,
         stop_version: TaskStopVersion,
-    ) -> ParticipationReplyBody {
+    ) -> NodeExecutionReplyBody {
         let outcome = match frozen {
             Some(original) if original.key.stop_version() == stop_version => {
                 if let Some(info) = &original.info {
-                    return ParticipationReplyBody::FinalInfo(info.clone());
+                    return NodeExecutionReplyBody::FinalInfo(info.clone());
                 }
                 OperationOutcome::Idempotent
             }
             _ => OperationOutcome::InvalidStateOrRequest,
         };
-        ParticipationReplyBody::Verdict(RequestResult::Outcome(outcome))
+        NodeExecutionReplyBody::Verdict(RequestResult::Outcome(outcome))
     }
 }
 
@@ -118,7 +118,7 @@ impl DecidedTask {
 /// collections, tree nodes and allocator overhead are explicitly unmeasured.
 /// This observation grants neither Work nor a retention/physical-exit proof.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RetainedParticipationInventory {
+pub struct RetainedNodeExecutionInventory {
     pub decided_task_records: usize,
     pub metadata_bytes_estimate: Option<usize>,
 }

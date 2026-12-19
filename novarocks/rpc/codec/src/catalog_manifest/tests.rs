@@ -16,12 +16,12 @@
 // under the License.
 
 use super::*;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion};
 use novarocks_execution_types::{CatalogManifestProgress, CatalogManifestReader};
 
 fn manifest_of_length(length: usize) -> CatalogManifest {
     CatalogManifest::try_from_handles([CatalogHandle::new(
-        ConnectorInstanceId::try_from_canonical(&"x".repeat(length - 40)).unwrap(),
+        CatalogName::try_from_canonical(&"x".repeat(length - 40)).unwrap(),
         CatalogVersion::from_bytes([2; 32]),
     )])
     .unwrap()

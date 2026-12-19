@@ -457,9 +457,9 @@ fn server_routing_headers_reject_illegal_names() {
 
 #[test]
 fn rest_definition_properties_are_admissible_catalog_properties() {
-    // The provider rule is the only gate for these names: the SPI admits
+    // The connector rule is the only gate for these names: the SPI admits
     // every one of them as a non-secret durable property, including the
-    // authentication headers the provider must then refuse.
+    // authentication headers the connector must then refuse.
     for key in [
         REST_SERVER_ROUTING_HEADERS_PROPERTY,
         "header.x-tenant",

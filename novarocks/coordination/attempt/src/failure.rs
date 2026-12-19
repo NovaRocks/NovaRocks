@@ -20,7 +20,7 @@
 use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_execution_types::failure::FailureFact;
 use novarocks_execution_types::{
-    OperationKind, ParticipationRef, SafeDetail, TaskIdentity, TaskOperationId,
+    NodeExecutionRef, OperationKind, SafeDetail, TaskIdentity, TaskOperationId,
 };
 use std::num::NonZeroU64;
 
@@ -41,7 +41,7 @@ pub enum HostFailureKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttemptFailureSite {
     Attempt,
-    Participation(ParticipationRef),
+    NodeExecution(NodeExecutionRef),
     Task {
         identity: TaskIdentity,
         phase: novarocks_execution_types::TaskFailurePhase,
@@ -56,7 +56,7 @@ pub enum AttemptFailureSite {
         process: novarocks_cluster_types::WorkerProcessId,
     },
     Operation {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation_id: TaskOperationId,
         kind: OperationKind,
     },

@@ -381,7 +381,7 @@ impl ExchangeReceiverRetirement {
     }
 
     /// The application fenced the original exact route before taking this
-    /// ownership, including when a Participation abort stopped the Task.
+    /// ownership, including when a NodeExecution abort stopped the Task.
     pub fn record_failure_stop(&mut self) {
         self.disposition = ExchangeRetirementDisposition::Fail;
     }
@@ -423,7 +423,7 @@ pub(crate) struct LocalTaskResources {
     root_result: Option<RootResultRegistration>,
     exchange: Option<ExchangeRegistration>,
     cleanup_faults: ResourceCleanupFaults,
-    query_task: Option<crate::runtime::participation_resources::ParticipationTaskGuard>,
+    query_task: Option<crate::runtime::node_execution_resources::NodeExecutionTaskGuard>,
 }
 
 impl LocalTaskResources {
@@ -443,7 +443,7 @@ impl LocalTaskResources {
 
     pub(crate) fn hold_query_task(
         &mut self,
-        guard: Option<crate::runtime::participation_resources::ParticipationTaskGuard>,
+        guard: Option<crate::runtime::node_execution_resources::NodeExecutionTaskGuard>,
     ) {
         assert!(
             self.query_task.is_none(),
@@ -784,7 +784,7 @@ pub(crate) struct RuntimeTaskResources {
     exchange: Option<RuntimeExchange>,
     exchange_port: Option<ResourceCell<Arc<dyn ExchangeReceiverPort>>>,
     query_task:
-        Option<ResourceCell<crate::runtime::participation_resources::ParticipationTaskGuard>>,
+        Option<ResourceCell<crate::runtime::node_execution_resources::NodeExecutionTaskGuard>>,
 }
 impl RuntimeTaskResources {
     pub(crate) fn interrupt(&mut self, reason: &str, control: &RuntimeErrorState) {

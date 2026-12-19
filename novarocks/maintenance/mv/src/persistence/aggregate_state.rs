@@ -18,8 +18,8 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorDocumentFormat;
 use novarocks_connector_types::{
-    ConnectorMutationOperationId, ConnectorTableIdentity, ConnectorTableObjectId,
-    ProviderSourceType,
+    ConnectorMutationOperationId, ConnectorSourceType, ConnectorTableIdentity,
+    ConnectorTableObjectId,
 };
 pub use novarocks_functions::AggregateMaintenanceEncoding as AggregateStateEncoding;
 use novarocks_functions::{AggregateStateFormatIdentity, PersistentAggregateContract};
@@ -52,7 +52,7 @@ pub struct AggregateStateBinding {
 impl AggregateStateBinding {
     pub fn state_table(&self, storage: &ConnectorTableIdentity) -> ConnectorTableIdentity {
         ConnectorTableIdentity {
-            instance_id: storage.instance_id.clone(),
+            catalog_name: storage.catalog_name.clone(),
             namespace: storage.namespace.clone(),
             table: self.table_name.as_str().into(),
         }
@@ -181,7 +181,7 @@ pub struct AggregateStateGroupKey {
 pub struct AggregateStateField {
     pub field_id: i32,
     pub logical_type_identity: Bytes,
-    pub storage_type: ProviderSourceType,
+    pub storage_type: ConnectorSourceType,
     pub nullable: bool,
 }
 

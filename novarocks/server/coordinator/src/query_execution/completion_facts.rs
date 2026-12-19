@@ -28,8 +28,8 @@
 //! revision and selection interpretation then consume those completed facts;
 //! the shared connector worker remains only for explicitly authored leaf work.
 
+mod connector_source;
 mod planning_cpu;
-mod provider_source;
 mod system_source;
 mod table_changes;
 pub(crate) mod view_storage;
@@ -41,13 +41,13 @@ pub(crate) use system_source::{PreparedShowQuery, ShowInput};
 use view_storage::authorization::MvReadAuthorization;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub(crate) use connector_source::CoordinatorCompletionCustody;
 #[cfg(novarocks_dev_controls)]
 pub(crate) use planning_cpu::ReadRewriteInput;
-pub(crate) use provider_source::CoordinatorCompletionCustody;
 
-/// Borrow the original Provider and pure CPU sources for one completion.
+/// Borrow the original Connector and pure CPU sources for one completion.
 pub(crate) struct CoordinatorCompletionPorts<'a> {
-    pub(crate) provider: &'a CoordinatorCompletionCustody,
+    pub(crate) connector: &'a CoordinatorCompletionCustody,
     pub(crate) cpu: &'a Arc<CoordinatorPlanningCpuSource>,
 }
 
@@ -62,7 +62,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::preparation::{
-    CatalogFactPort, MaterializedViewFactPort, ProviderReadFactPort, QueryCompletionFactSource,
+    CatalogFactPort, ConnectorReadFactPort, MaterializedViewFactPort, QueryCompletionFactSource,
     StatisticsFactPort, TableSequenceArgumentFactPort,
 };
 use novarocks_sql::compiler::{
@@ -80,10 +80,10 @@ use crate::catalog_application::query_materializer::{
 };
 use crate::connector::UnifiedStatisticsResolver;
 use crate::mv::domain::rewrite_prep::freeze_materialized_view_fact_with_ports_async;
-use crate::query_execution::planning::statistics::resolve_statistics_need_async;
-use crate::query_execution::provider_read_facts::{
-    CoordinatorProviderReadFacts, FrozenProviderRead, ProviderCreatorMode,
+use crate::query_execution::connector_read_facts::{
+    ConnectorCreatorMode, CoordinatorConnectorReadFacts, FrozenConnectorReadAccess,
 };
+use crate::query_execution::planning::statistics::resolve_statistics_need_async;
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_mv::rewrite_index::RewriteIndex;
 
@@ -204,7 +204,7 @@ pub(crate) enum SystemTableSourcePolicy {
 #[derive(Clone)]
 pub(crate) struct StatementFactScope {
     system_table_sources: SystemTableSourcePolicy,
-    creator_mode: ProviderCreatorMode,
+    creator_mode: ConnectorCreatorMode,
     ordinary_query_reads: bool,
     statement_start: Option<novarocks_scalar_types::StatementStartUtc>,
     bindings: Arc<QueryTableBindingStore>,
@@ -256,7 +256,7 @@ impl StatementFactScope {
             return Err(novarocks_workload_control::WorkError::Conflict);
         }
         Ok(Self {
-            creator_mode: ProviderCreatorMode::BindingOnly,
+            creator_mode: ConnectorCreatorMode::BindingOnly,
             ordinary_query_reads: false,
             statement_start: None,
             system_table_sources: SystemTableSourcePolicy::Query,
@@ -300,7 +300,7 @@ impl StatementFactScope {
             work_scope,
             capacity,
         )?;
-        scope.creator_mode = ProviderCreatorMode::GovernedReadIo;
+        scope.creator_mode = ConnectorCreatorMode::GovernedReadIo;
         Ok(scope)
     }
     pub(crate) fn with_snapshot_planning_owned(
@@ -357,7 +357,7 @@ pub(crate) struct CoordinatorCatalogFacts {
     owners: CompletionFactOwners,
     scope: StatementFactScope,
     // One original fact source serializes its own observation rounds. This
-    // does not allocate another binding identity or provider cache.
+    // does not allocate another binding identity or connector cache.
     resolving: tokio::sync::Mutex<()>,
 }
 
@@ -587,7 +587,7 @@ impl MaterializedViewFactPort for CoordinatorMaterializedViewFacts {
     }
 }
 
-/// Install the same concrete Provider and fact ports in the original action's
+/// Install the same concrete Connector and fact ports in the original action's
 /// fixed source before constructing the driver future. Refusal never replaces
 /// an older, potentially unfinished source.
 pub(crate) fn install_coordinator_fact_source(
@@ -611,8 +611,8 @@ pub(crate) fn install_coordinator_fact_source(
         scope: scope.clone(),
         session: session.clone(),
     });
-    let provider = Arc::new(
-        CoordinatorProviderReadFacts::binding_only(
+    let connector = Arc::new(
+        CoordinatorConnectorReadFacts::binding_only(
             owners.apply_operations_bytes,
             Arc::clone(&owners.connector_control),
             Arc::clone(&scope.bindings),
@@ -628,16 +628,16 @@ pub(crate) fn install_coordinator_fact_source(
     let system = system_source::CoordinatorSystemTableFacts::new(owners.clone(), scope.clone())
         .map_err(|error| error.to_string())?;
     let facts = Arc::new(
-        statement_fact_source(owners, scope, provider.clone(), system.clone())
+        statement_fact_source(owners, scope, connector.clone(), system.clone())
             .with_table_changes(table_changes),
     );
     custody
-        .install(facts, provider, owned_catalog_cpu, system)
+        .install(facts, connector, owned_catalog_cpu, system)
         .map_err(|original| {
             // No work can have been issued by this rejected new port. Destruction
             // is outside the fixed custody lock; the old source remains unchanged.
             drop(original);
-            "completion Provider source is already installed".to_owned()
+            "completion Connector source is already installed".to_owned()
         })
 }
 
@@ -682,12 +682,12 @@ impl TableSequenceArgumentFactPort for CoordinatorTableSequenceFacts {
 ///
 /// Assembling it in a single place is what makes "each kind of question reaches
 /// exactly one owner" true of a whole statement rather than of one call site at
-/// a time. Provider reads are supplied separately because, unlike the other
+/// a time. Connector reads are supplied separately because, unlike the other
 /// three, answering them takes a capability that belongs to the attempt.
 pub(crate) fn statement_fact_source<A>(
     owners: CompletionFactOwners,
     scope: StatementFactScope,
-    provider_reads: Arc<dyn ProviderReadFactPort<Access = A>>,
+    connector_reads: Arc<dyn ConnectorReadFactPort<Access = A>>,
     system_tables: Arc<dyn novarocks_query::preparation::SystemTableSnapshotFactPort>,
 ) -> QueryCompletionFactSource<A> {
     let table_sequence = Arc::new(CoordinatorTableSequenceFacts {
@@ -706,7 +706,7 @@ pub(crate) fn statement_fact_source<A>(
             scope,
             catalog,
         }),
-        provider_reads,
+        connector_reads,
         system_tables,
     )
     .with_table_sequence(table_sequence)
@@ -761,7 +761,7 @@ mod tests {
     }
 
     #[test]
-    fn a_provider_source_is_not_an_absent_relation_or_a_string_failure() {
+    fn a_connector_source_is_not_an_absent_relation_or_a_string_failure() {
         use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
@@ -772,7 +772,7 @@ mod tests {
                 novarocks_connector_types::ConnectorError::compile_interruption(original.clone()),
             )),
         )
-        .expect_err("the original provider refusal is not a catalog fact");
+        .expect_err("the original connector refusal is not a catalog fact");
         assert_eq!(
             error,
             novarocks_sql::compiler::SqlCompileError::from(original)

@@ -31,7 +31,7 @@ use novarocks_control_runtime_core::{
     identity::DimensionId,
     owned_storage::{OwnedSlotKind, OwnedSlotNeed},
 };
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::NonZeroUsize,
@@ -103,7 +103,7 @@ impl ReadClaims {
 }
 
 struct Credits {
-    participants: BTreeSet<ParticipationRef>,
+    node_execution_refs: BTreeSet<NodeExecutionRef>,
     data: Vec<OwnedPositionObligation>,
     control: Option<OwnedPositionObligation>,
     window: Option<ObservationWindow>,
@@ -131,7 +131,7 @@ impl ObservationCredits {
     /// before publishing the pool. The roster bounds the waiter inventory.
     pub(crate) fn bind(
         budget: ObservationBudget,
-        participants: impl IntoIterator<Item = ParticipationRef>,
+        node_execution_refs: impl IntoIterator<Item = NodeExecutionRef>,
         work: &WorkObligation,
         reservation: &mut ReservationObligation,
         backing: Option<backing::ObservationBackingPin>,
@@ -165,8 +165,8 @@ impl ObservationCredits {
             }
         }
         let mut roster = BTreeSet::new();
-        for participation in participants {
-            roster.insert(participation);
+        for node_execution in node_execution_refs {
+            roster.insert(node_execution);
         }
         for position in &mut positions {
             position.bind().expect("new original observation position");
@@ -175,7 +175,7 @@ impl ObservationCredits {
         Ok(Arc::new(Self {
             budget,
             state: Mutex::new(Credits {
-                participants: roster,
+                node_execution_refs: roster,
                 data: positions,
                 control,
                 window: Some(window),
@@ -195,15 +195,15 @@ impl ObservationCredits {
 
     pub(super) fn matches_roster(
         &self,
-        participants: impl Iterator<Item = ParticipationRef>,
+        node_execution_refs: impl Iterator<Item = NodeExecutionRef>,
     ) -> bool {
         self.state
             .lock()
             .expect("observation credit owner")
-            .participants
+            .node_execution_refs
             .iter()
             .copied()
-            .eq(participants)
+            .eq(node_execution_refs)
     }
 
     pub(crate) fn register_stream(&self, stream: StreamKey) -> Result<(), ObservationError> {
@@ -211,7 +211,7 @@ impl ObservationCredits {
         if state.closed {
             return Err(ObservationError::Closed);
         }
-        if !state.participants.contains(&stream.participation) {
+        if !state.node_execution_refs.contains(&stream.node_execution) {
             return Err(ObservationError::UnknownStream);
         }
         if state.streams.contains_key(&stream) {
@@ -297,7 +297,7 @@ impl ObservationCredits {
         progress: ReadProgressSnapshot,
     ) -> Result<(), ObservationError> {
         let stream = StreamKey {
-            participation: progress.participation,
+            node_execution: progress.node_execution,
             generation: progress.generation,
         };
         {
@@ -369,12 +369,12 @@ impl ObservationCredits {
 
     pub(super) fn backing_bytes(
         positions: usize,
-        participants: usize,
+        node_execution_count: usize,
     ) -> Result<usize, ObservationError> {
         backing::sum([
             backing::arc::<Self>()?.size(),
             backing::array::<OwnedPositionObligation>(positions)?,
-            backing::tree::<ParticipationRef, ()>(participants)?,
+            backing::tree::<NodeExecutionRef, ()>(node_execution_count)?,
             backing::tree::<StreamKey, ReadClaims>(positions)?,
         ])
     }
@@ -452,7 +452,7 @@ impl ObservationCredits {
         state.retiring = false;
         if retired.is_ok() {
             state.streams.clear();
-            state.participants.clear();
+            state.node_execution_refs.clear();
         } else {
             state.data = positions;
             state.control = control;

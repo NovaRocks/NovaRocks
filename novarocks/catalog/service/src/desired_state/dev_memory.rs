@@ -25,7 +25,7 @@ use novarocks_connector_api::connector::{
     canonical_dev_memory_catalog_properties,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
+    CatalogHandle, CatalogName, CatalogProperties, CatalogProperty, CatalogVersion,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -58,7 +58,7 @@ impl DevMemoryCatalogEntry {
     }
 }
 
-/// One unpublished CREATE candidate. A caller may validate the provider
+/// One unpublished CREATE candidate. A caller may validate the connector
 /// configuration before consuming this value to publish the new entry.
 #[derive(Debug)]
 pub struct PreparedDevMemoryCatalog {
@@ -76,7 +76,7 @@ impl PreparedDevMemoryCatalog {
 /// Construction always starts empty.
 pub struct DevMemoryCatalogSource {
     coordinator: CoordinatorProcessId,
-    entries: Mutex<BTreeMap<ConnectorInstanceId, Arc<DevMemoryCatalogEntry>>>,
+    entries: Mutex<BTreeMap<CatalogName, Arc<DevMemoryCatalogEntry>>>,
 }
 
 impl DevMemoryCatalogSource {
@@ -87,20 +87,20 @@ impl DevMemoryCatalogSource {
         }
     }
 
-    /// Admit and freeze the definition before any provider action.
+    /// Admit and freeze the definition before any connector action.
     /// No readers can observe a prepared candidate.
     pub fn prepare_create(
         &self,
         config: CatalogLogicalConfig,
     ) -> Result<PreparedDevMemoryCatalog, CatalogApplicationError> {
-        validate_catalog_create_name(config.instance_id())?;
+        validate_catalog_create_name(config.catalog_name())?;
         if !config.credential_bindings().is_empty() {
             return Err(definition_error(
                 DevMemoryCatalogDefinitionError::CredentialBindings,
             ));
         }
         let canonical = canonical_dev_memory_catalog_properties(
-            config.provider_id(),
+            config.connector_name(),
             config
                 .non_secret_properties()
                 .iter()
@@ -108,8 +108,8 @@ impl DevMemoryCatalogSource {
         )
         .map_err(definition_error)?;
         let config = CatalogLogicalConfig::try_new(
-            config.instance_id,
-            config.provider_id,
+            config.catalog_name,
+            config.connector_name,
             config.display_name,
             canonical,
             Vec::new(),
@@ -117,7 +117,7 @@ impl DevMemoryCatalogSource {
         )?;
         let creation = CatalogSourceEntryIdentity::new(Uuid::now_v7());
         let version = version(self.coordinator, creation, &config)?;
-        let handle = CatalogHandle::new(config.instance_id().clone(), version);
+        let handle = CatalogHandle::new(config.catalog_name().clone(), version);
         let properties = config
             .non_secret_properties()
             .iter()
@@ -126,7 +126,7 @@ impl DevMemoryCatalogSource {
             .and_then(|properties| {
                 CatalogProperties::new(
                     handle.clone(),
-                    config.provider_id().clone(),
+                    config.connector_name().clone(),
                     u32::from(config.config_format_version()),
                     properties,
                     Vec::new(),
@@ -173,7 +173,7 @@ impl DevMemoryCatalogSource {
 
     pub fn locate(
         &self,
-        name: &ConnectorInstanceId,
+        name: &CatalogName,
     ) -> Result<Option<Arc<DevMemoryCatalogEntry>>, CatalogApplicationError> {
         let entries = self.entries.lock().map_err(|_| poisoned())?;
         Ok(entries.get(name).cloned())
@@ -257,15 +257,15 @@ fn poisoned() -> CatalogApplicationError {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_connector_types::ConnectorProviderId;
+    use novarocks_connector_types::ConnectorName;
 
     use super::*;
     use crate::{CatalogGenerationError, CatalogGenerationOwner, PreparedCatalogGeneration};
 
     fn config(name: &str) -> CatalogLogicalConfig {
         CatalogLogicalConfig::try_new(
-            ConnectorInstanceId::parse(name).unwrap(),
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            CatalogName::parse(name).unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             name,
             vec![
                 ("iceberg.catalog.type".into(), "rest".into()),
@@ -301,7 +301,7 @@ mod tests {
         let error = source.publish(concurrent).unwrap_err();
         assert_eq!(error.kind(), CatalogApplicationErrorKind::AlreadyExists);
         assert!(Arc::ptr_eq(
-            &source.locate(catalog.instance_id()).unwrap().unwrap(),
+            &source.locate(catalog.catalog_name()).unwrap().unwrap(),
             &published
         ));
     }
@@ -312,7 +312,7 @@ mod tests {
             DevMemoryCatalogSource::new(novarocks_cluster_types::testkit::coordinator_process_id());
         let catalog = config("iceberg-local");
         let old = create(&source, catalog.clone());
-        let observed = source.locate(catalog.instance_id()).unwrap().unwrap();
+        let observed = source.locate(catalog.catalog_name()).unwrap().unwrap();
         source.remove_exact(old.properties().handle()).unwrap();
         let new = create(&source, catalog.clone());
         assert_ne!(old.properties().handle(), new.properties().handle());
@@ -321,7 +321,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind(), CatalogApplicationErrorKind::Conflict);
         assert!(Arc::ptr_eq(
-            &source.locate(catalog.instance_id()).unwrap().unwrap(),
+            &source.locate(catalog.catalog_name()).unwrap().unwrap(),
             &new
         ));
         assert_eq!(observed.desired().config(), &catalog);
@@ -332,7 +332,7 @@ mod tests {
         let source =
             DevMemoryCatalogSource::new(novarocks_cluster_types::testkit::coordinator_process_id());
         let catalog = config("iceberg-local");
-        let name = catalog.instance_id();
+        let name = catalog.catalog_name();
         let generations = CatalogGenerationOwner::new();
         let old = create(&source, catalog.clone());
         let old_handle = old.properties().handle();
@@ -410,8 +410,8 @@ mod tests {
         let source =
             DevMemoryCatalogSource::new(novarocks_cluster_types::testkit::coordinator_process_id());
         let catalog = CatalogLogicalConfig::try_new(
-            ConnectorInstanceId::parse("lake").unwrap(),
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            CatalogName::parse("lake").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             "lake",
             vec![("warehouse".into(), "${ENV:WAREHOUSE}".into())],
             Vec::new(),
@@ -440,8 +440,8 @@ mod tests {
             ]);
             source.prepare_create(
                 CatalogLogicalConfig::try_new(
-                    ConnectorInstanceId::parse("lake").unwrap(),
-                    ConnectorProviderId::parse("iceberg").unwrap(),
+                    CatalogName::parse("lake").unwrap(),
+                    ConnectorName::parse("iceberg").unwrap(),
                     "lake",
                     properties,
                     Vec::new(),

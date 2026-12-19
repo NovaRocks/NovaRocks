@@ -37,7 +37,7 @@ enum CallCompletion {
 }
 type PublicationFuture = Pin<Box<dyn Future<Output = CallCompletion> + Send>>;
 
-/// The original receiving allocation outlives every borrowed Provider child.
+/// The original receiving allocation outlives every borrowed Connector child.
 /// The Context result is independent of the business verdict and actual exit.
 #[derive(Default)]
 struct CallReceiving {
@@ -90,7 +90,7 @@ impl CallReceiving {
             *receiving = Some(outcome);
         }
         // The canonical result is stable before the getter can fail or panic.
-        // Both observations precede the actual Provider child destructor.
+        // Both observations precede the actual Connector child destructor.
         if let Some(effect) = effect {
             self.receive_finalization_context(session, effect);
         }
@@ -220,7 +220,7 @@ impl WritePublicationCall {
         let Some(future) = self.future.as_mut() else {
             return Poll::Pending;
         };
-        // Set before crossing the original Provider poll. An unwind leaves the
+        // Set before crossing the original Connector poll. An unwind leaves the
         // same F in its fixed slot; it must never be polled again.
         self.poll_poisoned = true;
         let polled = future.as_mut().poll(cx);
@@ -244,7 +244,7 @@ impl WritePublicationCall {
                 drop(completed);
                 if self.abort_input.is_some() && !self.reconciling {
                     // Observe outstanding production responsibility while the
-                    // original Provider result is already in the fixed slot.
+                    // original Connector result is already in the fixed slot.
                     let pending = !matches!(self.session.has_unreceived_productions(), Ok(false));
                     if let Some(Ok(ConnectorWriteAbortOutcome::KnownUncommitted { cleanup })) =
                         &mut self.abort_outcome
@@ -387,7 +387,7 @@ impl WritePublicationCall {
         self.needed_receiving.observed()
     }
     /// Only a fact transfer and the original cleanup permission occur here.
-    /// Source retirement still requires poll_retirement and Provider disposal.
+    /// Source retirement still requires poll_retirement and Connector disposal.
     pub(crate) fn take_needed_ready_in(
         &mut self,
         target: &mut Option<Arc<ConnectorWriteNeededReady>>,

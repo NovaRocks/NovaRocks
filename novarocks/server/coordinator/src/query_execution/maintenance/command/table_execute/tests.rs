@@ -26,7 +26,7 @@ use arrow::{
     datatypes::{DataType, Field},
 };
 use novarocks_connector_types::ConnectorColumnPath;
-use novarocks_connector_types::ConnectorProviderId;
+use novarocks_connector_types::ConnectorName;
 use novarocks_functions::{ConstantPool, ConstantValue};
 use novarocks_query::sql::property_evaluation::DdlPropertyConstantError;
 use novarocks_scalar_types::{CompilePhase, FunctionValueType};
@@ -101,7 +101,7 @@ fn project_at(
     let bound = bind_trino_table_execute(
         source,
         &statement,
-        &ConnectorProviderId::parse("iceberg").unwrap(),
+        &ConnectorName::parse("iceberg").unwrap(),
         &mut LiteralValues,
         "lake",
         &control,
@@ -136,21 +136,21 @@ fn development_equality_procedure_keeps_original_rows_for_the_typed_sink() {
     };
     let statement = Arc::new(statement);
     let control = SqlCompileControl::unbounded();
-    let bind = |provider: &ConnectorProviderId| {
+    let bind = |connector: &ConnectorName| {
         bind_trino_table_execute(
             sql,
             &statement,
-            provider,
+            connector,
             &mut LiteralValues,
             "lake",
             &control,
         )
     };
-    let bound = bind(&ConnectorProviderId::parse("iceberg").unwrap()).unwrap();
+    let bound = bind(&ConnectorName::parse("iceberg").unwrap()).unwrap();
     let prepared = PreparedEqualityDelete::from_bound(sql, &statement, bound, &control).unwrap();
     assert_prepared_equality_delete_sink(sql, &statement, &prepared);
 
-    let error = bind(&ConnectorProviderId::parse("paimon").unwrap()).unwrap_err();
+    let error = bind(&ConnectorName::parse("paimon").unwrap()).unwrap_err();
     assert_eq!(
         error.user_error().unwrap().code().as_str(),
         "sql.admit.table_procedure_not_found",
@@ -210,7 +210,7 @@ fn schema_procedures_reject_incomplete_paths_and_reference_shapes() {
 }
 
 #[test]
-fn unset_property_procedure_keeps_provider_key_rules_and_default() {
+fn unset_property_procedure_keeps_connector_key_rules_and_default() {
     for (sql, if_exists) in [
         (
             "ALTER TABLE t EXECUTE unset_extra_properties(ARRAY['Custom.Key'])",

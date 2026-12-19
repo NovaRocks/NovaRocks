@@ -46,7 +46,7 @@ impl DiscoveryAllocation for DiscoveryStorage {
                     requested_bytes = bytes,
                     discovery_retained_bytes = held.bytes(),
                     error = %error,
-                    "Provider metadata layout request refused"
+                    "Connector metadata layout request refused"
                 );
             })
             .map_err(|error| CompileControlError::Source(SharedFailureCause::new(error)))

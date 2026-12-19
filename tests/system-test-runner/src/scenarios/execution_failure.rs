@@ -65,7 +65,7 @@ fn multi_task_sql(limit: u64) -> String {
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(ResourceRecoveryPolicy::default()),
-        Box::new(heterogeneous::NodeQueryLimits::default()),
+        Box::new(heterogeneous::QueryMemoryLimitsPerNode::default()),
         Box::new(cluster_memory::ClusterMemory::new(true)),
         Box::new(cluster_memory::ClusterMemory::new(false)),
         Box::new(cluster_memory::Probe::Drain.scenario()),
@@ -189,8 +189,8 @@ fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwn
                     "rejection-join-original-terminal.json",
                     &terminal_json(&terminal),
                 )?;
-                assert_node_query_memory_error(&error)?;
-                assert_node_query_memory_terminal(&terminal, limit)?;
+                assert_query_memory_per_node_error(&error)?;
+                assert_query_memory_per_node_terminal(&terminal, limit)?;
             } else {
                 assert_healthy_terminal(&terminal)?;
             }
@@ -238,8 +238,8 @@ fn prepared_join_tasks(
             | QueryLifecycleFailureSite::TaskControl { identity }
             | QueryLifecycleFailureSite::RootRead { root: identity },
         ) => Some(identity.worker_process_id()),
-        Some(QueryLifecycleFailureSite::Operation { participation, .. }) => {
-            Some(participation.worker_process_id())
+        Some(QueryLifecycleFailureSite::Operation { node_execution, .. }) => {
+            Some(node_execution.worker_process_id())
         }
         Some(QueryLifecycleFailureSite::Backend { process }) => Some(*process),
         _ => None,
@@ -454,7 +454,7 @@ fn run_rejection_body(
         &terminal_json(&terminal),
     )?;
     match expected_class {
-        FailureClass::Resource => assert_node_query_memory_error(&error)?,
+        FailureClass::Resource => assert_query_memory_per_node_error(&error)?,
         FailureClass::Representation => ensure!(
             error.error_code == 131072
                 && error.error_name == "GENERIC_INSUFFICIENT_RESOURCES"
@@ -728,10 +728,10 @@ fn observe_zero_row_failure_with_columns(
 }
 
 fn assert_resource_terminal(terminal: &QueryLifecycleStructuredSnapshot) -> Result<()> {
-    assert_node_query_memory_terminal(terminal, 0)
+    assert_query_memory_per_node_terminal(terminal, 0)
 }
 
-fn assert_node_query_memory_terminal(
+fn assert_query_memory_per_node_terminal(
     terminal: &QueryLifecycleStructuredSnapshot,
     limit: u64,
 ) -> Result<()> {
@@ -742,15 +742,15 @@ fn assert_node_query_memory_terminal(
     let fact = terminal
         .failure_fact
         .context("selected terminal omitted the authoritative canonical failure fact")?;
-    assert_node_query_memory_fact(fact, terminal.failure_detail.as_deref(), limit)?;
+    assert_query_memory_per_node_fact(fact, terminal.failure_detail.as_deref(), limit)?;
     ensure!(
-        terminal.worker_participations_converged,
+        terminal.worker_node_executions_converged,
         "selected attempt did not obtain actual Worker context convergence"
     );
     Ok(())
 }
 
-pub(super) fn assert_node_query_memory_error(error: &TrinoError) -> Result<()> {
+pub(super) fn assert_query_memory_per_node_error(error: &TrinoError) -> Result<()> {
     ensure!(
         error.error_code == 131079
             && error.error_name == "EXCEEDED_LOCAL_MEMORY_LIMIT"
@@ -760,30 +760,30 @@ pub(super) fn assert_node_query_memory_error(error: &TrinoError) -> Result<()> {
                 .starts_with("Query exceeded per-node memory limit of ")
             && error.message.contains(" [Allocated: ")
             && error.message.contains(", Delta: "),
-        "original node query limit changed typed Trino identity: {error:?}"
+        "original per-node query memory limit changed typed Trino identity: {error:?}"
     );
     Ok(())
 }
 
-pub(super) fn assert_node_query_memory_fact(
+pub(super) fn assert_query_memory_per_node_fact(
     fact: FailureFact,
     detail: Option<&str>,
     limit: u64,
 ) -> Result<()> {
     use novarocks_execution_types::local_memory::{LocalMemoryConsumers, LocalMemoryLimitFacts};
-    let detail = detail.context("node query memory refusal omitted original detail")?;
-    LocalMemoryConsumers::decode(detail).context("invalid node query memory consumers")?;
+    let detail = detail.context("per-node query memory refusal omitted original detail")?;
+    LocalMemoryConsumers::decode(detail).context("invalid per-node query memory consumers")?;
     let facts = LocalMemoryLimitFacts::from_failure(fact, detail)
-        .context("invalid node query memory facts")?;
+        .context("invalid per-node query memory facts")?;
     ensure!(
         fact.class() == FailureClass::Resource
             && fact.evidence() == FailureEvidence::Originating
             && fact.reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
-        "selected failure was not the original node query hard limit: {fact:?}"
+        "selected failure was not the original per-node query memory hard limit: {fact:?}"
     );
     let resource = fact
         .resource()
-        .context("node query limit omitted resource facts")?;
+        .context("per-node query memory limit omitted resource facts")?;
     ensure!(
         fact.row_position().is_none()
             && fact.representation().is_none()
@@ -799,7 +799,7 @@ pub(super) fn assert_node_query_memory_fact(
                 > i128::from(limit)
                 || resource.request_scope == Some(ResourceScope::Request)
                     && resource.requested.is_some_and(|value| value > limit)),
-        "node query refusal lost the original commitment and requested growth: {resource:?}"
+        "per-node query memory refusal lost the original commitment and requested growth: {resource:?}"
     );
     Ok(())
 }
@@ -809,7 +809,7 @@ fn assert_healthy_terminal(terminal: &QueryLifecycleStructuredSnapshot) -> Resul
         terminal.execution_id.is_some()
             && terminal.attempt_id == 1
             && terminal.failure_fact.is_none()
-            && terminal.worker_participations_converged,
+            && terminal.worker_node_executions_converged,
         "healthy continuity query did not finish and actually converge: {terminal:?}"
     );
     Ok(())
@@ -836,7 +836,7 @@ pub(super) fn terminal_json(terminal: &QueryLifecycleStructuredSnapshot) -> Valu
         "process_namespace": terminal.process_namespace,
         "local_sequence": terminal.local_sequence,
         "attempt_id": terminal.attempt_id,
-        "worker_participations_converged": terminal.worker_participations_converged,
+        "worker_node_executions_converged": terminal.worker_node_executions_converged,
         "failure_fact": terminal.failure_fact.map(fact_json),
         "failure_detail": terminal.failure_detail,
         "failure_site": terminal.failure_site.as_ref().map(|site| format!("{site:?}")),

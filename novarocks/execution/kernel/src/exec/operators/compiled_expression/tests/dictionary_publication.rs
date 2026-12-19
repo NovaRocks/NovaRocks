@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::super::CompiledProjectProcessorFactory;
+use super::super::ProjectOperatorFactory;
 use crate::exec::{
     chunk::{Chunk, ChunkConstructionFailure, ChunkSchema, ChunkSlotSchema},
     pipeline::{
@@ -216,12 +216,9 @@ fn install(program: &Arc<LocalProgram>, node: usize, state: &RuntimeState) -> Bo
     let error = state.error_state();
     let tracker = LayoutProbe::new("adjacent dictionary projects");
     tracker.reject_above(32 << 20);
-    let factory = CompiledProjectProcessorFactory::try_new(
-        program.clone(),
-        ProgramNodeId::new(node),
-        error.clone(),
-    )
-    .unwrap();
+    let factory =
+        ProjectOperatorFactory::try_new(program.clone(), ProgramNodeId::new(node), error.clone())
+            .unwrap();
     let mut operator = factory.create(1, 0);
 
     operator.set_construction_factory(
@@ -462,9 +459,9 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
 
 #[test]
 fn dictionary_publication_keeps_computed_rows_only_on_an_optional_decline() {
-    use super::super::{CompiledProjectProcessor, RuntimeKernelControl};
+    use super::super::{ProjectOperator, RuntimeKernelControl};
     use crate::exec::pipeline::{
-        driver::{DriverState, PipelineDriver},
+        driver::{Driver, DriverState},
         driver_step::DriverStep,
         input::PreparedInput,
         operator::{InputEncodingPolicy, OperatorLifecycle},
@@ -568,7 +565,7 @@ fn dictionary_publication_keeps_computed_rows_only_on_an_optional_decline() {
         let evaluations = Arc::new(AtomicUsize::new(0));
         let requests = Arc::new(AtomicUsize::new(0));
         let outputs = Arc::new(Mutex::new(Vec::new()));
-        let factory = CompiledProjectProcessorFactory::try_new(
+        let factory = ProjectOperatorFactory::try_new(
             program.clone(),
             ProgramNodeId::new(1),
             control.clone(),
@@ -581,7 +578,7 @@ fn dictionary_publication_keeps_computed_rows_only_on_an_optional_decline() {
             super::super::assert_original_chunk_input(chunk, input);
             evals.fetch_add(1, Ordering::Relaxed);
         }));
-        let mut project = Transform::hydrating(CompiledProjectProcessor {
+        let mut project = Transform::hydrating(ProjectOperator {
             name: factory.name,
             program: factory.program,
             sites: factory.sites,
@@ -607,7 +604,7 @@ fn dictionary_publication_keeps_computed_rows_only_on_an_optional_decline() {
         project.prepare().unwrap();
         project.bind_runtime_state(&state).unwrap();
         let source = Source::new(Batches([batch(), batch()].into(), inputs.clone()));
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![
                 Box::new(source),

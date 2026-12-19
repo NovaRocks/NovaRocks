@@ -30,7 +30,7 @@ under the License.
 | 声明有序语义字段 | `ValueSchema` | occurrence 位置与完整语义；本体不包含物理布局 |
 | 绑定有序批或程序输出 | `ChunkSchema`/`ChunkSlotSchema`、`StaticLayout` | 完整 typed binding 与准确值布局，由实际输出作者保留 |
 | 验证实际编码 | 真实 Arrow 数组和所属消费边界 | 字典/其他合法包装、索引、buffer、offset、NULL |
-| 创建来源或 target 投影 | 来源字段 owner、`DecodedSourceFieldTable` 及 Connector target schema | provider ID/default/lineage、来源名字和 metadata |
+| 创建来源或 target 投影 | 来源字段 owner、`DecodedSourceFieldTable` 及 Connector target schema | connector name/default/lineage、来源名字和 metadata |
 
 `FunctionValueType::new` 声明普通 Physical 值，不能用于恢复嵌套领域。完整语义已经存在时，传递 `TypedValueBinding` 或完整 `ValueTypeRef`；领域作者使用相应完整声明入口。不能先构造普通 Binary，再从 metadata 或函数名字猜 bitmap、JSON 或状态格式。
 

@@ -42,7 +42,7 @@ use super::*;
 use crate::typed_read::test_streams::{DrivenStream, begin_test_turn, connector_test_turn};
 
 #[test]
-fn the_provider_shares_one_footer_cache_and_one_delete_manager() {
+fn the_connector_shares_one_footer_cache_and_one_delete_manager() {
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     let file_runtime: Arc<dyn FileIoRuntime> =
         Arc::new(TokioFileIoRuntime::new(runtime.handle().clone()));
@@ -501,7 +501,7 @@ fn staged_small_file_preparation_parses_on_advance_and_promotes() {
     let filter: Arc<dyn DynamicFilter<IcebergColumnHandle>> =
         Arc::new(CompleteAllDynamicFilter::new(Default::default()));
     let (host, turn) = connector_test_turn();
-    let stream = <IcebergPreparedPageSource as ProviderPreparedPageSource<
+    let stream = <IcebergPreparedPageSource as TypedConnectorPreparedPageSource<
         IcebergExecutionReadRuntime,
     >>::promote(Box::new(prepared), &filter, &turn)
     .expect("promote prepared split");
@@ -523,7 +523,7 @@ fn a_stream_promoted_from_a_prepared_split_counts_its_input_from_creation() {
     let filter: Arc<dyn DynamicFilter<IcebergColumnHandle>> =
         Arc::new(CompleteAllDynamicFilter::new(Default::default()));
     let (mut host, turn) = connector_test_turn();
-    let mut stream = <IcebergPreparedPageSource as ProviderPreparedPageSource<
+    let mut stream = <IcebergPreparedPageSource as TypedConnectorPreparedPageSource<
         IcebergExecutionReadRuntime,
     >>::promote(Box::new(prepared), &filter, &turn)
     .expect("promote prepared stream");
@@ -551,7 +551,7 @@ fn a_stream_promoted_from_a_prepared_split_counts_its_input_from_creation() {
 #[test]
 fn a_frozen_byte_target_sizes_cold_and_prepared_reads_identically() {
     use novarocks_connector_api::connector::read_stack::Assignment;
-    use novarocks_connector_api::connector::read_stack::adapter::ProviderReadPageSourceProvider;
+    use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorPageSourceProvider;
     use novarocks_connector_types::ConnectorValueType;
 
     let (runtime, _directory, fixture, file_size) = staged_small_file();
@@ -560,7 +560,7 @@ fn a_frozen_byte_target_sizes_cold_and_prepared_reads_identically() {
         fixture.context.clone(),
         fixture.options.clone(),
     );
-    let provider: &dyn ProviderReadPageSourceProvider<IcebergExecutionReadRuntime> = &provider;
+    let provider: &dyn TypedConnectorPageSourceProvider<IcebergExecutionReadRuntime> = &provider;
     let session = ConnectorSession::try_new(
         "q-1",
         "test",
@@ -607,7 +607,7 @@ fn a_frozen_byte_target_sizes_cold_and_prepared_reads_identically() {
         .expect("cold stream");
     assert_output(stream, host);
 
-    let ProviderPreparationStart::Prepared(mut prepared) = provider
+    let TypedConnectorPreparationStart::Prepared(mut prepared) = provider
         .prepare_page_source(
             &session,
             &table,
@@ -649,14 +649,13 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
     use crate::wire::read::IcebergReadWireCodec;
     use futures::StreamExt;
     use novarocks_connector_api::connector::ConnectorDecodeContext;
-    use novarocks_connector_api::connector::read_stack::adapter::ProviderReadPageSourceProvider;
+    use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorPageSourceProvider;
     use novarocks_connector_api::connector::read_stack::{Assignment, SessionPropertyValue};
     use novarocks_connector_types::ConnectorReadRelationKind;
     use novarocks_connector_types::ConnectorValueType;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
-        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-        ConnectorInstanceId, ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+        ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorName,
     };
 
     let (runtime, _directory, fixture, file_size) = staged_parquet_file(1024);
@@ -688,22 +687,21 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
             resources,
         )
         .unwrap();
-        let instance_id = ConnectorInstanceId::parse(name).unwrap();
-        let provider_id = ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap();
-        let handle = CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([1; 32]));
+        let catalog_name = CatalogName::parse(name).unwrap();
+        let connector_name = ConnectorName::parse(crate::CONNECTOR_NAME).unwrap();
+        let handle = CatalogHandle::new(catalog_name.clone(), CatalogVersion::from_bytes([1; 32]));
         let adapter = Arc::new(IcebergTypedBoundary::new(
-            ConnectorInstanceDescriptor {
-                instance_id,
-                provider_id: provider_id.clone(),
-            },
-            novarocks_connector_types::testkit::provider_binding_epoch(),
-            handle.clone(),
+            novarocks_connector_types::ConnectorReadBinding::new(
+                handle.clone(),
+                connector_name.clone(),
+            ),
+            novarocks_connector_types::testkit::local_connector_binding_epoch(),
             crate::typed_read::HiveTransactionHandle::new(true, [2; 16]),
             Arc::new(metadata),
         ))
         .read_runtime_adapter();
         let header =
-            ConnectorEnvelopeHeader::new(provider_id, handle, ConnectorCodecCategory::ReadTable);
+            ConnectorEnvelopeHeader::new(connector_name, handle, ConnectorCodecCategory::ReadTable);
         (adapter, header)
     };
     let default = catalog("ice_default", None);
@@ -786,7 +784,8 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
         let mut context = file_context.clone();
         context.deadline = Some(Instant::now() + Duration::from_secs(10));
         let provider = IcebergPageSourceProvider::new(access.clone(), context, options.clone());
-        let provider: &dyn ProviderReadPageSourceProvider<IcebergExecutionReadRuntime> = &provider;
+        let provider: &dyn TypedConnectorPageSourceProvider<IcebergExecutionReadRuntime> =
+            &provider;
         let assert_first =
             |mut stream: OwnedConnectorPageStream,
              mut host: novarocks_connector_api::connector::read_stack::testkit::ConnectorTurnTestControl| {
@@ -832,7 +831,7 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
             .expect("cold stream");
         assert_first(stream, host);
 
-        let ProviderPreparationStart::Prepared(mut prepared) = provider
+        let TypedConnectorPreparationStart::Prepared(mut prepared) = provider
             .prepare_page_source(
                 &session,
                 &table,
@@ -861,10 +860,10 @@ fn frozen_read_sizing_reaches_first_parquet_batch() {
 }
 
 #[test]
-fn the_provider_streams_a_data_split_and_refuses_a_pair_it_cannot_read() {
+fn the_connector_streams_a_data_split_and_refuses_a_pair_it_cannot_read() {
     use futures::StreamExt;
     use novarocks_connector_api::connector::read_stack::Assignment;
-    use novarocks_connector_api::connector::read_stack::adapter::ProviderReadPageSourceProvider;
+    use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorPageSourceProvider;
     use novarocks_connector_types::ConnectorValueType;
 
     let (runtime, _directory, prepared, _) = staged_small_file();
@@ -893,7 +892,7 @@ fn the_provider_streams_a_data_split_and_refuses_a_pair_it_cannot_read() {
         Arc::new(CompleteAllDynamicFilter::new(Default::default()));
     let (mut host, turn) = connector_test_turn();
     let open = |table: &IcebergRuntimeRelation, split: &IcebergReadSplit| {
-        <IcebergPageSourceProvider as ProviderReadPageSourceProvider<
+        <IcebergPageSourceProvider as TypedConnectorPageSourceProvider<
             IcebergExecutionReadRuntime,
         >>::create_page_stream(
             &provider,

@@ -89,7 +89,7 @@ fn fixture() -> (
     let branches = vec![branch(
         1,
         vec![SlotId::new(2)],
-        ProgramOutputRole::ProviderRoute {
+        ProgramOutputRole::ConnectorRoute {
             target: WriteTargetOrdinal::try_new(0).unwrap(),
         },
     )];
@@ -102,7 +102,7 @@ fn fixture() -> (
     (branches, units, routes)
 }
 #[test]
-fn router_owns_only_provider_branches_and_does_not_imply_a_summary() {
+fn router_owns_only_connector_branches_and_does_not_imply_a_summary() {
     let (branches, units, routes) = fixture();
     let sink = StaticSinkProgram::try_change_stream_router(
         branches.clone(),
@@ -134,7 +134,7 @@ fn repeated_router_target_requires_the_same_position_contribution_group() {
         group: ConnectorMutationContributionGroupId::from_bytes([id; 32]),
         target,
     };
-    let direct = ProgramOutputRole::ProviderRoute { target };
+    let direct = ProgramOutputRole::ConnectorRoute { target };
     for (roles, valid) in [
         ([contribution(1), contribution(1)], true),
         ([contribution(1), contribution(2)], false),
@@ -161,7 +161,7 @@ fn repeated_router_target_requires_the_same_position_contribution_group() {
     }
 }
 #[test]
-fn route_layout_hints_only_name_unique_projected_provider_occurrences() {
+fn route_layout_hints_only_name_unique_projected_connector_occurrences() {
     for keys in [
         vec![SlotId::new(2)],
         vec![],

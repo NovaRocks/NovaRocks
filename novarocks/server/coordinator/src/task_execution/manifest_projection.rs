@@ -21,7 +21,9 @@ use super::{
     creation::PricedTaskCreation,
     error::TaskExecutionError,
     graph::{TaskGraph, TaskPlanSource, build_task_graph_from_manifest},
-    host::transport::{AttemptEstablishMaterial, EstablishMaterialPreparation, FrozenSendRequests},
+    host::transport::{
+        AttemptCreationHeaderMaterial, CreationHeaderMaterialPreparation, FrozenSendRequests,
+    },
     protocol_facts::{AttemptProtocolFactsPublisher, AttemptProtocolFactsReceiver},
 };
 use crate::{
@@ -84,10 +86,10 @@ impl ManifestAttemptInputs {
                 .insert(task);
         }
         let mut processes = BTreeSet::new();
-        let mut members = Vec::with_capacity(manifest.participations().len());
-        let mut backends = Vec::with_capacity(manifest.participations().len());
-        for participation in manifest.participations() {
-            let backend = participation.backend();
+        let mut members = Vec::with_capacity(manifest.node_executions().len());
+        let mut backends = Vec::with_capacity(manifest.node_executions().len());
+        for node_execution in manifest.node_executions() {
+            let backend = node_execution.backend();
             let descriptor = backend.target().descriptor();
             if !processes.insert(backend.process_id()) {
                 return Err(TaskExecutionError::Schedule(format!(
@@ -96,13 +98,13 @@ impl ManifestAttemptInputs {
                 )));
             }
             members.push(FrozenMember {
-                participation: participation.participation(),
+                node_execution: node_execution.node_execution(),
                 endpoint: descriptor.endpoint().clone(),
                 observation: None,
             });
             backends.push(descriptor.clone());
         }
-        members.sort_unstable_by_key(|member| member.participation);
+        members.sort_unstable_by_key(|member| member.node_execution);
         Ok(Self {
             plan: manifest.plan(),
             graph,
@@ -123,7 +125,7 @@ impl ManifestAttemptInputs {
     ) -> Self {
         for member in Arc::get_mut(&mut self.members).expect("unshared projected membership") {
             member.observation = port.bind_process_at_endpoint(
-                member.participation.worker_process_id(),
+                member.node_execution.worker_process_id(),
                 &member.endpoint,
             );
         }
@@ -168,7 +170,7 @@ pub(crate) struct PreparedManifestAttempt {
 }
 
 impl PreparedManifestAttempt {
-    pub(crate) fn participants(&self) -> usize {
+    pub(crate) fn node_execution_count(&self) -> usize {
         self.inputs.members.len()
     }
 
@@ -266,7 +268,7 @@ pub(crate) struct AttemptManifestProjection {
     publications: ManifestPublications,
     creations: BTreeMap<PayloadRef, PricedTaskCreation>,
     requests: FrozenSendRequests,
-    establish: Arc<AttemptEstablishMaterial>,
+    creation_header: Arc<AttemptCreationHeaderMaterial>,
 }
 
 struct FrozenManifestStart {
@@ -286,11 +288,11 @@ pub(crate) struct BoundAttemptManifestProjection {
     pub(crate) publications: ManifestPublications,
     pub(crate) creations: BTreeMap<PayloadRef, PricedTaskCreation>,
     pub(crate) requests: FrozenSendRequests,
-    pub(crate) establish: Arc<AttemptEstablishMaterial>,
+    pub(crate) creation_header: Arc<AttemptCreationHeaderMaterial>,
 }
 
 impl AttemptManifestProjection {
-    pub(crate) fn diagnostic_participations(&self) -> usize {
+    pub(crate) fn diagnostic_node_executions(&self) -> usize {
         let lifecycle = self.start.observe_lifecycle_diagnostics;
         let profile = self.start.activation.policy.retain_diagnostics;
         if lifecycle || profile {
@@ -317,7 +319,7 @@ impl AttemptManifestProjection {
             publications,
             creations,
             requests,
-            establish,
+            creation_header,
         } = self;
         BoundAttemptManifestProjection {
             start: AttemptStart {
@@ -335,7 +337,7 @@ impl AttemptManifestProjection {
             publications,
             creations,
             requests,
-            establish,
+            creation_header,
         }
     }
 
@@ -344,7 +346,7 @@ impl AttemptManifestProjection {
     /// frozen protocol projection.
     pub(crate) fn from_prepared_manifest(
         prepared: PreparedManifestAttempt,
-        establish: &mut EstablishMaterialPreparation,
+        creation_header: &mut CreationHeaderMaterialPreparation,
         activation: AttemptActivationInputs,
         policy: AttemptPlanPolicy,
         pumps: Box<[(PayloadRef, PumpKind)]>,
@@ -374,8 +376,9 @@ impl AttemptManifestProjection {
                 .wait_caps
                 .for_kind(novarocks_execution_types::OperationKind::CreateTask),
         )?;
-        let (establish_material, establish) = establish.take_material(&mut next)?;
-        let establish = Arc::new(establish);
+        let (creation_header_material, creation_header) =
+            creation_header.take_material(&mut next)?;
+        let creation_header = Arc::new(creation_header);
         let message_limits = transport.message_limits();
         let response_field = |control| {
             let method = crate::rpc::task_transport::wire::apply_method(control);
@@ -392,7 +395,7 @@ impl AttemptManifestProjection {
                 graph,
                 writers,
                 summary_sources,
-                headers: establish_material,
+                headers: creation_header_material,
                 coordination: policy.coordination,
                 transport: FrozenTransportLimits {
                     ordinary_request_max_bytes: message_limits.request_max_bytes(false),
@@ -423,8 +426,8 @@ impl AttemptManifestProjection {
             backends,
             publications: prepared.publications,
             creations,
-            requests: FrozenSendRequests::with_establish(establish.clone()),
-            establish,
+            requests: FrozenSendRequests::with_creation_header(creation_header.clone()),
+            creation_header,
         })
     }
 }

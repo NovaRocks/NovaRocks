@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact provider schema to MV interpretation bindings, without identity decoding.
+//! Exact connector schema to MV interpretation bindings, without identity decoding.
 
 use super::codec::{
     PhysicalFieldLogicalIdentity, StateEncoding, StateRole, TargetPartitionFieldBinding,
@@ -25,7 +25,7 @@ use super::identity::{
     SchemaVersion, SortOrderVersion, StateSlotIdentity,
 };
 use novarocks_connector_types::ConnectorCommittedVersion;
-use novarocks_connector_types::{ConnectorTableObjectId, ProviderSourceType};
+use novarocks_connector_types::{ConnectorSourceType, ConnectorTableObjectId};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,7 +36,7 @@ pub struct MvExactTargetSchemaFacts {
     pub partition_spec_version: PartitionSpecVersion,
     pub sort_order_version: SortOrderVersion,
     pub fields: Vec<MvPhysicalFieldFacts>,
-    /// Same-generation provider order and opaque identities.
+    /// Same-generation connector order and opaque identities.
     pub partition_fields: Vec<TargetPartitionFieldBinding>,
 }
 
@@ -45,7 +45,7 @@ pub struct MvPhysicalFieldFacts {
     pub field_id: FieldIdentity,
     pub name: String,
     pub ordinal: u32,
-    pub source_type: ProviderSourceType,
+    pub source_type: ConnectorSourceType,
     pub nullable: bool,
 }
 
@@ -60,7 +60,7 @@ pub struct MvRuntimeStateBinding {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MvRuntimeAggregateBinding {
     pub aggregate_id: AggregateIdentity,
-    /// Algorithm order, not canonical slot-id order or provider column order.
+    /// Algorithm order, not canonical slot-id order or connector column order.
     pub states: Vec<MvRuntimeStateBinding>,
 }
 
@@ -347,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn nonzero_legacy_create_versions_fail_closed_against_exact_provider_observation() {
+    fn nonzero_legacy_create_versions_fail_closed_against_exact_connector_observation() {
         let mut fixture =
             KeyedProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11));
         fixture.interpretation.target.schema_version =
@@ -356,17 +356,17 @@ mod tests {
             PartitionSpecVersion::try_new(vec![5, 6, 7, 8]).unwrap();
         let old = fixture.build().unwrap();
         let mut observed = schema_for(&old);
-        let provider_schema_version = SchemaVersion::try_new(vec![4, 3, 2, 1]).unwrap();
-        let provider_spec_version = PartitionSpecVersion::try_new(vec![8, 7, 6, 5]).unwrap();
+        let connector_schema_version = SchemaVersion::try_new(vec![4, 3, 2, 1]).unwrap();
+        let connector_spec_version = PartitionSpecVersion::try_new(vec![8, 7, 6, 5]).unwrap();
 
-        observed.schema_version = provider_schema_version.clone();
+        observed.schema_version = connector_schema_version.clone();
         assert_eq!(
             reconstruct_keyed_runtime_bindings(&old, &observed).unwrap_err(),
             "MV runtime target schema version is not from the exact document generation"
         );
 
         observed.schema_version = old.interpretation().target.schema_version.clone();
-        observed.partition_spec_version = provider_spec_version.clone();
+        observed.partition_spec_version = connector_spec_version.clone();
         assert_eq!(
             reconstruct_keyed_runtime_bindings(&old, &observed).unwrap_err(),
             "MV runtime target partition spec is not from the exact document generation"
@@ -374,8 +374,8 @@ mod tests {
 
         let mut current_fixture =
             KeyedProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11));
-        current_fixture.interpretation.target.schema_version = provider_schema_version;
-        current_fixture.interpretation.target.partition_spec_version = provider_spec_version;
+        current_fixture.interpretation.target.schema_version = connector_schema_version;
+        current_fixture.interpretation.target.partition_spec_version = connector_spec_version;
         let current = current_fixture.build().unwrap();
         let current_observation = schema_for(&current);
         reconstruct_keyed_runtime_bindings(&current, &current_observation).unwrap();

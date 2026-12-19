@@ -126,7 +126,7 @@ mod tests {
         for source in [
             ConnectorError::new(ConnectorErrorKind::Unavailable, "界".repeat(1000))
                 .with_retryable_before_progress()
-                .with_cleanup_context("provider cleanup"),
+                .with_cleanup_context("connector cleanup"),
             ConnectorError::table_object_binding(
                 ConnectorTableObjectBindingFailure::Replaced,
                 "rebound",

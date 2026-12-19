@@ -555,7 +555,7 @@ pub(in crate::scenarios) fn settle_statement_observation(
             .drain_query_lifecycle_statement_binding(observation, deadline);
         with_cleanup(observed, drained)
     } else {
-        // A failed attempt may have no release-contribution snapshot. This only
+        // A failed attempt may have no node execution diagnostic snapshot. This only
         // validates and releases its journal; SQL/actor/resource owners prove exit.
         context
             .handle()
@@ -825,15 +825,15 @@ mod tests {
     use super::super::{
         AccessDomainCacheIsolation, CatalogFeRestartCache, CatalogReadWriteRuntime,
         CatalogReadyLifecycle, CatalogVersionDrain, DistributedReaderCancel,
-        DistributedReaderKillConnection, MultiSplitDop, StaticCredentialGeneration, TypedReadData,
-        VendedRestReadWritePem,
+        DistributedReaderKillConnection, IcebergScanData, MultiSplitDop,
+        StaticCredentialGeneration, VendedRestReadWritePem,
     };
 
     #[test]
     fn every_connector_scene_fits_the_declaration_byte_bound() {
         let recipes = [
             MultiSplitDop::control_recipe(),
-            TypedReadData::control_recipe(),
+            IcebergScanData::control_recipe(),
             DistributedReaderCancel::control_recipe(),
             DistributedReaderKillConnection::control_recipe(),
             CatalogVersionDrain::control_recipe(),
@@ -923,7 +923,7 @@ mod tests {
         );
         assert_eq!(
             specs[5].faults,
-            vec![(1, "participation-creation-header-ack-drop")]
+            vec![(1, "node-execution-creation-header-ack-drop")]
         );
         assert!(
             specs[5]
@@ -954,7 +954,7 @@ mod tests {
     #[test]
     fn declaration_byte_overflow_fails_before_owner_publication() {
         use novarocks_dev_controls::QueryLifecycleFaultKind::{
-            CreateTaskAckDrop, ParticipationCreationHeaderAckDrop,
+            CreateTaskAckDrop, NodeExecutionCreationHeaderAckDrop,
             RootTaskExecutionFailureBeforeData, RuntimeFilterContributionAckDrop,
             RuntimeFilterFeedbackContractDigestCorrupt, TaskStatusSubscriptionDrop,
         };
@@ -963,7 +963,7 @@ mod tests {
         let observations = [READER, GRPC, MATERIAL, LIFECYCLE, HOLD, FAILURE];
         let faults = [
             CreateTaskAckDrop,
-            ParticipationCreationHeaderAckDrop,
+            NodeExecutionCreationHeaderAckDrop,
             RootTaskExecutionFailureBeforeData,
             RuntimeFilterContributionAckDrop,
             RuntimeFilterFeedbackContractDigestCorrupt,

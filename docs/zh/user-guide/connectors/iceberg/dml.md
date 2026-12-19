@@ -113,7 +113,7 @@ DELETE FROM expired_staging;
 
 当 `orders` 以 `order_day` 作 identity 分区时，示例中的日期等值条件可走主分支元数据删除。该路径适用于 Iceberg v1、v2 和 v3。无 WHERE 的主分支 DELETE 清空获胜轮基准，保留表与快照历史。没有历史快照时提交首个 `delete` 快照。
 
-带 WHERE 时，SQL 和 Provider 共同证明完整谓词由原观察中存活数据的分区 spec 保证。其余条件沿行级 DELETE 准入。行级路径要求 v2 或 v3，v2 写位置删除，v3 在并集部分覆盖时写 Puffin DV，完整覆盖时移除数据文件及其独占的旧删除项。v3 行级删除保持原行 ID。只有行级执行等待 BE。能独立证明恒假或原表无快照的带 WHERE 语句返回 0 并保留快照头。HMS 和 MV 存储表沿原守卫拒绝 DELETE。
+带 WHERE 时，SQL 和 Connector 共同证明完整谓词由原观察中存活数据的分区 spec 保证。其余条件沿行级 DELETE 准入。行级路径要求 v2 或 v3，v2 写位置删除，v3 在并集部分覆盖时写 Puffin DV，完整覆盖时移除数据文件及其独占的旧删除项。v3 行级删除保持原行 ID。只有行级执行等待 BE。能独立证明恒假或原表无快照的带 WHERE 语句返回 0 并保留快照头。HMS 和 MV 存储表沿原守卫拒绝 DELETE。
 
 元数据 DELETE 从实际发布的 `delete` 快照计算逻辑删除行数。缺少 `deleted-records` 或差值无法表示为非负 BIGINT 时返回 NULL。元数据路径无命中文件时仍产生快照。确定的 Catalog 竞争按原预算重读基准，以原字段条件复核文件，获胜轮可以一并删除匹配的并发追加。可能部分匹配的数据文件报告 `ICEBERG_COMMIT_ERROR`。
 
@@ -144,14 +144,14 @@ MOR 更新行的 `_last_updated_sequence_number` 写 NULL，读时继承实际�
 ### 赋值类型与必填约束
 
 赋值继续使用普通 SQL 转换，在完整来源查询之后得到真实值 V，保留来源 NULL 与原字节。
-Provider 独立签发规范输入 W 和存储目标 T；定长 data 字段可使用明确许可的 Binary 输入，
+Connector 独立签发规范输入 W 和存储目标 T；定长 data 字段可使用明确许可的 Binary 输入，
 W 仍保留 T 的各层必填约束。只有实际选中的 MERGE 分支或 writer assignment 才执行写入投影。
 
-可达嵌套必填 NULL 在 Provider I/O 前以 Data 错误拒绝；父 NULL 或偏移未引用的子值不误拒绝。
+可达嵌套必填 NULL 在 Connector I/O 前以 Data 错误拒绝；父 NULL 或偏移未引用的子值不误拒绝。
 定长 `fixed(N)` 存储按可达非 NULL 原字节长度检查，长度不符以 Data 拒绝，不截断或填充有效值。
 普通 Binary→Fixed CAST 的坏宽度 NULL 结果不能替代这个检查，普通嵌套 CAST 能力也不扩大。
 STRING 转 FLOAT/DOUBLE 的非有限文本仍按普通 CAST 变成 NULL；可空目标接受，必填目标拒绝。
-UUID、Variant 等原有 Provider 不可写类型限制保留。上述为写入合同，不宣称所有来源转换或最终
+UUID、Variant 等原有 Connector 不可写类型限制保留。上述为写入合同，不宣称所有来源转换或最终
 端到端测试已通过；完整来源/目标接线与分布式用例的最终验证须分别取证。
 
 ## ✅ MERGE INTO
@@ -169,9 +169,9 @@ USING (SELECT id, user_id, amount, ts FROM orders_changes) s
 
 实现概要：
 
-- 保留原 admitted AST；匹配读取使用 Provider 签发的同一 target ref/base。
+- 保留原 admitted AST；匹配读取使用 Connector 签发的同一 target ref/base。
 - matched UPDATE、matched DELETE 和 not matched INSERT 形成原逻辑 effect，由同一 MOR 写入会话路由。
-- after-image、删除目标与统计事实保留 Provider 的 signed ordinals；逻辑计数仍由原 Root 完成事实提供。
+- after-image、删除目标与统计事实保留 Connector 的 signed ordinals；逻辑计数仍由原 Root 完成事实提供。
 
 要求基表 v3；`write.row-lineage` 不参与准入。
 

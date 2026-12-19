@@ -84,9 +84,9 @@ fn registration_work_error(error: WorkError) -> ConnectorError {
     ConnectorError::from_domain(kind, error)
 }
 
-/// A planned ADD FILES operation whose provider call has not begun.
+/// A planned ADD FILES operation whose connector call has not begun.
 ///
-/// It retains the exact provider plan and publication identity, so a caller
+/// It retains the exact connector plan and publication identity, so a caller
 /// may cancel before send without turning a non-effect into a retryable
 /// post-send operation.
 pub(crate) struct PreparedAddFilesAttempt {
@@ -136,7 +136,7 @@ impl DmlService {
         engine: &dyn AddFilesEngine,
         command: AddFilesCommand,
         retained: Option<(
-            crate::catalog_application::resolver::TargetBackend,
+            crate::catalog_application::resolver::ResolvedTableTarget,
             novarocks_connector_api::connector::ConnectorControlPlanningPin,
         )>,
         context: &RequestContext,
@@ -158,7 +158,7 @@ impl DmlService {
         Ok(PreparedAddFilesAttempt { prepared, attempt })
     }
 
-    /// Crosses the one-shot provider call boundary for planned ADD FILES.
+    /// Crosses the one-shot connector call boundary for planned ADD FILES.
     pub(crate) fn execute_prepared_add_files(
         &self,
         engine: &dyn AddFilesEngine,

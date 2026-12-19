@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Fixed logical source inventory. Participation fan-in stays at its original
+//! Fixed logical source inventory. NodeExecution fan-in stays at its original
 //! owner and cannot enlarge the logical mailbox at installation.
 
 use novarocks_control_runtime::{actor::ActorConfig, causal_input::CAUSAL_INPUT_POSITIONS};

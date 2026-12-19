@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::values_lowering_tests::{build, checked_pool, compile_options, providers};
+use super::values_lowering_tests::{build, checked_pool, compile_options, connectors};
 use super::*;
 use crate::sort::lower_sort;
 use crate::{FragmentCompileError, compile_fragment};
@@ -185,7 +185,12 @@ fn compile(
     package: Arc<FragmentPackage>,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    compile_fragment(providers(package), &functions(), compile_options(), control)
+    compile_fragment(
+        connectors(package),
+        &functions(),
+        compile_options(),
+        control,
+    )
 }
 fn component(
     package: &FragmentPackage,

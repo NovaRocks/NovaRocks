@@ -78,7 +78,7 @@ async fn original_wire_failure(case: ForeignSource) {
     let mut peer = Loopback::start().await;
     peer.expect_covered_frames_then_hold(Vec::new());
     let task = f.input.root_binding().root();
-    let participation = f.key.participation;
+    let node_execution = f.key.node_execution;
     let (control, capacity) = wc::fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -87,7 +87,7 @@ async fn original_wire_failure(case: ForeignSource) {
     let grant = capacity
         .try_acquire(&scope, ResultWindowClass::Client)
         .unwrap();
-    let source = SubscriptionSource::from_parent(participation, &scope, f.input.clone()).unwrap();
+    let source = SubscriptionSource::from_parent(node_execution, &scope, f.input.clone()).unwrap();
     let source_scope = source.scope().unwrap();
     let generation = NonZeroU64::new(if matches!(case, ForeignSource::Core) {
         1
@@ -95,7 +95,7 @@ async fn original_wire_failure(case: ForeignSource) {
         3
     })
     .unwrap();
-    let mut policy = CoveredSubscription::new(participation, IdSeed::new(31, 1), 2).unwrap();
+    let mut policy = CoveredSubscription::new(node_execution, IdSeed::new(31, 1), 2).unwrap();
     policy.activate();
     assert_eq!(
         policy
@@ -104,13 +104,13 @@ async fn original_wire_failure(case: ForeignSource) {
         Some(SubscriptionDirective::Open { generation })
     );
     let request = Arc::new(SubscriptionRequest {
-        participation,
+        node_execution,
         generation,
         resume: 0,
     });
     let mut data_runtime = CoordinatorDataRuntime::new(Handle::current());
     let client = Client::for_backend_in(
-        Arc::from([peer.descriptor(participation.worker_process_id())]),
+        Arc::from([peer.descriptor(node_execution.worker_process_id())]),
         0,
         data_runtime.clone(),
     );
@@ -122,7 +122,7 @@ async fn original_wire_failure(case: ForeignSource) {
             || f.input
                 .read_state(
                     StreamKey {
-                        participation,
+                        node_execution,
                         generation,
                     },
                     token(8),
@@ -142,7 +142,7 @@ async fn original_wire_failure(case: ForeignSource) {
         FieldPath::root("immutable_original_request"),
     )
     .unwrap();
-    assert_eq!(physical.participation, participation);
+    assert_eq!(physical.node_execution, node_execution);
     assert_eq!(physical.generation, generation);
     assert_eq!(physical.resume_revision, 0);
     let (fact, expected) = match case {
@@ -228,7 +228,7 @@ async fn original_wire_failure(case: ForeignSource) {
     let [row] = observations.as_slice() else {
         panic!("the original rejected frame becomes exactly one failed observation");
     };
-    assert_eq!(row.participation, participation);
+    assert_eq!(row.node_execution, node_execution);
     assert!(row.opening.opened_at.is_some());
     let ObservationEvent::Failed(failure) = &row.event else {
         panic!("foreign or versionless entity cannot be published");
@@ -264,7 +264,7 @@ async fn original_wire_failure(case: ForeignSource) {
     assert_eq!(policy.next_deadline(MonotonicInstant::ORIGIN), None);
     assert_eq!(
         failure.cause.site,
-        novarocks_attempt::failure::AttemptFailureSite::Participation(participation)
+        novarocks_attempt::failure::AttemptFailureSite::NodeExecution(node_execution)
     );
     let projected = actual.failure.project(failure.cause.original).unwrap();
     assert_eq!(
@@ -365,18 +365,18 @@ fn assert_original_failure_reaches_core(original: ReceivedObservation) {
     let old_root = start.plan.graph.root;
     let mut task = start.plan.graph.tasks.remove(&old_root.task_id()).unwrap();
     let identity = novarocks_execution_types::TaskIdentity::new(
-        original.participation.query_execution_id(),
+        original.node_execution.query_execution_id(),
         old_root.stage_id(),
         old_root.task_id(),
-        original.participation.worker_process_id(),
+        original.node_execution.worker_process_id(),
     );
     task.identity = identity;
-    task.participation = original.participation;
+    task.node_execution = original.node_execution;
     start.plan.graph.root = identity;
     start.plan.graph.tasks = [(identity.task_id(), task)].into();
     start.plan.graph.stages = [(identity.stage_id(), Box::<[_]>::from([identity]))].into();
     let material = *start.plan.headers.values().next().unwrap();
-    start.plan.headers = [(original.participation, material)].into();
+    start.plan.headers = [(original.node_execution, material)].into();
     start.activation.identity =
         AttemptActivationIdentity::from_parts(92, identity.query_execution_id(), 1);
     let activation = start.activation.identity;
@@ -386,7 +386,7 @@ fn assert_original_failure_reaches_core(original: ReceivedObservation) {
         &mut core,
         sources,
         MonotonicInstant::ORIGIN,
-    )[&original.participation];
+    )[&original.node_execution];
     assert_eq!(generation, original.generation);
     let mut next = 1u64;
     let mut drive = |core: &mut Core, mut source, mut input, expected_failure: bool| {

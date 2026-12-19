@@ -497,7 +497,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     catalog_override.as_deref(),
                     &db_lower,
                     &tbl_lower,
-                    metadata_ty.provider_kind(),
+                    metadata_ty.connector_kind(),
                 )
                 .map_err(|error| AnalyzeError::unknown_table(error, name_span))?;
             if metadata_ty == MetadataTableKind::Partitions {

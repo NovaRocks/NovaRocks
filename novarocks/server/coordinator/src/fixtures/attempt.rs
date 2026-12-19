@@ -92,7 +92,7 @@ pub(super) struct AttemptContext {
     pub(super) loan: super::super::links::AttemptActivationLinkLoan,
     pub(super) activation: AttemptActivationIdentity,
     pub(super) logical_wake: Waker,
-    pub(super) participations: Arc<[novarocks_execution_types::ParticipationRef]>,
+    pub(super) node_executions: Arc<[novarocks_execution_types::NodeExecutionRef]>,
     pub(super) input_loan: super::super::input_bank::LogicalInputsLoan,
 }
 #[derive(Default)]
@@ -341,12 +341,12 @@ fn script_protocol(
     let body = match &message.body {
         AttemptToLogicalBody::HeaderDispatch {
             send,
-            participation,
+            node_execution,
             operation_id,
             settlement,
         } => O::HeaderDispatch {
             send: *send,
-            participation: *participation,
+            node_execution: *node_execution,
             operation_id: *operation_id,
             settlement: *settlement,
         },
@@ -383,11 +383,11 @@ fn script_protocol(
         },
         AttemptToLogicalBody::AttemptLost {
             failure,
-            unknown_participations,
+            unknown_node_executions,
             unresolved_actions,
         } => O::AttemptLost {
             failure: AttemptFailure::Logical(failure.clone()),
-            unknown_participations: unknown_participations.clone(),
+            unknown_node_executions: unknown_node_executions.clone(),
             unresolved_actions: unresolved_actions.clone(),
         },
         AttemptToLogicalBody::AbortSettlement { .. } => {
@@ -455,7 +455,7 @@ impl AttemptBackend {
             loan,
             activation,
             logical_wake,
-            participations,
+            node_executions,
             mut input_loan,
         } = context;
         assert!(
@@ -463,7 +463,7 @@ impl AttemptBackend {
             "one original scripted endpoint install"
         );
         let budget = ObservationBudget::for_task_attempt();
-        let quote = ObservationBackingQuote::new(budget, participations.len()).unwrap();
+        let quote = ObservationBackingQuote::new(budget, node_executions.len()).unwrap();
         let quota = quote
             .quota()
             .checked_add(&budget.byte_window().unwrap())
@@ -475,7 +475,7 @@ impl AttemptBackend {
                 ReservationResources::new(
                     quota,
                     OwnedSlotNeed {
-                        inputs: budget.total_positions + 2 + participations.len(),
+                        inputs: budget.total_positions + 2 + node_executions.len(),
                         work_headers: 1,
                         ..Default::default()
                     },
@@ -493,7 +493,7 @@ impl AttemptBackend {
                 ReservationResources::new(
                     ResourceVector::default(),
                     OwnedSlotNeed {
-                        inputs: 4 + participations.len(),
+                        inputs: 4 + node_executions.len(),
                         work_headers: 1,
                         ..Default::default()
                     },
@@ -509,11 +509,11 @@ impl AttemptBackend {
         // mailbox roles. Causal replies follow canonical AP Port Lifecycle.
         let mut mailbox = [0; 4];
         mailbox[InputClass::Lifecycle.index()] = 2 + CAUSAL_INPUT_POSITIONS;
-        mailbox[InputClass::Control.index()] = participations
+        mailbox[InputClass::Control.index()] = node_executions
             .len()
             .checked_add(3)
             .expect("original AP Control inventory");
-        mailbox[InputClass::Ordinary.index()] = participations
+        mailbox[InputClass::Ordinary.index()] = node_executions
             .len()
             .checked_add(1)
             .expect("original AP Ordinary inventory");
@@ -526,7 +526,7 @@ impl AttemptBackend {
             // one root-processed notice, with at most one real step guard.
             max_effects_per_step: 1,
             max_dependencies_per_effect: 0,
-            turn_budget: participations.len() + 12,
+            turn_budget: node_executions.len() + 12,
             max_step_work: 2,
         };
         // Runtime-owned actor identities follow actual child Scope allocation;
@@ -587,7 +587,7 @@ impl AttemptBackend {
             logical.clone(),
             registration.clone(),
             activation,
-            participations
+            node_executions
                 .iter()
                 .copied()
                 .map(|p| (p, reserve(InputClass::Control))),
@@ -599,7 +599,7 @@ impl AttemptBackend {
             activation.execution(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
-            participations
+            node_executions
                 .first()
                 .map(|p| p.worker_process_id())
                 .unwrap_or_else(novarocks_cluster_types::testkit::worker_process_id),
@@ -639,7 +639,7 @@ impl AttemptBackend {
                 observation,
                 payer,
                 metadata,
-                &participations,
+                &node_executions,
                 &wake,
                 budget,
             )
@@ -830,7 +830,7 @@ fn funding_observation_source(
     work: &WorkObligation,
     payer: &mut ReservationObligation,
     metadata: Arc<PaidObservationMetadata>,
-    participations: &[novarocks_execution_types::ParticipationRef],
+    node_executions: &[novarocks_execution_types::NodeExecutionRef],
     wake: &Waker,
     budget: ObservationBudget,
 ) -> Result<
@@ -851,12 +851,12 @@ fn funding_observation_source(
     let control = reserve(InputClass::Control);
     let credits = ObservationCredits::bind(
         budget,
-        participations.iter().copied(),
+        node_executions.iter().copied(),
         work,
         payer,
         Some(metadata.pin()),
     )?;
-    let progress: Vec<_> = participations
+    let progress: Vec<_> = node_executions
         .iter()
         .copied()
         .map(|p| {
@@ -868,7 +868,7 @@ fn funding_observation_source(
             .with_backing(Some(metadata.pin()))
         })
         .collect();
-    let rows = participations
+    let rows = node_executions
         .iter()
         .copied()
         .zip(progress.iter().cloned())

@@ -17,7 +17,7 @@
 
 use crate::identity::ConnectorIdentityError;
 
-/// A provider-issued, preparation-local field identity.
+/// A connector-issued, preparation-local field identity.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorWriteFieldToken([u8; 32]);
 
@@ -27,7 +27,7 @@ pub const MAX_CONNECTOR_WRITE_TARGETS: usize = 4_096;
 /// A dense, query-local logical write target index.
 ///
 /// This is an association inside one sealed plan. It is not an operation ID,
-/// writer instance ID, recovery token, or catalog authority.
+/// writer catalog name, recovery token, or catalog authority.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct WriteTargetOrdinal(u32);
 

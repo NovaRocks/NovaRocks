@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original SQL, FE process and BE participation witnesses for control RPC progress.
+//! Original SQL, FE process and BE node execution witnesses for control RPC progress.
 use super::{
     declarations::DOCKER_ENVIRONMENT,
     query_lifecycle as lifecycle, runtime_filter,
@@ -277,8 +277,8 @@ impl Progress {
                             .position(|line| line.contains(marker) && belongs(line))
                     };
                     if let (Some(header), Some(abort)) = (
-                        matching(markers::PARTICIPATION_HEADER_APPLIED),
-                        matching(markers::PARTICIPATION_ABORT_APPLIED),
+                        matching(markers::NODE_EXECUTION_HEADER_APPLIED),
+                        matching(markers::NODE_EXECUTION_ABORT_APPLIED),
                     ) {
                         ensure!(header < abort, "Abort did not follow the matching header");
                         // Sibling Tasks on this BE may already be in flight.
@@ -290,7 +290,7 @@ impl Progress {
                                 "BE accepted locally refused Create {operation}"
                             );
                         }
-                        let batch = matching(markers::PARTICIPATION_FIRST_BATCH)
+                        let batch = matching(markers::NODE_EXECUTION_FIRST_BATCH)
                             .and_then(|offset| log.lines().nth(offset))
                             .context("missing first batch for the refused Create")?;
                         ensure!(

@@ -31,10 +31,10 @@ use crate::mv::domain::application::MvRepartitionFields;
 use crate::mv::domain::{application::MvRefreshRequest, iceberg_refresh::IcebergMvCorePorts};
 use crate::query_execution::{
     completion_facts::CompletionFactOwners, logical_execution::LogicalExecutionLauncher,
-    maintenance::io_admission::MetadataIoAdmission, mv_write::MvRefreshProviderActivation,
+    maintenance::io_admission::MetadataIoAdmission, mv_write::MvRefreshConnectorActivation,
 };
 use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::CatalogName;
 use novarocks_mv::service::{MvKeyedProductService, MvProductOperations};
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
@@ -215,7 +215,7 @@ struct CommandInput {
     current_catalog: Option<String>,
     current_database: String,
     ports: IcebergMvCorePorts,
-    activation: Arc<dyn MvRefreshProviderActivation>,
+    activation: Arc<dyn MvRefreshConnectorActivation>,
     product: Arc<MvProductOperations>,
     services: MvExecutionServices,
     request: MvCommandRequest,
@@ -318,7 +318,7 @@ pub(crate) fn prepare(
     current_catalog: Option<String>,
     current_database: String,
     ports: IcebergMvCorePorts,
-    activation: Arc<dyn MvRefreshProviderActivation>,
+    activation: Arc<dyn MvRefreshConnectorActivation>,
     product: Arc<MvKeyedProductService>,
     services: MvExecutionServices,
     request: MvCommandRequest,
@@ -343,7 +343,7 @@ pub(crate) fn prepare_in(
     current_catalog: Option<String>,
     current_database: String,
     ports: IcebergMvCorePorts,
-    activation: Arc<dyn MvRefreshProviderActivation>,
+    activation: Arc<dyn MvRefreshConnectorActivation>,
     product: Arc<MvProductOperations>,
     services: MvExecutionServices,
     request: MvCommandRequest,
@@ -540,7 +540,7 @@ impl MvCommandOriginal {
                     .input
                     .ports
                     .connector_control()
-                    .acquire_current(&ConnectorInstanceId::parse(catalog).map_err(original_error)?)
+                    .acquire_current(&CatalogName::parse(catalog).map_err(original_error)?)
                     .map_err(original_error)?;
                 let write = self
                     .input
@@ -611,7 +611,7 @@ impl MvCommandOriginal {
             return Poll::Pending;
         }
         loop {
-            // Prior business Ready does not drive its Provider or tail.
+            // Prior business Ready does not drive its Connector or tail.
             // Poll each original here even while the next serial step waits;
             // ordinary Pending never gates that next step's business work.
             self.poll_retired_progress(cx);

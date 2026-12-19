@@ -17,23 +17,23 @@
 
 use super::*;
 
-// The production change-stream compiler keeps the target's provider occurrence for registration.
+// The production change-stream compiler keeps the target's connector occurrence for registration.
 #[test]
 fn empty_row_mutation_producers_still_request_the_target_occurrence() {
-    check_mutation_provider_reads(false, true);
+    check_mutation_connector_reads(false, true);
 }
 
 #[test]
 fn row_mutation_target_offers_folded_bigint_predicate() {
-    check_mutation_provider_reads(true, true);
+    check_mutation_connector_reads(true, true);
 }
 
 #[test]
 fn ordinary_read_offers_folded_bigint_predicate() {
-    check_mutation_provider_reads(true, false);
+    check_mutation_connector_reads(true, false);
 }
 
-fn check_mutation_provider_reads(folded_delete: bool, row_mutation_match: bool) {
+fn check_mutation_connector_reads(folded_delete: bool, row_mutation_match: bool) {
     use novarocks_catalog_types::naming::DEFAULT_DATABASE;
     use novarocks_connector_api::connector::ConnectorMutationRouteInput;
     use novarocks_connector_api::connector::write_stack::{
@@ -302,7 +302,7 @@ fn check_mutation_provider_reads(folded_delete: bool, row_mutation_match: bool) 
         assert_eq!(
             needs.len(),
             1,
-            "{label} must keep the original provider target"
+            "{label} must keep the original connector target"
         );
         assert_eq!(
             needs[0].binding(),

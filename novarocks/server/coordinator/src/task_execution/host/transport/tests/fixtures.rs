@@ -29,7 +29,7 @@ use crate::control_runtime::{
 };
 use novarocks_attempt::effect::{EffectBody, OperationIntent};
 use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_types::{ParticipationRef, TaskOperationId};
+use novarocks_execution_types::{NodeExecutionRef, TaskOperationId};
 use std::{
     sync::{Arc, Mutex, OnceLock, Weak},
     task::Waker,
@@ -38,7 +38,7 @@ use std::{
 /// Passive keys read from the actual bound job, never an issue authority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct OriginalHeldSend {
-    pub(crate) participation: ParticipationRef,
+    pub(crate) node_execution: NodeExecutionRef,
     pub(crate) operation: TaskOperationId,
     pub(crate) action: AttemptActionId,
     pub(crate) result_actor: novarocks_control_runtime_core::identity::ActorId,
@@ -70,16 +70,16 @@ struct OriginalHandoffState {
 
 #[derive(Clone, Copy)]
 pub(crate) enum OriginalSendTarget {
-    CreationHeader(ParticipationRef),
+    CreationHeader(NodeExecutionRef),
 }
 
 impl OriginalSendTarget {
-    fn matched_participation(self, operation: &OperationIntent) -> Option<ParticipationRef> {
+    fn matched_node_execution(self, operation: &OperationIntent) -> Option<NodeExecutionRef> {
         match (self, operation) {
             (
                 Self::CreationHeader(expected),
-                OperationIntent::CreationHeader { participation, .. },
-            ) if *participation == expected => Some(expected),
+                OperationIntent::CreationHeader { node_execution, .. },
+            ) if *node_execution == expected => Some(expected),
             _ => None,
         }
     }
@@ -210,9 +210,9 @@ impl OriginalSendHandoff {
         };
         let result_author = job.result.event_author().ok()?;
         let mut original = batch.operations.iter().filter_map(|operation| {
-            let participation = self.target.matched_participation(operation)?;
+            let node_execution = self.target.matched_node_execution(operation)?;
             Some(OriginalHeldSend {
-                participation,
+                node_execution,
                 operation: operation.operation_id(),
                 action: effect.protocol.id,
                 result_actor: result_author.actor(),

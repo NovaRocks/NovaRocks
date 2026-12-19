@@ -17,10 +17,10 @@
 
 //! FE-only atomic staged-table publication contract.
 //!
-//! A provider prepares an invisible table, distributed writers stage data
-//! against the returned opaque handle, and one provider commit publishes the
+//! A connector prepares an invisible table, distributed writers stage data
+//! against the returned opaque handle, and one connector commit publishes the
 //! table initialization and the sealed writer aggregate. The handle payload
-//! remains provider-private and is always fenced by the exact connector
+//! remains connector-private and is always fenced by the exact connector
 //! incarnation that issued it.
 
 use std::collections::{BTreeMap, HashMap};
@@ -31,15 +31,15 @@ use novarocks_connector_types::MvStorageColumnDeclaration;
 use sha2::{Digest, Sha256};
 
 use super::{
-    CatalogHandle, ConnectorColumnDefinition, ConnectorControlRuntimeId,
+    CatalogConnectorBinding, CatalogHandle, ConnectorColumnDefinition, ConnectorControlRuntimeId,
     ConnectorDocumentManagementAdmission, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceDescriptor, ConnectorMutationFailure, ConnectorMutationOperationId,
-    ConnectorOperationControl, ConnectorProviderBindingKey, ConnectorRequestContext,
-    ConnectorTableHandle, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorWrite,
-    ConnectorWriteReceipt, CreatePolicy, DdlPropertyDeclaration, DdlPropertyValue,
-    ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
-    LakePublicationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MvExactPartitionField,
-    MvExactPartitionTransform, ProviderBindingEpoch, ProviderSourceType,
+    ConnectorMutationFailure, ConnectorMutationOperationId, ConnectorOperationControl,
+    ConnectorRequestContext, ConnectorSourceType, ConnectorTableHandle, ConnectorTableIdentity,
+    ConnectorTableObjectId, ConnectorWrite, ConnectorWriteReceipt, CreatePolicy,
+    DdlPropertyDeclaration, DdlPropertyValue, ExternalMutationEffect, ExternalMutationEvidence,
+    ExternalMutationFinalization, LakePublicationId, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MvExactPartitionField,
+    MvExactPartitionTransform,
 };
 
 pub const CONNECTOR_STAGED_CREATE_CONTRACT_VERSION: u32 = 1;
@@ -59,9 +59,9 @@ fn digest_bytes(hasher: &mut Sha256, value: &[u8]) {
 #[derive(Clone, Eq, PartialEq)]
 pub struct ConnectorPreparedCreateFieldBinding {
     request_ordinal: u32,
-    provider_field_id: Bytes,
+    connector_field_id: Bytes,
     name: String,
-    source_type: ProviderSourceType,
+    source_type: ConnectorSourceType,
     storage_declaration: Option<MvStorageColumnDeclaration>,
     nullable: bool,
 }
@@ -71,7 +71,7 @@ impl std::fmt::Debug for ConnectorPreparedCreateFieldBinding {
         formatter
             .debug_struct("ConnectorPreparedCreateFieldBinding")
             .field("request_ordinal", &self.request_ordinal)
-            .field("provider_field_id_bytes", &self.provider_field_id.len())
+            .field("connector_field_id_bytes", &self.connector_field_id.len())
             .field("name", &self.name)
             .field("source_type", &self.source_type)
             .field("nullable", &self.nullable)
@@ -82,13 +82,13 @@ impl std::fmt::Debug for ConnectorPreparedCreateFieldBinding {
 impl ConnectorPreparedCreateFieldBinding {
     pub fn try_new(
         request_ordinal: u32,
-        provider_field_id: Bytes,
+        connector_field_id: Bytes,
         name: String,
-        source_type: ProviderSourceType,
+        source_type: ConnectorSourceType,
         nullable: bool,
     ) -> Result<Self, ConnectorError> {
-        if provider_field_id.is_empty()
-            || provider_field_id.len() > MAX_PREPARED_CREATE_FIELD_ID_BYTES
+        if connector_field_id.is_empty()
+            || connector_field_id.len() > MAX_PREPARED_CREATE_FIELD_ID_BYTES
             || name.trim().is_empty()
         {
             return Err(invalid(
@@ -97,7 +97,7 @@ impl ConnectorPreparedCreateFieldBinding {
         }
         Ok(Self {
             request_ordinal,
-            provider_field_id,
+            connector_field_id,
             name,
             source_type,
             storage_declaration: None,
@@ -109,15 +109,15 @@ impl ConnectorPreparedCreateFieldBinding {
         self.request_ordinal
     }
 
-    pub const fn provider_field_id(&self) -> &Bytes {
-        &self.provider_field_id
+    pub const fn connector_field_id(&self) -> &Bytes {
+        &self.connector_field_id
     }
 
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    pub fn source_type(&self) -> &ProviderSourceType {
+    pub fn source_type(&self) -> &ConnectorSourceType {
         &self.source_type
     }
 
@@ -145,7 +145,7 @@ impl ConnectorPreparedCreateFieldBinding {
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct ConnectorPreparedCreateDocumentTarget {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     catalog_handle: CatalogHandle,
     operation_id: ConnectorStagedCreateOperationId,
     target: ConnectorTableIdentity,
@@ -155,7 +155,7 @@ pub struct ConnectorPreparedCreateDocumentTarget {
     sort_order_version: Bytes,
     fields: Vec<ConnectorPreparedCreateFieldBinding>,
     partition_fields: Vec<MvExactPartitionField>,
-    provider_token: Bytes,
+    connector_token: Bytes,
 }
 
 impl std::fmt::Debug for ConnectorPreparedCreateDocumentTarget {
@@ -175,7 +175,7 @@ impl std::fmt::Debug for ConnectorPreparedCreateDocumentTarget {
             .field("sort_order_version_bytes", &self.sort_order_version.len())
             .field("fields", &self.fields)
             .field("partition_fields", &self.partition_fields)
-            .field("provider_token_bytes", &self.provider_token.len())
+            .field("connector_token_bytes", &self.connector_token.len())
             .finish()
     }
 }
@@ -183,10 +183,10 @@ impl std::fmt::Debug for ConnectorPreparedCreateDocumentTarget {
 impl ConnectorPreparedCreateDocumentTarget {
     #[expect(
         clippy::too_many_arguments,
-        reason = "The prepared target validates the exact table, physical layout, and provider token together."
+        reason = "The prepared target validates the exact table, physical layout, and connector token together."
     )]
     pub fn try_new(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         catalog_handle: CatalogHandle,
         operation_id: ConnectorStagedCreateOperationId,
         target: ConnectorTableIdentity,
@@ -196,10 +196,10 @@ impl ConnectorPreparedCreateDocumentTarget {
         sort_order_version: Bytes,
         mut fields: Vec<ConnectorPreparedCreateFieldBinding>,
         partition_fields: Vec<MvExactPartitionField>,
-        provider_token: Bytes,
+        connector_token: Bytes,
     ) -> Result<Self, ConnectorError> {
-        if target.instance_id != owner.instance_id
-            || catalog_handle.catalog_name() != &owner.instance_id
+        if target.catalog_name != owner.catalog_name
+            || catalog_handle.catalog_name() != &owner.catalog_name
             || schema_version.is_empty()
             || partition_spec_version.is_empty()
             || sort_order_version.is_empty()
@@ -209,17 +209,17 @@ impl ConnectorPreparedCreateDocumentTarget {
             || fields.is_empty()
             || fields.len() > MAX_PREPARED_CREATE_DOCUMENT_FIELDS
             || partition_fields.len() > MAX_PREPARED_CREATE_PARTITION_FIELDS
-            || provider_token.is_empty()
-            || provider_token.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES
+            || connector_token.is_empty()
+            || connector_token.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES
         {
             return Err(invalid(
                 "prepared create document target has an invalid owner, field set, or token",
             ));
         }
         let aggregate_bytes = 64usize
-            .checked_add(owner.instance_id.as_str().len())
+            .checked_add(owner.catalog_name.as_str().len())
             .and_then(|bytes| bytes.checked_add(catalog_handle.catalog_name().as_str().len()))
-            .and_then(|bytes| bytes.checked_add(target.instance_id.as_str().len()))
+            .and_then(|bytes| bytes.checked_add(target.catalog_name.as_str().len()))
             .and_then(|bytes| bytes.checked_add(target.namespace.len()))
             .and_then(|bytes| bytes.checked_add(target.table.len()))
             .and_then(|bytes| bytes.checked_add(object_id.as_bytes().len()))
@@ -230,7 +230,7 @@ impl ConnectorPreparedCreateDocumentTarget {
                 fields.iter().try_fold(bytes, |bytes, field| {
                     bytes
                         .checked_add(std::mem::size_of::<u32>())
-                        .and_then(|bytes| bytes.checked_add(field.provider_field_id().len()))
+                        .and_then(|bytes| bytes.checked_add(field.connector_field_id().len()))
                         .and_then(|bytes| bytes.checked_add(field.name().len()))
                         .and_then(|bytes| bytes.checked_add(field.retained_type_bytes()))
                 })
@@ -243,7 +243,7 @@ impl ConnectorPreparedCreateDocumentTarget {
                         .and_then(|bytes| bytes.checked_add(field.source_target_field_id().len()))
                 })
             })
-            .and_then(|bytes| bytes.checked_add(provider_token.len()))
+            .and_then(|bytes| bytes.checked_add(connector_token.len()))
             .ok_or_else(|| invalid("prepared create document target byte accounting overflowed"))?;
         if aggregate_bytes > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES {
             return Err(ConnectorError::new(
@@ -255,7 +255,7 @@ impl ConnectorPreparedCreateDocumentTarget {
         let mut identities = std::collections::HashSet::with_capacity(fields.len());
         if fields.iter().enumerate().any(|(expected_ordinal, field)| {
             field.request_ordinal() as usize != expected_ordinal
-                || !identities.insert(field.provider_field_id().as_ref())
+                || !identities.insert(field.connector_field_id().as_ref())
         }) {
             return Err(invalid(
                 "prepared create document target requires dense unique field bindings",
@@ -282,11 +282,11 @@ impl ConnectorPreparedCreateDocumentTarget {
             sort_order_version,
             fields,
             partition_fields,
-            provider_token,
+            connector_token,
         })
     }
 
-    pub const fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub const fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
 
@@ -326,12 +326,12 @@ impl ConnectorPreparedCreateDocumentTarget {
         &self.partition_fields
     }
 
-    pub const fn provider_token(&self) -> &Bytes {
-        &self.provider_token
+    pub const fn connector_token(&self) -> &Bytes {
+        &self.connector_token
     }
 
     fn digest_into(&self, hasher: &mut Sha256) {
-        digest_bytes(hasher, self.owner.instance_id.as_str().as_bytes());
+        digest_bytes(hasher, self.owner.catalog_name.as_str().as_bytes());
         hasher.update(self.owner.incarnation.to_bytes());
         hasher.update(self.catalog_handle.version().as_bytes());
         hasher.update(self.operation_id.to_bytes());
@@ -344,14 +344,14 @@ impl ConnectorPreparedCreateDocumentTarget {
         hasher.update((self.fields.len() as u64).to_be_bytes());
         for field in &self.fields {
             hasher.update(field.request_ordinal.to_be_bytes());
-            digest_bytes(hasher, &field.provider_field_id);
+            digest_bytes(hasher, &field.connector_field_id);
             digest_bytes(hasher, field.name().as_bytes());
             digest_bytes(hasher, &field.source_type().canonical_bytes());
             if let Some(mapping) = field.storage_declaration() {
                 hasher.update([1]);
                 hasher.update(mapping.storage_format_version.to_be_bytes());
                 for identity in [
-                    &mapping.provider_declaration,
+                    &mapping.connector_declaration,
                     &mapping.encode_identity,
                     &mapping.decode_identity,
                     &mapping.content_contract,
@@ -384,32 +384,32 @@ impl ConnectorPreparedCreateDocumentTarget {
                 MvExactPartitionTransform::Void => hasher.update([7]),
             }
         }
-        digest_bytes(hasher, &self.provider_token);
+        digest_bytes(hasher, &self.connector_token);
     }
 }
 
 #[derive(Clone, Eq, PartialEq)]
 pub struct ConnectorStagedTableHandle {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     operation_id: ConnectorStagedCreateOperationId,
-    provider_payload: Bytes,
+    connector_payload: Bytes,
     document_target: Option<ConnectorPreparedCreateDocumentTarget>,
     digest: [u8; 32],
 }
 
 impl ConnectorStagedTableHandle {
     pub fn try_new(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation_id: ConnectorStagedCreateOperationId,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
     ) -> Result<Self, ConnectorError> {
-        Self::try_new_inner(owner, operation_id, provider_payload, None)
+        Self::try_new_inner(owner, operation_id, connector_payload, None)
     }
 
     pub fn try_new_document_managed(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation_id: ConnectorStagedCreateOperationId,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
         document_target: ConnectorPreparedCreateDocumentTarget,
     ) -> Result<Self, ConnectorError> {
         if document_target.owner() != &owner || document_target.operation_id() != operation_id {
@@ -417,17 +417,22 @@ impl ConnectorStagedTableHandle {
                 "prepared document target does not match its staged table handle",
             ));
         }
-        Self::try_new_inner(owner, operation_id, provider_payload, Some(document_target))
+        Self::try_new_inner(
+            owner,
+            operation_id,
+            connector_payload,
+            Some(document_target),
+        )
     }
 
     fn try_new_inner(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation_id: ConnectorStagedCreateOperationId,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
         document_target: Option<ConnectorPreparedCreateDocumentTarget>,
     ) -> Result<Self, ConnectorError> {
-        if provider_payload.is_empty()
-            || provider_payload.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES
+        if connector_payload.is_empty()
+            || connector_payload.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -436,11 +441,11 @@ impl ConnectorStagedTableHandle {
         }
         let mut hasher = Sha256::new();
         hasher.update(HANDLE_DOMAIN);
-        hasher.update(owner.instance_id.as_str().as_bytes());
+        hasher.update(owner.catalog_name.as_str().as_bytes());
         hasher.update([0]);
         hasher.update(owner.incarnation.to_bytes());
         hasher.update(operation_id.to_bytes());
-        digest_bytes(&mut hasher, provider_payload.as_ref());
+        digest_bytes(&mut hasher, connector_payload.as_ref());
         if let Some(document_target) = &document_target {
             hasher.update([1]);
             document_target.digest_into(&mut hasher);
@@ -451,13 +456,13 @@ impl ConnectorStagedTableHandle {
         Ok(Self {
             owner,
             operation_id,
-            provider_payload,
+            connector_payload,
             document_target,
             digest,
         })
     }
 
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
 
@@ -465,8 +470,8 @@ impl ConnectorStagedTableHandle {
         self.operation_id
     }
 
-    pub fn provider_payload(&self) -> &Bytes {
-        &self.provider_payload
+    pub fn connector_payload(&self) -> &Bytes {
+        &self.connector_payload
     }
 
     pub const fn digest(&self) -> [u8; 32] {
@@ -490,14 +495,14 @@ pub struct ConnectorStagedWritePlanningRequest {
 /// This carries no write operation, cohort, or input shape: a staged target is
 /// a *place to write*, and what is written there — the intent, the fields, the
 /// branches — is decided by the session that opens on it. The table handle
-/// stays opaque; only the provider that minted it can read it.
+/// stays opaque; only the connector that minted it can read it.
 #[derive(Clone)]
 pub struct ConnectorStagedWritePlanningBinding {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     target_operation_id: ConnectorStagedCreateOperationId,
     target_handle_digest: [u8; 32],
     table: ConnectorTableHandle,
-    provider_payload: Bytes,
+    connector_payload: Bytes,
     context: ConnectorRequestContext,
 }
 
@@ -505,15 +510,15 @@ impl ConnectorStagedWritePlanningBinding {
     pub fn try_new(
         handle: &ConnectorStagedTableHandle,
         table: ConnectorTableHandle,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
         context: ConnectorRequestContext,
     ) -> Result<Self, ConnectorError> {
-        if provider_payload.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES {
+        if connector_payload.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES {
             return Err(invalid(
-                "staged writer provider payload exceeds the handle limit",
+                "staged writer connector payload exceeds the handle limit",
             ));
         }
-        if table.owner() != &handle.owner().instance_id {
+        if table.owner() != &handle.owner().catalog_name {
             return Err(invalid(
                 "staged writer table handle does not match the exact target owner",
             ));
@@ -523,12 +528,12 @@ impl ConnectorStagedWritePlanningBinding {
             target_operation_id: handle.operation_id(),
             target_handle_digest: handle.digest(),
             table,
-            provider_payload,
+            connector_payload,
             context,
         })
     }
 
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
 
@@ -544,8 +549,8 @@ impl ConnectorStagedWritePlanningBinding {
         &self.table
     }
 
-    pub fn provider_payload(&self) -> &Bytes {
-        &self.provider_payload
+    pub fn connector_payload(&self) -> &Bytes {
+        &self.connector_payload
     }
 
     pub fn context(&self) -> &ConnectorRequestContext {
@@ -559,7 +564,7 @@ impl ConnectorStagedWritePlanningBinding {
 /// made durable are counted beside it. Those two facts are the whole boundary:
 /// there is deliberately no operation id, no cohort set, no per-attempt
 /// aggregate, and no writer manifest here, because a publication decides
-/// nothing from any of them. If a provider needs more than this to publish, the
+/// nothing from any of them. If a connector needs more than this to publish, the
 /// missing fact belongs *inside* the receipt its own session minted.
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum StagedWriteReceiptOwner {
@@ -631,7 +636,7 @@ impl std::fmt::Debug for ConnectorStagedTableHandle {
             .debug_struct("ConnectorStagedTableHandle")
             .field("owner", &self.owner)
             .field("operation_id", &self.operation_id)
-            .field("provider_payload_len", &self.provider_payload.len())
+            .field("connector_payload_len", &self.connector_payload.len())
             .field("digest", &self.digest)
             .finish()
     }
@@ -654,7 +659,7 @@ pub enum ConnectorStagedCreateMode {
 
 /// Evaluated ordinary CTAS inputs admitted by this staged generation.
 pub struct ConnectorStagedCtasProperties {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     properties: Arc<[(Arc<str>, DdlPropertyValue)]>,
     comment: Option<Arc<str>>,
 }
@@ -713,7 +718,7 @@ impl ConnectorStagedMvStorageProperties {
 impl ConnectorStagedCreateMode {
     fn validate_for(
         &self,
-        owner: &ConnectorProviderBindingKey,
+        owner: &LocalConnectorBindingKey,
         operation_id: ConnectorStagedCreateOperationId,
         table: &ConnectorTableIdentity,
     ) -> Result<(), ConnectorError> {
@@ -736,7 +741,7 @@ impl ConnectorStagedCreateMode {
 
 #[derive(Clone)]
 pub struct ConnectorStagedCreatePrepareRequest {
-    pub owner: ConnectorProviderBindingKey,
+    pub owner: LocalConnectorBindingKey,
     /// Statement-level identity shared by the staged objects and publication marker.
     pub publication_id: LakePublicationId,
     pub operation_id: ConnectorStagedCreateOperationId,
@@ -816,22 +821,22 @@ pub enum ConnectorStagedCreateReceiptPhase {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorStagedCreateReceipt {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     operation_id: ConnectorStagedCreateOperationId,
     phase: ConnectorStagedCreateReceiptPhase,
     effect: ExternalMutationEffect,
-    provider_payload: Bytes,
+    connector_payload: Bytes,
 }
 
 impl ConnectorStagedCreateReceipt {
     pub fn try_new(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation_id: ConnectorStagedCreateOperationId,
         phase: ConnectorStagedCreateReceiptPhase,
         effect: ExternalMutationEffect,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
     ) -> Result<Self, ConnectorError> {
-        if provider_payload.len() > super::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES {
+        if connector_payload.len() > super::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::ResourceExhausted,
                 "staged-create receipt exceeds the evidence limit",
@@ -842,11 +847,11 @@ impl ConnectorStagedCreateReceipt {
             operation_id,
             phase,
             effect,
-            provider_payload,
+            connector_payload,
         })
     }
 
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
     pub const fn operation_id(&self) -> ConnectorStagedCreateOperationId {
@@ -858,8 +863,8 @@ impl ConnectorStagedCreateReceipt {
     pub const fn effect(&self) -> ExternalMutationEffect {
         self.effect
     }
-    pub fn provider_payload(&self) -> &Bytes {
-        &self.provider_payload
+    pub fn connector_payload(&self) -> &Bytes {
+        &self.connector_payload
     }
 }
 
@@ -1017,7 +1022,7 @@ struct PublicationObservationInner {
     exited: std::sync::atomic::AtomicBool,
 }
 /// Facts are shared independently of the strong original Source slot. The
-/// Provider may retain this observer without creating Source -> owner cycles.
+/// Connector may retain this observer without creating Source -> owner cycles.
 #[derive(Clone)]
 pub struct ConnectorStagedCreatePublicationObservation(Arc<PublicationObservationInner>);
 impl Default for ConnectorStagedCreatePublicationObservation {
@@ -1110,7 +1115,7 @@ impl ConnectorStagedCreatePublicationObservation {
             .validation
             .clone()
     }
-    pub fn provider_exited(&self) -> bool {
+    pub fn connector_call_exited(&self) -> bool {
         self.0.exited.load(std::sync::atomic::Ordering::Acquire)
     }
     /// True only during an actual foreign poll/Drop, or after its unwind. A
@@ -1119,7 +1124,7 @@ impl ConnectorStagedCreatePublicationObservation {
         self.0.foreign.load(std::sync::atomic::Ordering::Acquire)
     }
 }
-/// Only the selected Provider factory receives this recorder. Public readers
+/// Only the selected Connector factory receives this recorder. Public readers
 /// cannot manufacture send, finite-context, or actual-exit observations.
 #[derive(Clone)]
 pub struct ConnectorStagedCreatePublicationRecorder {
@@ -1148,7 +1153,7 @@ impl ConnectorStagedCreatePublicationRecorder {
             .foreign
             .store(false, std::sync::atomic::Ordering::Release);
     }
-    pub fn record_provider_exit(&self) {
+    pub fn record_connector_exit(&self) {
         self.observation
             .0
             .exited
@@ -1436,7 +1441,7 @@ pub trait ConnectorStagedCreate: Send + Sync {
         ))
     }
 
-    /// Distinguish a recognized unsupported provider property from an
+    /// Distinguish a recognized unsupported connector property from an
     /// unknown name. The evaluator still rejects names without declarations.
     fn check_ctas_property_name(&self, _canonical: &str) -> Result<(), ConnectorError> {
         Err(ConnectorError::new(
@@ -1473,7 +1478,7 @@ pub trait ConnectorStagedCreate: Send + Sync {
         ))
     }
 
-    /// Provider declarations exposed by this exact retained generation.
+    /// Connector declarations exposed by this exact retained generation.
     fn mv_storage_property_declarations(
         &self,
     ) -> Result<Vec<DdlPropertyDeclaration>, ConnectorError> {
@@ -1605,8 +1610,8 @@ pub trait ConnectorStagedCreate: Send + Sync {
         Box::pin(async { Ok(super::ConnectorMetadataCleanupResponsibility::Retained) })
     }
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
 
     fn prepare(
         &self,
@@ -1619,7 +1624,7 @@ pub trait ConnectorStagedCreate: Send + Sync {
     ) -> Result<ConnectorStagedWritePlanningBinding, ConnectorError>;
 
     /// Bind one sealed write to the exact opaque staged target. This is
-    /// provider-local and must complete before the application records the
+    /// connector-local and must complete before the application records the
     /// write as ready for publication.
     fn bind_write(
         &self,
@@ -1648,7 +1653,7 @@ pub trait ConnectorStagedCreate: Send + Sync {
 #[derive(Clone)]
 pub struct ConnectorStagedCreateSession {
     control_runtime_id: ConnectorControlRuntimeId,
-    provider_binding_key: ConnectorProviderBindingKey,
+    local_connector_binding_key: LocalConnectorBindingKey,
     capability: Arc<dyn ConnectorStagedCreate>,
     operations: Arc<Mutex<HashMap<ConnectorStagedCreateOperationId, StagedCreateOperationState>>>,
     _release: Arc<StagedCreateReleaseGuard>,
@@ -1710,7 +1715,7 @@ impl ConnectorStagedCreateSession {
         self.capability.check_ctas_property_name(canonical)
     }
 
-    /// Retain the evaluator's original values after pure staged-provider
+    /// Retain the evaluator's original values after pure staged-connector
     /// validation. No lookup, write authority, or operation slot is issued.
     pub fn prepare_ctas_properties(
         &self,
@@ -1723,7 +1728,7 @@ impl ConnectorStagedCreateSession {
             .validate_ctas_properties(&properties, comment.as_deref(), control)?;
         control.check_active()?;
         Ok(Arc::new(ConnectorStagedCtasProperties {
-            owner: self.provider_binding_key.clone(),
+            owner: self.local_connector_binding_key.clone(),
             properties,
             comment,
         }))
@@ -1736,7 +1741,9 @@ impl ConnectorStagedCreateSession {
         storage: &ConnectorStagedCtasProperties,
         control: &dyn ConnectorOperationControl,
     ) -> Result<(), ConnectorError> {
-        if table.instance_id != *self.instance_id() || storage.owner != self.provider_binding_key {
+        if table.catalog_name != *self.catalog_name()
+            || storage.owner != self.local_connector_binding_key
+        {
             return Err(invalid(
                 "CTAS declaration has a foreign table or property owner",
             ));
@@ -1754,15 +1761,15 @@ impl ConnectorStagedCreateSession {
     }
 
     /// The immutable generation owner already pinned by this exact lease.
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
-        &self.provider_binding_key
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
+        &self.local_connector_binding_key
     }
 
     pub fn acknowledge_cleanup_disposed(
         &self,
         handle: &ConnectorStagedTableHandle,
     ) -> Result<(), ConnectorError> {
-        if handle.owner() != &self.provider_binding_key {
+        if handle.owner() != &self.local_connector_binding_key {
             return Err(invalid(
                 "Staged cleanup acknowledgement has a foreign owner",
             ));
@@ -1779,7 +1786,7 @@ impl ConnectorStagedCreateSession {
         &self,
         handle: &ConnectorStagedTableHandle,
     ) -> Result<super::ConnectorMetadataCleanupResponsibility, ConnectorError> {
-        if handle.owner() != &self.provider_binding_key {
+        if handle.owner() != &self.local_connector_binding_key {
             return Err(invalid("Staged cleanup has a foreign handle owner"));
         }
         self.capability.cleanup_responsibility(handle)
@@ -1792,7 +1799,7 @@ impl ConnectorStagedCreateSession {
             Option<Result<super::ConnectorMetadataCleanupResponsibility, ConnectorError>>,
         >,
     ) -> Result<super::ConnectorMetadataCleanupResponsibility, ConnectorError> {
-        if handle.owner() != &self.provider_binding_key {
+        if handle.owner() != &self.local_connector_binding_key {
             return Err(invalid("Staged cleanup has a foreign handle owner"));
         }
         if receiving
@@ -1816,7 +1823,7 @@ impl ConnectorStagedCreateSession {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take()
-            .ok_or_else(|| invalid("CTAS cleanup lost its actual Provider result"))?
+            .ok_or_else(|| invalid("CTAS cleanup lost its actual Connector result"))?
     }
     pub async fn prepare_async(
         &self,
@@ -1828,11 +1835,13 @@ impl ConnectorStagedCreateSession {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_some()
         {
-            return Err(invalid("CTAS original Provider receiving slot is occupied"));
+            return Err(invalid(
+                "CTAS original Connector receiving slot is occupied",
+            ));
         }
 
-        if request.owner != self.provider_binding_key
-            || request.table.instance_id != self.provider_binding_key.instance_id
+        if request.owner != self.local_connector_binding_key
+            || request.table.catalog_name != self.local_connector_binding_key.catalog_name
         {
             return Err(invalid("staged-create prepare request has a foreign owner"));
         }
@@ -1862,7 +1871,7 @@ impl ConnectorStagedCreateSession {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 assert!(
                     slot.is_none(),
-                    "same CTAS Provider receiving slot changed during poll"
+                    "same CTAS Connector receiving slot changed during poll"
                 );
                 *slot = Some(outcome);
             }
@@ -1872,7 +1881,7 @@ impl ConnectorStagedCreateSession {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take()
-                .expect("same stored CTAS Provider verdict")
+                .expect("same stored CTAS Connector verdict")
         };
         let outcome = match original_outcome {
             Ok(outcome) => outcome,
@@ -1920,7 +1929,7 @@ impl ConnectorStagedCreateSession {
         Ok(outcome)
     }
 
-    /// The fixed receiving slot is claimed before the actual Provider factory.
+    /// The fixed receiving slot is claimed before the actual Connector factory.
     /// The factory forms a strong Source; only the returned execution polls it.
     pub fn begin_publish_original(
         &self,
@@ -1996,7 +2005,9 @@ impl ConnectorStagedCreateSession {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_some()
         {
-            return Err(invalid("CTAS original Provider receiving slot is occupied"));
+            return Err(invalid(
+                "CTAS original Connector receiving slot is occupied",
+            ));
         }
 
         let bound_write = self.require_bound_write(&request.handle, &request.write)?;
@@ -2025,7 +2036,7 @@ impl ConnectorStagedCreateSession {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 assert!(
                     slot.is_none(),
-                    "same CTAS Provider receiving slot changed during poll"
+                    "same CTAS Connector receiving slot changed during poll"
                 );
                 *slot = Some(outcome);
             }
@@ -2035,7 +2046,7 @@ impl ConnectorStagedCreateSession {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take()
-                .expect("same stored CTAS Provider verdict")
+                .expect("same stored CTAS Connector verdict")
         };
         let outcome = match original_outcome {
             Ok(outcome) => outcome,
@@ -2086,7 +2097,9 @@ impl ConnectorStagedCreateSession {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_some()
         {
-            return Err(invalid("CTAS original Provider receiving slot is occupied"));
+            return Err(invalid(
+                "CTAS original Connector receiving slot is occupied",
+            ));
         }
 
         let bound_write = self.bound_write_for_abort(&request.handle, request.write.as_ref())?;
@@ -2103,7 +2116,7 @@ impl ConnectorStagedCreateSession {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 assert!(
                     slot.is_none(),
-                    "same CTAS Provider receiving slot changed during poll"
+                    "same CTAS Connector receiving slot changed during poll"
                 );
                 *slot = Some(outcome);
             }
@@ -2113,7 +2126,7 @@ impl ConnectorStagedCreateSession {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take()
-                .expect("same stored CTAS Provider verdict")
+                .expect("same stored CTAS Connector verdict")
         };
         let outcome = match original_outcome {
             Ok(outcome) => outcome,
@@ -2159,7 +2172,9 @@ impl ConnectorStagedCreateSession {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_some()
         {
-            return Err(invalid("CTAS original Provider receiving slot is occupied"));
+            return Err(invalid(
+                "CTAS original Connector receiving slot is occupied",
+            ));
         }
 
         let operation_id = request.target_operation_id;
@@ -2189,7 +2204,7 @@ impl ConnectorStagedCreateSession {
                 }
             };
             // Consume the sole observation permission under the same lock.
-            // A concurrent caller must fail before entering the provider.
+            // A concurrent caller must fail before entering the connector.
             operations.insert(
                 operation_id,
                 StagedCreateOperationState::Unknown {
@@ -2209,7 +2224,7 @@ impl ConnectorStagedCreateSession {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 assert!(
                     slot.is_none(),
-                    "same CTAS Provider receiving slot changed during poll"
+                    "same CTAS Connector receiving slot changed during poll"
                 );
                 *slot = Some(outcome);
             }
@@ -2219,12 +2234,12 @@ impl ConnectorStagedCreateSession {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .take()
-                .expect("same stored CTAS Provider verdict")
+                .expect("same stored CTAS Connector verdict")
         };
         let outcome = match original_outcome {
             Ok(outcome) => outcome,
             Err(error) => {
-                // The sole observation attempt was consumed once the provider
+                // The sole observation attempt was consumed once the connector
                 // call began. Do not retain evidence that could authorize a
                 // second adjudication after a transport failure.
                 self.record_after_call(
@@ -2265,18 +2280,18 @@ impl ConnectorStagedCreateSession {
     }
 
     pub fn new_with_control_runtime(
-        descriptor: ConnectorInstanceDescriptor,
+        descriptor: CatalogConnectorBinding,
         control_runtime_id: ConnectorControlRuntimeId,
-        provider_incarnation: ProviderBindingEpoch,
+        connector_incarnation: LocalConnectorBindingEpoch,
         capability: Arc<dyn ConnectorStagedCreate>,
         release: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Self, ConnectorError> {
-        let provider_binding_key = ConnectorProviderBindingKey {
-            instance_id: descriptor.instance_id.clone(),
-            incarnation: provider_incarnation,
+        let local_connector_binding_key = LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name.clone(),
+            incarnation: connector_incarnation,
         };
         if capability.descriptor() != &descriptor
-            || capability.incarnation() != provider_incarnation
+            || capability.incarnation() != connector_incarnation
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -2285,7 +2300,7 @@ impl ConnectorStagedCreateSession {
         }
         Ok(Self {
             control_runtime_id,
-            provider_binding_key,
+            local_connector_binding_key,
             capability,
             operations: Arc::new(Mutex::new(HashMap::new())),
             _release: Arc::new(StagedCreateReleaseGuard {
@@ -2298,15 +2313,15 @@ impl ConnectorStagedCreateSession {
         self.control_runtime_id
     }
 
-    pub fn instance_id(&self) -> &super::ConnectorInstanceId {
-        &self.provider_binding_key.instance_id
+    pub fn catalog_name(&self) -> &super::CatalogName {
+        &self.local_connector_binding_key.catalog_name
     }
 
     /// Verifies that the retained staged-create effect lease and the BE
-    /// writer fence came from one provider generation, without exposing that
-    /// provider-generation key to FE effect orchestration.
+    /// writer fence came from one connector generation, without exposing that
+    /// connector-generation key to FE effect orchestration.
     pub fn matches_write_lease(&self, write_lease: &ConnectorWrite) -> bool {
-        write_lease.matches_provider_binding_key(&self.provider_binding_key)
+        write_lease.matches_local_connector_binding_key(&self.local_connector_binding_key)
     }
 
     /// Given actual source columns, build the ordinary typed request on the
@@ -2322,7 +2337,7 @@ impl ConnectorStagedCreateSession {
         context: ConnectorRequestContext,
     ) -> Result<ConnectorStagedCreatePrepareRequest, ConnectorError> {
         let request = ConnectorStagedCreatePrepareRequest {
-            owner: self.provider_binding_key.clone(),
+            owner: self.local_connector_binding_key.clone(),
             publication_id,
             operation_id,
             table,
@@ -2354,7 +2369,7 @@ impl ConnectorStagedCreateSession {
         context: ConnectorRequestContext,
     ) -> Result<ConnectorStagedCreatePrepareRequest, ConnectorError> {
         let request = ConnectorStagedCreatePrepareRequest {
-            owner: self.provider_binding_key.clone(),
+            owner: self.local_connector_binding_key.clone(),
             publication_id,
             operation_id,
             table,
@@ -2377,7 +2392,7 @@ impl ConnectorStagedCreateSession {
 
     #[cfg(test)]
     pub fn new(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         capability: Arc<dyn ConnectorStagedCreate>,
         release: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Self, ConnectorError> {
@@ -2395,8 +2410,8 @@ impl ConnectorStagedCreateSession {
         &self,
         request: ConnectorStagedCreatePrepareRequest,
     ) -> Result<ConnectorStagedCreatePrepareOutcome, ConnectorError> {
-        if request.owner != self.provider_binding_key
-            || request.table.instance_id != self.provider_binding_key.instance_id
+        if request.owner != self.local_connector_binding_key
+            || request.table.catalog_name != self.local_connector_binding_key.catalog_name
         {
             return Err(invalid("staged-create prepare request has a foreign owner"));
         }
@@ -2495,7 +2510,7 @@ impl ConnectorStagedCreateSession {
         request: ConnectorStagedWritePlanningRequest,
     ) -> Result<ConnectorStagedWritePlanningBinding, ConnectorError> {
         self.require_unpublished(&request.handle)?;
-        if request.handle.owner() != &self.provider_binding_key {
+        if request.handle.owner() != &self.local_connector_binding_key {
             return Err(invalid("staged writer planning has a foreign owner"));
         }
         let target_operation_id = request.handle.operation_id();
@@ -2514,7 +2529,7 @@ impl ConnectorStagedCreateSession {
                 return Err(error);
             }
         };
-        if binding.owner() != &self.provider_binding_key
+        if binding.owner() != &self.local_connector_binding_key
             || binding.target_operation_id() != target_operation_id
             || binding.target_handle_digest() != target_handle_digest
         {
@@ -2600,7 +2615,7 @@ impl ConnectorStagedCreateSession {
         &self,
         handle: &ConnectorStagedTableHandle,
     ) -> Result<(), ConnectorError> {
-        if handle.owner() != &self.provider_binding_key {
+        if handle.owner() != &self.local_connector_binding_key {
             return Err(invalid("staged table handle has a foreign owner"));
         }
         let mut operations = self
@@ -2645,7 +2660,7 @@ impl ConnectorStagedCreateSession {
         handle: ConnectorStagedTableHandle,
         write: ConnectorStagedWriteProof,
     ) -> Result<(), ConnectorError> {
-        if handle.owner() != &self.provider_binding_key {
+        if handle.owner() != &self.local_connector_binding_key {
             return Err(invalid("staged-create writer recovery has a foreign owner"));
         }
         let target_operation_id = handle.operation_id();
@@ -2762,7 +2777,7 @@ impl ConnectorStagedCreateSession {
                 }
             };
             // Consume the sole observation permission under the same lock.
-            // A concurrent caller must fail before entering the provider.
+            // A concurrent caller must fail before entering the connector.
             operations.insert(
                 operation_id,
                 StagedCreateOperationState::Unknown {
@@ -2775,7 +2790,7 @@ impl ConnectorStagedCreateSession {
         let outcome = match self.capability.adjudicate_publication(request) {
             Ok(outcome) => outcome,
             Err(error) => {
-                // The sole observation attempt was consumed once the provider
+                // The sole observation attempt was consumed once the connector
                 // call began. Do not retain evidence that could authorize a
                 // second adjudication after a transport failure.
                 self.record_after_call(
@@ -2819,7 +2834,7 @@ impl ConnectorStagedCreateSession {
         &self,
         handle: &ConnectorStagedTableHandle,
     ) -> Result<(), ConnectorError> {
-        if handle.owner() != &self.provider_binding_key {
+        if handle.owner() != &self.local_connector_binding_key {
             return Err(invalid("staged table handle has a foreign owner"));
         }
         let operations = self
@@ -2870,7 +2885,7 @@ impl ConnectorStagedCreateSession {
         handle: &ConnectorStagedTableHandle,
         write: Option<&ConnectorStagedWriteProof>,
     ) -> Result<Option<BoundWriteProof>, ConnectorError> {
-        if handle.owner() != &self.provider_binding_key {
+        if handle.owner() != &self.local_connector_binding_key {
             return Err(invalid("staged table handle has a foreign owner"));
         }
         let operations = self
@@ -2920,7 +2935,7 @@ impl ConnectorStagedCreateSession {
         operation_id: ConnectorStagedCreateOperationId,
         state: Option<StagedCreateOperationState>,
     ) {
-        // Once the provider has been called, a poisoned process-local lease
+        // Once the connector has been called, a poisoned process-local lease
         // mutex must not downgrade an authoritative typed outcome or discard
         // exact unknown evidence. Recover the retained map and record the
         // result before returning it to the caller.
@@ -2980,7 +2995,7 @@ impl ConnectorStagedCreateSession {
                         && target.fields().len() == request.columns.len() => {}
                     _ => {
                         return Err(invalid(
-                            "staged create provider returned a target for a different request or management mode",
+                            "staged create connector returned a target for a different request or management mode",
                         ));
                     }
                 }
@@ -3041,7 +3056,9 @@ impl ConnectorStagedCreateSession {
         handle: &ConnectorStagedTableHandle,
         operation_id: ConnectorStagedCreateOperationId,
     ) -> Result<(), ConnectorError> {
-        if handle.owner() != &self.provider_binding_key || handle.operation_id() != operation_id {
+        if handle.owner() != &self.local_connector_binding_key
+            || handle.operation_id() != operation_id
+        {
             return Err(invalid(
                 "staged table handle does not match its prepare request",
             ));
@@ -3055,7 +3072,7 @@ impl ConnectorStagedCreateSession {
         operation_id: ConnectorStagedCreateOperationId,
         phase: ConnectorStagedCreateReceiptPhase,
     ) -> Result<(), ConnectorError> {
-        if receipt.owner() != &self.provider_binding_key
+        if receipt.owner() != &self.local_connector_binding_key
             || receipt.operation_id() != operation_id
             || receipt.phase() != phase
         {
@@ -3070,8 +3087,8 @@ impl ConnectorStagedCreateSession {
         operation_id: ConnectorStagedCreateOperationId,
         operation_kind: &str,
     ) -> Result<(), ConnectorError> {
-        if evidence.descriptor().instance_id != self.provider_binding_key.instance_id
-            || evidence.incarnation() != self.provider_binding_key.incarnation
+        if evidence.descriptor().catalog_name != self.local_connector_binding_key.catalog_name
+            || evidence.incarnation() != self.local_connector_binding_key.incarnation
             || evidence.operation_id() != operation_id
             || evidence.operation_kind() != operation_kind
         {
@@ -3100,9 +3117,9 @@ fn invalid(message: impl Into<String>) -> ConnectorError {
 
 #[cfg(test)]
 mod tests {
-    fn int_source_type() -> ProviderSourceType {
+    fn int_source_type() -> ConnectorSourceType {
         use crate::connector::{IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode};
-        ProviderSourceType::Iceberg(
+        ConnectorSourceType::Iceberg(
             IcebergSourceType::try_new(vec![IcebergSourceTypeNode::Primitive(
                 IcebergSourcePrimitive::Int,
             )])
@@ -3113,7 +3130,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::connector::{CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
+    use crate::connector::{CatalogName, CatalogVersion, ConnectorName};
 
     fn original_publication_observation() -> (
         ConnectorStagedCreatePublicationRecorder,
@@ -3137,8 +3154,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id,
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name,
                 incarnation,
             },
             capability,
@@ -3222,7 +3239,7 @@ mod tests {
             deadline
         );
         assert!(observation.needed_committed().is_none());
-        assert!(!observation.provider_exited());
+        assert!(!observation.connector_call_exited());
         observation
             .record_needed_committed(
                 ExternalMutationEffect::Applied,
@@ -3237,7 +3254,7 @@ mod tests {
         assert_eq!(observation.validation().unwrap(), Ok(()));
         assert_eq!(observation.applied_receipt(), Some(receipt));
         assert!(
-            !observation.provider_exited(),
+            !observation.connector_call_exited(),
             "a received result never proves the opaque Future Drop"
         );
         assert!(matches!(
@@ -3246,8 +3263,8 @@ mod tests {
         ));
         observation.enter_foreign();
         assert!(observation.foreign_exit_unproven());
-        observation.record_provider_exit();
-        assert!(observation.provider_exited());
+        observation.record_connector_exit();
+        assert!(observation.connector_call_exited());
         assert!(!observation.foreign_exit_unproven());
     }
 
@@ -3302,7 +3319,7 @@ mod tests {
         assert!(unknown.applied_receipt().is_none());
         assert!(unknown.needed_committed().is_none());
         assert!(unknown.finalization_context().is_none());
-        assert!(!unknown.provider_exited());
+        assert!(!unknown.connector_call_exited());
 
         let (expired, lease, operation) = original_publication_observation();
         let receipt = ConnectorStagedCreateReceipt::try_new(
@@ -3428,7 +3445,7 @@ mod tests {
                         }));
                 }
                 if self.finished.load(Ordering::Acquire) {
-                    self.recorder.record_provider_exit();
+                    self.recorder.record_connector_exit();
                     std::task::Poll::Ready(())
                 } else {
                     std::task::Poll::Pending
@@ -3439,7 +3456,7 @@ mod tests {
             }
         }
         // Only the actual producer-shaped fixture receives a recorder. It
-        // grants no CPU/IO/Root capability or claim of full Provider coverage.
+        // grants no CPU/IO/Root capability or claim of full Connector coverage.
         let (recorder, lease, operation) = original_publication_observation();
         let observation = recorder.observation.clone();
         let actual = Arc::new(HeldOriginal {
@@ -3474,11 +3491,11 @@ mod tests {
         ));
         assert!(observation.needed_committed().is_some());
         assert!(observation.catalog_send_started());
-        assert!(!observation.provider_exited());
+        assert!(!observation.connector_call_exited());
         assert!(execution.poll_closed(&mut cx).is_pending());
         actual.finished.store(true, Ordering::Release);
         assert!(execution.poll_closed(&mut cx).is_ready());
-        assert!(observation.provider_exited());
+        assert!(observation.connector_call_exited());
         drop(actual);
         drop(execution);
         drop(receiving);
@@ -3489,17 +3506,17 @@ mod tests {
     }
     #[test]
     fn prepared_document_target_requires_dense_field_bindings() {
-        let instance_id = ConnectorInstanceId::parse("ice").unwrap();
-        let owner = ConnectorProviderBindingKey {
-            instance_id: instance_id.clone(),
-            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+        let catalog_name = CatalogName::parse("ice").unwrap();
+        let owner = LocalConnectorBindingKey {
+            catalog_name: catalog_name.clone(),
+            incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
         };
         let error = ConnectorPreparedCreateDocumentTarget::try_new(
             owner,
-            CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([7; 32])),
+            CatalogHandle::new(catalog_name.clone(), CatalogVersion::from_bytes([7; 32])),
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorTableIdentity {
-                instance_id,
+                catalog_name,
                 namespace: Arc::from("db"),
                 table: Arc::from("orders"),
             },
@@ -3526,17 +3543,17 @@ mod tests {
 
     #[test]
     fn prepared_document_target_bounds_version_identities_independently() {
-        let instance_id = ConnectorInstanceId::parse("ice").unwrap();
-        let owner = ConnectorProviderBindingKey {
-            instance_id: instance_id.clone(),
-            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+        let catalog_name = CatalogName::parse("ice").unwrap();
+        let owner = LocalConnectorBindingKey {
+            catalog_name: catalog_name.clone(),
+            incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
         };
         let error = ConnectorPreparedCreateDocumentTarget::try_new(
             owner,
-            CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([7; 32])),
+            CatalogHandle::new(catalog_name.clone(), CatalogVersion::from_bytes([7; 32])),
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorTableIdentity {
-                instance_id,
+                catalog_name,
                 namespace: Arc::from("db"),
                 table: Arc::from("orders"),
             },
@@ -3563,17 +3580,17 @@ mod tests {
 
     #[test]
     fn prepared_document_target_enforces_one_aggregate_carrier_limit() {
-        let instance_id = ConnectorInstanceId::parse("ice").unwrap();
-        let owner = ConnectorProviderBindingKey {
-            instance_id: instance_id.clone(),
-            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+        let catalog_name = CatalogName::parse("ice").unwrap();
+        let owner = LocalConnectorBindingKey {
+            catalog_name: catalog_name.clone(),
+            incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
         };
         let error = ConnectorPreparedCreateDocumentTarget::try_new(
             owner,
-            CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([7; 32])),
+            CatalogHandle::new(catalog_name.clone(), CatalogVersion::from_bytes([7; 32])),
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorTableIdentity {
-                instance_id,
+                catalog_name,
                 namespace: Arc::from("db"),
                 table: Arc::from("orders"),
             },
@@ -3600,20 +3617,20 @@ mod tests {
 
     #[test]
     fn staged_handle_digest_covers_exact_layout_facts() {
-        let instance_id = ConnectorInstanceId::parse("ice").unwrap();
-        let owner = ConnectorProviderBindingKey {
-            instance_id: instance_id.clone(),
-            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+        let catalog_name = CatalogName::parse("ice").unwrap();
+        let owner = LocalConnectorBindingKey {
+            catalog_name: catalog_name.clone(),
+            incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
         };
         let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let make_target =
             |schema: &'static [u8], spec: &'static [u8], transform: MvExactPartitionTransform| {
                 ConnectorPreparedCreateDocumentTarget::try_new(
                     owner.clone(),
-                    CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([7; 32])),
+                    CatalogHandle::new(catalog_name.clone(), CatalogVersion::from_bytes([7; 32])),
                     operation_id,
                     ConnectorTableIdentity {
-                        instance_id: instance_id.clone(),
+                        catalog_name: catalog_name.clone(),
                         namespace: Arc::from("db"),
                         table: Arc::from("orders"),
                     },
@@ -3691,7 +3708,7 @@ mod tests {
             use crate::connector::{IcebergSourceType, IcebergSourceTypeNode};
             let mut target =
                 make_target(b"schema-a", b"spec-a", MvExactPartitionTransform::Identity);
-            target.fields[0].source_type = ProviderSourceType::Iceberg(
+            target.fields[0].source_type = ConnectorSourceType::Iceberg(
                 IcebergSourceType::try_new(vec![IcebergSourceTypeNode::Primitive(primitive)])
                     .unwrap(),
             );
@@ -3711,8 +3728,8 @@ mod tests {
     }
 
     struct FakeCapability {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         aborts: AtomicUsize,
         prepares: AtomicUsize,
         unknown_prepare: bool,
@@ -3733,8 +3750,8 @@ mod tests {
             phase: ConnectorStagedCreateReceiptPhase,
         ) -> ConnectorStagedCreateReceipt {
             ConnectorStagedCreateReceipt::try_new(
-                ConnectorProviderBindingKey {
-                    instance_id: self.descriptor.instance_id.clone(),
+                LocalConnectorBindingKey {
+                    catalog_name: self.descriptor.catalog_name.clone(),
                     incarnation: self.incarnation,
                 },
                 operation_id,
@@ -3770,10 +3787,10 @@ mod tests {
     }
 
     impl ConnectorStagedCreate for FakeCapability {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
         fn prepare(
@@ -3858,7 +3875,7 @@ mod tests {
             request: ConnectorStagedWritePlanningRequest,
         ) -> Result<ConnectorStagedWritePlanningBinding, ConnectorError> {
             let table = ConnectorTableHandle::try_new(
-                request.handle.owner().instance_id.clone(),
+                request.handle.owner().catalog_name.clone(),
                 Bytes::new(),
             )?;
             ConnectorStagedWritePlanningBinding::try_new(
@@ -3932,11 +3949,11 @@ mod tests {
     }
 
     impl ConnectorStagedCreate for PoisoningCapability {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             self.inner.descriptor()
         }
 
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.inner.incarnation()
         }
 
@@ -3961,7 +3978,7 @@ mod tests {
             if let Some(operations) = self.poison_on_plan_write.lock().unwrap().take() {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let _guard = operations.lock().unwrap();
-                    panic!("poison staged-create lease during provider planning");
+                    panic!("poison staged-create lease during connector planning");
                 }));
             }
             self.inner.plan_write(request)
@@ -3982,7 +3999,7 @@ mod tests {
             if let Some(operations) = self.poison_on_abort.lock().unwrap().take() {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let _guard = operations.lock().unwrap();
-                    panic!("poison staged-create lease during provider abort");
+                    panic!("poison staged-create lease during connector abort");
                 }));
             }
             self.inner.abort(request)
@@ -3999,13 +4016,13 @@ mod tests {
         }
     }
 
-    fn owner() -> (ConnectorInstanceDescriptor, ProviderBindingEpoch) {
+    fn owner() -> (CatalogConnectorBinding, LocalConnectorBindingEpoch) {
         (
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("rest").unwrap(),
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("rest").unwrap(),
             },
-            novarocks_connector_types::testkit::provider_binding_epoch(),
+            novarocks_connector_types::testkit::local_connector_binding_epoch(),
         )
     }
 
@@ -4021,12 +4038,12 @@ mod tests {
     }
 
     fn prepare_request(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation_id: ConnectorStagedCreateOperationId,
     ) -> ConnectorStagedCreatePrepareRequest {
         ConnectorStagedCreatePrepareRequest {
             table: ConnectorTableIdentity {
-                instance_id: owner.instance_id.clone(),
+                catalog_name: owner.catalog_name.clone(),
                 namespace: Arc::from("db"),
                 table: Arc::from("t"),
             },
@@ -4077,8 +4094,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             capability.clone(),
@@ -4194,8 +4211,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             capability.clone(),
@@ -4255,8 +4272,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             capability.clone(),
@@ -4271,11 +4288,12 @@ mod tests {
             panic!("expected prepared")
         };
         let mut foreign_owner = lease.owner().clone();
-        foreign_owner.incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
+        foreign_owner.incarnation =
+            novarocks_connector_types::testkit::local_connector_binding_epoch();
         let foreign = ConnectorStagedTableHandle::try_new(
             foreign_owner,
             operation_id,
-            handle.provider_payload().clone(),
+            handle.connector_payload().clone(),
         )
         .unwrap();
         assert!(
@@ -4312,7 +4330,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_prepare_forbids_abort_without_provider_call() {
+    fn unknown_prepare_forbids_abort_without_connector_call() {
         let (descriptor, incarnation) = owner();
         let capability = Arc::new(FakeCapability {
             descriptor: descriptor.clone(),
@@ -4330,8 +4348,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             capability.clone(),
@@ -4367,7 +4385,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_operation_id_is_rejected_before_provider_call() {
+    fn duplicate_operation_id_is_rejected_before_connector_call() {
         let (descriptor, incarnation) = owner();
         let capability = Arc::new(FakeCapability {
             descriptor: descriptor.clone(),
@@ -4385,8 +4403,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             capability.clone(),
@@ -4406,7 +4424,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_rejects_a_child_operation_identity_before_provider_call() {
+    fn prepare_rejects_a_child_operation_identity_before_connector_call() {
         let (descriptor, incarnation) = owner();
         let capability = Arc::new(FakeCapability {
             descriptor: descriptor.clone(),
@@ -4424,8 +4442,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id,
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name,
                 incarnation,
             },
             capability.clone(),
@@ -4464,8 +4482,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             capability.clone(),
@@ -4505,8 +4523,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             capability.clone(),
@@ -4546,8 +4564,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             capability.clone(),
@@ -4609,8 +4627,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             capability.clone(),
@@ -4672,8 +4690,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id,
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name,
                 incarnation,
             },
             capability,
@@ -4721,8 +4739,8 @@ mod tests {
             adjudication_override: None,
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id,
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name,
                 incarnation,
             },
             capability.clone(),
@@ -4784,8 +4802,8 @@ mod tests {
             adjudication_override: None,
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id,
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name,
                 incarnation,
             },
             capability.clone(),
@@ -4811,7 +4829,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_publication_observation_consumes_permission_before_the_provider_call() {
+    fn concurrent_publication_observation_consumes_permission_before_the_connector_call() {
         let (descriptor, incarnation) = owner();
         let inner = FakeCapability {
             descriptor: descriptor.clone(),
@@ -4838,8 +4856,8 @@ mod tests {
         let exit = Mutex::new(exit_receive);
         let observations = Arc::new(AtomicUsize::new(0));
         let count = observations.clone();
-        let receipt_owner = ConnectorProviderBindingKey {
-            instance_id: descriptor.instance_id.clone(),
+        let receipt_owner = LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name.clone(),
             incarnation,
         };
         let capability = Arc::new(PoisoningCapability {
@@ -4869,8 +4887,8 @@ mod tests {
             })),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id,
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name,
                 incarnation,
             },
             capability,
@@ -4950,8 +4968,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             capability.clone(),
@@ -5035,8 +5053,8 @@ mod tests {
             publishes: AtomicUsize::new(0),
         });
         let lease = ConnectorStagedCreateSession::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             capability.clone(),
@@ -5116,10 +5134,10 @@ mod tests {
             }
         }
         impl ConnectorStagedCreate for AsyncLifecycleCapability {
-            fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+            fn descriptor(&self) -> &CatalogConnectorBinding {
                 self.inner.descriptor()
             }
-            fn incarnation(&self) -> ProviderBindingEpoch {
+            fn incarnation(&self) -> LocalConnectorBindingEpoch {
                 self.inner.incarnation()
             }
             fn prepare(
@@ -5307,8 +5325,8 @@ mod tests {
                 drop_adjudication,
             });
             let lease = ConnectorStagedCreateSession::new(
-                ConnectorProviderBindingKey {
-                    instance_id: descriptor.instance_id,
+                LocalConnectorBindingKey {
+                    catalog_name: descriptor.catalog_name,
                     incarnation,
                 },
                 capability.clone(),

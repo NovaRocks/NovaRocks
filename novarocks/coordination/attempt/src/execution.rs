@@ -29,7 +29,7 @@ use crate::{
         ObservationEvent, ObservationFact as CoveredStatusStreamFact,
         OperationReply as OperationAcknowledgement, UpdateAdmission,
     },
-    participation_owner::ParticipationOwner,
+    remote_node_execution::RemoteNodeExecution,
     remote_task::{CreateSettlement, RemoteTask, TaskTerminalReport, UpdateSettlement},
     stage::{EdgeOpenTracker, StageExecution},
     start::PayloadRef,
@@ -38,7 +38,7 @@ use novarocks_coordination_types::{
     AttemptRequestToken as AcceptedRootControlRequest, MonotonicInstant, StatusObservation,
 };
 use novarocks_execution_types::{
-    CancelReason, OperationKind, OperationWaitCaps, ParticipationRef, StageId, TaskFinalCounters,
+    CancelReason, NodeExecutionRef, OperationKind, OperationWaitCaps, StageId, TaskFinalCounters,
     TaskId, TaskIdentity, TaskOperationId, TaskState, TaskStatus, TerminationDetail,
 };
 use std::{
@@ -53,7 +53,7 @@ struct CoveredStatusStreamEvent {
 }
 
 #[derive(Debug, Default)]
-struct CoveredParticipationObservation {
+struct CoveredNodeExecutionObservation {
     required_tasks: usize,
     generation: u64,
     initial_complete: bool,
@@ -63,7 +63,7 @@ struct CoveredParticipationObservation {
     source_cut: u64,
     actual_stopped: BTreeMap<TaskIdentity, TaskFinalCounters>,
 }
-impl CoveredParticipationObservation {
+impl CoveredNodeExecutionObservation {
     fn begin_generation(&mut self, generation: u64) {
         if generation <= self.generation {
             return;
@@ -93,22 +93,22 @@ pub struct QueryTaskExecution {
     graph: TaskGraph,
     stages: BTreeMap<StageId, StageExecution>,
     stage_of_task: BTreeMap<TaskId, StageId>,
-    owners: BTreeMap<ParticipationRef, ParticipationOwner>,
+    remote_node_executions: BTreeMap<NodeExecutionRef, RemoteNodeExecution>,
     diagnostics: Option<crate::diagnostics::controller::DiagnosticCollector>,
     pub(crate) diagnostic_sources: crate::diagnostics::sources::DiagnosticSourcesState,
     edges: EdgeOpenTracker,
     stage_demand: crate::stage::demand::StageDemandObservations,
     now: MonotonicInstant,
     ids: OperationIds,
-    covered_observation: BTreeMap<ParticipationRef, CoveredParticipationObservation>,
+    covered_observation: BTreeMap<NodeExecutionRef, CoveredNodeExecutionObservation>,
     retired_observation_tasks: BTreeSet<TaskId>,
     strict_pending: BTreeSet<TaskIdentity>,
-    tasks_by_participation: BTreeMap<ParticipationRef, Vec<TaskIdentity>>,
+    tasks_by_node_execution: BTreeMap<NodeExecutionRef, Vec<TaskIdentity>>,
     split: split::SplitDeliveries,
     split_operation_limit: usize,
     split_update_wait: novarocks_execution_types::MaxWait,
     dynamic_feedback: dynamic_feedback::DynamicFeedback,
-    status_reconciliations: BTreeSet<ParticipationRef>,
+    status_reconciliations: BTreeSet<NodeExecutionRef>,
     normal_drain_requested: bool,
     normal_drain_started: bool,
     terminal_cleanup_started: bool,
@@ -134,7 +134,7 @@ impl QueryTaskExecution {
         split_operation_limit: usize,
     ) -> Result<Self, TaskExecutionError> {
         let diagnostic_sources = crate::diagnostics::sources::DiagnosticSourcesState::new(
-            graph.participations().copied(),
+            graph.node_executions().copied(),
             split_source,
         );
         let edges = EdgeOpenTracker::from_graph(&graph);
@@ -154,25 +154,25 @@ impl QueryTaskExecution {
             }
         }
         let root_task = graph.root_task();
-        let mut owners = BTreeMap::<ParticipationRef, ParticipationOwner>::new();
-        let mut tasks_per_participation = BTreeMap::<ParticipationRef, usize>::new();
-        let mut tasks_by_participation = BTreeMap::<ParticipationRef, Vec<TaskIdentity>>::new();
+        let mut remote_node_executions = BTreeMap::<NodeExecutionRef, RemoteNodeExecution>::new();
+        let mut tasks_per_node_execution = BTreeMap::<NodeExecutionRef, usize>::new();
+        let mut tasks_by_node_execution = BTreeMap::<NodeExecutionRef, Vec<TaskIdentity>>::new();
         for task in graph.tasks() {
-            *tasks_per_participation
-                .entry(task.participation())
+            *tasks_per_node_execution
+                .entry(task.node_execution())
                 .or_default() += 1;
-            tasks_by_participation
-                .entry(task.participation())
+            tasks_by_node_execution
+                .entry(task.node_execution())
                 .or_default()
                 .push(task.identity());
         }
         // Preserve the original stage/task traversal, including the first
         // membership contradiction and the mutations preceding that error.
-        for tasks in tasks_by_participation.values_mut() {
+        for tasks in tasks_by_node_execution.values_mut() {
             tasks.sort_unstable_by_key(|task| (task.stage_id(), task.task_id()));
         }
-        for &participation in tasks_per_participation.keys() {
-            owners.insert(participation, ParticipationOwner::new(participation));
+        for &node_execution in tasks_per_node_execution.keys() {
+            remote_node_executions.insert(node_execution, RemoteNodeExecution::new(node_execution));
         }
         let (graph, seeds) = graph.into_seeds();
         let mut stage_tasks = BTreeMap::<StageId, BTreeMap<TaskId, RemoteTask>>::new();
@@ -209,12 +209,12 @@ impl QueryTaskExecution {
             .map(|task| task.identity())
             .filter(|&identity| edges.requires_drain(identity))
             .collect();
-        let covered_observation = tasks_by_participation
+        let covered_observation = tasks_by_node_execution
             .iter()
-            .map(|(&participation, tasks)| {
+            .map(|(&node_execution, tasks)| {
                 (
-                    participation,
-                    CoveredParticipationObservation {
+                    node_execution,
+                    CoveredNodeExecutionObservation {
                         required_tasks: tasks.len(),
                         ..Default::default()
                     },
@@ -227,7 +227,7 @@ impl QueryTaskExecution {
             graph,
             stages,
             stage_of_task,
-            owners,
+            remote_node_executions,
             diagnostics: None,
             diagnostic_sources,
             edges,
@@ -237,7 +237,7 @@ impl QueryTaskExecution {
             covered_observation,
             retired_observation_tasks: BTreeSet::new(),
             strict_pending,
-            tasks_by_participation,
+            tasks_by_node_execution,
             split: Default::default(),
             split_operation_limit,
             split_update_wait: wait_caps.for_kind(OperationKind::UpdateTask),
@@ -279,13 +279,16 @@ impl QueryTaskExecution {
         self.stages.get(&stage_id)
     }
 
-    pub fn owner(&self, participation: ParticipationRef) -> Option<&ParticipationOwner> {
-        self.owners.get(&participation)
+    pub fn remote_node_execution(
+        &self,
+        node_execution: NodeExecutionRef,
+    ) -> Option<&RemoteNodeExecution> {
+        self.remote_node_executions.get(&node_execution)
     }
 
-    /// Takes participations whose task-operation acknowledgement requires an
+    /// Takes node executions whose task-operation acknowledgement requires an
     /// immediate resubscription from the applied bookmark.
-    pub fn take_status_reconciliations(&mut self) -> BTreeSet<ParticipationRef> {
+    pub fn take_status_reconciliations(&mut self) -> BTreeSet<NodeExecutionRef> {
         std::mem::take(&mut self.status_reconciliations)
     }
 
@@ -308,9 +311,9 @@ impl QueryTaskExecution {
         &self,
         identity: TaskIdentity,
     ) -> Option<TaskFinalCounters> {
-        let participation = self.task_by_identity_ref(identity)?.participation();
+        let node_execution = self.task_by_identity_ref(identity)?.node_execution();
         self.covered_observation
-            .get(&participation)?
+            .get(&node_execution)?
             .actual_stopped
             .get(&identity)
             .copied()
@@ -463,11 +466,14 @@ impl QueryTaskExecution {
             .get_mut(&stage)?
             .task_mut_observed(id, &self.stage_demand)
     }
-    pub(crate) fn owner_mut(&mut self, p: ParticipationRef) -> Option<&mut ParticipationOwner> {
-        self.owners.get_mut(&p)
+    pub(crate) fn remote_node_execution_mut(
+        &mut self,
+        p: NodeExecutionRef,
+    ) -> Option<&mut RemoteNodeExecution> {
+        self.remote_node_executions.get_mut(&p)
     }
-    pub(crate) fn participants_tasks(&self, p: ParticipationRef) -> &[TaskIdentity] {
-        &self.tasks_by_participation[&p]
+    pub(crate) fn tasks_for_node_execution(&self, p: NodeExecutionRef) -> &[TaskIdentity] {
+        &self.tasks_by_node_execution[&p]
     }
     pub(crate) fn take_counter_changes(&mut self) -> Vec<TaskFinalCounters> {
         std::mem::take(&mut self.counter_changes)
@@ -640,11 +646,11 @@ impl QueryTaskExecution {
         let mut task = stage
             .task_mut_observed(task_id, &self.stage_demand)
             .ok_or(TaskExecutionError::UnknownOperation)?;
-        let participation = task.participation();
+        let node_execution = task.node_execution();
         let identity = task.identity();
         match ack.kind() {
             OperationKind::CreateTask => {
-                let participation = task.participation();
+                let node_execution = task.node_execution();
                 let was_owned = task.create_ownership_proven();
                 let was_rejected = task.create_rejected();
                 let previous_status = task.status().map(TaskStatus::version);
@@ -668,7 +674,7 @@ impl QueryTaskExecution {
                         return Err(TaskExecutionError::OperationFailed {
                             task: Some(identity),
                             create_rejected_without_custody,
-                            participation,
+                            node_execution,
                             operation_id: ack.operation_id(),
                             kind: OperationKind::CreateTask,
                             rejection: ack
@@ -697,7 +703,7 @@ impl QueryTaskExecution {
                 UpdateSettlement::FailedClosed(_) => Err(TaskExecutionError::OperationFailed {
                     task: Some(identity),
                     create_rejected_without_custody: false,
-                    participation,
+                    node_execution,
                     operation_id: ack.operation_id(),
                     kind: OperationKind::UpdateTask,
                     rejection: ack
@@ -705,7 +711,7 @@ impl QueryTaskExecution {
                         .expect("a checked Worker verdict has its original branch"),
                 }),
                 UpdateSettlement::AwaitingTerminalStatus => {
-                    self.status_reconciliations.insert(participation);
+                    self.status_reconciliations.insert(node_execution);
                     Ok(())
                 }
                 _ => Ok(()),
@@ -783,7 +789,7 @@ impl QueryTaskExecution {
 
     pub(crate) fn next_covered_generation(
         &self,
-        p: ParticipationRef,
+        p: NodeExecutionRef,
     ) -> Result<NonZeroU64, TaskExecutionError> {
         self.covered_observation[&p]
             .generation
@@ -791,9 +797,9 @@ impl QueryTaskExecution {
             .and_then(NonZeroU64::new)
             .ok_or(TaskExecutionError::UnknownOperation)
     }
-    pub(crate) fn requires_task_observation(&self, participation: ParticipationRef) -> bool {
+    pub(crate) fn requires_task_observation(&self, node_execution: NodeExecutionRef) -> bool {
         self.covered_observation
-            .get(&participation)
+            .get(&node_execution)
             .is_some_and(|observation| observation.required_tasks != 0)
     }
     /// Entity facts can enter this owner only after the current/old generation's
@@ -815,7 +821,7 @@ impl QueryTaskExecution {
         };
         let mut report = StatusReport::default();
         self.apply_covered_frame(
-            observation.participation,
+            observation.node_execution,
             observation.generation.get(),
             CoveredStatusStreamEvent {
                 source_revision,
@@ -828,7 +834,7 @@ impl QueryTaskExecution {
 
     fn apply_covered_frame(
         &mut self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         generation: u64,
         event: CoveredStatusStreamEvent,
         report: &mut StatusReport,
@@ -838,10 +844,10 @@ impl QueryTaskExecution {
             CoveredStatusStreamFact::CatchUpComplete { .. }
                 | CoveredStatusStreamFact::Bookmark { .. }
         );
-        let result = self.apply_covered_frame_inner(participation, generation, event, report);
+        let result = self.apply_covered_frame_inner(node_execution, generation, event, report);
         if entity
             && result.is_err()
-            && let Some(state) = self.covered_observation.get_mut(&participation)
+            && let Some(state) = self.covered_observation.get_mut(&node_execution)
             && state.generation == generation
         {
             state.entity_application_failed = true;
@@ -851,7 +857,7 @@ impl QueryTaskExecution {
 
     fn apply_covered_frame_inner(
         &mut self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         generation: u64,
         event: CoveredStatusStreamEvent,
         report: &mut StatusReport,
@@ -863,7 +869,7 @@ impl QueryTaskExecution {
         }
         let state = self
             .covered_observation
-            .get_mut(&participation)
+            .get_mut(&node_execution)
             .ok_or(TaskExecutionError::UnknownOperation)?;
         if generation != state.generation {
             report.ignored += 1;
@@ -891,12 +897,12 @@ impl QueryTaskExecution {
         match event.fact {
             CoveredStatusStreamFact::Status(status) => {
                 let identity = status.identity();
-                self.verify_covered_task(participation, identity)?;
+                self.verify_covered_task(node_execution, identity)?;
                 self.apply_published(&status, report)?;
             }
             CoveredStatusStreamFact::FinalCounters(receipt) => {
-                self.verify_covered_task(participation, receipt.identity())?;
-                let state = self.covered_observation.get_mut(&participation).unwrap();
+                self.verify_covered_task(node_execution, receipt.identity())?;
+                let state = self.covered_observation.get_mut(&node_execution).unwrap();
                 if let Some(previous) = state.actual_stopped.get(&receipt.identity()) {
                     if previous != &receipt {
                         return Err(TaskExecutionError::Schedule(
@@ -923,7 +929,7 @@ impl QueryTaskExecution {
                     ));
                 }
                 if current_generation {
-                    let state = self.covered_observation.get_mut(&participation).unwrap();
+                    let state = self.covered_observation.get_mut(&node_execution).unwrap();
                     if state.initial_complete {
                         return Err(TaskExecutionError::Schedule(
                             "covered catch-up boundary repeated".to_owned(),
@@ -951,7 +957,7 @@ impl QueryTaskExecution {
                     ));
                 }
                 if current_generation {
-                    let state = self.covered_observation.get_mut(&participation).unwrap();
+                    let state = self.covered_observation.get_mut(&node_execution).unwrap();
                     if sequence <= state.bookmark_sequence {
                         report.ignored += 1;
                         return Ok(());
@@ -980,11 +986,11 @@ impl QueryTaskExecution {
 
     fn verify_covered_task(
         &self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         identity: TaskIdentity,
     ) -> Result<(), TaskExecutionError> {
         identity
-            .verify_participation(participation)
+            .verify_node_execution(node_execution)
             .map_err(TaskExecutionError::Identity)?;
         self.locate(identity)
             .ok_or(TaskExecutionError::UnknownOperation)?;
@@ -1068,7 +1074,7 @@ impl QueryTaskExecution {
         Ok(())
     }
 
-    /// Publishes one task's drain facts to its participation owner, once each.
+    /// Publishes one task's drain facts to its node execution owner, once each.
     fn settle_task_drain(&mut self, stage_id: StageId, task_id: TaskId) {
         let Some(stage) = self.stages.get(&stage_id) else {
             return;
@@ -1094,8 +1100,8 @@ impl QueryTaskExecution {
         {
             let row = self
                 .covered_observation
-                .get_mut(&task.participation())
-                .expect("original participation");
+                .get_mut(&task.node_execution())
+                .expect("original node execution");
             row.required_tasks -= 1;
         }
         if (task.is_terminal() || task.normally_stood_down())

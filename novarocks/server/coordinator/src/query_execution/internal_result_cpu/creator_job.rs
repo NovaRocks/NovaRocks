@@ -22,10 +22,10 @@ use std::task::{Context, Poll};
 /// The result graph remains in the same original Source. This facade receives
 /// only the existing CPU marker and joins its physical worker and forwarder.
 pub(crate) struct CreatorCpuJob {
-    pub(super) original: ProviderReadCpuJob,
+    pub(super) original: ConnectorReadCpuJob,
 }
 impl CreatorCpuJob {
-    pub(super) fn from_original(original: ProviderReadCpuJob) -> Self {
+    pub(super) fn from_original(original: ConnectorReadCpuJob) -> Self {
         Self { original }
     }
 
@@ -48,7 +48,7 @@ impl CreatorCpuJob {
                 Some(Ok(value))
                     if matches!(
                         value.value(),
-                        Ok(InternalDomainSlot::ProviderCreatorFinished)
+                        Ok(InternalDomainSlot::ConnectorCreatorFinished)
                     ) =>
                 {
                     *destination = Some(Ok(()));
@@ -85,7 +85,7 @@ impl CreatorCpuJob {
                     .state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .provider_close_failure = Some(ExecutorJobFailure::panicked(cause));
+                    .connector_close_failure = Some(ExecutorJobFailure::panicked(cause));
             }
         }
         std::task::ready!(job.poll_forwarder_closed(cx))?;

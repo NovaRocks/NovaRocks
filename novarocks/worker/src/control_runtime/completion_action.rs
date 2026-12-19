@@ -31,7 +31,7 @@ use novarocks_execution::runtime::execution_health::ExecutionHealth;
 use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
 use novarocks_execution_types::TaskIdentity;
 use novarocks_worker_decisions::{
-    participation::{ParticipationInput, TerminalStatistics},
+    node_execution::{NodeExecutionInput, TerminalStatistics},
     proposal_summary::CutId,
 };
 use std::{ops::Deref, sync::Arc};
@@ -95,7 +95,7 @@ impl CompletionExitCapability for Exit {
             measurements,
         } = *self;
         let (statistics, truncated) = measurements.operator_snapshot();
-        let _reported = author.publish(ParticipationInput::CompletionExited {
+        let _reported = author.publish(NodeExecutionInput::CompletionExited {
             task,
             counters: measurements.snapshot(),
             operators: Some(TerminalStatistics {

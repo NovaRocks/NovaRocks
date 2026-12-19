@@ -59,9 +59,9 @@ fn limits() -> ConnectorPayloadProjectionLimits {
 fn payload(category: ConnectorCodecCategory, body: &[u8]) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("catalog_a.v2").unwrap(),
+                CatalogName::try_from_canonical("catalog_a.v2").unwrap(),
                 CatalogVersion::from_bytes([0; 32]),
             ),
             category,
@@ -74,7 +74,7 @@ fn expected(id: u32, category: i32, body: &[u8]) -> wire::ConnectorPayloadDefini
         id,
         payload: Some(dto::ConnectorEncodedPayload {
             header: Some(dto::ConnectorEnvelopeHeader {
-                provider_id: "iceberg".into(),
+                connector_name: "iceberg".into(),
                 catalog: Some(catalog::CatalogHandle {
                     catalog_name: "catalog_a.v2".into(),
                     version: vec![0; 32],
@@ -144,7 +144,7 @@ fn payload_namespace_categories_have_independent_wire_and_typed_receiving_oracle
     assert!(encoded.payload(100).unwrap().is_none());
     assert!(decoded.payload(100).unwrap().is_none());
     // A zero catalog version is a legal neutral identity, never defaulted or
-    // rejected as a guessed provider-private rule.
+    // rejected as a guessed connector-private rule.
     assert_eq!(
         decoded
             .payload(0)
@@ -225,7 +225,7 @@ fn payload_namespace_receiving_uses_sole_identity_grammar_and_rejects_required_h
     for value in invalids {
         assert!(decode_connector_payloads(&[value], SOURCE, limits(), &control).is_err());
     }
-    for provider in ["", "Iceberg", "bad|id", "a.b"] {
+    for connector in ["", "Iceberg", "bad|id", "a.b"] {
         let mut value = expected(0, 1, &[]);
         value
             .payload
@@ -234,10 +234,12 @@ fn payload_namespace_receiving_uses_sole_identity_grammar_and_rejects_required_h
             .header
             .as_mut()
             .unwrap()
-            .provider_id = provider.into();
+            .connector_name = connector.into();
         assert!(matches!(
             decode_connector_payloads(&[value], SOURCE, limits(), &control),
-            Err(Error::Identity(ConnectorIdentityError::InvalidProviderId))
+            Err(Error::Identity(
+                ConnectorIdentityError::InvalidConnectorName
+            ))
         ));
     }
     for name in ["", "Catalog", "É"] {
@@ -256,7 +258,7 @@ fn payload_namespace_receiving_uses_sole_identity_grammar_and_rejects_required_h
         assert!(matches!(
             decode_connector_payloads(&[value], SOURCE, limits(), &control),
             Err(Error::Identity(
-                ConnectorIdentityError::InvalidCanonicalInstanceId
+                ConnectorIdentityError::InvalidCanonicalCatalogName
             ))
         ));
     }

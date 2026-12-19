@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exercises the provider listing seam through real local and signed S3 requests.
+//! Exercises the connector listing seam through real local and signed S3 requests.
 
 use std::alloc::Layout;
 use std::sync::Arc;

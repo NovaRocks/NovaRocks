@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned metadata deletion evaluated on each attempt's branch head.
+//! Connector-owned metadata deletion evaluated on each attempt's branch head.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -345,7 +345,7 @@ pub(crate) async fn observe_partition_removal(
         .track_owned_metadata()
         .map_err(super::slot_change::document_error)?;
     if let Some(receipt) = &mut receipt {
-        // Both the provider proof and its SPI projection own one clone of the
+        // Both the connector proof and its SPI projection own one clone of the
         // selection's vectors. The strings and bytes share their original backing.
         let fixed_bytes = std::mem::size_of::<PartitionRemovalBacking>()
             + std::mem::size_of::<PartitionRemovalProof>()

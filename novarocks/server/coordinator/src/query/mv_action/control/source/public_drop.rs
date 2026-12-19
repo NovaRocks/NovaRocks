@@ -46,7 +46,7 @@ pub(crate) struct PublicDropStorage {
 pub(super) fn drop_mv_not_found(
     target: &MvTarget,
     kind: Option<ConnectorObjectKind>,
-) -> MvProviderFailure {
+) -> MvConnectorFailure {
     use novarocks_failure_types::connector_reason::CatalogDdlFailure;
     let name = format!(
         "{}.{}.{}",
@@ -76,9 +76,9 @@ impl ControlSource {
         body: &mut Body,
         planning: &ConnectorControlPlanningPin,
         if_exists: bool,
-    ) -> Result<(), MvProviderFailure> {
+    ) -> Result<(), MvConnectorFailure> {
         let identity = ConnectorViewIdentity {
-            instance_id: planning.binding().descriptor().instance_id.clone(),
+            catalog_name: planning.binding().descriptor().catalog_name.clone(),
             namespace: self.target.namespace().into(),
             view: self.target.name().into(),
         };
@@ -104,7 +104,7 @@ impl ControlSource {
         }
         let Some(view) = current else {
             let table = ConnectorTableIdentity {
-                instance_id: identity.instance_id,
+                catalog_name: identity.catalog_name,
                 namespace: identity.namespace,
                 table: identity.view,
             };
@@ -172,7 +172,7 @@ impl ControlSource {
         ports.rewrite().index.clear_if_view(
             crate::mv::domain::rewrite_prep::admitted_runtime(
                 ports.catalog_application(),
-                &drop.view.identity.instance_id,
+                &drop.view.identity.catalog_name,
             ),
             planning.control_runtime_id(),
             &drop.view.identity,
@@ -184,9 +184,9 @@ impl ControlSource {
             .controls
             .as_ref()
             .and_then(|m| m.index.as_ref())
-            && c.observes(&drop.view.identity.instance_id)
+            && c.observes(&drop.view.identity.catalog_name)
         {
-            c.event("drop",serde_json::json!({"catalog":drop.view.identity.instance_id.as_str(),"view":drop.view.identity.view.as_ref(),
+            c.event("drop",serde_json::json!({"catalog":drop.view.identity.catalog_name.as_str(),"view":drop.view.identity.view.as_ref(),
                 "uuid":uuid::Uuid::from_bytes(drop.view.version.uuid),"entries":c.entries(&ports.rewrite().index)}));
         }
         let Some(storage) = &drop.storage else {
@@ -305,7 +305,7 @@ pub(crate) async fn public_name_no_longer_owns_storage(
     planning: &ConnectorControlPlanningPin,
     public: &ConnectorCurrentView,
     context: ConnectorRequestContext,
-) -> Result<bool, MvProviderFailure> {
+) -> Result<bool, MvConnectorFailure> {
     let current = crate::catalog_application::query_catalog::relation::observe_public_view(
         planning,
         public.identity.clone(),
@@ -327,7 +327,7 @@ pub(crate) async fn public_drop_aggregate(
         ConnectorTableObjectId,
         ConnectorMvTablePurgeCondition,
     )>,
-    MvProviderFailure,
+    MvConnectorFailure,
 > {
     use novarocks_connector_api::connector::{
         AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT, ConnectorSlotName,
@@ -396,7 +396,7 @@ async fn exact_purge(
     object: ConnectorTableObjectId,
     condition: ConnectorMvTablePurgeCondition,
     context: ConnectorRequestContext,
-) -> Result<(), MvProviderFailure> {
+) -> Result<(), MvConnectorFailure> {
     let mutation = documents
         .prepare_mv_table_purge(table, object, condition)
         .map_err(connector)?;
@@ -427,7 +427,7 @@ async fn exact_purge(
         })) => Ok(()),
         Some(Ok(ExternalMutationOutcome::CommitUnknown { failure, .. })) => Err(rekind(
             mutation_failure(failure.clone()),
-            MvProviderFailureKind::CommitUnknown,
+            MvConnectorFailureKind::CommitUnknown,
         )),
         Some(Ok(
             ExternalMutationOutcome::KnownUncommitted { failure, .. }
@@ -441,6 +441,6 @@ async fn exact_purge(
     }
 }
 
-fn mutation_failure(failure: ConnectorMutationFailure) -> MvProviderFailure {
+fn mutation_failure(failure: ConnectorMutationFailure) -> MvConnectorFailure {
     super::mutation(failure)
 }

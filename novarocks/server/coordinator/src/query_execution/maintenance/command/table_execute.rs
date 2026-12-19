@@ -29,11 +29,11 @@ use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorExpireSnapshotsExecute, ConnectorRequestContext,
 };
 use novarocks_connector_types::{
-    ConnectorColumnPosition, ConnectorPropertyChange, ConnectorSchemaChange,
+    CatalogName, ConnectorError, ConnectorErrorKind, ConnectorMaintenanceDuration,
+    ConnectorMaintenanceRetention, DdlPropertyValue, LocalConnectorBindingKey,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMaintenanceDuration,
-    ConnectorMaintenanceRetention, ConnectorProviderBindingKey, DdlPropertyValue,
+    ConnectorColumnPosition, ConnectorPropertyChange, ConnectorSchemaChange,
 };
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
@@ -113,18 +113,20 @@ impl MaintenanceCommandExecutor {
             context.current_database,
         )
         .map_err(maintenance_target_error)?;
-        let instance = ConnectorInstanceId::parse(&target.catalog)
+        let selected_catalog_name = CatalogName::parse(&target.catalog)
             .map_err(TerminalError::from_original_cause)
             .map_err(crate::query::maintenance_command_error)?;
         let planning = self
             .kernel
             .connector_control()
-            .acquire_current(&instance)
+            .acquire_current(&selected_catalog_name)
             .map_err(TerminalError::from_original_cause)
             .map_err(crate::query::maintenance_command_error)?;
         let descriptor = planning.binding().descriptor();
-        let provider = &descriptor.provider_id;
-        if provider != &target.provider_id || descriptor.instance_id != instance {
+        let connector_name = &descriptor.connector_name;
+        if connector_name != &target.connector_name
+            || descriptor.catalog_name != selected_catalog_name
+        {
             return Err(CommandError::new(
                 CommandErrorKind::Conflict,
                 "Table procedure catalog admission does not match its retained generation",
@@ -135,7 +137,7 @@ impl MaintenanceCommandExecutor {
         let bound = bind_trino_table_execute(
             source,
             statement,
-            provider,
+            connector_name,
             constants,
             &target.catalog,
             &control,
@@ -191,7 +193,7 @@ impl MaintenanceCommandExecutor {
             return Ok(PreparedTableExecute::Mutation(
                 PreparedTableProcedureMutation::Table(PreparedIcebergTableMutation {
                     target,
-                    instance_id: instance,
+                    catalog_name: selected_catalog_name,
                     planning,
                     mutation,
                     storage_observation: self.kernel.mv_storage_observation().clone(),
@@ -667,8 +669,8 @@ fn frozen_retention(
 ) -> Result<ConnectorMaintenanceRetention, CommandError> {
     use novarocks_query::sql::session::registry::SessionPropertyValue;
     let binding = planning.binding();
-    let key = ConnectorProviderBindingKey {
-        instance_id: binding.descriptor().instance_id.clone(),
+    let key = LocalConnectorBindingKey {
+        catalog_name: binding.descriptor().catalog_name.clone(),
         incarnation: binding.incarnation(),
     };
     let session_minimum = match execution

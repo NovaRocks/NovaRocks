@@ -23,13 +23,13 @@
 //! remaining key domains and variable state resources have separate gates.
 
 use super::aggregate_fixture::{
-    CallSpec, add_aggregate, aggregate_catalog, bind, compile, compile_with_providers, finish,
+    CallSpec, add_aggregate, aggregate_catalog, bind, compile, compile_with_connectors, finish,
     packages, packages_with_reads, values,
 };
 use super::family_fixture::{FixtureControl, cell, int64};
 use super::*;
 use crate::exec::chunk::ChunkSchema;
-use crate::exec::operators::compiled_aggregate::CompiledAggregateProcessorFactory;
+use crate::exec::operators::compiled_aggregate::AggregationOperatorFactory;
 use crate::exec::pipeline::test_driver::TestDriver;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
@@ -263,7 +263,7 @@ fn fixture_with_source_parameters(
         assert!(!n_lists && !independent_n_limits);
         assert_eq!(key_types, &[FunctionValueType::new(DataType::Utf8, true)]);
         let (columns, read) =
-            crate::runtime::task::scan::compiled_fixture::add_typed_scan_with_residual(
+            crate::runtime::task::scan::compiled_fixture::add_connector_scan_with_residual(
                 &mut builder,
                 source,
                 &types,
@@ -279,7 +279,7 @@ fn fixture_with_source_parameters(
             columns,
             ConstantPools::empty(),
             BTreeMap::from([(
-                novarocks_physical_plan::ProviderReadOccurrenceId::new(0),
+                novarocks_physical_plan::ConnectorReadOccurrenceId::new(0),
                 read,
             )]),
         )
@@ -581,12 +581,12 @@ fn fixture_with_source_parameters(
             &novarocks_value_functions::ValueFunctions,
             &crate::test_catalogue::AggregateFunctions,
         ]);
-        compile_with_providers(
+        compile_with_connectors(
             package,
             &executable,
             2,
             true,
-            &crate::runtime::task::scan::compiled_fixture::providers(),
+            &crate::runtime::task::scan::compiled_fixture::connectors(),
         )
     } else {
         let package = packages(&plan).remove(&FragmentId::new(1)).unwrap();
@@ -772,7 +772,7 @@ fn declared_values(
 }
 
 fn partial_chunks(f: &Fixture, offset: usize, len: usize) -> Vec<Chunk> {
-    let factory = CompiledAggregateProcessorFactory::try_new(
+    let factory = AggregationOperatorFactory::try_new(
         Arc::clone(&f.program),
         f.partial,
         Arc::new(RuntimeErrorState::default()),
@@ -853,7 +853,7 @@ fn try_final_chunks_tracked(
     chunks: Vec<Chunk>,
     tracker: Arc<LayoutProbe>,
 ) -> ExecutionResult<Vec<Chunk>> {
-    let factory = CompiledAggregateProcessorFactory::try_new(
+    let factory = AggregationOperatorFactory::try_new(
         Arc::clone(&f.program),
         f.final_node,
         Arc::new(RuntimeErrorState::default()),
@@ -916,18 +916,18 @@ fn compiled_grouped_topn_keeps_all_contributions_within_its_distinct_key_bound()
         (2, false, true),
     ] {
         let f = fixture(limit, asc, nulls_first);
-        let factory = CompiledGroupedTopNProcessorFactory::try_new(
+        let factory = GroupedTopNOperatorFactory::try_new(
             Arc::clone(&f.program),
             f.grouped,
             Arc::new(RuntimeErrorState::default()),
         )
         .unwrap();
-        let mut processor = factory.processor();
+        let mut operator = factory.create_operator();
         let tracker = LayoutProbe::new("grouped-fixture-consumer");
 
-        prepare_typed_fixture_operator(&mut processor);
+        prepare_typed_fixture_operator(&mut operator);
         let state = RuntimeState::default();
-        let mut processor = TestDriver::new(&mut processor, &state);
+        let mut processor = TestDriver::new(&mut operator, &state);
         for (offset, len) in [(0, 3), (3, 2), (5, 4), (9, 2), (11, 4)] {
             for chunk in partial_chunks(&f, offset, len) {
                 processor.input_without_output(chunk).unwrap();
@@ -965,22 +965,19 @@ fn compiled_grouped_topn_keeps_all_contributions_within_its_distinct_key_bound()
 fn compiled_grouped_topn_cancel_destroys_live_owners_and_keeps_the_first_cause() {
     let f = fixture(2, true, true);
     let error = Arc::new(RuntimeErrorState::default());
-    let factory = CompiledGroupedTopNProcessorFactory::try_new(
-        Arc::clone(&f.program),
-        f.grouped,
-        error.clone(),
-    )
-    .unwrap();
-    let mut processor = factory.processor();
+    let factory =
+        GroupedTopNOperatorFactory::try_new(Arc::clone(&f.program), f.grouped, error.clone())
+            .unwrap();
+    let mut operator = factory.create_operator();
     let tracker = LayoutProbe::new("grouped-fixture-cancel");
 
-    processor
+    operator
         .kernel_for_test_mut()
         .control
         .observe_allocations(tracker.clone());
-    prepare_typed_fixture_operator(&mut processor);
+    prepare_typed_fixture_operator(&mut operator);
     let state = RuntimeState::default();
-    let mut processor = TestDriver::new(&mut processor, &state);
+    let mut processor = TestDriver::new(&mut operator, &state);
     for chunk in partial_chunks(&f, 0, 3) {
         processor.input_without_output(chunk).unwrap();
     }
@@ -1244,7 +1241,7 @@ fn key_domains() -> Vec<(FunctionValueType, Vec<novarocks_functions::ConstantVal
 fn compiled_grouped_topn_complete_key_domains_preserve_order_types_and_contributions() {
     for (ty, literals) in key_domains() {
         let mut rows = Vec::new();
-        // Each complete key contributes through separate partial processors.
+        // Each complete key contributes through separate partial operators.
         // A NULL-only group also keeps SUM/MIN/MAX NULL while COUNT is nonzero.
         for pass in [2_i64, 0, 1] {
             for (ordinal, literal) in literals.iter().enumerate().rev() {
@@ -1268,18 +1265,18 @@ fn compiled_grouped_topn_complete_key_domains_preserve_order_types_and_contribut
             (2, [(0, true, true), (1, true, true)]),
         ] {
             let f = fixture_with_keys(&[ty.clone(), int64(true)], &rows, &ranking, limit);
-            let factory = CompiledGroupedTopNProcessorFactory::try_new(
+            let factory = GroupedTopNOperatorFactory::try_new(
                 Arc::clone(&f.program),
                 f.grouped,
                 Arc::new(RuntimeErrorState::default()),
             )
             .unwrap();
-            let mut processor = factory.processor();
+            let mut operator = factory.create_operator();
             let tracker = LayoutProbe::new("grouped-complete-key-domain");
 
-            prepare_typed_fixture_operator(&mut processor);
+            prepare_typed_fixture_operator(&mut operator);
             let state = RuntimeState::default();
-            let mut processor = TestDriver::new(&mut processor, &state);
+            let mut processor = TestDriver::new(&mut operator, &state);
             let batch_size = rows.len() / 3;
             for offset in (0..rows.len()).step_by(batch_size) {
                 for chunk in partial_chunks(&f, offset, batch_size) {

@@ -23,34 +23,34 @@ use crate::{IdentityError, PhysicalProperties, RootOrdinal, ValueType, stable_id
 
 pub use novarocks_connector_types::ConnectorReadInputVersion as ExactInputVersion;
 
-/// Frozen, no-I/O provider relation reference.
+/// Frozen, no-I/O connector relation reference.
 ///
-/// The relation contains distinct provider-private table and read-view values
-/// with public exact binding headers. Runtime handles and provider instances
+/// The relation contains distinct connector-private table and read-view values
+/// with public exact binding headers. Runtime handles and connector instances
 /// are resolved later by the execution application from this immutable
 /// reference.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct ProviderReadReference {
+pub struct ConnectorReadReference {
     pub binding: ConnectorReadBinding,
     pub input_version: ExactInputVersion,
     pub relation: ConnectorReadRelationPayload,
 }
 
-/// Exact provider column identity associated with the same frozen relation.
+/// Exact connector column identity associated with the same frozen relation.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProviderColumnReference {
+pub struct ConnectorColumnReference {
     pub column_payload: ConnectorEncodedPayload,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelationField {
-    pub column: ProviderColumnReference,
+    pub column: ConnectorColumnReference,
     pub ty: ValueType,
 }
 
-/// Exact carrier domains in which a provider scan can use ordinary comparison
+/// Exact carrier domains in which a connector scan can use ordinary comparison
 /// of its own column against a checked non-NULL constant.
-pub fn supports_provider_scan_comparison(ty: &ValueType) -> bool {
+pub fn supports_connector_scan_comparison(ty: &ValueType) -> bool {
     use arrow_schema::{DataType, TimeUnit};
     use novarocks_scalar_types::{TemporalType, ValueKind, ValueLogicalType};
 
@@ -106,12 +106,12 @@ pub struct PredicateGuarantee {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataRelation {
-    pub read: ProviderReadReference,
+    pub read: ConnectorReadReference,
 
     /// Digest of the exact frozen row/split selection represented by this scan.
     pub selection_digest: [u8; 32],
     pub schema: Box<[RelationField]>,
-    /// Provider guarantees for exact scan-owned predicate occurrences.
+    /// Connector guarantees for exact scan-owned predicate occurrences.
     /// `PruningOnly` never transfers row-level evaluation responsibility.
     pub predicate_guarantees: Box<[PredicateGuarantee]>,
     pub provided_properties: PhysicalProperties,
@@ -130,20 +130,20 @@ impl MetadataRelationKind {
     }
 }
 
-/// Closed source contract for provider metadata discovery.
+/// Closed source contract for connector metadata discovery.
 ///
-/// `coverage_evidence` is provider-defined immutable evidence for the exact
+/// `coverage_evidence` is connector-defined immutable evidence for the exact
 /// source coverage represented by this relation. It does not grant I/O or
 /// publication authority.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MetadataRelation {
     pub kind: MetadataRelationKind,
-    pub read: ProviderReadReference,
+    pub read: ConnectorReadReference,
 
     /// Digest of the exact frozen metadata selection represented by this scan.
     pub selection_digest: [u8; 32],
     pub schema: Box<[RelationField]>,
-    /// Provider guarantees for exact scan-owned predicate occurrences.
+    /// Connector guarantees for exact scan-owned predicate occurrences.
     /// `PruningOnly` never transfers row-level evaluation responsibility.
     pub predicate_guarantees: Box<[PredicateGuarantee]>,
     pub provided_properties: PhysicalProperties,
@@ -157,7 +157,7 @@ pub enum Relation {
 }
 
 impl Relation {
-    pub const fn read(&self) -> &ProviderReadReference {
+    pub const fn read(&self) -> &ConnectorReadReference {
         match self {
             Self::Data(relation) => &relation.read,
             Self::Metadata(relation) => &relation.read,

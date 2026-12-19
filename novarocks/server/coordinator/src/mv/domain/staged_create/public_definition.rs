@@ -19,10 +19,10 @@ use novarocks_connector_types::{
     ConnectorViewDefinition, ConnectorViewIdentity, CreatePolicy,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorProviderBindingKey,
+    ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, LocalConnectorBindingKey,
 };
 
-/// One exact public definition and its Provider preview, retained on the
+/// One exact public definition and its Connector preview, retained on the
 /// original action before preparing or resetting the storage.
 pub(crate) struct PreparedMvPublicDefinition {
     operation: ConnectorMaterializedViewMutation,
@@ -111,8 +111,8 @@ impl PreparedMvPublicDefinition {
     ) -> ConnectorCatalogMutationRequest {
         ConnectorCatalogMutationRequest {
             operation_id,
-            target: ConnectorProviderBindingKey {
-                instance_id: planning.binding().descriptor().instance_id.clone(),
+            target: LocalConnectorBindingKey {
+                catalog_name: planning.binding().descriptor().catalog_name.clone(),
                 incarnation: planning.binding().incarnation(),
             },
             operation: ConnectorCatalogMutationOperation::MaterializedView(self.operation.clone()),

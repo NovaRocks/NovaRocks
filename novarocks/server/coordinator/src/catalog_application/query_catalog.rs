@@ -23,7 +23,7 @@
 //!
 //! The seam against query assembly runs through
 //! [`ConnectorQueryTableMaterialization`]: acquiring the connector control
-//! lease and projecting provider metadata into neutral catalog facts is a
+//! lease and projecting connector metadata into neutral catalog facts is a
 //! catalog responsibility and lives here, while turning those facts into a
 //! request-local SQL binding belongs to query assembly. The dependency is
 //! therefore one-way: query assembly reads this module, and this module never
@@ -58,7 +58,7 @@ pub enum CatalogResolutionError {
     Failed {
         message: String,
         error: novarocks_sql::compiler::SqlCompileError,
-        original_provider: Option<
+        original_connector: Option<
             Box<(
                 novarocks_connector_types::ConnectorError,
                 novarocks_failure_types::SharedFailureCause,
@@ -83,7 +83,7 @@ impl CatalogResolutionError {
         let message = message.into();
         Self::Failed {
             error: novarocks_sql::compiler::SqlCompileError::Compilation(message.clone()),
-            original_provider: None,
+            original_connector: None,
             message,
         }
     }
@@ -100,7 +100,7 @@ impl CatalogResolutionError {
         let original_source = source
             .clone()
             .unwrap_or_else(|| novarocks_failure_types::SharedFailureCause::new(error.clone()));
-        let original_provider = Some(Box::new((error.clone(), original_source.clone())));
+        let original_connector = Some(Box::new((error.clone(), original_source.clone())));
         let error = if let Some(source) = source {
             match source.downcast_ref::<novarocks_scalar_types::CompileControlError>() {
                 Some(control) => SqlCompileError::from(control.clone()),
@@ -117,11 +117,11 @@ impl CatalogResolutionError {
         Self::Failed {
             message,
             error,
-            original_provider,
+            original_connector,
         }
     }
 
-    pub(crate) fn original_provider(
+    pub(crate) fn original_connector(
         &self,
     ) -> Option<(
         &novarocks_connector_types::ConnectorError,
@@ -129,8 +129,8 @@ impl CatalogResolutionError {
     )> {
         match self {
             Self::Failed {
-                original_provider, ..
-            } => original_provider
+                original_connector, ..
+            } => original_connector
                 .as_deref()
                 .map(|(error, source)| (error, source)),
             Self::Missing { .. } => None,
@@ -140,7 +140,7 @@ impl CatalogResolutionError {
     pub(super) fn is_object_outcome(&self) -> bool {
         use novarocks_connector_types::ConnectorErrorKind;
         matches!(self, Self::Missing { .. })
-            || self.original_provider().is_some_and(|(error, _)| {
+            || self.original_connector().is_some_and(|(error, _)| {
                 matches!(
                     error.kind(),
                     ConnectorErrorKind::NotFound
@@ -192,7 +192,7 @@ impl From<novarocks_sql::compiler::SqlCompileError> for CatalogResolutionError {
         Self::Failed {
             message: error.to_string(),
             error,
-            original_provider: None,
+            original_connector: None,
         }
     }
 }
@@ -214,13 +214,13 @@ impl std::error::Error for CatalogResolutionError {
 
 pub type CatalogResolutionResult<T> = Result<T, CatalogResolutionError>;
 
-/// Provider-neutral table facts admitted for one request.  Core projects the
+/// Connector-neutral table facts admitted for one request.  Core projects the
 /// typed SPI metadata into SQL facts, preserves the opaque scan authority, and
-/// never decodes a provider table handle or metadata payload.
+/// never decodes a connector table handle or metadata payload.
 #[derive(Clone)]
 pub struct ConnectorQueryTableMaterialization {
     /// The exact sealed metadata used to materialize this SQL relation. It
-    /// remains request-local so CREATE can ask the provider for opaque source
+    /// remains request-local so CREATE can ask the connector for opaque source
     /// field identities without resolving a newer generation.
     pub source_metadata: novarocks_connector_api::connector::ConnectorTableMetadata,
     pub columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
@@ -233,7 +233,7 @@ pub struct ConnectorQueryTableMaterialization {
     pub planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
 }
 
-/// Resolve a provider-defined alias while retaining typed absence semantics.
+/// Resolve a connector-defined alias while retaining typed absence semantics.
 pub fn load_connector_table_alias_materialization_with_lease_typed(
     controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     context: novarocks_connector_api::connector::ConnectorRequestContext,
@@ -247,7 +247,7 @@ pub fn load_connector_table_alias_materialization_with_lease_typed(
         catalog,
         namespace,
         alias,
-        novarocks_connector_api::connector::ConnectorTableResolution::ProviderReadAlias,
+        novarocks_connector_api::connector::ConnectorTableResolution::ConnectorReadAlias,
     )
 }
 
@@ -259,10 +259,10 @@ pub(crate) fn load_connector_table_materialization_with_resolution_typed(
     table: &str,
     resolution: novarocks_connector_api::connector::ConnectorTableResolution,
 ) -> CatalogResolutionResult<ConnectorQueryTableMaterialization> {
-    let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(catalog)
+    let catalog_name = novarocks_connector_types::CatalogName::parse(catalog)
         .map_err(|error| CatalogResolutionError::failed(error.to_string()))?;
     let planning_pin = controls
-        .acquire_current(&instance_id)
+        .acquire_current(&catalog_name)
         .map_err(CatalogResolutionError::from_connector)?;
     load_connector_table_materialization_at_pin(planning_pin, context, namespace, table, resolution)
 }
@@ -277,7 +277,7 @@ pub(super) fn load_connector_table_materialization_at_pin(
     use novarocks_connector_api::connector::ConnectorTableRequest;
     use novarocks_connector_types::ConnectorTableIdentity;
 
-    let instance_id = planning_pin.binding().descriptor().instance_id.clone();
+    let catalog_name = planning_pin.binding().descriptor().catalog_name.clone();
     // The query-wide collector is attached at admitted query preparation, but
     // only this exact planning pin knows which catalog generation a
     // metadata response belongs to. Decorate this one request after acquiring
@@ -300,16 +300,16 @@ pub(super) fn load_connector_table_materialization_at_pin(
         .metadata()
         .load_coordinator_table(ConnectorTableRequest {
             table: ConnectorTableIdentity {
-                instance_id,
+                catalog_name,
                 namespace: Arc::from(namespace),
                 table: Arc::from(table),
             },
             resolution,
             context,
         })
-        // An absent relation is a SQL name-resolution failure, not a provider
+        // An absent relation is a SQL name-resolution failure, not a connector
         // incident: render the vocabulary the rest of the engine already
-        // recognizes instead of leaking the provider's own wording.
+        // recognizes instead of leaking the connector's own wording.
         .map_err(|error| connector_table_resolution_error(error, namespace, table))?;
     connector_table_materialization_for_resolution(metadata, planning_pin, resolution)
         .map_err(CatalogResolutionError::failed)
@@ -323,10 +323,10 @@ pub(crate) async fn load_connector_table_materialization_with_resolution_async(
     table: &str,
     resolution: novarocks_connector_api::connector::ConnectorTableResolution,
 ) -> CatalogResolutionResult<ConnectorQueryTableMaterialization> {
-    let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(catalog)
+    let catalog_name = novarocks_connector_types::CatalogName::parse(catalog)
         .map_err(|error| CatalogResolutionError::failed(error.to_string()))?;
     let planning_pin = controls
-        .acquire_current(&instance_id)
+        .acquire_current(&catalog_name)
         .map_err(CatalogResolutionError::from_connector)?;
     load_connector_table_materialization_at_pin_async(
         planning_pin,
@@ -348,7 +348,7 @@ pub(super) async fn load_connector_table_materialization_at_pin_async(
     use novarocks_connector_api::connector::ConnectorTableRequest;
     use novarocks_connector_types::ConnectorTableIdentity;
 
-    let instance_id = planning_pin.binding().descriptor().instance_id.clone();
+    let catalog_name = planning_pin.binding().descriptor().catalog_name.clone();
     // The query-wide collector is attached at admitted query preparation, but
     // only this exact planning pin knows which catalog generation a
     // metadata response belongs to. Decorate this one request after acquiring
@@ -370,7 +370,7 @@ pub(super) async fn load_connector_table_materialization_at_pin_async(
         planning_pin.binding().metadata().as_ref(),
         ConnectorTableRequest {
             table: ConnectorTableIdentity {
-                instance_id,
+                catalog_name,
                 namespace: Arc::from(namespace),
                 table: Arc::from(table),
             },
@@ -379,9 +379,9 @@ pub(super) async fn load_connector_table_materialization_at_pin_async(
         },
     )
     .await
-    // An absent relation is a SQL name-resolution failure, not a provider
+    // An absent relation is a SQL name-resolution failure, not a connector
     // incident: render the vocabulary the rest of the engine already
-    // recognizes instead of leaking the provider's own wording.
+    // recognizes instead of leaking the connector's own wording.
     .map_err(|error| connector_table_resolution_error(error, namespace, table))?;
     connector_table_materialization_for_resolution(metadata, planning_pin, resolution)
         .map_err(CatalogResolutionError::failed)
@@ -558,18 +558,18 @@ mod typed_resolution_tests {
             );
             assert_eq!(error.clone().into_compile(), SqlCompileError::from(control));
         }
-        let provider = ConnectorError::new(ConnectorErrorKind::Unsupported, "unknown table: db.t");
-        let error = connector_table_resolution_error(provider.clone(), "db", "t");
+        let connector = ConnectorError::new(ConnectorErrorKind::Unsupported, "unknown table: db.t");
+        let error = connector_table_resolution_error(connector.clone(), "db", "t");
         let SqlCompileError::CompilationSource(source) = error.into_compile() else {
             panic!("message text cannot turn a real capability refusal into absence");
         };
-        assert_eq!(source.downcast_ref::<ConnectorError>(), Some(&provider));
+        assert_eq!(source.downcast_ref::<ConnectorError>(), Some(&connector));
     }
 
     #[test]
     fn connector_not_found_is_the_only_missing_resolution() {
         let missing = connector_table_resolution_error(
-            ConnectorError::new(ConnectorErrorKind::NotFound, "provider-specific absence"),
+            ConnectorError::new(ConnectorErrorKind::NotFound, "connector-specific absence"),
             "sales",
             "orders",
         );
@@ -596,7 +596,7 @@ mod typed_resolution_tests {
         let novarocks_sql::compiler::SqlCompileError::CompilationSource(source) =
             unavailable.into_compile()
         else {
-            panic!("an unavailable provider must retain its original cause");
+            panic!("an unavailable connector must retain its original cause");
         };
         assert_eq!(
             source.downcast_ref::<ConnectorError>().unwrap().kind(),

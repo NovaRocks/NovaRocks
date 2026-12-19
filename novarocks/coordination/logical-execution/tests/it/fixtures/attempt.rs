@@ -23,7 +23,7 @@ use novarocks_coordination_types::{
     QueryFailureReason,
 };
 use novarocks_execution_types::{
-    ParticipationRef, SafeDetail, TaskOperationId, failure::FailureProjection,
+    NodeExecutionRef, SafeDetail, TaskOperationId, failure::FailureProjection,
 };
 use std::{num::NonZeroU64, time::Duration};
 pub(crate) fn at(ms: u64) -> MonotonicInstant {
@@ -32,8 +32,8 @@ pub(crate) fn at(ms: u64) -> MonotonicInstant {
 pub(crate) fn operation(tag: u128) -> TaskOperationId {
     OperationIds::new(IdSeed::new(tag, 400)).issue()
 }
-pub(crate) fn participant(attempt: u64, backend: u128) -> ParticipationRef {
-    ParticipationRef::new(
+pub(crate) fn participant(attempt: u64, backend: u128) -> NodeExecutionRef {
+    NodeExecutionRef::new(
         activation(attempt).execution(),
         CoordinatorProcessId::try_from_bytes(operation(900).to_bytes()).unwrap(),
         if backend == 1 {
@@ -43,7 +43,7 @@ pub(crate) fn participant(attempt: u64, backend: u128) -> ParticipationRef {
         },
     )
 }
-pub(crate) fn roster(attempt: u64) -> Vec<ParticipationRef> {
+pub(crate) fn roster(attempt: u64) -> Vec<NodeExecutionRef> {
     vec![participant(attempt, 1), participant(attempt, 2)]
 }
 
@@ -59,7 +59,7 @@ pub(crate) fn backend_failure(attempt: u64, text: &'static str) -> ExecutionFail
 #[derive(Clone, Copy)]
 pub(crate) struct Issued {
     pub activation: AttemptActivationIdentity,
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     pub send: AttemptActionId,
     pub operation: TaskOperationId,
 }
@@ -70,7 +70,7 @@ pub(crate) struct AttemptFixture {
 impl AttemptFixture {
     pub(crate) fn new(output: LogicalOutputMode) -> Self {
         let mut original = start(output);
-        original.first_attempt.participations = roster(1).into_boxed_slice();
+        original.first_attempt.node_executions = roster(1).into_boxed_slice();
         let mut result = Self::unstarted(original);
         result.f.begin();
         result
@@ -93,12 +93,12 @@ impl AttemptFixture {
     pub(crate) fn issue(
         &mut self,
         activation: AttemptActivationIdentity,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         tag: u8,
     ) -> Issued {
         let issue = Issued {
             activation,
-            participation,
+            node_execution,
             send: AttemptActionId::new(NonZeroU64::new(self.next).unwrap()),
             operation: operation(tag.into()),
         };
@@ -120,7 +120,7 @@ impl AttemptFixture {
                 action: AttemptActionId::new(NonZeroU64::new(self.next).unwrap()),
                 body: AttemptToLogicalBody::HeaderDispatch {
                     send: issue.send,
-                    participation: issue.participation,
+                    node_execution: issue.node_execution,
                     operation_id: issue.operation,
                     settlement,
                 },

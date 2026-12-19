@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     rpc::{data_runtime::CoordinatorDataRuntime, transport::get_memory_info},
-    topology::ClusterWorkerService,
+    topology::CoordinatorNodeManager,
 };
 use futures::{
     FutureExt, StreamExt,
@@ -51,7 +51,7 @@ const TIMEOUT: Duration = Duration::from_secs(10);
     reason = "Read-only view for resource group memory accounting"
 )]
 pub(crate) struct Subscription {
-    topology: Arc<ClusterWorkerService>,
+    topology: Arc<CoordinatorNodeManager>,
     published: watch::Receiver<Arc<ClusterMemoryView>>,
     membership: watch::Receiver<()>,
 }
@@ -94,7 +94,7 @@ pub(crate) struct Manager {
 
 impl Manager {
     pub(crate) fn start(
-        topology: Arc<ClusterWorkerService>,
+        topology: Arc<CoordinatorNodeManager>,
         runtime: CoordinatorDataRuntime,
         registry: OriginalRegistry,
         limits: ClusterMemoryLimits,

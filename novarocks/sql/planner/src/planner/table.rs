@@ -42,7 +42,7 @@ pub enum SqlMvReadSelection {
     Tag,
 }
 
-/// SQL-level metadata table identity.  Provider-specific metadata APIs are
+/// SQL-level metadata table identity.  Connector-specific metadata APIs are
 /// deliberately not represented in the compiler vocabulary.
 ///
 /// This is a closed set. Six of the seven variants are the wire's worker set
@@ -72,7 +72,7 @@ pub enum SqlMetadataTableKind {
 impl SqlMetadataTableKind {
     /// The physical metadata source read for this SQL relation.
     /// Partitions is computed from the same pinned Files source.
-    pub(crate) const fn provider_kind(self) -> Self {
+    pub(crate) const fn connector_kind(self) -> Self {
         match self {
             Self::Partitions => Self::Files,
             kind => kind,
@@ -825,7 +825,7 @@ mod tests {
     use arrow::datatypes::{DataType, Field};
     use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity,
+        CatalogName, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity,
         ConnectorTablePlanningFacts, ConnectorTableUniqueConstraint,
     };
 
@@ -965,7 +965,7 @@ mod tests {
             vec![ConnectorTableForeignKeyConstraint::new(
                 vec![1],
                 ConnectorTableIdentity {
-                    instance_id: ConnectorInstanceId::parse("iceberg").expect("valid instance ID"),
+                    catalog_name: CatalogName::parse("iceberg").expect("valid catalog name"),
                     namespace: Arc::from("sales"),
                     table: Arc::from("dim_customer"),
                 },

@@ -30,11 +30,11 @@ use novarocks_connector_types::{
 };
 
 pub(super) async fn capabilities(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     context: ConnectorRequestContext,
 ) -> Result<ConnectorViewCapabilities, ConnectorError> {
     context.check_active()?;
-    let catalog = provider.runtime().novarocks_catalog();
+    let catalog = connector.runtime().novarocks_catalog();
     let Some(rest) = catalog.rest_view_endpoints() else {
         return Ok(ConnectorViewCapabilities::default());
     };
@@ -43,13 +43,13 @@ pub(super) async fn capabilities(
 }
 
 pub(in crate::catalog_control) async fn observe(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorViewRequest,
 ) -> Result<Option<LoadedViewDocument>, ConnectorError> {
-    ensure_request(provider, &request.view.instance_id, &request.context)?;
+    ensure_request(connector, &request.view.catalog_name, &request.context)?;
     let table =
         CatalogTableName::discovery(request.view.namespace.clone(), request.view.view.clone());
-    let result = provider
+    let result = connector
         .runtime()
         .novarocks_catalog()
         .load_view_document_for_request(table, request.context.clone())
@@ -65,10 +65,10 @@ pub(in crate::catalog_control) async fn observe(
 }
 
 pub(super) async fn load(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: ConnectorViewRequest,
 ) -> Result<Option<ConnectorCurrentView>, ConnectorError> {
-    let Some(document) = observe(provider, &request).await? else {
+    let Some(document) = observe(connector, &request).await? else {
         return Ok(None);
     };
     let view = project_document(request.clone(), &document)?;
@@ -148,11 +148,11 @@ pub(in crate::catalog_control) fn declaration_columns(
 }
 
 pub(super) async fn list(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: ConnectorViewPageRequest,
 ) -> Result<ConnectorViewListPage, ConnectorError> {
     let ConnectorViewPageRequest { listing, mode } = request;
-    ensure_request(provider, &listing.namespace.instance_id, &listing.context)?;
+    ensure_request(connector, &listing.namespace.catalog_name, &listing.context)?;
     if listing.namespace.namespace.is_empty() {
         return Err(invalid_view_request(
             "Iceberg view listing has an empty namespace".into(),
@@ -163,7 +163,7 @@ pub(super) async fn list(
             "Iceberg view listing has an empty page token".into(),
         ));
     }
-    let catalog = provider.runtime().novarocks_catalog();
+    let catalog = connector.runtime().novarocks_catalog();
     let rest = catalog.rest_view_endpoints().ok_or_else(|| {
         ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -216,7 +216,7 @@ pub(super) async fn list(
             .identifiers
             .into_iter()
             .map(|ident| ConnectorViewIdentity {
-                instance_id: listing.namespace.instance_id.clone(),
+                catalog_name: listing.namespace.catalog_name.clone(),
                 namespace: listing.namespace.namespace.clone(),
                 view: ident.name.into(),
             })
@@ -226,11 +226,11 @@ pub(super) async fn list(
 }
 
 pub(super) async fn classify(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: ConnectorViewPageRequest,
 ) -> Result<ConnectorClassifiedViewPage, ConnectorError> {
     let context = request.listing.context.clone();
-    let page = list(provider, request).await?;
+    let page = list(connector, request).await?;
     let mut views = Vec::with_capacity(page.views.len());
     for view in page.views {
         context.check_active()?;
@@ -238,7 +238,7 @@ pub(super) async fn classify(
             view: view.clone(),
             context: context.clone(),
         };
-        let kind = match observe(provider, &request).await {
+        let kind = match observe(connector, &request).await {
             Ok(Some(raw)) => raw.classify(&context).map(connector_object_kind),
             Ok(None) => Err(ConnectorError::new(
                 ConnectorErrorKind::NotFound,

@@ -19,14 +19,14 @@
 //! ordered ownership transfers and the shared Tower arrival time.
 use super::super::*;
 use novarocks_execution_types::{
-    AttemptId, OperationKind, OperationOutcome, OperationWaitCaps, ParticipationReceipt,
-    ParticipationRef, ParticipationState, QueryExecutionId, QueryId, StageId, TaskId,
+    AttemptId, NodeExecutionReceipt, NodeExecutionRef, NodeExecutionState, OperationKind,
+    OperationOutcome, OperationWaitCaps, QueryExecutionId, QueryId, StageId, TaskId,
     TaskOperationId, testkit::task_operation_id as id,
 };
 use novarocks_proto::common;
 use novarocks_rpc_codec::{
-    identity::{encode_participation_ref, encode_task_operation_id},
-    operation::{decode_receipt_header, encode_participation_ack},
+    identity::{encode_node_execution_ref, encode_task_operation_id},
+    operation::{decode_receipt_header, encode_node_execution_ack},
 };
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -53,7 +53,7 @@ impl RecordingAuthor {
         id: TaskOperationId,
         kind: OperationKind,
         deadline: Instant,
-        header: Option<ParticipationRef>,
+        header: Option<NodeExecutionRef>,
     ) -> proto::TaskOperationReceipt {
         self.calls.lock().unwrap().push((id, kind, deadline));
         let outcome = self
@@ -70,9 +70,9 @@ impl RecordingAuthor {
                 )
             })
             .map(|owner| {
-                TaskOperationReceiptAck::Participation(
-                    encode_participation_ack(
-                        &ParticipationReceipt::new(owner, ParticipationState::Active),
+                TaskOperationReceiptAck::NodeExecution(
+                    encode_node_execution_ack(
+                        &NodeExecutionReceipt::new(owner, NodeExecutionState::Active),
                         None,
                     )
                     .unwrap(),
@@ -133,12 +133,12 @@ impl TaskOperationBatchApplier for RecordingAuthor {
             header.envelope().operation_id(),
             OperationKind::CreationHeader,
             deadline,
-            Some(header.participation()),
+            Some(header.node_execution()),
         ))
     }
 }
-fn participation() -> ParticipationRef {
-    ParticipationRef::new(
+fn node_execution() -> NodeExecutionRef {
+    NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(31, 32), AttemptId::new(1).unwrap()).unwrap(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
@@ -166,11 +166,11 @@ fn to_control_operation(operation: proto::TaskOperation) -> proto::TaskControlOp
         proto::task_operation::Operation::CancelTask(cancel) => {
             proto::task_control_operation::Control::CancelTask(cancel)
         }
-        proto::task_operation::Operation::AbortParticipation(abort) => {
-            proto::task_control_operation::Control::AbortParticipation(abort)
+        proto::task_operation::Operation::AbortNodeExecution(abort) => {
+            proto::task_control_operation::Control::AbortNodeExecution(abort)
         }
-        proto::task_operation::Operation::ReleaseParticipation(release) => {
-            proto::task_control_operation::Control::ReleaseParticipation(release)
+        proto::task_operation::Operation::ReleaseNodeExecution(release) => {
+            proto::task_control_operation::Control::ReleaseNodeExecution(release)
         }
         _ => panic!("ordinary operation cannot be sent to control method"),
     };
@@ -187,12 +187,12 @@ fn envelope(operation: TaskOperationId) -> proto::TaskOperationEnvelope {
     }
 }
 
-fn release(participation: ParticipationRef, operation: TaskOperationId) -> proto::TaskOperation {
+fn release(node_execution: NodeExecutionRef, operation: TaskOperationId) -> proto::TaskOperation {
     proto::TaskOperation {
         envelope: Some(envelope(operation)),
-        operation: Some(proto::task_operation::Operation::ReleaseParticipation(
-            proto::ReleaseParticipationRequest {
-                participation: Some(encode_participation_ref(participation)),
+        operation: Some(proto::task_operation::Operation::ReleaseNodeExecution(
+            proto::ReleaseNodeExecutionRequest {
+                node_execution: Some(encode_node_execution_ref(node_execution)),
             },
         )),
     }
@@ -217,7 +217,7 @@ fn query_options() -> proto::QueryOptions {
     }
 }
 
-fn task(p: ParticipationRef, n: u32) -> TaskIdentity {
+fn task(p: NodeExecutionRef, n: u32) -> TaskIdentity {
     TaskIdentity::new(
         p.query_execution_id(),
         StageId::new(1).unwrap(),
@@ -225,7 +225,7 @@ fn task(p: ParticipationRef, n: u32) -> TaskIdentity {
         p.worker_process_id(),
     )
 }
-fn create(p: ParticipationRef, n: u32, operation: TaskOperationId) -> proto::TaskOperation {
+fn create(p: NodeExecutionRef, n: u32, operation: TaskOperationId) -> proto::TaskOperation {
     let descriptor = proto::TaskDescriptor {
         identity: Some(encode_task_identity(task(p, n))),
         task_key: Some(common::UniqueId {
@@ -238,7 +238,7 @@ fn create(p: ParticipationRef, n: u32, operation: TaskOperationId) -> proto::Tas
         catalog_handles: None,
     };
     let metadata = proto::CreationMetadata {
-        participation: Some(encode_participation_ref(p)),
+        node_execution: Some(encode_node_execution_ref(p)),
         descriptor: Some(descriptor),
         initial_domains: Vec::new(),
         assignment: Some(proto::TaskAssignment::default()),
@@ -257,7 +257,7 @@ fn create(p: ParticipationRef, n: u32, operation: TaskOperationId) -> proto::Tas
     }
 }
 fn batch(
-    p: ParticipationRef,
+    p: NodeExecutionRef,
     op: TaskOperationId,
     ids: &[TaskOperationId],
 ) -> proto::ApplyTaskOperationsRequest {
@@ -267,18 +267,18 @@ fn batch(
             .map(|(index, &id)| create(p, index as u32 + 1, id))
             .collect(),
     );
-    request.creation_header = Some(proto::ParticipationCreationHeader {
+    request.creation_header = Some(proto::NodeExecutionCreationHeader {
         envelope: Some(envelope(op)),
-        identity: Some(proto::participation_creation_header::Identity::Background(
-            proto::ParticipationBackgroundIdentity {},
+        identity: Some(proto::node_execution_creation_header::Identity::Background(
+            proto::NodeExecutionBackgroundIdentity {},
         )),
-        participation: Some(encode_participation_ref(p)),
+        node_execution: Some(encode_node_execution_ref(p)),
         catalog_assignment: Some(
-            novarocks_rpc_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new())
+            novarocks_rpc_codec::catalog::NodeExecutionCatalogAssignment::Static(Vec::new())
                 .into_proto(),
         ),
         initial_runtime_filter: Some(Default::default()),
-        initial_credential: Some(proto::ParticipationCredentialDomain {
+        initial_credential: Some(proto::NodeExecutionCredentialDomain {
             credential_domain_id: 1,
             epoch: 1,
             descriptors: Vec::new(),
@@ -303,12 +303,12 @@ fn results(
         .collect()
 }
 use OperationOutcome::{
-    Accepted, Idempotent, OperationTimedOut, ParticipationConflict, ParticipationNotEstablished,
+    Accepted, Idempotent, NodeExecutionConflict, NodeExecutionNotEstablished, OperationTimedOut,
     ReplyCapacityExceeded, ResourceExhausted,
 };
 #[tokio::test]
 async fn ordinary_then_control_methods_preserve_receipt_order() {
-    let p = participation();
+    let p = node_execution();
     let (h, a, b, c, d) = (id(), id(), id(), id(), id());
     let author = RecordingAuthor::new(vec![
         Accepted,
@@ -335,7 +335,7 @@ async fn ordinary_then_control_methods_preserve_receipt_order() {
 }
 #[tokio::test]
 async fn one_refused_control_item_leaves_its_sibling_untouched() {
-    let p = participation();
+    let p = node_execution();
     let (a, b) = (id(), id());
     let author = RecordingAuthor::new(vec![ResourceExhausted, Accepted]);
     let response =
@@ -347,7 +347,7 @@ async fn one_refused_control_item_leaves_its_sibling_untouched() {
 }
 #[tokio::test]
 async fn reply_capacity_refuses_release_without_applying_it() {
-    let p = participation();
+    let p = node_execution();
     let a = id();
     let author = RecordingAuthor::new(vec![]);
     let mut request = control(vec![release(p, a)]);
@@ -360,7 +360,7 @@ async fn reply_capacity_refuses_release_without_applying_it() {
 }
 #[tokio::test]
 async fn reply_capacity_reserves_every_refusal_before_visiting_an_ordinary_item() {
-    let p = participation();
+    let p = node_execution();
     let (h, a) = (id(), id());
     let author = RecordingAuthor::new(vec![]);
     let mut request = batch(p, h, &[a]);
@@ -372,7 +372,7 @@ async fn reply_capacity_reserves_every_refusal_before_visiting_an_ordinary_item(
 }
 #[tokio::test]
 async fn operation_waits_are_measured_from_tower_arrival_per_item() {
-    let p = participation();
+    let p = node_execution();
     let (h, a, b) = (id(), id(), id());
     let author = RecordingAuthor::new(vec![Accepted, Accepted]);
     let mut request = batch(p, h, &[a, b]);
@@ -411,25 +411,25 @@ async fn operation_waits_are_measured_from_tower_arrival_per_item() {
 }
 #[tokio::test]
 async fn refused_creation_header_has_no_task_side_effects() {
-    let p = participation();
+    let p = node_execution();
     let (h, a, b) = (id(), id(), id());
-    let author = RecordingAuthor::new(vec![ParticipationConflict]);
+    let author = RecordingAuthor::new(vec![NodeExecutionConflict]);
     let response = apply_task_operations(&author, batch(p, h, &[a, b]))
         .await
         .unwrap();
     assert_eq!(
         results(&response),
         [
-            (h, ParticipationConflict),
-            (a, ParticipationNotEstablished),
-            (b, ParticipationNotEstablished)
+            (h, NodeExecutionConflict),
+            (a, NodeExecutionNotEstablished),
+            (b, NodeExecutionNotEstablished)
         ]
     );
     assert_eq!(author.called(), [h]);
 }
 #[tokio::test]
 async fn malformed_later_item_rejects_the_batch_before_header_handoff() {
-    let p = participation();
+    let p = node_execution();
     let mut request = batch(p, id(), &[id(), id()]);
     request.operations[1].envelope = None;
     let author = RecordingAuthor::new(vec![]);
@@ -444,7 +444,7 @@ async fn malformed_later_item_rejects_the_batch_before_header_handoff() {
 }
 #[tokio::test]
 async fn header_alone_and_all_tasks_refused_still_report_the_original_header() {
-    let p = participation();
+    let p = node_execution();
     let (h, a, replay) = (id(), id(), id());
     let author = RecordingAuthor::new(vec![Accepted, Idempotent, ResourceExhausted]);
     let first = apply_task_operations(&author, batch(p, h, &[]))
@@ -465,7 +465,7 @@ async fn no_ingress_owner_means_no_header_or_task_handoff() {
     let mut author = RecordingAuthor::new(vec![]);
     author.require_owner = true;
     assert_eq!(
-        apply_task_operations(&author, batch(participation(), id(), &[id()]))
+        apply_task_operations(&author, batch(node_execution(), id(), &[id()]))
             .await
             .unwrap_err()
             .code(),
@@ -475,7 +475,7 @@ async fn no_ingress_owner_means_no_header_or_task_handoff() {
 }
 #[tokio::test]
 async fn a_late_header_cannot_override_the_ingress_deadline() {
-    let p = participation();
+    let p = node_execution();
     let (h, a) = (id(), id());
     let author = RecordingAuthor::new(vec![]);
     let now = Instant::now();
@@ -488,13 +488,13 @@ async fn a_late_header_cannot_override_the_ingress_deadline() {
     .unwrap();
     assert_eq!(
         results(&response),
-        [(h, OperationTimedOut), (a, ParticipationNotEstablished)]
+        [(h, OperationTimedOut), (a, NodeExecutionNotEstablished)]
     );
     assert!(author.called().is_empty());
 }
 #[tokio::test]
 async fn malformed_header_wait_is_rejected_before_handoff() {
-    let mut request = batch(participation(), id(), &[]);
+    let mut request = batch(node_execution(), id(), &[]);
     request
         .creation_header
         .as_mut()
@@ -518,7 +518,7 @@ async fn a_batch_over_the_old_item_count_fits_within_actual_byte_limits() {
     let ids = (0..41).map(|_| id()).collect::<Vec<_>>();
     let author = RecordingAuthor::new(vec![Accepted; 42]);
     let h = id();
-    let response = apply_task_operations(&author, batch(participation(), h, &ids))
+    let response = apply_task_operations(&author, batch(node_execution(), h, &ids))
         .await
         .unwrap();
     assert_eq!(response.receipts.len(), ids.len());
@@ -531,7 +531,7 @@ async fn a_batch_over_the_old_item_count_fits_within_actual_byte_limits() {
 async fn worker_clamps_each_dispatch_lane_to_its_local_limit() {
     let mut author = RecordingAuthor::new(vec![Accepted, Accepted, Accepted]);
     author.caps = OperationWaitCaps::new(Duration::from_secs(2), Duration::from_secs(1)).unwrap();
-    let p = participation();
+    let p = node_execution();
     let clock = timing();
     let (h, a, b) = (id(), id(), id());
     apply_task_operations_at(&author, batch(p, h, &[a]), clock)
@@ -555,7 +555,7 @@ fn zero_is_not_a_serviceable_wait_cap() {
 #[tokio::test]
 async fn a_partial_create_batch_keeps_every_original_decision_in_order() {
     let (header, a, b, c) = (id(), id(), id(), id());
-    let mut request = batch(participation(), header, &[a, b, c]);
+    let mut request = batch(node_execution(), header, &[a, b, c]);
     request.operations[1]
         .envelope
         .as_mut()
@@ -605,7 +605,7 @@ async fn apply_decoders_enforce_the_listener_limit_for_each_method() {
                 RpcEndpointDomain::WorkerData,
             )
         };
-        let p = participation();
+        let p = node_execution();
         let op = id();
         let ordinary_request = ordinary(vec![create(p, 1, op)]);
         let control_request = control(vec![release(p, op)]);

@@ -18,7 +18,7 @@
 -- Test Objective:
 -- Keep a non-NULL logical-depth-64 value across derived input branches and
 -- explicit shuffle/broadcast joins under the real distributed topology.
--- Storage holds only the shallow id seed; no deep Provider schema is used.
+-- Storage holds only the shallow id seed; no deep Connector schema is used.
 -- Expected rows are two ids, each wrapped exactly 63 times. Row children
 -- retain their positional value; Map keys remain the string "k" at every level.
 

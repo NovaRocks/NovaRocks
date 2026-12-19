@@ -132,11 +132,11 @@ fn compile_literal(
     package: Arc<FragmentPackage>,
     control: &dyn PureCompileControl,
 ) -> Result<novarocks_local_program::LocalProgram, FragmentCompileError> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     compile_fragment(
-        validate_fragment_providers(package, &providers, &FixtureControl).unwrap(),
+        validate_fragment_connectors(package, &connectors, &FixtureControl).unwrap(),
         &rng_subset(),
         options(1),
         control,

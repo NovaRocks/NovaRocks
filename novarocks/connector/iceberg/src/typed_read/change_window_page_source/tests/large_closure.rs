@@ -38,12 +38,11 @@ use crate::typed_read::{
 };
 use futures::FutureExt;
 use novarocks_connector_api::connector::read_stack::adapter::{
-    ProviderReadPageSourceProvider, ReadRuntimeAdapter,
+    ReadRuntimeAdapter, TypedConnectorPageSourceProvider,
 };
 use novarocks_connector_api::connector::read_stack::{Assignment, ConnectorSession};
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderId, ConnectorValueType,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorName, ConnectorValueType,
 };
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::connector_read::{
@@ -121,15 +120,14 @@ fn round_trip(split: IcebergReadSplit) -> IcebergReadSplit {
     }
     let adapter = || {
         let catalog = CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+            CatalogName::try_from_canonical("lake").unwrap(),
             CatalogVersion::from_bytes([7; 32]),
         );
         ReadRuntimeAdapter::new(Arc::new(IcebergExecutionReadRuntime::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap(),
-                instance_id: catalog.catalog_name().clone(),
-            },
-            catalog,
+            novarocks_connector_types::ConnectorReadBinding::new(
+                catalog,
+                ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
+            ),
             HiveTransactionHandle::new(true, [7; 16]),
         )))
     };
@@ -149,12 +147,12 @@ fn round_trip(split: IcebergReadSplit) -> IcebergReadSplit {
 
 fn read_ordinary(
     fixture: &Fixture,
-    provider: &IcebergPageSourceProvider,
+    connector: &IcebergPageSourceProvider,
     schema: &Schema,
     window: &IcebergChangeWindowHandle,
     split: &IcebergReadSplit,
 ) -> Vec<i64> {
-    let provider: &dyn ProviderReadPageSourceProvider<IcebergExecutionReadRuntime> = provider;
+    let connector: &dyn TypedConnectorPageSourceProvider<IcebergExecutionReadRuntime> = connector;
     let session = ConnectorSession::try_new(
         "delete-closure",
         "fixture",
@@ -172,7 +170,7 @@ fn read_ordinary(
     )
     .unwrap();
     let (host, turn) = connector_test_turn();
-    let stream = provider
+    let stream = connector
         .create_page_stream(
             &session,
             &IcebergRuntimeRelation::Table(table_handle(fixture, schema, window, None)),
@@ -264,14 +262,14 @@ fn exercise(fixture: &Fixture, template: &Path, count: usize) {
         decoded.deletes().decoded_members().unwrap().len(),
         count + 1
     );
-    let provider = IcebergPageSourceProvider::new(
+    let connector = IcebergPageSourceProvider::new(
         fixture.binding.clone(),
         fixture.context.clone(),
         IcebergPageSourceProviderOptions::default(),
     );
-    let read = || read_ordinary(fixture, &provider, &schema, &window, &ordinary);
+    let read = || read_ordinary(fixture, &connector, &schema, &window, &ordinary);
     assert_eq!(read(), [10, 12]);
-    let manager = provider.delete_manager();
+    let manager = connector.delete_manager();
     let cold = manager.diagnostics().unwrap();
     assert_eq!(cold.physical_load_attempts, count + 1);
     assert_eq!(cold.physical_loads, count + 1);

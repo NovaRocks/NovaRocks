@@ -123,7 +123,7 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
     use novarocks_attempt::failure::AttemptFailure;
     use novarocks_coordination_types::ExecutionFailure;
     use novarocks_execution_types::{
-        OperationKind, OperationOutcome, ParticipationRef, TaskIdentity, operation::OperationResult,
+        NodeExecutionRef, OperationKind, OperationOutcome, TaskIdentity, operation::OperationResult,
     };
     use novarocks_execution_types::{StageId, TaskId};
     use novarocks_query::query_control::{
@@ -209,7 +209,7 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
             )
             .unwrap();
         bank.bind_statement_execution(writer);
-        let participation = ParticipationRef::new(
+        let node_execution = NodeExecutionRef::new(
             activation().execution(),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             backend,
@@ -222,7 +222,7 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
         };
         let projected = ExecutionFailure::from_input(
             novarocks_attempt::port_projection::operation_failure_input(
-                participation,
+                node_execution,
                 operation,
                 OperationKind::CreateTask,
                 &rejection,
@@ -231,7 +231,7 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
         let failure = AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::OperationFailed {
             task: Some(task),
             create_rejected_without_custody,
-            participation,
+            node_execution,
             operation_id: operation,
             kind: OperationKind::CreateTask,
             rejection,
@@ -519,7 +519,7 @@ fn loan_unwind_returns_same_position_and_close_waits_for_that_original_loan() {
 }
 
 fn original_evidence() -> Arc<AttemptConvergenceClosure> {
-    let participation = novarocks_execution_types::ParticipationRef::new(
+    let node_execution = novarocks_execution_types::NodeExecutionRef::new(
         activation().execution(),
         novarocks_cluster_types::CoordinatorProcessId::try_from_bytes(
             novarocks_execution_types::testkit::task_operation_id().to_bytes(),
@@ -528,8 +528,8 @@ fn original_evidence() -> Arc<AttemptConvergenceClosure> {
         novarocks_cluster_types::testkit::worker_process_id(),
     );
     Arc::new(AttemptConvergenceClosure::Evidence(vec![(
-        participation,
-        novarocks_coordination_types::AttemptParticipationConvergence::NeverEstablished,
+        node_execution,
+        novarocks_coordination_types::AttemptNodeExecutionConvergence::NeverEstablished,
     )]))
 }
 fn convergence(n: u64, closure: Option<Arc<AttemptConvergenceClosure>>) -> AttemptToLogical {
@@ -913,7 +913,7 @@ fn original_remote_tracking_ended_receipt_preserves_unknown_instead_of_positive_
         unreachable!();
     };
     let closure = Arc::new(AttemptConvergenceClosure::RemoteTrackingEnded {
-        exact_participations: vec![rows[0].0].into(),
+        exact_node_executions: vec![rows[0].0].into(),
     });
     let ticket = f.emit(false, convergence_effect(40, Some(closure.clone())));
     let mut loan = bank.try_loan(FactRole::Lifecycle).unwrap();
@@ -923,7 +923,7 @@ fn original_remote_tracking_ended_receipt_preserves_unknown_instead_of_positive_
     assert!(Arc::ptr_eq(receipt.closure(), &closure));
     assert!(
         matches!(receipt.closure().as_ref(), AttemptConvergenceClosure::RemoteTrackingEnded {
-        exact_participations } if exact_participations.as_ref() == [rows[0].0])
+        exact_node_executions } if exact_node_executions.as_ref() == [rows[0].0])
     );
     drop(loan);
     f.runtime.effect_completed(ticket).unwrap();
@@ -1479,7 +1479,7 @@ fn original_root_port_handoff_preserves_the_full_projection_in_both_receiver_sta
             );
             assert!(
                 bank.completion_receipt().is_none(),
-                "root visibility is not participation closure"
+                "root visibility is not node execution closure"
             );
             f.runtime.effect_completed(ticket).unwrap();
             f.consume();
@@ -1626,7 +1626,7 @@ async fn original_ap_failure_session_waits_for_its_own_credit_without_stealing_l
                 failure: novarocks_coordination_types::ExecutionFailure::from_input(
                     novarocks_attempt::port_projection::owner_failure(),
                 ),
-                unknown_participations: Box::new([]),
+                unknown_node_executions: Box::new([]),
                 unresolved_actions: vec![action(81)].into_boxed_slice(),
             },
         };

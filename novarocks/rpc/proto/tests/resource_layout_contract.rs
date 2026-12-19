@@ -357,6 +357,20 @@ fn actual_field<T>(layout: &RustLayout, value: &T) {
 }
 
 #[test]
+fn connector_binding_layout_keeps_the_retired_number_visible_to_wire_preflight() {
+    let binding = novarocks_proto::physical_package_v2::ConnectorBindingDefinition::default();
+    let object = actual_object(&binding);
+    assert_eq!(object.reserved, &[(3, 4)]);
+    assert_eq!(object.fields.len(), 3);
+    actual_field(&field_named(object, "id").rust, &binding.id);
+    actual_field(
+        &field_named(object, "connector_name").rust,
+        &binding.connector_name,
+    );
+    actual_field(&field_named(object, "catalog").rust, &binding.catalog);
+}
+
+#[test]
 fn target_layouts_follow_real_hash_maps_bytes_and_automatic_recursive_boxing() {
     let reference = common::TypeDesc {
         value_binding_id: Some(0),

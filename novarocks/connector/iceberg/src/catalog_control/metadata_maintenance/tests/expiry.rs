@@ -98,7 +98,7 @@ fn expiry_reprepares_when_a_real_drop_removes_an_observed_branch() {
     assert_eq!(receipt.intent_digest(), plan.intent_digest());
     assert_eq!(receipt.summary().affected_versions, 1);
     let evidence: IcebergMetadataMaintenanceReceiptV1 =
-        serde_json::from_slice(receipt.provider_payload()).unwrap();
+        serde_json::from_slice(receipt.connector_payload()).unwrap();
     assert_eq!(evidence.attempt_ordinal, 1);
     assert_eq!(evidence.base_snapshot_id, Some(head));
     assert_eq!(evidence.snapshot_id, Some(head));
@@ -425,7 +425,7 @@ fn expiry_race_ref_session(
 
 fn expiry_race_table_identity(refs: &ConnectorCatalogMutationSession) -> ConnectorTableIdentity {
     ConnectorTableIdentity {
-        instance_id: refs.descriptor().instance_id.clone(),
+        catalog_name: refs.descriptor().catalog_name.clone(),
         namespace: "maintenance_test".into(),
         table: "t".into(),
     }
@@ -790,7 +790,7 @@ fn gc_disabled_real_lease_refuses_before_send_and_preserves_shared_source_rows_a
             }
         }
         assert_eq!(contents.len(), 2);
-        let provider = || {
+        let connector = || {
             crate::metadata::IcebergMetadata::new(
                 base.descriptor.clone(),
                 key.incarnation,
@@ -798,7 +798,7 @@ fn gc_disabled_real_lease_refuses_before_send_and_preserves_shared_source_rows_a
             )
         };
         let copied_snapshot = crate::commit::run::append_contents_for_test(
-            provider(),
+            connector(),
             copy,
             contents,
             "main".into(),
@@ -1019,7 +1019,7 @@ fn gc_disabled_real_lease_refuses_before_send_and_preserves_shared_source_rows_a
             observed.fetch_add(1, Ordering::SeqCst);
         }),
     ));
-    let handle = ConnectorTableHandle::try_new(key.instance_id.clone(), Bytes::from_static(
+    let handle = ConnectorTableHandle::try_new(key.catalog_name.clone(), Bytes::from_static(
         br#"{"namespace":"maintenance_test","table":"snapshot_copy","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#,
     )).unwrap();
     let plan = executor
@@ -1040,7 +1040,7 @@ fn gc_disabled_real_lease_refuses_before_send_and_preserves_shared_source_rows_a
             ),
         )
         .unwrap();
-    let fixed_payload = plan.provider_payload().clone();
+    let fixed_payload = plan.connector_payload().clone();
     let fixed_intent = plan.intent_digest();
     let outcome = executor
         .block_on(lease.execute(
@@ -1054,7 +1054,7 @@ fn gc_disabled_real_lease_refuses_before_send_and_preserves_shared_source_rows_a
     assert!(failure.message().contains("gc.enabled is false"));
     assert_eq!(cleanup, ExternalMutationFinalization::Complete);
     assert_eq!(sends.load(Ordering::SeqCst), 0);
-    assert_eq!(plan.provider_payload(), &fixed_payload);
+    assert_eq!(plan.connector_payload(), &fixed_payload);
     assert_eq!(plan.intent_digest(), fixed_intent);
     let current = executor.block_on(
         crate::catalog::admission_test_support::load_static_fixture_table(
@@ -1149,7 +1149,7 @@ fn expire_conflict_reloads_policy_without_accumulating_old_candidates_or_changin
     )
     .unwrap();
     let plan = executor.block_on(lease.plan_maintenance(request)).unwrap();
-    let payload = plan.provider_payload().clone();
+    let payload = plan.connector_payload().clone();
     let intent = plan.intent_digest();
     let outcome = executor
         .block_on(lease.execute(
@@ -1165,9 +1165,9 @@ fn expire_conflict_reloads_policy_without_accumulating_old_candidates_or_changin
     assert_eq!(effect, ExternalMutationEffect::NoOp);
     assert_eq!(receipt.summary().affected_versions, 0);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let attempt: serde_json::Value = serde_json::from_slice(receipt.provider_payload()).unwrap();
+    let attempt: serde_json::Value = serde_json::from_slice(receipt.connector_payload()).unwrap();
     assert_eq!(attempt["attempt_ordinal"], 1);
-    assert_eq!(plan.provider_payload(), &payload);
+    assert_eq!(plan.connector_payload(), &payload);
     assert_eq!(plan.intent_digest(), intent);
     assert_eq!(receipt.plan_digest(), plan.plan_digest());
     assert_eq!(receipt.intent_digest(), intent);
@@ -1181,7 +1181,7 @@ fn expire_conflict_reloads_policy_without_accumulating_old_candidates_or_changin
 }
 
 fn explicit_expiry_request(
-    key: &ConnectorProviderBindingKey,
+    key: &LocalConnectorBindingKey,
     clean_expired_metadata: bool,
 ) -> ConnectorMetadataMaintenancePlanningRequest {
     use novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute;
@@ -1398,7 +1398,7 @@ fn clean_expired_metadata_replans_dictionary_only_commit_on_confirmed_conflict()
         .block_on(lease.plan_maintenance(explicit_expiry_request(&key, true)))
         .unwrap();
     let payload: IcebergMetadataMaintenancePlanPayloadV1 =
-        decode_canonical_json(plan.provider_payload(), "explicit expiry plan").unwrap();
+        decode_canonical_json(plan.connector_payload(), "explicit expiry plan").unwrap();
     assert_eq!(payload.version, 3);
     assert_eq!(payload.retain_last, Some(2));
     let outcome = executor
@@ -1584,7 +1584,7 @@ fn explicit_expiry_freezes_default_keep_count_when_retry_observes_a_new_table_pr
         .block_on(lease.plan_maintenance(explicit_expiry_request(&key, false)))
         .unwrap();
     let payload: IcebergMetadataMaintenancePlanPayloadV1 = decode_canonical_json(
-        plan.provider_payload(),
+        plan.connector_payload(),
         "explicit expiry plan default count",
     )
     .unwrap();

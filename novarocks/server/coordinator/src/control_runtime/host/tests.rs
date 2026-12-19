@@ -1433,7 +1433,7 @@ async fn installed_host_opens_membership_only_after_start_and_retires_each_index
     use novarocks_cluster_types::WorkerProcessId;
     use novarocks_control_runtime::coalescing_input::CoalescingInput;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-    use novarocks_execution_types::{ParticipationRef, RuntimeEndpoint};
+    use novarocks_execution_types::{NodeExecutionRef, RuntimeEndpoint};
     use novarocks_query::api::{
         WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
     };
@@ -1511,7 +1511,7 @@ async fn installed_host_opens_membership_only_after_start_and_retires_each_index
     };
     let (startup, mut ready) =
         AttemptStartupSource::new(registration.clone(), standing(actor, InputClass::Lifecycle));
-    let participant = ParticipationRef::new(
+    let participant = NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(1, 1), AttemptId::new(1).unwrap()).unwrap(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
@@ -1519,7 +1519,7 @@ async fn installed_host_opens_membership_only_after_start_and_retires_each_index
     let membership = MembershipTarget::register(
         registration.clone(),
         Arc::from([FrozenMember {
-            participation: participant,
+            node_execution: participant,
             endpoint: RuntimeEndpoint::new("127.0.0.1", 19091).unwrap(),
             observation: None,
         }]),

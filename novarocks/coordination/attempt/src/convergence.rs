@@ -19,10 +19,10 @@
 //! endpoint evidence nor a timer represents the local host's actual exit.
 use crate::graph::TaskGraph;
 use novarocks_coordination_types::{
-    AttemptConvergenceClosure as Closure, AttemptParticipationConvergence as Evidence,
+    AttemptConvergenceClosure as Closure, AttemptNodeExecutionConvergence as Evidence,
     AttemptRequestToken as Token, MonotonicInstant as Time,
 };
-use novarocks_execution_types::ParticipationRef as Part;
+use novarocks_execution_types::NodeExecutionRef as Part;
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug)]
@@ -40,7 +40,7 @@ pub(crate) struct RemoteConvergence {
 impl RemoteConvergence {
     pub(crate) fn new(graph: &TaskGraph) -> Self {
         Self {
-            exact: graph.participations().copied().collect(),
+            exact: graph.node_executions().copied().collect(),
             end: None,
             evidence: BTreeMap::new(),
             requests: BTreeMap::new(),
@@ -72,7 +72,7 @@ impl RemoteConvergence {
             Closure::Evidence(self.evidence.iter().map(|(&p, &v)| (p, v)).collect())
         } else if now >= end {
             Closure::RemoteTrackingEnded {
-                exact_participations: self.exact.clone(),
+                exact_node_executions: self.exact.clone(),
             }
         } else {
             return None;

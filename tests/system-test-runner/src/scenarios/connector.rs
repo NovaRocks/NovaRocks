@@ -4,7 +4,7 @@ mod storage_control_plan;
 #[path = "connector_control_plan.rs"]
 pub(super) mod connector_control_plan;
 
-use super::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST, PROVIDER_FIXTURE};
+use super::declarations::{CONNECTOR_FIXTURE, DOCKER_ENVIRONMENT, PRIVATE_REST};
 use crate::scenario::{ScenarioFixture, ScenarioObservation};
 pub(super) use connector_control_plan::with_cleanup;
 use connector_control_plan::{
@@ -54,8 +54,8 @@ const CONNECTOR_READER_OPEN: &str = novarocks_observation_markers::CONNECTOR_UNI
 /// The task protocol's abort marker, emitted where the abort actually
 /// applied. It replaces `NOVAROCKS_QUERY_LIFECYCLE_ABORT`, which only the
 /// retired chain emits and which a production query no longer reaches.
-const PARTICIPATION_ABORT_APPLIED: &str =
-    novarocks_observation_markers::PARTICIPATION_ABORT_APPLIED;
+const NODE_EXECUTION_ABORT_APPLIED: &str =
+    novarocks_observation_markers::NODE_EXECUTION_ABORT_APPLIED;
 const VENDED_BEARER_ENV: &str = "NOVAROCKS_VENDED_REST_BEARER";
 const VENDED_COORDINATOR_BEARER: &str = "novarocks-vending-coordinator";
 const VENDED_READ_WRITE_CATALOG: &str = "vended_rest_catalog";
@@ -77,7 +77,7 @@ const VENDED_FAULT_SETUP_CATALOG: &str = "cad2_setup_catalog";
 const CATALOG_INSTALL_STARTED: &str = novarocks_observation_markers::CATALOG_INSTALL_STARTED;
 /// One selected Backend's cold install was failed by the runner's trigger.
 const CATALOG_INSTALL_FAILED: &str = novarocks_observation_markers::CATALOG_INSTALL_FAILED;
-/// A provider bind produced one catalog runtime. Protocol-neutral and live:
+/// A connector bind produced one catalog runtime. Protocol-neutral and live:
 /// it is emitted by the catalog manager's factory set, which both the retired
 /// chain and the task protocol drive, and it is the fact "this catalog is
 /// usable here" actually consists of.
@@ -89,12 +89,12 @@ const CATALOG_RUNTIME_MATERIALIZED: &str =
 /// that installed its context's catalogs returned.
 const TASK_CREATE_APPLIED: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
 /// The task protocol's establish acknowledgement drop, and the marker its
-/// claim prints. It replaces the retired `InitAck` drop: `ParticipationCreationHeader`
+/// claim prints. It replaces the retired `InitAck` drop: `NodeExecutionCreationHeader`
 /// is where a query's catalog bindings cross the boundary, so it is the
 /// operation whose lost answer could make one Backend install twice.
-const PARTICIPATION_HEADER_ACK_DROP: &str = "participation-creation-header-ack-drop";
-const PARTICIPATION_HEADER_ACK_DROPPED_MARKER: &str =
-    novarocks_observation_markers::PARTICIPATION_HEADER_ACK_DROPPED;
+const NODE_EXECUTION_HEADER_ACK_DROP: &str = "node-execution-creation-header-ack-drop";
+const NODE_EXECUTION_HEADER_ACK_DROPPED_MARKER: &str =
+    novarocks_observation_markers::NODE_EXECUTION_HEADER_ACK_DROPPED;
 /// The one Backend the injected catalog-install failure and the dropped
 /// establish acknowledgement are armed on.
 ///
@@ -102,10 +102,10 @@ const PARTICIPATION_HEADER_ACK_DROPPED_MARKER: &str =
 /// process its evidence must come from, and nothing here assumes how many
 /// Backends a plan reaches.
 const CATALOG_FAILURE_BACKEND: usize = 1;
-const TYPED_SPLIT_ACCEPTED: &str = novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED;
-const TYPED_SPLIT_NO_MORE: &str = novarocks_observation_markers::TASK_SPLIT_NO_MORE;
-const TYPED_PAGE_SOURCE_OPEN: &str = novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_OPEN;
-const TYPED_PAGE_SOURCE_CLOSE: &str = novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_CLOSE;
+use novarocks_observation_markers::{
+    CONNECTOR_PAGE_SOURCE_CLOSE, CONNECTOR_PAGE_SOURCE_OPEN, TASK_SPLIT_ASSIGNMENT_ACCEPTED,
+    TASK_SPLIT_NO_MORE,
+};
 const CONNECTOR_READER_CLOSE: &str = novarocks_observation_markers::CONNECTOR_UNIT_READER_CLOSE;
 const FILE_CACHE_KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
 const FILE_CACHE_BYTES: u64 = 64 * 1024 * 1024;
@@ -143,7 +143,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(AccessDomainCacheIsolation::default()),
         Box::new(PredicatePageIndexPruning),
         Box::new(StaticPageIndexDefaults::default()),
-        Box::new(TypedReadData::default()),
+        Box::new(IcebergScanData::default()),
         Box::new(MultiSplitDop::default()),
     ]
 }
@@ -257,7 +257,7 @@ impl Scenario for MultiSplitDop {
                 .with_context(|| format!("read UEA-5D multi-split fixture at DOP {dop}"))?;
                 ensure!(
                     rows == [(300_000, 45_000_150_000)],
-                    "DOP {dop} typed read returned {rows:?}, expected count and sum"
+                    "DOP {dop} connector read returned {rows:?}, expected count and sum"
                 );
 
                 let logs = wait_for_backend_logs_while(
@@ -270,20 +270,20 @@ impl Scenario for MultiSplitDop {
                             .iter()
                             .map(|log| (*log).to_owned())
                             .collect::<Vec<_>>();
-                        Ok(assert_typed_split_evidence(&added).is_ok())
+                        Ok(assert_connector_split_evidence(&added).is_ok())
                     },
                 )?;
                 let added = appended_since(&logs, &before, "UEA-5D DOP read")?
                     .into_iter()
                     .map(str::to_owned)
                     .collect::<Vec<_>>();
-                assert_typed_split_evidence(&added)?;
+                assert_connector_split_evidence(&added)?;
                 let actual_dop_marker = format!("dop={dop}");
                 ensure!(
                     added.iter().any(|log| {
                         let scan_instances = log
                             .lines()
-                            .filter(|line| line.contains(TYPED_SPLIT_ACCEPTED))
+                            .filter(|line| line.contains(TASK_SPLIT_ASSIGNMENT_ACCEPTED))
                             .filter_map(|line| line.split_once("task_key=").map(|(_, rest)| rest))
                             .filter_map(|rest| rest.split_whitespace().next())
                             .collect::<Vec<_>>();
@@ -306,10 +306,10 @@ impl Scenario for MultiSplitDop {
                         .map(|log| {
                             log.lines()
                                 .filter(|line| {
-                                    line.contains(TYPED_SPLIT_ACCEPTED)
-                                        || line.contains(TYPED_SPLIT_NO_MORE)
-                                        || line.contains(TYPED_PAGE_SOURCE_OPEN)
-                                        || line.contains(TYPED_PAGE_SOURCE_CLOSE)
+                                    line.contains(TASK_SPLIT_ASSIGNMENT_ACCEPTED)
+                                        || line.contains(TASK_SPLIT_NO_MORE)
+                                        || line.contains(CONNECTOR_PAGE_SOURCE_OPEN)
+                                        || line.contains(CONNECTOR_PAGE_SOURCE_CLOSE)
                                         || line.contains(
                                             novarocks_observation_markers::TASK_PREPARED_DOP,
                                         )
@@ -341,18 +341,18 @@ impl Scenario for MultiSplitDop {
     }
 }
 
-/// Proves a typed connector read works on the real 1FE+3BE topology, and that
+/// Proves a connector read works on the real 1FE+3BE topology, and that
 /// its splits are delivered at runtime rather than frozen into the plan.
 ///
 /// A correct result alone would not show that: a single backend reading every
 /// file would produce exactly the same rows. The evidence that distinguishes
 /// the two is which processes accepted split assignments.
 #[derive(Default)]
-struct TypedReadData {
+struct IcebergScanData {
     controls: connector_control_plan::Owner,
 }
 
-impl TypedReadData {
+impl IcebergScanData {
     fn control_recipe() -> Recipe {
         Recipe::statements(vec![Spec::observed(
             count_sql("typed_read_catalog", "typed_read_db", "typed_read_data"),
@@ -361,7 +361,7 @@ impl TypedReadData {
     }
 }
 
-impl Scenario for TypedReadData {
+impl Scenario for IcebergScanData {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("iceberg.read")
     }
@@ -372,12 +372,12 @@ impl Scenario for TypedReadData {
             .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
-                "reader and Task protocol for the typed Iceberg read",
+                "reader and Task protocol for the Iceberg scan",
             ))
     }
 
     fn name(&self) -> &'static str {
-        "connector/iceberg-typed-read-data"
+        "connector/iceberg-scan-data"
     }
 
     fn child_environment(&self) -> CrossProcessChildEnvironment {
@@ -411,7 +411,7 @@ impl Scenario for TypedReadData {
             const CATALOG: &str = "typed_read_catalog";
             const DATABASE: &str = "typed_read_db";
             const TABLE: &str = "typed_read_data";
-            let warehouse = create_warehouse(context, "iceberg-typed-read-data")?;
+            let warehouse = create_warehouse(context, "iceberg-scan-data")?;
 
             // Three files, three backends: fewer splits than backends could not
             // show distribution even if it worked.
@@ -427,7 +427,7 @@ impl Scenario for TypedReadData {
             check_cache_read(context, &mut control, &query, "reset", CacheRead::Hit)?;
 
             let counted_query = count_sql(CATALOG, DATABASE, TABLE);
-            context.action("read every row through the typed connector stack");
+            context.action("read every row through the connector stack");
             let counted: Vec<i64> = connector_control_plan::query(
                 context,
                 &self.controls.take(0)?,
@@ -435,30 +435,31 @@ impl Scenario for TypedReadData {
                 &counted_query,
             )
             .and_then(|result| connector_bigint_rows(result).map_err(anyhow::Error::from))
-            .context("count rows through the typed connector read")?;
+            .context("count rows through the connector read")?;
             if counted != [300_000] {
-                bail!("typed connector read returned {counted:?} rows, expected [300000]");
+                bail!("connector read returned {counted:?} rows, expected [300000]");
             }
             // A count alone can be right while the values are not; the sum pins
             // which rows were read, not just how many.
             let summed: Vec<i64> = control
                 .execute(query)
                 .and_then(connector_bigint_rows)
-                .context("sum values through the typed connector read")?;
+                .context("sum values through the connector read")?;
             if summed != [45_000_150_000] {
-                bail!("typed connector read summed {summed:?}, expected [45000150000]");
+                bail!("connector read summed {summed:?}, expected [45000150000]");
             }
 
             context.action("assert splits reached more than one backend process");
-            let logs = wait_for_backend_logs(context, "observe typed split assignments", |logs| {
-                logs.iter()
-                    .filter(|log| log.contains(TYPED_SPLIT_ACCEPTED))
-                    .count()
-                    >= 2
-            })?;
-            assert_typed_split_evidence(&logs)?;
+            let logs =
+                wait_for_backend_logs(context, "observe connector split assignments", |logs| {
+                    logs.iter()
+                        .filter(|log| log.contains(TASK_SPLIT_ASSIGNMENT_ACCEPTED))
+                        .count()
+                        >= 2
+                })?;
+            assert_connector_split_evidence(&logs)?;
 
-            await_resource_convergence(context, &baseline, "typed connector read")?;
+            await_resource_convergence(context, &baseline, "connector read")?;
             check_worker_caches(context, FILE_CACHE_BYTES, &logs)?;
             Ok(())
         })()
@@ -637,7 +638,7 @@ fn check_worker_caches(
             sample("novarocks_memory_pool_accounted_bytes")?.context("missing pool accounting")?;
         let residual =
             sample("novarocks_memory_pool_residual_bytes")?.context("missing pool residual")?;
-        let splits = log.matches(TYPED_SPLIT_ACCEPTED).count();
+        let splits = log.matches(TASK_SPLIT_ASSIGNMENT_ACCEPTED).count();
         context.action(format!(
             "BE[{index}] split_assignments={splits} cache_enabled={enabled} budget={reserved} indexed={indexed} tagged={tagged:?} excess={excess:?} pool={pool} accounted={accounted} residual={residual}"
         ));
@@ -680,22 +681,22 @@ fn check_worker_caches(
 /// Counting opens against closes is what separates "read and released" from
 /// "read and leaked"; counting accepted backends is what separates a
 /// distributed read from one backend doing all of it.
-fn assert_typed_split_evidence(logs: &[String]) -> Result<()> {
+fn assert_connector_split_evidence(logs: &[String]) -> Result<()> {
     let mut accepting_backends = 0_usize;
     for (index, log) in logs.iter().enumerate() {
-        let accepted = log.matches(TYPED_SPLIT_ACCEPTED).count();
+        let accepted = log.matches(TASK_SPLIT_ASSIGNMENT_ACCEPTED).count();
         if accepted == 0 {
             continue;
         }
         accepting_backends += 1;
-        if !log.contains(TYPED_SPLIT_NO_MORE) {
+        if !log.contains(TASK_SPLIT_NO_MORE) {
             bail!(
                 "BE[{index}] accepted {accepted} split assignments but was never told the \
                  assignment is terminal, so its scan could still be waiting"
             );
         }
-        let opens = log.matches(TYPED_PAGE_SOURCE_OPEN).count();
-        let closes = log.matches(TYPED_PAGE_SOURCE_CLOSE).count();
+        let opens = log.matches(CONNECTOR_PAGE_SOURCE_OPEN).count();
+        let closes = log.matches(CONNECTOR_PAGE_SOURCE_CLOSE).count();
         if opens == 0 {
             bail!(
                 "BE[{index}] accepted {accepted} split assignments and opened no page source: \
@@ -1033,7 +1034,7 @@ impl CatalogReadyLifecycle {
             ),
             Spec::observed(count_sql(catalog, database, table), &[MATERIAL, LIFECYCLE]),
             Spec::observed(count_sql(catalog, database, table), &[MATERIAL])
-                .fault(1, PARTICIPATION_HEADER_ACK_DROP),
+                .fault(1, NODE_EXECUTION_HEADER_ACK_DROP),
         ])
     }
 }
@@ -1128,7 +1129,7 @@ impl Scenario for CatalogReadyLifecycle {
                     cancelled,
                     "observe a held cold catalog install",
                 )?;
-                // The hold is before the provider bind, so nothing may be usable yet.
+                // The hold is before the connector bind, so nothing may be usable yet.
                 // This is the assertion that gives the whole phase its meaning: it is
                 // checked against a marker this same scenario later observes
                 // appearing, so it cannot pass because the marker has no emitter.
@@ -1165,9 +1166,9 @@ impl Scenario for CatalogReadyLifecycle {
                 //
                 // And it must precede lifting the hold: the held install ends on
                 // either the abort or the hold file, so lifting the file first would
-                // let a cancellation that had not arrived yet race a provider bind
+                // let a cancellation that had not arrived yet race a connector bind
                 // that then really would make the catalog usable.
-                wait_for_participation_abort_on(
+                wait_for_node_execution_abort_on(
                     context,
                     &before_cancel,
                     &installing,
@@ -1393,7 +1394,7 @@ impl Scenario for CatalogReadyLifecycle {
             // A dropped establish acknowledgement is recovered by replaying the
             // exact establish, and the replay must not build a second runtime.
             //
-            // This replaced the retired InitAck drop: `ParticipationCreationHeader` is
+            // This replaced the retired InitAck drop: `NodeExecutionCreationHeader` is
             // where the task protocol carries a query's catalog bindings, so it is
             // the operation whose lost answer can make a backend install twice.
             control
@@ -1404,7 +1405,7 @@ impl Scenario for CatalogReadyLifecycle {
             let before_replay = backend_log_snapshots(context)?;
             let before_ack_drop = context.handle().be_log_count(
                 CATALOG_FAILURE_BACKEND,
-                PARTICIPATION_HEADER_ACK_DROPPED_MARKER,
+                NODE_EXECUTION_HEADER_ACK_DROPPED_MARKER,
             )?;
             context.action("retry the exact cold establish after its acknowledgement is dropped");
             let rows: Vec<i64> = connector_control_plan::query(
@@ -1431,11 +1432,11 @@ impl Scenario for CatalogReadyLifecycle {
             // no byte cursor or ordering across the two streams is inferred.
             let after_ack_drop = context.handle().be_log_count(
                 CATALOG_FAILURE_BACKEND,
-                PARTICIPATION_HEADER_ACK_DROPPED_MARKER,
+                NODE_EXECUTION_HEADER_ACK_DROPPED_MARKER,
             )?;
             ensure!(
                 after_ack_drop.checked_sub(before_ack_drop) == Some(1),
-                "BE[{CATALOG_FAILURE_BACKEND}] must emit exactly one {PARTICIPATION_HEADER_ACK_DROPPED_MARKER} in the selected replay window; before={before_ack_drop}, after={after_ack_drop}",
+                "BE[{CATALOG_FAILURE_BACKEND}] must emit exactly one {NODE_EXECUTION_HEADER_ACK_DROPPED_MARKER} in the selected replay window; before={before_ack_drop}, after={after_ack_drop}",
             );
             assert_catalog_runtime_built_at_most_once(&before_replay, &after_replay, CATALOG)?;
             // A prepared task with no registered fragment must release its query
@@ -1682,7 +1683,7 @@ impl Scenario for VendedRestReadWritePem {
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
                 "reader for the vended credential read-back",
             ))
@@ -1919,7 +1920,7 @@ impl Scenario for VendedRestWriteOutcomePem {
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
     }
 
     fn name(&self) -> &'static str {
@@ -2224,7 +2225,7 @@ impl Scenario for VendedRestPostPublishAnswerPem {
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
     }
 
     fn name(&self) -> &'static str {
@@ -2556,7 +2557,7 @@ impl Scenario for VendedRestRefreshPem {
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
                 "scoped refresh, write and read statements",
             ))
@@ -2737,7 +2738,7 @@ impl Scenario for VendedRestRefreshPem {
         // so the assertion below is attributable to the one long read.
         await_resource_convergence(context, &baseline, "short-TTL vended setup writes")?;
 
-        // A single file gives the split-assignment driver one destination: the
+        // A single file gives the split-assignment scheduler one destination: the
         // first admitted scan task (BE[0]). Observe its real authority before
         // arming the fixture, then make only that consumer request new material.
         const TARGET_TABLE: &str = "vended_refresh_target";
@@ -2885,6 +2886,7 @@ impl Scenario for VendedRestRefreshPem {
         // each BE may reuse or refresh its own process-lived authority.
         context.action("start one long-running vended read on all three Backends");
         let read_baseline_logs = backend_log_snapshots(context)?;
+        let subscription_baseline = subscription_logs(context)?;
         let held_sql = storage_control_plan::held_sql(CATALOG, DATABASE, TABLE);
         let observed_read = storage_control_plan::HeldRead::start(
             context,
@@ -2917,6 +2919,7 @@ impl Scenario for VendedRestRefreshPem {
                 "verify every Backend continues the same vended read",
                 &read_baseline_logs,
                 &reader_opened,
+                &subscription_baseline,
                 AwaitedRead::new(target, "the three-BE vended read"),
             )?;
             if let Ok(result) = target.done.try_recv() {
@@ -3046,7 +3049,7 @@ impl Scenario for VendedCredentialFaultPem {
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
                 "selected vended credential fault phase",
             ))
@@ -3466,7 +3469,7 @@ impl Scenario for VendedCredentialFaultPem {
                     )?;
                     self.with_fixture(|fixture| fixture.proxy.release_targeted_refresh())?;
                     context.record_phase_observation(
-                        "targeted_provider_deadline",
+                        "targeted_connector_deadline",
                         1,
                         1,
                         1,
@@ -3493,7 +3496,7 @@ impl Scenario for VendedCredentialFaultPem {
                     let discarded_after = debug_close_counter(&late, "late_results_discarded")?;
                     ensure!(
                         applied_after == applied_before && discarded_after > discarded_before,
-                        "closed authority did not fence its late provider result: closed={closed:?}, late={late:?}"
+                        "closed authority did not fence its late connector result: closed={closed:?}, late={late:?}"
                     );
                     let error = read_result
                         .recv_timeout(context.remaining("await closed authority waiter")?)
@@ -4673,7 +4676,7 @@ impl Scenario for StaticPageIndexDefaults {
                             line.contains(CONNECTOR_READER_CLOSE)
                                 && line
                                     .split_whitespace()
-                                    .any(|part| part == "instance=cfg3e_page_index")
+                                    .any(|part| part == "catalog_name=cfg3e_page_index")
                         })
                         .collect()
                 })
@@ -4840,18 +4843,16 @@ impl Scenario for PredicatePageIndexPruning {
                 );
             }
 
-            context.action("assert EXPLAIN ANALYZE surfaces typed connector scan activity");
+            context.action("assert EXPLAIN ANALYZE surfaces connector scan activity");
             let explain: Vec<String> = control
                 .execute(format!("EXPLAIN ANALYZE {select}"))
                 .and_then(connector_text_rows)
-                .context("collect typed connector EXPLAIN ANALYZE profile")?;
+                .context("collect connector EXPLAIN ANALYZE profile")?;
             let explain = explain.join("\n");
-            if !explain.contains("TypedConnectorMetrics:") {
-                bail!(
-                    "page-index EXPLAIN ANALYZE has no typed connector metrics; profile={explain}"
-                );
+            if !explain.contains("ConnectorMetrics:") {
+                bail!("page-index EXPLAIN ANALYZE has no connector metrics; profile={explain}");
             }
-            assert_positive_profile_counter(&explain, "TypedConnectorPageSourcesOpened")?;
+            assert_positive_profile_counter(&explain, "ConnectorPageSourcesOpened")?;
             Ok(())
         })()
     }
@@ -4899,7 +4900,7 @@ impl Scenario for CatalogVersionDrain {
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = connector_control_plan::launch_config();
-        // The old reader's scan-side filter holds its pipeline driver in SLEEP.
+        // The old reader's scan-side filter holds its driver in SLEEP.
         // Reserve a second driver worker so the replacement query can run before
         // cancellation; this scenario verifies concurrent catalog versions.
         launch.config_overlay.set(
@@ -5462,14 +5463,14 @@ fn static_catalog_profile(control: &mut SqlSession, query: &str) -> Result<Strin
         let rows: Vec<String> = control
             .execute(format!("EXPLAIN ANALYZE {query}"))
             .and_then(connector_text_rows)
-            .with_context(|| format!("profile {query} through typed connector"))?;
+            .with_context(|| format!("profile {query} through connector"))?;
         let profile = rows.join("\n");
-        if profile.contains("TypedConnectorMetrics:") {
+        if profile.contains("ConnectorMetrics:") {
             return Ok(profile);
         }
         if std::time::Instant::now() >= deadline {
             bail!(
-                "static credential query {query} EXPLAIN ANALYZE has no typed connector metrics after bounded metadata visibility wait; profile={profile}"
+                "static credential query {query} EXPLAIN ANALYZE has no connector metrics after bounded metadata visibility wait; profile={profile}"
             );
         }
         thread::sleep(Duration::from_millis(100));
@@ -5479,7 +5480,7 @@ fn static_catalog_profile(control: &mut SqlSession, query: &str) -> Result<Strin
 fn assert_static_reader_opened_on_every_backend(logs: &[String], catalog: &str) -> Result<()> {
     for (index, log) in logs.iter().enumerate() {
         if reader_open_lines(log, catalog).next().is_none() {
-            bail!("BE[{index}] did not open a typed reader for static catalog {catalog}");
+            bail!("BE[{index}] did not open a connector reader for static catalog {catalog}");
         }
     }
     Ok(())
@@ -5730,7 +5731,7 @@ fn wait_for_open_reader_on_every_backend(
     catalog: &str,
     operation: &str,
 ) -> Result<Vec<String>> {
-    let marker = format!("{CONNECTOR_READER_OPEN} provider=iceberg instance={catalog}");
+    let marker = format!("{CONNECTOR_READER_OPEN} connector_name=iceberg catalog_name={catalog}");
     wait_for_backend_logs(context, operation, |logs| {
         logs.iter().all(|log| log.contains(&marker))
     })
@@ -5763,9 +5764,12 @@ fn wait_for_subscription_progress_on_every_backend(
     operation: &str,
     before_read: &[String],
     opened: &[String],
+    subscription_baseline: &[String],
     awaited: AwaitedRead<'_>,
 ) -> Result<Vec<String>> {
-    use novarocks_observation_markers::{PARTICIPATION_HEADER_APPLIED, PARTICIPATION_SUBSCRIPTION};
+    use novarocks_observation_markers::{
+        NODE_EXECUTION_HEADER_APPLIED, NODE_EXECUTION_SUBSCRIPTION,
+    };
     fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
         line.split_ascii_whitespace()
             .find_map(|item| item.strip_prefix(key))
@@ -5775,7 +5779,7 @@ fn wait_for_subscription_progress_on_every_backend(
     for log in headers {
         let mut applied = log
             .lines()
-            .filter(|line| line.contains(PARTICIPATION_HEADER_APPLIED));
+            .filter(|line| line.contains(NODE_EXECUTION_HEADER_APPLIED));
         identities.insert(
             field(
                 applied
@@ -5798,43 +5802,55 @@ fn wait_for_subscription_progress_on_every_backend(
     let execution = identities
         .pop_first()
         .context("missing vended read identity")?;
-    let opened = opened.to_vec();
-    let before_read = before_read.to_vec();
-    wait_for_backend_logs_while(context, operation, Some(awaited), move |logs| {
-        let current = appended_since(logs, &before_read, "for the original subscription")?;
-        let after = appended_since(logs, &opened, "for a bookmark after opening the readers")?;
-        Ok(current.iter().zip(after).all(|(log, recent)| {
-            let belongs = |line: &str| {
-                line.contains(PARTICIPATION_SUBSCRIPTION)
-                    && field(line, "execution_id=") == Some(execution.as_str())
-            };
-            recent.lines().any(|line| {
-                if !belongs(line) || field(line, "event=") != Some("bookmark") {
-                    return false;
-                }
-                let (Some(generation), Some(connection)) =
-                    (field(line, "generation="), field(line, "connection_id="))
-                else {
-                    return false;
+    // The header and reader observations are on stdout. Subscription frames
+    // are on stderr, so take a separate cursor after all readers have opened.
+    let after_open = subscription_logs(context)?;
+    wait_for_backend_stream_while(
+        context,
+        operation,
+        Some(awaited),
+        subscription_logs,
+        |logs| {
+            let current =
+                appended_since(logs, subscription_baseline, "for the original subscription")?;
+            let after = appended_since(
+                logs,
+                &after_open,
+                "for a bookmark after opening the readers",
+            )?;
+            Ok(current.iter().zip(after).all(|(log, recent)| {
+                let belongs = |line: &str| {
+                    line.contains(NODE_EXECUTION_SUBSCRIPTION)
+                        && field(line, "execution_id=") == Some(execution.as_str())
                 };
-                let mut caught_up = false;
-                let mut progressed = false;
-                for frame in log.lines().filter(|frame| {
-                    belongs(frame)
-                        && field(frame, "generation=") == Some(generation)
-                        && field(frame, "connection_id=") == Some(connection)
-                }) {
-                    match field(frame, "event=") {
-                        Some("caught_up") => caught_up = true,
-                        Some("bookmark") if caught_up => progressed = true,
-                        Some("exited") => return false,
-                        _ => {}
+                recent.lines().any(|line| {
+                    if !belongs(line) || field(line, "event=") != Some("bookmark") {
+                        return false;
                     }
-                }
-                progressed
-            })
-        }))
-    })
+                    let (Some(generation), Some(connection)) =
+                        (field(line, "generation="), field(line, "connection_id="))
+                    else {
+                        return false;
+                    };
+                    let mut caught_up = false;
+                    let mut progressed = false;
+                    for frame in log.lines().filter(|frame| {
+                        belongs(frame)
+                            && field(frame, "generation=") == Some(generation)
+                            && field(frame, "connection_id=") == Some(connection)
+                    }) {
+                        match field(frame, "event=") {
+                            Some("caught_up") => caught_up = true,
+                            Some("bookmark") if caught_up => progressed = true,
+                            Some("exited") => return false,
+                            _ => {}
+                        }
+                    }
+                    progressed
+                })
+            }))
+        },
+    )
 }
 
 fn wait_for_replacement_reader_on_every_backend(
@@ -5955,6 +5971,22 @@ fn wait_for_backend_logs_while(
     awaited: Option<AwaitedRead<'_>>,
     predicate: impl Fn(&[String]) -> Result<bool>,
 ) -> Result<Vec<String>> {
+    wait_for_backend_stream_while(
+        context,
+        operation,
+        awaited,
+        backend_log_snapshots,
+        predicate,
+    )
+}
+
+fn wait_for_backend_stream_while(
+    context: &mut ScenarioContext,
+    operation: &str,
+    awaited: Option<AwaitedRead<'_>>,
+    snapshot: impl Fn(&mut ScenarioContext) -> Result<Vec<String>>,
+    predicate: impl Fn(&[String]) -> Result<bool>,
+) -> Result<Vec<String>> {
     loop {
         // Before the logs: a read that is already over will never add the
         // entry this is waiting for, so its own failure is the answer.
@@ -5963,10 +5995,8 @@ fn wait_for_backend_logs_while(
                 .still_running()
                 .with_context(|| format!("waiting to {operation}"))?;
         }
-        let logs = (0..context.handle().be_count())
-            .map(|index| context.handle().be_stdout_contents(index, usize::MAX))
-            .collect::<Result<Vec<_>>>()
-            .with_context(|| format!("read BE stdout observations while waiting to {operation}"))?;
+        let logs = snapshot(context)
+            .with_context(|| format!("read BE observations while waiting to {operation}"))?;
         if predicate(&logs)? {
             return Ok(logs);
         }
@@ -5984,7 +6014,14 @@ pub(super) fn backend_log_snapshots(context: &mut ScenarioContext) -> Result<Vec
         .context("read Backend stdout observation snapshots")
 }
 
-/// The per-backend stdout observations appended since `before`.
+fn subscription_logs(context: &mut ScenarioContext) -> Result<Vec<String>> {
+    (0..context.handle().be_count())
+        .map(|index| context.handle().be_stderr_contents(index, usize::MAX))
+        .collect::<Result<Vec<_>>>()
+        .context("read Backend stderr subscription snapshots")
+}
+
+/// The per-backend observations appended to the same raw stream since `before`.
 ///
 /// A truncated or replaced stream is an error rather than an empty appendix:
 /// silently resetting a cursor would make absence assertions pass vacuously.
@@ -5995,7 +6032,7 @@ pub(super) fn appended_since<'a>(
 ) -> Result<Vec<&'a str>> {
     ensure!(
         logs.len() == before.len(),
-        "stdout snapshot covers {} Backends but {} are running while checking {moment}",
+        "stream snapshot covers {} Backends but {} are running while checking {moment}",
         before.len(),
         logs.len(),
     );
@@ -6009,7 +6046,7 @@ pub(super) fn appended_since<'a>(
             );
             ensure!(
                 log.starts_with(previous),
-                "BE[{index}] stdout log prefix was replaced while checking {moment}",
+                "BE[{index}] log prefix was replaced while checking {moment}",
             );
             Ok(&log[previous.len()..])
         })
@@ -6035,7 +6072,7 @@ fn first_line_offset(text: &str, matches: impl Fn(&str) -> bool) -> Option<usize
 /// keeps a marker for `catalog_ready_lifecycle_v2` from satisfying an
 /// assertion about `catalog_ready_lifecycle`.
 fn catalog_instance_needle(catalog: &str) -> String {
-    format!("ConnectorInstanceId(\"{catalog}\")")
+    format!("CatalogName(\"{catalog}\")")
 }
 
 /// Waits until at least one Backend has begun a cold catalog install, and
@@ -6085,7 +6122,7 @@ fn wait_for_cold_catalog_install(
 }
 
 /// Waits until every Backend in `backends` has applied this query's abort.
-fn wait_for_participation_abort_on(
+fn wait_for_node_execution_abort_on(
     context: &mut ScenarioContext,
     before: &[String],
     backends: &BTreeSet<usize>,
@@ -6100,7 +6137,7 @@ fn wait_for_participation_abort_on(
             logs.get(index)
                 .zip(before.get(index))
                 .and_then(|(log, previous)| log.get(previous.len()..))
-                .is_some_and(|added| added.contains(PARTICIPATION_ABORT_APPLIED))
+                .is_some_and(|added| added.contains(NODE_EXECUTION_ABORT_APPLIED))
         })
     })
     .map(|_| ())
@@ -6371,7 +6408,7 @@ fn assert_catalog_runtime_built_at_most_once(
 fn assert_no_reader_open_after_abort(logs: &[String]) -> Result<()> {
     let mut aborted_backends = 0_usize;
     for (index, log) in logs.iter().enumerate() {
-        let Some(abort_offset) = log.find(PARTICIPATION_ABORT_APPLIED) else {
+        let Some(abort_offset) = log.find(NODE_EXECUTION_ABORT_APPLIED) else {
             continue;
         };
         aborted_backends += 1;
@@ -6381,7 +6418,7 @@ fn assert_no_reader_open_after_abort(logs: &[String]) -> Result<()> {
     }
     if aborted_backends == 0 {
         bail!(
-            "no backend recorded {PARTICIPATION_ABORT_APPLIED} after KILL QUERY, so the abort \
+            "no backend recorded {NODE_EXECUTION_ABORT_APPLIED} after KILL QUERY, so the abort \
              never reached one"
         );
     }
@@ -6429,8 +6466,8 @@ fn reader_catalog_versions_after(
 fn reader_open_lines<'a>(log: &'a str, catalog: &str) -> impl Iterator<Item = &'a str> {
     log.lines().filter(move |line| {
         line.contains(CONNECTOR_READER_OPEN)
-            && line.contains("provider=iceberg")
-            && line.contains(&format!("instance={catalog}"))
+            && line.contains("connector_name=iceberg")
+            && line.contains(&format!("catalog_name={catalog}"))
     })
 }
 
@@ -6455,7 +6492,7 @@ pub(super) fn observed_reader_catalog_versions(
 /// This is deliberately a monotonic fact rather than the instantaneous
 /// `opens > closes`. One unit reader belongs to one scheduled split and is
 /// closed before the next split's is opened (`novarocks/worker/src/
-/// typed_connector_runtime.rs`), so "a reader is open right now" is a
+/// connector_scan_source.rs`), so "a reader is open right now" is a
 /// per-split window that a poll can miss entirely, on any one of the
 /// Backends. "Opened one since this phase began" is true forever once it
 /// happens, so no poll can miss it -- and unlike a bare "has ever opened"
@@ -6503,8 +6540,8 @@ fn reader_counts_for_catalog_version(log: &str, catalog: &str, version: &str) ->
         log.lines()
             .filter(|line| {
                 line.contains(event)
-                    && line.contains("provider=iceberg")
-                    && line.contains(&format!("instance={catalog}"))
+                    && line.contains("connector_name=iceberg")
+                    && line.contains(&format!("catalog_name={catalog}"))
                     && reader_catalog_version(line) == Some(version)
             })
             .count()
@@ -6518,14 +6555,14 @@ mod tests {
 
     fn open_line(catalog: &str, version: &str, sequence: u32) -> String {
         format!(
-            "{CONNECTOR_READER_OPEN} provider=iceberg instance={catalog} \
+            "{CONNECTOR_READER_OPEN} connector_name=iceberg catalog_name={catalog} \
              catalog_version={version} scheduled_split_sequence_id={sequence}\n"
         )
     }
 
     fn close_line(catalog: &str, version: &str, sequence: u32) -> String {
         format!(
-            "{CONNECTOR_READER_CLOSE} provider=iceberg instance={catalog} \
+            "{CONNECTOR_READER_CLOSE} connector_name=iceberg catalog_name={catalog} \
              catalog_version={version} scheduled_split_sequence_id={sequence}\n"
         )
     }
@@ -6757,7 +6794,7 @@ mod tests {
             assert!(after[0].len() >= before[0].len());
             let error = appended_since(&after, &before, "a replaced stream")
                 .expect_err("replacement must not invent a fresh observation window");
-            assert!(format!("{error:#}").contains("stdout log prefix was replaced"));
+            assert!(format!("{error:#}").contains("log prefix was replaced"));
         }
     }
 

@@ -37,7 +37,7 @@ use novarocks_control_runtime_core::{
 use novarocks_execution_types::{OperationOutcome, TaskIdentity};
 use novarocks_worker_decisions::{
     creation::AdmissionRefusal,
-    participation::{ParticipationInput, PhysicalFact},
+    node_execution::{NodeExecutionInput, PhysicalFact},
     proposal_summary::CutId,
 };
 use std::{
@@ -94,7 +94,7 @@ struct State {
     returns: [ReturnPhase; 2],
     // Exactly the two original authors can refuse a neutral handoff. Losing
     // their owner cannot drop or reinterpret those exact returned payloads.
-    rejected: [Option<ManuallyDrop<ParticipationInput>>; 2],
+    rejected: [Option<ManuallyDrop<NodeExecutionInput>>; 2],
     fault: Option<Fault>,
     failed: bool,
 }
@@ -110,7 +110,7 @@ pub(crate) struct LoadingFailureProgress {
     pub progressed: bool,
     pub retired: bool,
     pub author_return: Option<LoadingAuthorReturn>,
-    pub rejected: [Option<ParticipationInput>; 2],
+    pub rejected: [Option<NodeExecutionInput>; 2],
 }
 #[derive(Clone)]
 pub(crate) struct LoadingEvents(Arc<Custody>);
@@ -306,7 +306,7 @@ impl LoadingEvents {
                 .expect("the original loading sender"),
         )
     }
-    fn send(&self, index: usize, input: ParticipationInput) -> bool {
+    fn send(&self, index: usize, input: NodeExecutionInput) -> bool {
         let sender = self
             .take_sender(index)
             .expect("one handoff per original author");
@@ -316,7 +316,7 @@ impl LoadingEvents {
         &self,
         index: usize,
         sender: TaskCausalSender,
-        input: ParticipationInput,
+        input: NodeExecutionInput,
     ) -> bool {
         let mut sending = AuthorSending {
             events: self.clone(),
@@ -349,7 +349,7 @@ impl LoadingEvents {
             } => {
                 if self.send(
                     LOADED,
-                    ParticipationInput::LoadedTask {
+                    NodeExecutionInput::LoadedTask {
                         task: self.0.task,
                         result: *result,
                         shape,
@@ -392,10 +392,10 @@ impl LoadingEvents {
         // including Abandoned; no successful measurement is guessed.
         if self.send(
             LOADED,
-            ParticipationInput::Loaded {
+            NodeExecutionInput::Loaded {
                 task: self.0.task,
                 result: Err(AdmissionRefusal::Verdict(
-                    OperationOutcome::ParticipationTerminalReceipt,
+                    OperationOutcome::NodeExecutionTerminalReceipt,
                 )),
             },
         ) {
@@ -493,7 +493,7 @@ impl LoadingEvents {
         self.send_taken(
             EXITED,
             sender,
-            ParticipationInput::Physical {
+            NodeExecutionInput::Physical {
                 task: self.0.task,
                 fact: PhysicalFact::LoaderExited,
             },
@@ -551,7 +551,7 @@ impl LoadingEvents {
     /// Transfers the precise refused neutral values to the real failure
     /// custodian. This grants neither Core consumption nor physical exit and
     /// deliberately leaves the original author phases Rejected.
-    pub(crate) fn take_rejected(&self) -> [Option<ParticipationInput>; 2] {
+    pub(crate) fn take_rejected(&self) -> [Option<NodeExecutionInput>; 2] {
         let mut state = self.0.state.lock().expect("original loading event custody");
         std::array::from_fn(|index| state.rejected[index].take().map(ManuallyDrop::into_inner))
     }
@@ -788,8 +788,8 @@ mod tests {
         AbortCause, CreateTask, CreationContent, ExchangeTopology, FrozenBytes, TaskCreationInput,
         TaskDescriptor,
     };
-    use novarocks_worker_decisions::participation::ParticipationCommand;
-    use novarocks_worker_decisions::{creation::PayloadId, participation::ParticipationEffect};
+    use novarocks_worker_decisions::node_execution::NodeExecutionCommand;
+    use novarocks_worker_decisions::{creation::PayloadId, node_execution::NodeExecutionEffect};
     use std::{any::Any, num::NonZeroUsize, sync::atomic::AtomicUsize};
 
     #[derive(Debug)]
@@ -868,7 +868,7 @@ mod tests {
         assert_eq!(job.queue_key(), (loader.scope_id(), loader.work_id().work));
         (f, host, job, getters, drops)
     }
-    fn world(f: &mut Fixture, command: ParticipationInput) -> Vec<WorkerAction> {
+    fn world(f: &mut Fixture, command: NodeExecutionInput) -> Vec<WorkerAction> {
         let input = f.send(command, None, InputClass::Lifecycle, 2);
         committed_world_input(f, input)
     }
@@ -935,7 +935,7 @@ mod tests {
         f: &Fixture,
         role: &crate::control_runtime::task_disposal::TaskDisposalCustody,
     ) {
-        // The original never-issued cleanup role is a Participation lifetime child.
+        // The original never-issued cleanup role is a NodeExecution lifetime child.
         // Dropping its Arc cannot replace unused-author withdrawal and reaping.
         let mut retired = false;
         for _ in 0..64 {
@@ -1023,7 +1023,7 @@ mod tests {
     }
     fn commit_loader_cancel(f: &mut Fixture, host: &TaskHostRecord) {
         let input = f.send(
-            ParticipationInput::Request(ParticipationCommand::Abort {
+            NodeExecutionInput::Request(NodeExecutionCommand::Abort {
                 cause: AbortCause::Abandoned,
             }),
             Some(operation(7)),
@@ -1034,7 +1034,7 @@ mod tests {
         let epoch = outputs
             .iter()
             .find_map(|effect| match effect {
-                WorkerAction::Participation(ParticipationEffect::ApplyTaskClose {
+                WorkerAction::NodeExecution(NodeExecutionEffect::ApplyTaskClose {
                     generation,
                     ..
                 }) => Some(*generation),
@@ -1043,17 +1043,17 @@ mod tests {
             .unwrap();
         let outputs = world(
             f,
-            ParticipationInput::ApplyTaskClose {
+            NodeExecutionInput::ApplyTaskClose {
                 task: host.port().identity(),
                 generation: epoch,
-                intent: novarocks_worker_decisions::participation::TaskCloseIntent::Abort(
+                intent: novarocks_worker_decisions::node_execution::TaskCloseIntent::Abort(
                     novarocks_execution_types::AbortCause::Abandoned,
                 ),
             },
         );
         assert!(outputs.iter().any(|effect| matches!(
             effect,
-            WorkerAction::Participation(ParticipationEffect::CancelLoader { .. })
+            WorkerAction::NodeExecution(NodeExecutionEffect::CancelLoader { .. })
         )));
     }
     fn commit_exit(f: &mut Fixture, host: &mut TaskHostRecord) {
@@ -1261,7 +1261,7 @@ mod tests {
         let publication = dispatch.take_ready(&f.runtime, 15).unwrap().unwrap();
         assert!(matches!(
             publication.effect,
-            WorkerAction::Participation(ParticipationEffect::PublishTask { .. })
+            WorkerAction::NodeExecution(NodeExecutionEffect::PublishTask { .. })
         ));
         assert!(
             !host.causal().observe_effects_exited(loaded.cut).unwrap(),
@@ -1274,7 +1274,7 @@ mod tests {
         let preparation = dispatch.take_ready(&f.runtime, 15).unwrap().unwrap();
         assert!(matches!(
             &preparation.effect,
-            WorkerAction::Participation(ParticipationEffect::EnqueuePreparation {
+            WorkerAction::NodeExecution(NodeExecutionEffect::EnqueuePreparation {
                 task,
                 initial_pending: true,
                 ..
@@ -1308,9 +1308,9 @@ mod tests {
             .expect("the same batch also settles the original Create");
         assert_eq!(reply.request.operation, operation(1));
         assert!(
-            matches!(reply.body.as_ref(),novarocks_worker_decisions::participation::ParticipationReplyBody::Create{outcome:novarocks_execution_types::OperationOutcome::Accepted, receipt} if receipt.identity()==host.port().identity())
+            matches!(reply.body.as_ref(),novarocks_worker_decisions::node_execution::NodeExecutionReplyBody::Create{outcome:novarocks_execution_types::OperationOutcome::Accepted, receipt} if receipt.identity()==host.port().identity())
         );
-        let WorkerAction::Participation(ParticipationEffect::InitialPreparationReady {
+        let WorkerAction::NodeExecution(NodeExecutionEffect::InitialPreparationReady {
             task,
             progressions,
             refusal,
@@ -1365,7 +1365,7 @@ mod tests {
         // not a fake install. Their exact Core inputs commit separately.
         world(
             &mut f,
-            ParticipationInput::Physical {
+            NodeExecutionInput::Physical {
                 task: host.port().identity(),
                 fact: PhysicalFact::PreparationBodyExited,
             },
@@ -1378,7 +1378,7 @@ mod tests {
             .unwrap();
         world(
             &mut f,
-            ParticipationInput::Physical {
+            NodeExecutionInput::Physical {
                 task: host.port().identity(),
                 fact: PhysicalFact::PreparationExited,
             },
@@ -1493,9 +1493,9 @@ mod tests {
             effect,
             WorkerAction::Reply(reply)
                 if matches!(reply.body.as_ref(),
-                    novarocks_worker_decisions::participation::ParticipationReplyBody::Verdict(
-                        novarocks_worker_decisions::participation::RequestResult::Outcome(
-                            OperationOutcome::ParticipationTerminalReceipt)))
+                    novarocks_worker_decisions::node_execution::NodeExecutionReplyBody::Verdict(
+                        novarocks_worker_decisions::node_execution::RequestResult::Outcome(
+                            OperationOutcome::NodeExecutionTerminalReceipt)))
         )));
         assert!(!host.observe_loading_exit().unwrap());
         assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -1603,7 +1603,7 @@ mod tests {
         let [loaded, exit] = events.take_rejected();
         assert!(exit.is_none());
         assert!(
-            matches!(loaded, Some(ParticipationInput::LoadedTask { task, result: Ok(_), .. }) if task == resources.port.identity())
+            matches!(loaded, Some(NodeExecutionInput::LoadedTask { task, result: Ok(_), .. }) if task == resources.port.identity())
         );
         assert!(events.take_rejected().iter().all(Option::is_none));
         assert_eq!(
@@ -1706,7 +1706,7 @@ mod tests {
         let [loaded, rejected_exit] = origin.take_rejected();
         assert!(loaded.is_none());
         assert!(
-            matches!(rejected_exit, Some(ParticipationInput::Physical { task, fact: PhysicalFact::LoaderExited }) if task == host.port().identity())
+            matches!(rejected_exit, Some(NodeExecutionInput::Physical { task, fact: PhysicalFact::LoaderExited }) if task == host.port().identity())
         );
         assert_eq!(
             host.publish_loading_exit().err(),

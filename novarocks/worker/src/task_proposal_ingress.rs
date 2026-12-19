@@ -45,7 +45,7 @@ use novarocks_control_runtime_core::{
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, task::ExecutionFailure};
 use novarocks_execution_types::{TaskConclusionProposal, TaskIdentity, TaskOperationId};
 use novarocks_worker_decisions::{
-    participation::{ParticipationCommand, ParticipationInput, TaskCloseIntent},
+    node_execution::{NodeExecutionCommand, NodeExecutionInput, TaskCloseIntent},
     proposal_summary::{CausalSegments, CutError, CutId, Diagnostic, ProposalSummary, SourceId},
     retention::MonotonicInstant,
 };
@@ -147,7 +147,7 @@ struct EventCell {
     work: Option<ScopedWorkRef>,
     phase: EventPhase,
     kind: CausalEventKind,
-    input: Option<ParticipationInput>,
+    input: Option<NodeExecutionInput>,
 }
 /// The request token comes from the actual consumed runtime envelope. A
 /// causal author retains only the original business operation and deadline.
@@ -179,7 +179,7 @@ pub(crate) struct CausalEventInput {
     pub prefix: SummaryInput,
     pub work: ScopedWorkRef,
     pub request: Option<RequestMetadata>,
-    pub event: ParticipationInput,
+    pub event: NodeExecutionInput,
 }
 pub(crate) struct TaskProposalIngress {
     state: Mutex<State>,
@@ -722,8 +722,8 @@ impl TaskProposalIngress {
     pub(crate) fn register_input_event(
         &self,
         cut: CutId,
-        input: ParticipationInput,
-    ) -> Result<(), (IngressError, ParticipationInput)> {
+        input: NodeExecutionInput,
+    ) -> Result<(), (IngressError, NodeExecutionInput)> {
         let mut retirement_wakes = RetirementWakes::default();
         let mut state = self.state.lock().expect("task proposal handoff lock");
         let Some(event) = state.cuts.get(&cut).and_then(|cell| cell.event.as_ref()) else {
@@ -732,36 +732,36 @@ impl TaskProposalIngress {
         let input_task = match (event.kind, &input) {
             (
                 CausalEventKind::Request(_),
-                ParticipationInput::Request(
-                    ParticipationCommand::Cancel { task, .. }
-                    | ParticipationCommand::UpdateTask { task, .. }
-                    | ParticipationCommand::GetFinalInfo { task, .. }
-                    | ParticipationCommand::GetDynamicFilters { task, .. },
+                NodeExecutionInput::Request(
+                    NodeExecutionCommand::Cancel { task, .. }
+                    | NodeExecutionCommand::UpdateTask { task, .. }
+                    | NodeExecutionCommand::GetFinalInfo { task, .. }
+                    | NodeExecutionCommand::GetDynamicFilters { task, .. },
                 ),
             ) => Some(*task),
             // This exact paid R carries a channel fact, not another request
             // admission. Keep its original Task prefix and reply identity.
-            (CausalEventKind::Request(_), ParticipationInput::RootEndAcknowledged { task }) => {
+            (CausalEventKind::Request(_), NodeExecutionInput::RootEndAcknowledged { task }) => {
                 Some(*task)
             }
             (
                 CausalEventKind::Input,
-                ParticipationInput::Loaded { task, .. }
-                | ParticipationInput::LoadedTask { task, .. }
-                | ParticipationInput::InstalledTask { task, .. }
-                | ParticipationInput::Running { task }
-                | ParticipationInput::Flushing { task }
-                | ParticipationInput::CompletionIntent { task, .. }
-                | ParticipationInput::CompletionExited { task, .. }
-                | ParticipationInput::TerminalObservation { task, .. }
-                | ParticipationInput::FinishWithOutput { task, .. }
-                | ParticipationInput::Physical { task, .. }
-                | ParticipationInput::Metrics { task, .. }
-                | ParticipationInput::OperatorStatistics { task, .. }
-                | ParticipationInput::ExecutionCounters { task, .. }
-                | ParticipationInput::DynamicFilterPublished { task, .. },
+                NodeExecutionInput::Loaded { task, .. }
+                | NodeExecutionInput::LoadedTask { task, .. }
+                | NodeExecutionInput::InstalledTask { task, .. }
+                | NodeExecutionInput::Running { task }
+                | NodeExecutionInput::Flushing { task }
+                | NodeExecutionInput::CompletionIntent { task, .. }
+                | NodeExecutionInput::CompletionExited { task, .. }
+                | NodeExecutionInput::TerminalObservation { task, .. }
+                | NodeExecutionInput::FinishWithOutput { task, .. }
+                | NodeExecutionInput::Physical { task, .. }
+                | NodeExecutionInput::Metrics { task, .. }
+                | NodeExecutionInput::OperatorStats { task, .. }
+                | NodeExecutionInput::ExecutionCounters { task, .. }
+                | NodeExecutionInput::DynamicFilterPublished { task, .. },
             ) => Some(*task),
-            (CausalEventKind::Input, ParticipationInput::TaskUpdateApplied { task, .. }) => {
+            (CausalEventKind::Input, NodeExecutionInput::TaskUpdateApplied { task, .. }) => {
                 Some(*task)
             }
             _ => None,
@@ -920,11 +920,11 @@ impl TaskProposalIngress {
         let event = state.cuts.get_mut(&cut).unwrap().event.as_mut().unwrap();
         event.phase = EventPhase::Taken;
         let input = match kind {
-            CausalEventKind::Settlement => ParticipationInput::Settle {
+            CausalEventKind::Settlement => NodeExecutionInput::Settle {
                 task,
                 work: local_key(work.work.get()),
             },
-            CausalEventKind::ApplyClose(generation, intent) => ParticipationInput::ApplyTaskClose {
+            CausalEventKind::ApplyClose(generation, intent) => NodeExecutionInput::ApplyTaskClose {
                 task,
                 generation: local_key(generation.get()),
                 intent,
@@ -1116,8 +1116,8 @@ impl TaskProposalIngress {
         use crate::control_runtime::actors::WorkerAction;
         use novarocks_control_runtime::actor_turn::ActorTurnError;
         let source = match cleanup.effect() {
-            WorkerAction::Participation(
-                novarocks_worker_decisions::participation::ParticipationEffect::DisposeSource {
+            WorkerAction::NodeExecution(
+                novarocks_worker_decisions::node_execution::NodeExecutionEffect::DisposeSource {
                     source,
                     ..
                 },
@@ -2261,7 +2261,7 @@ mod tests {
         f.ingress
             .register_input_event(
                 cut,
-                ParticipationInput::CompletionExited {
+                NodeExecutionInput::CompletionExited {
                     task: f.task,
                     operators: None,
                     counters: novarocks_execution_types::TaskExecutionCounters::default(),
@@ -2295,7 +2295,7 @@ mod tests {
             vec![SourceId(1)]
         );
         assert!(
-            matches!(event.event, ParticipationInput::CompletionExited { task, .. } if task == f.task)
+            matches!(event.event, NodeExecutionInput::CompletionExited { task, .. } if task == f.task)
         );
         drop(f.ingress.take_source(SourceId(1)).unwrap());
         f.ingress.summary_consumed(Some(cut)).unwrap();

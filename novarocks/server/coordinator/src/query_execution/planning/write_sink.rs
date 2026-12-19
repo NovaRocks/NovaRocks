@@ -17,7 +17,7 @@
 
 //! Application projection for SQL terminal write contracts.
 //!
-//! The compiler receives the resulting [`DmlWritePlanInput`] only. Provider
+//! The compiler receives the resulting [`DmlWritePlanInput`] only. Connector
 //! metadata never crosses this boundary: the request-local binding retains a
 //! sealed write preparation and SQL sees only its Arrow layout and field
 //! tokens.
@@ -49,7 +49,7 @@ use novarocks_sql::planning::query_execution::{
 /// This is intentionally separate from the legacy internal compiler helper:
 /// new application entry points must not receive the private planner write
 /// contract.  The request-local binding keeps the same exact planning pin
-/// and provider preparation through terminal planning and fragment setup.
+/// and connector preparation through terminal planning and fragment setup.
 pub(crate) fn dml_write_plan_input_for_admitted_target(
     bindings: &QueryTableBindingStore,
     binding: SqlTableBindingId,
@@ -94,11 +94,11 @@ pub(crate) fn dml_write_plan_input_for_admitted_target(
 /// Reserve a SQL write token for one logical target of the query's write
 /// session.
 ///
-/// The session already admitted this target when it began: the provider signed
+/// The session already admitted this target when it began: the connector signed
 /// the whole target set at once and handed back an opaque writer recipe plus the
 /// input shape SQL is allowed to project. So there is no per-target preparation
 /// to sign here, and none is invented -- the binding carries the sealed input
-/// shape and nothing else the provider owns. The exact planning pin is the
+/// shape and nothing else the connector owns. The exact planning pin is the
 /// same one the session was begun on, which is what keeps the generation that
 /// signed the recipe alive through planning.
 pub(crate) fn admit_session_connector_write_target(
@@ -162,7 +162,7 @@ fn admitted_write_input_columns(
         .collect()
 }
 
-/// Project the provider's complete declaration beside its original source field.
+/// Project the connector's complete declaration beside its original source field.
 /// Source annotations, field IDs and defaults do not author execution identity.
 fn admitted_write_column(
     binding: &novarocks_connector_types::ConnectorWriteFieldBinding,
@@ -209,7 +209,7 @@ fn validate_mode(mode: DmlWriteSinkMode, input: &ConnectorWriteInputShape) -> Re
         )
     );
     matches.then_some(()).ok_or_else(|| {
-        "SQL write sink mode does not match its Provider-signed input shape".to_string()
+        "SQL write sink mode does not match its Connector-signed input shape".to_string()
     })
 }
 
@@ -330,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn admitted_write_columns_require_complete_provider_declarations() {
+    fn admitted_write_columns_require_complete_connector_declarations() {
         let input = ConnectorWriteInputShape::Data {
             fields: vec![ConnectorWriteFieldBinding::new(
                 ConnectorWriteFieldToken::from_bytes([1; 32]),

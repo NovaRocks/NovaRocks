@@ -18,7 +18,7 @@
 //! Exact-generation Iceberg distributed-rewrite control.
 //!
 //! Frozen file ownership, attempt-local frozen inputs, and write activation all
-//! live in the provider generation that owns the catalog client.  No Core
+//! live in the connector generation that owns the catalog client.  No Core
 //! registry, process-global runtime, or current-generation lookup participates
 //! in this capability.
 
@@ -43,9 +43,9 @@ use novarocks_connector_api::connector::{
     ConnectorWriteTargetRef,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorPinnedFileSet,
-    ConnectorProviderBindingKey, ConnectorTableHandle, ConnectorWriteFieldBinding,
-    ConnectorWriteFieldToken, ConnectorWriteInputShape, ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorPinnedFileSet,
+    ConnectorTableHandle, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    ConnectorWriteInputShape, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 
 use crate::catalog::CatalogTableName;
@@ -73,29 +73,29 @@ struct IcebergRewritePlanPayloadV1 {
     target_ref: String,
 }
 
-/// Complete distributed-rewrite capability for one provider generation.
+/// Complete distributed-rewrite capability for one connector generation.
 #[derive(Clone)]
 pub struct IcebergDistributedRewriteControl {
-    key: ConnectorProviderBindingKey,
-    descriptor: ConnectorInstanceDescriptor,
+    key: LocalConnectorBindingKey,
+    descriptor: CatalogConnectorBinding,
     runtime: Arc<IcebergMetadataContext>,
-    provider: Arc<IcebergMetadata>,
+    connector: Arc<IcebergMetadata>,
 }
 
 impl IcebergDistributedRewriteControl {
     pub fn new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         runtime: Arc<IcebergMetadataContext>,
-        provider: Arc<IcebergMetadata>,
+        connector: Arc<IcebergMetadata>,
     ) -> Result<Self, ConnectorError> {
-        let key = ConnectorProviderBindingKey {
-            instance_id: descriptor.instance_id.clone(),
+        let key = LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name.clone(),
             incarnation,
         };
-        if provider.descriptor() != &descriptor
-            || provider.incarnation() != incarnation
-            || !Arc::ptr_eq(provider.runtime(), &runtime)
+        if connector.descriptor() != &descriptor
+            || connector.incarnation() != incarnation
+            || !Arc::ptr_eq(connector.runtime(), &runtime)
         {
             return Err(invalid(
                 "Iceberg distributed rewrite capabilities do not share one exact generation",
@@ -105,7 +105,7 @@ impl IcebergDistributedRewriteControl {
             key,
             descriptor,
             runtime,
-            provider,
+            connector,
         })
     }
 
@@ -117,10 +117,10 @@ impl IcebergDistributedRewriteControl {
         >,
     ) -> Result<
         ConnectorDistributedRewritePlan,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         validate_context(&request.context)?;
-        let target = self.provider.table_payload(request.operation().table())?;
+        let target = self.connector.table_payload(request.operation().table())?;
         if target.metadata_table_type.is_some() {
             return Err(invalid("Iceberg distributed rewrite requires a base table handle").into());
         }
@@ -179,10 +179,10 @@ impl IcebergDistributedRewriteControl {
         >,
     ) -> Result<
         ConnectorDistributedRewritePlan,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         validate_context(&request.context)?;
-        let target = self.provider.table_payload(request.operation().table())?;
+        let target = self.connector.table_payload(request.operation().table())?;
         let metadata = table.metadata();
         crate::commit::validation::deny_unwritable_data_files(
             metadata.current_schema(),
@@ -352,11 +352,11 @@ impl ConnectorDistributedRewrite for IcebergDistributedRewriteControl {
     ) -> Result<(), ConnectorError> {
         async_plan::prepare_source_in(self, request, receiving)
     }
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn binding_key(&self) -> &ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &LocalConnectorBindingKey {
         &self.key
     }
 
@@ -368,7 +368,7 @@ impl ConnectorDistributedRewrite for IcebergDistributedRewriteControl {
         >,
     ) -> Result<
         ConnectorDistributedRewritePlan,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         request.validate()?;
         if request.owner() != &self.key {
@@ -376,7 +376,7 @@ impl ConnectorDistributedRewrite for IcebergDistributedRewriteControl {
                 invalid("Iceberg distributed rewrite request has a foreign generation").into(),
             );
         }
-        let target = self.provider.table_payload(request.operation().table())?;
+        let target = self.connector.table_payload(request.operation().table())?;
         if target.metadata_table_type.is_some() {
             return Err(invalid("Iceberg distributed rewrite requires a base table handle").into());
         }
@@ -404,7 +404,7 @@ impl ConnectorDistributedRewrite for IcebergDistributedRewriteControl {
         if plan.owner() != &self.key {
             return Err(invalid("Iceberg rewrite receipt has a foreign generation"));
         }
-        let target = self.provider.table_payload(plan.target())?;
+        let target = self.connector.table_payload(plan.target())?;
         self.runtime
             .control_state()
             .invalidate_table_cache(&target.namespace, &target.table);
@@ -690,7 +690,7 @@ fn bounded_groups(
 }
 
 fn cohort_plans_from_artifact(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     request: &ConnectorDistributedRewritePlanningRequest,
     artifact: &IcebergFrozenRewriteArtifactV1,
     scan_schema: SchemaRef,
@@ -699,7 +699,7 @@ fn cohort_plans_from_artifact(
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     Vec<ConnectorDistributedRewriteCohortPlan>,
-    novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+    novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
 > {
     let intent = ConnectorWriteIntent::RewriteDataFiles;
     let execution = rewrite_execution_schema(metadata, row_lineage, creation)?;
@@ -751,7 +751,7 @@ fn rewrite_execution_schema(
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     novarocks_connector_types::ConnectorReadExecutionSchema,
-    novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+    novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
 > {
     let mut pseudo = creation.reserve::<String>(if row_lineage { 2 } else { 0 })?;
     if row_lineage {
@@ -767,7 +767,7 @@ fn rewrite_execution_schema(
 }
 
 fn rewrite_preparation(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     request: &ConnectorDistributedRewritePlanningRequest,
     intent: ConnectorWriteIntent,
     scan_schema: &Schema,
@@ -776,7 +776,7 @@ fn rewrite_preparation(
     metadata: &crate::iceberg::spec::TableMetadata,
 ) -> Result<
     ConnectorWritePreparation,
-    novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+    novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
 > {
     let fields = scan_schema
         .fields()
@@ -786,7 +786,7 @@ fn rewrite_preparation(
             let value = execution.binding(ordinal).ok_or_else(|| {
                 internal("Iceberg rewrite input has no complete execution declaration")
             })?;
-            // Provider annotations remain source facts; the already authored
+            // Connector annotations remain source facts; the already authored
             // execution declaration chooses the writer's actual value carrier.
             ConnectorWriteFieldBinding::try_new_typed(
                 rewrite_field_token(owner, request.operation().table(), intent, ordinal, field),
@@ -840,7 +840,7 @@ fn rewrite_preparation(
         input,
         Bytes::from(format!(
             "iceberg/distributed-rewrite-preparation/v1/{}/{}/{}/{}",
-            owner.instance_id.as_str(),
+            owner.catalog_name.as_str(),
             hex::encode(request.operation_id().to_bytes()),
             request.operation().kind(),
             snapshot,
@@ -850,7 +850,7 @@ fn rewrite_preparation(
 }
 
 fn rewrite_field_token(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     table: &ConnectorTableHandle,
     intent: ConnectorWriteIntent,
     ordinal: usize,
@@ -858,7 +858,7 @@ fn rewrite_field_token(
 ) -> ConnectorWriteFieldToken {
     let mut hash = Sha256::new();
     hash.update(b"novarocks.iceberg.write-field-token.v1\0");
-    hash.update(owner.instance_id.as_str().as_bytes());
+    hash.update(owner.catalog_name.as_str().as_bytes());
     hash.update(owner.incarnation.to_bytes());
     hash.update(table.payload());
     hash.update(format!("{intent:?}").as_bytes());
@@ -1114,7 +1114,7 @@ fn internal(message: impl Into<String>) -> ConnectorError {
 #[cfg(test)]
 mod tests;
 
-/// Tiny provider-private hex codec avoids introducing a crate dependency for
+/// Tiny connector-private hex codec avoids introducing a crate dependency for
 /// identities that are already bounded to 16 or 32 bytes.
 mod hex {
     use std::fmt;

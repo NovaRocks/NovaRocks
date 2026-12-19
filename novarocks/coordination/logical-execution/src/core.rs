@@ -33,10 +33,10 @@ use crate::{
         BackendEffect, ConsumerEffect, GovernanceEffect, LogicalEffect, LogicalEffectBody,
         RelayEffect,
     },
-    input::{LogicalInput, RegistryClose, RegistryParticipationConvergence},
+    input::{LogicalInput, RegistryClose, RegistryNodeExecutionConvergence},
     ready::InternalReady,
     root_control::RootControl,
-    stand_down::ParticipationStandDownLedger,
+    stand_down::NodeExecutionStandDownLedger,
     start::{LogicalConclusion, LogicalOutputMode, LogicalStart},
     state::LogicalExecutionState,
     visibility::VisibilityState,
@@ -45,7 +45,7 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptConvergenceMode,
     AttemptRequestToken, MonotonicInstant, OperationIds, QueryExecutionError,
 };
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     num::NonZeroU64,
@@ -63,8 +63,8 @@ pub enum InvariantViolation {
 
 struct Attempt {
     activation: AttemptActivationIdentity,
-    participations: Arc<[ParticipationRef]>,
-    stand_down: ParticipationStandDownLedger,
+    node_executions: Arc<[NodeExecutionRef]>,
+    stand_down: NodeExecutionStandDownLedger,
     convergence: ConvergenceRecord,
     root: Option<RootControl>,
     activated: bool,
@@ -93,17 +93,17 @@ struct Attempt {
 impl Attempt {
     fn new(
         activation: AttemptActivationIdentity,
-        participations: Arc<[ParticipationRef]>,
+        node_executions: Arc<[NodeExecutionRef]>,
         start: &LogicalStart,
     ) -> Self {
-        let stand_down = ParticipationStandDownLedger::new(
+        let stand_down = NodeExecutionStandDownLedger::new(
             activation,
-            &participations,
+            &node_executions,
             start.budgets.operation_wait_caps,
         );
         Self {
             activation,
-            participations,
+            node_executions,
             stand_down,
             convergence: ConvergenceRecord::new(
                 activation,
@@ -233,7 +233,7 @@ impl LogicalExecutionCore {
         let initial = start.first_attempt.activation;
         let attempt = Attempt::new(
             initial,
-            Arc::from(start.first_attempt.participations.clone()),
+            Arc::from(start.first_attempt.node_executions.clone()),
             &start,
         );
         let state = LogicalExecutionState::new(initial, start.policy.output);
@@ -343,19 +343,19 @@ impl LogicalExecutionCore {
                 activation,
                 request,
             } => self.apply_internal(source, token, activation, request)?,
-            LogicalInput::RegistryParticipation {
+            LogicalInput::RegistryNodeExecution {
                 activation,
-                participation,
+                node_execution,
                 convergence,
             } => {
                 let now = self.now;
                 let attempt = self.attempt_mut(activation)?;
-                if !attempt.stand_down.contains(participation) {
+                if !attempt.stand_down.contains(node_execution) {
                     return Err(CoreFault::ForeignExecution);
                 }
                 attempt
                     .stand_down
-                    .observe_registry(now, participation, convergence)
+                    .observe_registry(now, node_execution, convergence)
                     .map_err(|_| CoreFault::UnexpectedInput)?;
             }
             LogicalInput::Cancelled(reason) => self.cancel(reason),

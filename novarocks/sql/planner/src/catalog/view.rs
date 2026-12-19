@@ -75,7 +75,7 @@ impl SqlMvViewDependency {
                 writer.i32(version_id);
             }
             SqlViewOrigin::External => {
-                return Err("Materialized view source has no exact Provider view identity");
+                return Err("Materialized view source has no exact Connector view identity");
             }
         }
         writer.u32(depth);

@@ -18,7 +18,7 @@
 use super::super::statement_computation::statement_work_error;
 use super::super::*;
 use super::{metadata_commit::DeleteCommitInput, prepare_row};
-use crate::catalog_application::resolver::TargetBackend;
+use crate::catalog_application::resolver::ResolvedTableTarget;
 use crate::connector::write_target::ConnectorWriteTargetBinding;
 use crate::dml::attempt::{DmlPublicationAttempt, DmlPublicationPhase};
 use crate::query_execution::completion_facts::CoordinatorCompletionCustody;
@@ -52,7 +52,7 @@ pub(super) struct ChoiceStart {
     pub(super) dispatcher: novarocks_query::cpu::DispatchExecutor,
     pub(super) kernel: DmlExecutionKernel,
     pub(super) input: DeleteStatementInput,
-    pub(super) target: TargetBackend,
+    pub(super) target: ResolvedTableTarget,
     pub(super) reference: String,
     pub(super) planning: ConnectorControlPlanningPin,
     pub(super) io: Arc<MetadataIoAdmission>,
@@ -91,7 +91,7 @@ struct DeleteChoice {
     dispatcher: novarocks_query::cpu::DispatchExecutor,
     kernel: DmlExecutionKernel,
     original: Option<DeleteStatementInput>,
-    target: TargetBackend,
+    target: ResolvedTableTarget,
     reference: String,
     planning: ConnectorControlPlanningPin,
     io: Arc<MetadataIoAdmission>,

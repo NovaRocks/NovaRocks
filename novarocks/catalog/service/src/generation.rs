@@ -19,13 +19,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
 use std::sync::{Arc, Mutex, Weak};
 
-use novarocks_connector_types::{CatalogHandle, ConnectorControlRuntimeId, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogHandle, CatalogName, ConnectorControlRuntimeId};
 
-/// A fully constructed provider runtime that has not entered Catalog routing.
-/// Dropping it releases every provider resource without changing current state.
+/// A fully constructed connector runtime that has not entered Catalog routing.
+/// Dropping it releases every connector resource without changing current state.
 pub struct PreparedCatalogGeneration<T> {
     runtime_id: ConnectorControlRuntimeId,
-    name: ConnectorInstanceId,
+    name: CatalogName,
     handle: Option<CatalogHandle>,
     runtime: Arc<T>,
 }
@@ -43,7 +43,7 @@ impl<T> PreparedCatalogGeneration<T> {
 
     pub fn without_execution_handle(
         runtime_id: ConnectorControlRuntimeId,
-        name: ConnectorInstanceId,
+        name: CatalogName,
         runtime: T,
     ) -> Self {
         Self {
@@ -104,7 +104,7 @@ struct OwnerInner<T> {
 }
 
 struct OwnerState<T> {
-    current: BTreeMap<ConnectorInstanceId, ConnectorControlRuntimeId>,
+    current: BTreeMap<CatalogName, ConnectorControlRuntimeId>,
     by_handle: BTreeMap<CatalogHandle, BTreeSet<ConnectorControlRuntimeId>>,
     generations: BTreeMap<ConnectorControlRuntimeId, Generation<T>>,
     retired_runtime_ids: BTreeSet<ConnectorControlRuntimeId>,
@@ -138,7 +138,7 @@ impl<T> OwnerState<T> {
 }
 
 struct Generation<T> {
-    name: ConnectorInstanceId,
+    name: CatalogName,
     handle: Option<CatalogHandle>,
     runtime: Arc<T>,
     state: GenerationState,
@@ -247,7 +247,7 @@ impl<T> CatalogGenerationOwner<T> {
     /// Resolve the current generation during initial Catalog admission.
     pub fn acquire_current(
         &self,
-        name: &ConnectorInstanceId,
+        name: &CatalogName,
     ) -> Result<CatalogGenerationPin<T>, CatalogGenerationError> {
         let mut state = self.lock()?;
         let runtime_id = state
@@ -293,7 +293,7 @@ impl<T> CatalogGenerationOwner<T> {
 
     /// Remove current-name admission and begin retirement. An already-admitted
     /// exact lease remains valid until its owner drops it.
-    pub fn retire(&self, name: &ConnectorInstanceId) -> Result<(), CatalogGenerationError> {
+    pub fn retire(&self, name: &CatalogName) -> Result<(), CatalogGenerationError> {
         self.retire_current(name, None)
     }
 
@@ -304,7 +304,7 @@ impl<T> CatalogGenerationOwner<T> {
 
     fn retire_current(
         &self,
-        name: &ConnectorInstanceId,
+        name: &CatalogName,
         expected: Option<&CatalogHandle>,
     ) -> Result<(), CatalogGenerationError> {
         let mut state = self.lock()?;
@@ -421,7 +421,7 @@ fn reap_if_unleased<T>(
 pub struct CatalogGenerationPin<T> {
     owner: Weak<OwnerInner<T>>,
     runtime_id: ConnectorControlRuntimeId,
-    name: ConnectorInstanceId,
+    name: CatalogName,
     handle: Option<CatalogHandle>,
     runtime: Arc<T>,
 }
@@ -431,7 +431,7 @@ impl<T> CatalogGenerationPin<T> {
         self.runtime_id
     }
 
-    pub const fn name(&self) -> &ConnectorInstanceId {
+    pub const fn name(&self) -> &CatalogName {
         &self.name
     }
 
@@ -499,11 +499,11 @@ mod tests {
     use super::*;
     use novarocks_connector_types::CatalogVersion;
 
-    fn name(value: &str) -> ConnectorInstanceId {
-        ConnectorInstanceId::try_from_canonical(value).expect("catalog name")
+    fn name(value: &str) -> CatalogName {
+        CatalogName::try_from_canonical(value).expect("catalog name")
     }
 
-    fn handle(name: &ConnectorInstanceId, marker: u8) -> CatalogHandle {
+    fn handle(name: &CatalogName, marker: u8) -> CatalogHandle {
         CatalogHandle::new(name.clone(), CatalogVersion::from_bytes([marker; 32]))
     }
 

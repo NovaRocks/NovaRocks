@@ -46,7 +46,7 @@ use crate::commit::operation::{IcebergCommitAttempt, IcebergCommitOperation, Ope
 use crate::commit::publication_descriptor::PublicationDescriptor;
 use crate::commit::staging::{PreparedChange, StagingBase};
 use async_trait::async_trait;
-use novarocks_connector_types::ProviderBindingEpoch;
+use novarocks_connector_types::LocalConnectorBindingEpoch;
 use novarocks_connector_types::REGISTER_EXISTING_FILES_KIND;
 use registration_checks::RegistrationChecks;
 
@@ -110,7 +110,7 @@ impl PublicationPreparer for MutationPublisher {
         self: Arc<Self>,
         request: FrozenRequest,
         descriptor: PublicationDescriptor,
-        generation: ProviderBindingEpoch,
+        generation: LocalConnectorBindingEpoch,
         preparation: ConnectorRequestContext,
     ) -> PreparationResult<PreparedPublication> {
         Arc::clone(&self.inner)
@@ -395,8 +395,8 @@ impl RegisteredIcebergDataMutationBackend {
         &self,
         planned: &PlannedIcebergMutation,
         request: &ConnectorDataMutationExecuteRequest,
-        descriptor: &ConnectorInstanceDescriptor,
-        key: &ConnectorProviderBindingKey,
+        descriptor: &CatalogConnectorBinding,
+        key: &LocalConnectorBindingKey,
     ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError> {
         let PlannedIcebergMutation::RegisterExistingFiles {
             payload,
@@ -691,7 +691,7 @@ impl RegisteredIcebergDataMutationBackend {
         let loaded = self
             .runtime
             .load_table_for_request(&facts.namespace, &facts.table, context)
-            .map_err(map_provider_error)?;
+            .map_err(map_connector_error)?;
         context.check_active()?;
         if loaded.table.metadata().uuid().to_string() != facts.table_uuid {
             return Err(corrupt(

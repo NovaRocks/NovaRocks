@@ -213,10 +213,10 @@ fn independent_router_source_rejects_a_drifted_destination_writer_proof() {
     let plan = finish_router_writer_plan(RouterWriterShape::Valid, &mut fixture_constants).unwrap();
     let source = plan.fragments().get(&FragmentId::new(721)).unwrap();
     let mut cuts = fragment_cuts(&plan, source.id()).unwrap();
-    let novarocks_physical_plan::ExchangePayloadContract::ProviderRoute(proof) =
+    let novarocks_physical_plan::ExchangePayloadContract::ConnectorRoute(proof) =
         &mut cuts.outbound[0].payload
     else {
-        panic!("expected provider route")
+        panic!("expected connector route")
     };
     proof.write_target_ordinal = write_target_ordinal(1);
     let errors = validate_fragment(source, &cuts)
@@ -235,10 +235,10 @@ fn position_contribution_cannot_replace_a_direct_router_writer_proof() {
     let plan = finish_router_writer_plan(RouterWriterShape::Valid, &mut fixture_constants).unwrap();
     let writer = plan.fragments().get(&FragmentId::new(722)).unwrap();
     let mut cuts = fragment_cuts(&plan, writer.id()).unwrap();
-    let novarocks_physical_plan::ExchangePayloadContract::ProviderRoute(route) =
+    let novarocks_physical_plan::ExchangePayloadContract::ConnectorRoute(route) =
         &cuts.inbound[0].payload
     else {
-        panic!("expected provider route");
+        panic!("expected connector route");
     };
     cuts.inbound[0].payload =
         novarocks_physical_plan::ExchangePayloadContract::PositionContribution {
@@ -294,10 +294,10 @@ fn independent_router_writer_rejects_a_drifted_source_route_proof() {
     let plan = finish_router_writer_plan(RouterWriterShape::Valid, &mut fixture_constants).unwrap();
     let writer = plan.fragments().get(&FragmentId::new(722)).unwrap();
     let mut cuts = fragment_cuts(&plan, writer.id()).unwrap();
-    let novarocks_physical_plan::ExchangePayloadContract::ProviderRoute(proof) =
+    let novarocks_physical_plan::ExchangePayloadContract::ConnectorRoute(proof) =
         &mut cuts.inbound[0].payload
     else {
-        panic!("expected provider route")
+        panic!("expected connector route")
     };
     proof.fields[0].token = ConnectorWriteFieldToken::from_bytes([33; 32]);
     let errors = validate_fragment(writer, &cuts)
@@ -375,7 +375,7 @@ fn router_data_inputs_exclude_the_generated_effect_value() {
             dop(),
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
-        .expect_err("the effect discriminator cannot enter provider data fields");
+        .expect_err("the effect discriminator cannot enter connector data fields");
     assert!(errors.errors().iter().any(|error| {
         error
             .message()
@@ -554,7 +554,7 @@ fn independent_fragment_rejects_router_cut_projection_drift() {
         .find(|cut| {
             matches!(
                 cut.payload,
-                novarocks_physical_plan::ExchangePayloadContract::ProviderRoute(_)
+                novarocks_physical_plan::ExchangePayloadContract::ConnectorRoute(_)
             )
         })
         .unwrap();

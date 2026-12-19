@@ -67,7 +67,7 @@ SELECT id, v, _row_id, _last_updated_sequence_number
 
 v2 升级到 v3、尚未发生 v3 提交的旧文件没有 `first_row_id`，其中两列都返回 SQL NULL。
 首次 v3 提交为保留的历史 manifest 分配范围。UPDATE 与所有 MERGE 形状统一使用 MOR，
-无需设置 write-mode 属性；旧行的匹配与删除仍使用 Provider 签发的物理身份。
+无需设置 write-mode 属性；旧行的匹配与删除仍使用 Connector 签发的物理身份。
 MERGE 按 `_file` 判断匹配，并按物理位置判重，不以可能为空的 `_row_id` 判断是否命中。
 MV 基表另须所选快照带 row range；缺失时先执行一次 v3 提交，例如 OPTIMIZE，再重试。
 

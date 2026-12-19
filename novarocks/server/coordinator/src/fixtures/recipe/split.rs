@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One original Provider enumeration in the installed AP split pump.
+//! One original Connector enumeration in the installed AP split pump.
 //! The gate holds its real CPU call; it is neither a protocol conclusion nor
 //! a receipt that a BE accepted a SplitAssignment update.
 use super::*;
@@ -39,7 +39,7 @@ struct OriginalSource {
     observed: Arc<OriginalSplitObservation>,
     finished: bool,
 }
-impl read::ConnectorReadSplitSource for OriginalSource {
+impl read::ConnectorSplitSource for OriginalSource {
     fn next_batch(
         &mut self,
         max_size: usize,
@@ -147,7 +147,7 @@ pub(super) async fn original_plan(
         BTreeMap::from([(
             scan,
             vec![AssignmentTarget {
-                backend_idx: 0,
+                worker_index: 0,
                 task_key,
             }],
         )]),

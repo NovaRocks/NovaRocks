@@ -16,7 +16,7 @@
 // under the License.
 
 //! Registered Paimon roles with explicitly suspended capabilities.
-use crate::PROVIDER_ID;
+use crate::CONNECTOR_NAME;
 use futures::future::BoxFuture;
 use novarocks_config_declaration::{
     CatalogDeclarationSet, CatalogPropertyDeclaration, Component, DefaultPolicy, Policy, Recovery,
@@ -24,11 +24,10 @@ use novarocks_config_declaration::{
 };
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind,
-    ConnectorExactSemanticRevision, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorNamespaceIdentity, ConnectorProviderBinding, ConnectorProviderId,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties, ConnectorError,
+    ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorName, ConnectorNamespaceIdentity,
     ConnectorReadReferenceFacts, ConnectorReadSelector, ConnectorScanHandle, ConnectorTableHandle,
-    ConnectorTableIdentity, ProviderBindingEpoch,
+    ConnectorTableIdentity, LocalConnectorBinding, LocalConnectorBindingEpoch,
 };
 use std::sync::Arc;
 pub const PAIMON_CATALOG_TYPE_KEY: &str = "paimon.catalog.type";
@@ -45,7 +44,7 @@ const SUSPENSION_RECOVERY: Recovery = Recovery(
 
 /// These properties describe the retained filesystem catalog projection.
 pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
-    connector: PROVIDER_ID,
+    connector: CONNECTOR_NAME,
     owner: COMPONENT,
     properties: &[
         CatalogPropertyDeclaration {
@@ -76,15 +75,15 @@ pub const DECLARATIONS: CatalogDeclarationSet = CatalogDeclarationSet {
 pub fn suspended() -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::Unsupported,
-        "Paimon provider is suspended while upgrading Arrow/Parquet to 60; restore it after paimon-rust and its readers release Arrow 60 and zstd 0.14 support",
+        "Paimon connector is suspended while upgrading Arrow/Parquet to 60; restore it after paimon-rust and its readers release Arrow 60 and zstd 0.14 support",
     )
 }
 struct PaimonGenericControl {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
 }
 impl ConnectorMetadata for PaimonGenericControl {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.descriptor.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.descriptor.catalog_name
     }
     fn list_namespaces(
         &self,
@@ -140,7 +139,7 @@ impl ConnectorMetadata for PaimonGenericControl {
         &self,
         _request: ConnectorTableRequest,
         _projection: novarocks_connector_api::connector::DiscoveryProjection,
-        _cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        _cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     ) -> BoxFuture<'_, Result<novarocks_connector_api::connector::DiscoveredRelation, ConnectorError>>
     {
         Box::pin(async { Err(suspended()) })
@@ -160,7 +159,7 @@ impl ConnectorMetadata for PaimonGenericControl {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         Err(suspended().into())
     }
@@ -172,7 +171,7 @@ impl ConnectorMetadata for PaimonGenericControl {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         Err(suspended().into())
     }
@@ -211,8 +210,8 @@ impl ConnectorMetadata for PaimonGenericControl {
 }
 
 impl ConnectorScanPlanning for PaimonGenericControl {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.descriptor.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.descriptor.catalog_name
     }
     fn begin_scan(
         &self,
@@ -234,7 +233,7 @@ impl ConnectorExecutionDistribution for PaimonGenericControl {
     fn declaration(
         &self,
         _context: &ConnectorRequestContext,
-    ) -> Result<ConnectorProviderBinding, ConnectorError> {
+    ) -> Result<LocalConnectorBinding, ConnectorError> {
         Err(suspended())
     }
 }
@@ -254,8 +253,8 @@ impl PaimonControlRoleBindingFactory {
     }
 }
 impl ConnectorControlRoleBindingFactory for PaimonControlRoleBindingFactory {
-    fn provider_id(&self) -> ConnectorProviderId {
-        provider_id()
+    fn connector_name(&self) -> ConnectorName {
+        connector_name()
     }
     fn normalize_and_validate(
         &self,
@@ -267,11 +266,11 @@ impl ConnectorControlRoleBindingFactory for PaimonControlRoleBindingFactory {
     fn open_catalog(
         &self,
         _identity: CatalogScopeIdentity,
-    ) -> Arc<dyn ProviderCatalogControlFactory> {
+    ) -> Arc<dyn ConnectorCatalogControlFactory> {
         Arc::new(self.clone())
     }
 }
-impl ProviderCatalogControlFactory for PaimonControlRoleBindingFactory {
+impl ConnectorCatalogControlFactory for PaimonControlRoleBindingFactory {
     fn materialize(
         &self,
         properties: NormalizedCatalogProperties,
@@ -289,7 +288,7 @@ impl ProviderCatalogControlFactory for PaimonControlRoleBindingFactory {
             });
             let control = ConnectorControlBinding::try_new(
                 descriptor,
-                ProviderBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes()),
+                LocalConnectorBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes()),
                 novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
                     uuid::Uuid::now_v7().into_bytes(),
                 ),
@@ -321,8 +320,8 @@ impl PaimonExecutionRoleBindingFactory {
     }
 }
 impl ConnectorExecutionRoleBindingFactory for PaimonExecutionRoleBindingFactory {
-    fn provider_id(&self) -> ConnectorProviderId {
-        provider_id()
+    fn connector_name(&self) -> ConnectorName {
+        connector_name()
     }
     fn bind(
         &self,
@@ -342,7 +341,7 @@ fn validate_role_properties(
     catalogs: Option<&std::collections::BTreeMap<CatalogHandle, PausedPaimonDeployment>>,
 ) -> Result<(), ConnectorMaterializationError> {
     if let Some(catalogs) = catalogs {
-        if properties.provider_id().as_str() != PROVIDER_ID
+        if properties.connector_name().as_str() != CONNECTOR_NAME
             || !properties.execution_properties().is_empty()
             || !properties.credential_bindings().is_empty()
             || !catalogs.contains_key(properties.handle())
@@ -359,9 +358,9 @@ fn validate_role_properties(
 fn validate_properties(
     properties: &CatalogProperties,
 ) -> Result<&str, ConnectorMaterializationError> {
-    if properties.provider_id().as_str() != PROVIDER_ID {
+    if properties.connector_name().as_str() != CONNECTOR_NAME {
         return Err(invalid_definition(
-            "Paimon role factory received another provider identity",
+            "Paimon role factory received another connector identity",
         ));
     }
     let mut catalog_type = None;
@@ -420,15 +419,15 @@ fn validate_filesystem_declaration<'a>(
     warehouse.ok_or_else(|| invalid_definition("Paimon warehouse property is required"))
 }
 
-fn descriptor(handle: &CatalogHandle) -> ConnectorInstanceDescriptor {
-    ConnectorInstanceDescriptor {
-        provider_id: provider_id(),
-        instance_id: handle.catalog_name().clone(),
+fn descriptor(handle: &CatalogHandle) -> CatalogConnectorBinding {
+    CatalogConnectorBinding {
+        connector_name: connector_name(),
+        catalog_name: handle.catalog_name().clone(),
     }
 }
 
-fn provider_id() -> ConnectorProviderId {
-    ConnectorProviderId::parse(PROVIDER_ID).expect("static Paimon provider identity")
+fn connector_name() -> ConnectorName {
+    ConnectorName::parse(CONNECTOR_NAME).expect("static Paimon connector identity")
 }
 
 fn invalid_definition(detail: impl AsRef<str>) -> ConnectorMaterializationError {
@@ -451,10 +450,10 @@ mod suspension_tests {
     fn properties(version: u8) -> CatalogProperties {
         CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::parse("paimon.suspended").expect("catalog"),
+                CatalogName::parse("paimon.suspended").expect("catalog"),
                 CatalogVersion::from_bytes([version; 32]),
             ),
-            provider_id(),
+            connector_name(),
             1,
             vec![
                 CatalogProperty::new(PAIMON_CATALOG_TYPE_KEY, PAIMON_FILESYSTEM_BINDING)
@@ -481,7 +480,7 @@ mod suspension_tests {
     fn table_request(context: &ConnectorRequestContext) -> ConnectorTableRequest {
         ConnectorTableRequest {
             table: ConnectorTableIdentity {
-                instance_id: properties(1).handle().catalog_name().clone(),
+                catalog_name: properties(1).handle().catalog_name().clone(),
                 namespace: Arc::from("db"),
                 table: Arc::from("events"),
             },
@@ -496,7 +495,7 @@ mod suspension_tests {
             .normalize_and_validate(properties(version))
             .expect("valid suspended catalog definition");
         let owner = factory.open_catalog(CatalogScopeIdentity::new(
-            provider_id(),
+            connector_name(),
             properties
                 .as_catalog_properties()
                 .handle()
@@ -531,10 +530,10 @@ mod suspension_tests {
     }
 
     fn assert_schema_refused<T>(
-        result: Result<T, novarocks_connector_types::PureProviderCompileError<ConnectorError>>,
+        result: Result<T, novarocks_connector_types::PureConnectorCompileError<ConnectorError>>,
     ) {
         match result {
-            Err(novarocks_connector_types::PureProviderCompileError::Provider(error)) => {
+            Err(novarocks_connector_types::PureConnectorCompileError::Connector(error)) => {
                 assert_suspended(error);
             }
             _ => panic!("schema access must preserve the typed suspension refusal"),
@@ -558,11 +557,11 @@ mod suspension_tests {
             assert!(binding.write().is_none());
             assert!(binding.control().write().is_none());
             assert_eq!(
-                binding.control().metadata().instance_id(),
+                binding.control().metadata().catalog_name(),
                 properties(version).handle().catalog_name()
             );
             assert_eq!(
-                binding.control().planning().instance_id(),
+                binding.control().planning().catalog_name(),
                 properties(version).handle().catalog_name()
             );
         }
@@ -579,11 +578,11 @@ mod suspension_tests {
         let context = request_context();
         let table = table_request(&context);
         let namespace = ConnectorNamespaceIdentity {
-            instance_id: table.table.instance_id.clone(),
+            catalog_name: table.table.catalog_name.clone(),
             namespace: table.table.namespace.clone(),
         };
         let namespaces = ConnectorListNamespacesRequest {
-            instance_id: table.table.instance_id.clone(),
+            catalog_name: table.table.catalog_name.clone(),
             page_size: ConnectorListingPageSize::DEFAULT,
             context: context.clone(),
         };
@@ -620,7 +619,7 @@ mod suspension_tests {
         assert_refused(metadata.capture_table_object_binding(capture.clone()));
         assert_refused(metadata.capture_table_object_binding_async(capture).await);
         let table_handle =
-            ConnectorTableHandle::try_new(table.table.instance_id.clone(), bytes::Bytes::new())
+            ConnectorTableHandle::try_new(table.table.catalog_name.clone(), bytes::Bytes::new())
                 .expect("table handle");
         for selector in [
             ConnectorReadSelector::Current,
@@ -630,7 +629,7 @@ mod suspension_tests {
             assert_refused(metadata.exact_semantic_revision(&table_handle, selector));
         }
 
-        // Refusal precedes any schema allocation or provider preparation.
+        // Refusal precedes any schema allocation or connector preparation.
         let mut request = |_| panic!("suspended schema access must not request capacity");
         let mut work = |_| panic!("suspended schema access must not start work");
         let mut creation =
@@ -641,7 +640,7 @@ mod suspension_tests {
             );
         assert_schema_refused(metadata.load_table(table.clone(), &mut creation));
         assert_schema_refused(metadata.create_prepared_table(
-            ConnectorTablePreparation::new(table.table.instance_id, ()),
+            ConnectorTablePreparation::new(table.table.catalog_name, ()),
             &mut creation,
         ));
     }
@@ -650,11 +649,12 @@ mod suspension_tests {
     async fn scan_and_distribution_refuse_before_consuming_a_table_payload() {
         let binding = materialize(1).await;
         let context = request_context();
-        let instance = properties(1).handle().catalog_name().clone();
-        let table = ConnectorTableHandle::try_new(instance.clone(), bytes::Bytes::new())
-            .expect("table handle");
-        let scan =
-            ConnectorScanHandle::try_new(instance, bytes::Bytes::new()).expect("scan handle");
+        let selected_catalog_name = properties(1).handle().catalog_name().clone();
+        let table =
+            ConnectorTableHandle::try_new(selected_catalog_name.clone(), bytes::Bytes::new())
+                .expect("table handle");
+        let scan = ConnectorScanHandle::try_new(selected_catalog_name, bytes::Bytes::new())
+            .expect("scan handle");
         assert_refused(binding.control().planning().begin_scan(
             &table,
             ConnectorBeginScanRequest {
@@ -721,14 +721,14 @@ mod suspension_tests {
         let be = PaimonExecutionRoleBindingFactory::with_static_catalogs(catalogs);
         assert!(fe.normalize_and_validate(legacy).is_err());
         let public =
-            CatalogProperties::new(handle, provider_id(), 1, Vec::new(), Vec::new()).unwrap();
+            CatalogProperties::new(handle, connector_name(), 1, Vec::new(), Vec::new()).unwrap();
         let normalized = fe.normalize_and_validate(public.clone()).unwrap();
         let executable = be.bind(&normalized).unwrap();
         assert!(executable.read().is_none());
         assert!(executable.write().is_none());
         let wrong = CatalogProperties::new(
             properties(2).handle().clone(),
-            provider_id(),
+            connector_name(),
             1,
             Vec::new(),
             Vec::new(),

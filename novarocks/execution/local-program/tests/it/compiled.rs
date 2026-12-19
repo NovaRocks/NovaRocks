@@ -214,24 +214,21 @@ impl ConnectorWriteRecipeCompiler for IdentityProvider {
         &self,
         draft: &ConnectorWriteRecipeDraft,
         _: &dyn PureCompileControl,
-    ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<ConnectorError>> {
         Ok(draft.clone())
     }
 }
 fn recipe(field: Field) -> ConnectorWriteRecipe {
     // A pure contract fixture, not the installed Iceberg private compiler.
-    let instance = ConnectorInstanceId::try_from_canonical("lake").unwrap();
-    let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([7; 32]));
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
-    let binding = ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
-        },
-        catalog.clone(),
+    let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
+    let catalog = CatalogHandle::new(
+        selected_catalog_name.clone(),
+        CatalogVersion::from_bytes([7; 32]),
     );
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let payload = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
+        ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
         bytes::Bytes::from_static(b"fixture"),
     );
     let draft = ConnectorWriteRecipeDraft::try_new(
@@ -256,7 +253,7 @@ fn recipe(field: Field) -> ConnectorWriteRecipe {
         },
     )
     .unwrap();
-    ConnectorWriteRecipe::try_compile_with_provider(&draft, &IdentityProvider, &Control::default())
+    ConnectorWriteRecipe::try_compile_with_connector(&draft, &IdentityProvider, &Control::default())
         .unwrap()
 }
 #[test]
@@ -337,7 +334,7 @@ fn actual_writer_recipe_coverage_and_exact_projection_fields_are_mandatory() {
             &Control::default()
         )
         .unwrap_err(),
-        LocalProgramCompileError::Provider(ProviderLinkError::MissingWriterRecipe(id))
+        LocalProgramCompileError::Connector(ConnectorLinkError::MissingWriterRecipe(id))
     );
     let exact = recipe(Field::new("v", DataType::Int64, false));
     let program = finish(
@@ -370,7 +367,7 @@ fn actual_writer_recipe_coverage_and_exact_projection_fields_are_mandatory() {
             &Control::default()
         )
         .unwrap_err(),
-        LocalProgramCompileError::Provider(ProviderLinkError::UnexpectedWriterRecipe(
+        LocalProgramCompileError::Connector(ConnectorLinkError::UnexpectedWriterRecipe(
             ProgramNodeId::new(0)
         ))
     );
@@ -390,7 +387,7 @@ fn actual_writer_recipe_coverage_and_exact_projection_fields_are_mandatory() {
             &Control::default()
         )
         .unwrap_err(),
-        LocalProgramCompileError::Provider(ProviderLinkError::FieldMismatch {
+        LocalProgramCompileError::Connector(ConnectorLinkError::FieldMismatch {
             node: id,
             ordinal: 0
         })
@@ -445,8 +442,8 @@ fn writer_projection_admits_either_nullability_direction_but_nothing_else() {
         assert!(
             matches!(
                 error,
-                LocalProgramCompileError::Provider(
-                    ProviderLinkError::FieldMismatch { .. } | ProviderLinkError::TypeMismatch(_)
+                LocalProgramCompileError::Connector(
+                    ConnectorLinkError::FieldMismatch { .. } | ConnectorLinkError::TypeMismatch(_)
                 )
             ),
             "{error:?}"

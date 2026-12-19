@@ -147,10 +147,10 @@ impl PreparationLimits {
         self.deadline
     }
 
-    /// Maximum retained footprint one provider response may add.
+    /// Maximum retained footprint one connector response may add.
     ///
     /// The preparation driver reserves this amount from the process-local
-    /// resource authority before invoking the provider, then reconciles the
+    /// resource authority before invoking the connector, then reconciles the
     /// reservation with the response's reported footprint.
     pub const fn max_response_bytes(self) -> usize {
         self.max_response_bytes.get()
@@ -248,7 +248,7 @@ impl PreparationBudget {
         self.add_bytes(bytes)
     }
 
-    /// Charge the configured accounting weight for a legacy provider result
+    /// Charge the configured accounting weight for a legacy connector result
     /// whose retained heap footprint is unavailable. This is deliberately not
     /// called a reservation: the synchronous legacy call has already returned.
     pub fn charge_unmeasured_response_weight(&self) -> Result<(), PreparationBudgetError> {
@@ -256,7 +256,7 @@ impl PreparationBudget {
     }
 
     /// Account one retained optional-candidate diagnostic. Its message bytes
-    /// share the same total-byte ceiling as successful provider facts.
+    /// share the same total-byte ceiling as successful connector facts.
     pub fn record_diagnostic(&self, bytes: usize) -> Result<(), PreparationBudgetError> {
         self.check_deadline()?;
         self.update_count(PreparationLimit::Diagnostics, |ledger| {
@@ -383,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn request_is_charged_before_a_provider_can_fail() {
+    fn request_is_charged_before_a_connector_can_fail() {
         let budget = PreparationBudget::new(limits(3, 1, Instant::now() + Duration::from_secs(1)));
         let error = budget.begin_negotiation(4).unwrap_err();
         assert_eq!(error.limit(), PreparationLimit::TotalBytes);

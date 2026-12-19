@@ -97,7 +97,7 @@ pub struct ConnectorMvStorageResetDefinition {
 #[derive(Clone, Debug)]
 pub struct ConnectorPreparedMvStorageReset(Arc<MvStorageResetPreview>);
 
-/// Provider identities of the prospective schema, partition spec and sort order.
+/// Connector identities of the prospective schema, partition spec and sort order.
 #[derive(Clone, Debug)]
 pub struct ConnectorMvStorageResetSchema {
     pub schema_version: Bytes,

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral distributed writer contract.
+//! Connector-neutral distributed writer contract.
 //! Design: ADR-0048 (docs/adr/ADR-0048-connector-write-admission-and-terminal-facts.md)
 //!
 //! The coordinator owns planning and external commit state. Backend execution
@@ -30,10 +30,10 @@ use sha2::{Digest, Sha256};
 
 use super::{
     CatalogProperties, ConnectorCommittedVersion, ConnectorControlRuntimeId, ConnectorError,
-    ConnectorErrorKind, ConnectorExecutionDistribution, ConnectorMutationFailure,
-    ConnectorProcessLocalPayload, ConnectorProviderBinding, ConnectorProviderBindingKey,
-    ConnectorProviderId, ConnectorRequestContext, ConnectorTableHandle, ExternalMutationEvidence,
-    ExternalMutationFinalization, LakePublicationFamily, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+    ConnectorErrorKind, ConnectorExecutionDistribution, ConnectorMutationFailure, ConnectorName,
+    ConnectorProcessLocalPayload, ConnectorRequestContext, ConnectorTableHandle,
+    ExternalMutationEvidence, ExternalMutationFinalization, LakePublicationFamily,
+    LocalConnectorBinding, LocalConnectorBindingKey, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
     MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES, MvExactPartitionField, MvExactPartitionTransform,
 };
 
@@ -92,7 +92,7 @@ pub enum ConnectorWriteIntent {
     RowDelta,
 }
 
-/// The application semantic purpose presented to Provider write admission.
+/// The application semantic purpose presented to Connector write admission.
 /// It is separate from the physical write intent so a managed target can deny
 /// ordinary DML without granting a generic bypass to callers.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -103,7 +103,7 @@ pub enum ConnectorWriteAdmissionPurpose {
 
 use novarocks_connector_types::ConnectorWriteFieldBinding;
 
-/// SQL-owned input requirements submitted to the Provider during admission.
+/// SQL-owned input requirements submitted to the Connector during admission.
 /// Each variant contains the entire required set so callers cannot represent a
 /// row-delete mode with a missing descriptor or a conflicting optional field.
 #[derive(Clone, Debug)]
@@ -130,7 +130,7 @@ pub enum ConnectorWriteInputRequest {
 
 use novarocks_connector_types::ConnectorWriteInputShape;
 
-/// Opaque provider version captured during write admission.
+/// Opaque connector version captured during write admission.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorWriteBaseVersion {
     payload: Bytes,
@@ -157,7 +157,7 @@ impl ConnectorWriteBaseVersion {
         Ok(())
     }
 
-    /// Only the issuing provider interprets the bytes of its original base.
+    /// Only the issuing connector interprets the bytes of its original base.
     pub fn payload(&self) -> &[u8] {
         &self.payload
     }
@@ -178,8 +178,8 @@ pub struct ConnectorWritePreparationRequest {
 }
 
 impl ConnectorWritePreparationRequest {
-    pub fn validate(&self, owner: &ConnectorProviderBindingKey) -> Result<(), ConnectorError> {
-        if self.table.owner() != &owner.instance_id {
+    pub fn validate(&self, owner: &LocalConnectorBindingKey) -> Result<(), ConnectorError> {
+        if self.table.owner() != &owner.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "connector write preparation table does not match the exact control owner",
@@ -190,10 +190,10 @@ impl ConnectorWritePreparationRequest {
     }
 }
 
-/// SQL-visible write reference selected before Provider admission.
+/// SQL-visible write reference selected before Connector admission.
 ///
 /// The name itself is semantic input (for example, an Iceberg branch); the
-/// Provider remains the sole owner of resolving it to an external version.
+/// Connector remains the sole owner of resolving it to an external version.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorWriteTargetRef(Arc<str>);
 
@@ -224,11 +224,11 @@ impl ConnectorWriteTargetRef {
     }
 }
 
-/// A sealed Provider admission result. The handle and base version are opaque
-/// to application callers; only the provider may interpret them.
+/// A sealed Connector admission result. The handle and base version are opaque
+/// to application callers; only the connector may interpret them.
 #[derive(Clone)]
 pub struct ConnectorWritePreparation {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     table: ConnectorTableHandle,
     target_ref: ConnectorWriteTargetRef,
     intent: ConnectorWriteIntent,
@@ -240,7 +240,7 @@ pub struct ConnectorWritePreparation {
 
 impl ConnectorWritePreparation {
     pub fn try_new(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         table: ConnectorTableHandle,
         target_ref: ConnectorWriteTargetRef,
         intent: ConnectorWriteIntent,
@@ -248,7 +248,7 @@ impl ConnectorWritePreparation {
         input: ConnectorWriteInputShape,
         payload: Bytes,
     ) -> Result<Self, ConnectorError> {
-        if table.owner() != &owner.instance_id {
+        if table.owner() != &owner.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "connector write preparation table does not match its owner",
@@ -298,7 +298,7 @@ impl ConnectorWritePreparation {
         Ok(())
     }
 
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
     pub fn table(&self) -> &ConnectorTableHandle {
@@ -323,7 +323,7 @@ impl ConnectorWritePreparation {
 
 // Boxing the prepared variant would only hide the cost behind a pointer on a
 // control-plane value built once per write admission, and would change a frozen
-// SPI shape that providers and Core both match on.
+// SPI shape that connectors and Core both match on.
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone)]
 pub enum ConnectorWritePreparationOutcome {
@@ -339,7 +339,7 @@ pub enum ConnectorWriteActivationSource {
 }
 
 impl ConnectorWriteActivationSource {
-    fn validate(&self, owner: &ConnectorProviderBindingKey) -> Result<[u8; 32], ConnectorError> {
+    fn validate(&self, owner: &LocalConnectorBindingKey) -> Result<[u8; 32], ConnectorError> {
         match self {
             Self::Prepared(preparation) => {
                 preparation.validate()?;
@@ -376,8 +376,8 @@ pub enum ConnectorManagedPublicationEmptyInputDisposition {
     CommitEmptyWrite,
 }
 
-/// The closed, provider-neutral transform vocabulary for an atomic managed
-/// partition-spec replacement. Providers remain responsible for validating
+/// The closed, connector-neutral transform vocabulary for an atomic managed
+/// partition-spec replacement. Connectors remain responsible for validating
 /// each transform against the retained exact table schema.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ConnectorManagedPartitionTransform {
@@ -429,7 +429,7 @@ impl ConnectorManagedPartitionTransform {
 
 /// One ordered field in a complete managed partition-spec replacement.
 /// `source_field_id` is the stable application-visible source identity; the
-/// provider assigns any physical partition field identity and new spec ID.
+/// connector assigns any physical partition field identity and new spec ID.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorManagedPartitionField {
     source_field_id: i32,
@@ -502,20 +502,20 @@ fn validate_managed_partition_fields(
 }
 
 /// Canonical observation of the exact prior default partition spec. This is
-/// logical, bounded evidence rather than a provider metadata location or a
+/// logical, bounded evidence rather than a connector metadata location or a
 /// caller-selected physical spec ID.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorManagedPartitionSpecObservation {
-    provider_spec_id: i32,
+    connector_spec_id: i32,
     layout_digest: [u8; 32],
 }
 
 impl ConnectorManagedPartitionSpecObservation {
     pub fn try_from_fields(
-        provider_spec_id: i32,
+        connector_spec_id: i32,
         fields: &[ConnectorManagedPartitionField],
     ) -> Result<Self, ConnectorError> {
-        if provider_spec_id < 0 {
+        if connector_spec_id < 0 {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "connector managed prior partition spec ID must be non-negative",
@@ -524,19 +524,19 @@ impl ConnectorManagedPartitionSpecObservation {
         validate_managed_partition_fields(fields)?;
         let mut hasher = Sha256::new();
         hasher.update(CONNECTOR_MANAGED_PARTITION_SPEC_OBSERVATION_DOMAIN);
-        hasher.update(provider_spec_id.to_be_bytes());
+        hasher.update(connector_spec_id.to_be_bytes());
         hasher.update((fields.len() as u32).to_be_bytes());
         for field in fields {
             field.digest_into(&mut hasher);
         }
         Ok(Self {
-            provider_spec_id,
+            connector_spec_id,
             layout_digest: hasher.finalize().into(),
         })
     }
 
-    pub const fn provider_spec_id(self) -> i32 {
-        self.provider_spec_id
+    pub const fn connector_spec_id(self) -> i32 {
+        self.connector_spec_id
     }
 
     pub const fn layout_digest(self) -> [u8; 32] {
@@ -730,10 +730,10 @@ fn exact_storage_change_eq(
     }
 }
 
-/// A read-only request to derive the provider-assigned physical identities
+/// A read-only request to derive the connector-assigned physical identities
 /// that an atomic managed partition replacement would produce. The request
 /// carries an opaque target handle from the same retained control generation;
-/// callers cannot manufacture provider metadata or physical field IDs.
+/// callers cannot manufacture connector metadata or physical field IDs.
 #[derive(Clone)]
 pub struct ConnectorManagedPartitionSpecPreviewRequest {
     operation_id: ConnectorWriteOperationId,
@@ -773,23 +773,23 @@ impl ConnectorManagedPartitionSpecPreviewRequest {
         &self.context
     }
 
-    pub fn validate(&self, owner: &ConnectorProviderBindingKey) -> Result<(), ConnectorError> {
-        if self.table.owner() != &owner.instance_id {
+    pub fn validate(&self, owner: &LocalConnectorBindingKey) -> Result<(), ConnectorError> {
+        if self.table.owner() != &owner.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "managed partition preview table does not belong to the exact connector instance",
+                "managed partition preview table does not belong to the exact catalog",
             ));
         }
         self.replacement.validate_for_operation(self.operation_id)
     }
 }
 
-/// The exact provider-assigned partitioning predicted from one frozen target.
+/// The exact connector-assigned partitioning predicted from one frozen target.
 /// This is a preparation fact, not a committed result: activation must derive
 /// it again from the same admitted table and reject any mismatch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorManagedPartitionSpecPreview {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     operation_id: ConnectorWriteOperationId,
     committed_partitioning: ConnectorCommittedPartitioning,
     exact_partition_spec_version: Bytes,
@@ -799,7 +799,7 @@ pub struct ConnectorManagedPartitionSpecPreview {
 
 impl ConnectorManagedPartitionSpecPreview {
     pub fn try_new(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation_id: ConnectorWriteOperationId,
         committed_partitioning: ConnectorCommittedPartitioning,
         exact_partition_spec_version: Bytes,
@@ -822,7 +822,7 @@ impl ConnectorManagedPartitionSpecPreview {
     }
 
     /// Binds the prospective writer facts to the original target and operation.
-    /// The provider must derive the same projection again at Begin.
+    /// The connector must derive the same projection again at Begin.
     pub fn with_storage_projection_digest(mut self, digest: [u8; 32]) -> Self {
         self.storage_projection_digest = Some(digest);
         self
@@ -832,7 +832,7 @@ impl ConnectorManagedPartitionSpecPreview {
         self.storage_projection_digest
     }
 
-    pub const fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub const fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
 
@@ -854,7 +854,7 @@ impl ConnectorManagedPartitionSpecPreview {
 
     fn validate_for_request(
         &self,
-        owner: &ConnectorProviderBindingKey,
+        owner: &LocalConnectorBindingKey,
         operation_id: ConnectorWriteOperationId,
     ) -> Result<(), ConnectorError> {
         self.committed_partitioning.validate()?;
@@ -922,9 +922,9 @@ fn validate_exact_preview_partitioning(
     Ok(())
 }
 
-/// One exact provider-assigned field in committed partitioning. Both physical
+/// One exact connector-assigned field in committed partitioning. Both physical
 /// and source identities are application facts required to finalize or recover
-/// the durable MV partition contract without interpreting provider metadata.
+/// the durable MV partition contract without interpreting connector metadata.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorCommittedPartitionField {
     partition_field_id: i32,
@@ -1036,7 +1036,7 @@ fn validate_committed_partition_fields(
 }
 
 /// Exact partitioning facts returned after an atomic managed publication.
-/// The physical spec and partition field IDs are provider-assigned. An exact
+/// The physical spec and partition field IDs are connector-assigned. An exact
 /// spec with zero fields is distinct from a receipt with no partitioning fact.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorCommittedPartitioning {
@@ -1157,15 +1157,12 @@ pub struct ConnectorWriteActivationRequest {
 }
 
 impl ConnectorWriteActivationRequest {
-    pub fn validate(
-        &self,
-        owner: &ConnectorProviderBindingKey,
-    ) -> Result<[u8; 32], ConnectorError> {
+    pub fn validate(&self, owner: &LocalConnectorBindingKey) -> Result<[u8; 32], ConnectorError> {
         self.source.validate(owner)
     }
 }
 
-/// Provider-owned request for a proof that the activation and placement-plan
+/// Connector-owned request for a proof that the activation and placement-plan
 /// steps for one write operation cannot create an external effect before every
 /// participant reaches ControlReady. It is intentionally separate from a
 /// write activation: Coordinator must ask before it relies on a topology retry.
@@ -1183,28 +1180,25 @@ impl ConnectorPreReadyWritePlanningRequest {
         &self.activation
     }
 
-    pub fn validate(
-        &self,
-        owner: &ConnectorProviderBindingKey,
-    ) -> Result<[u8; 32], ConnectorError> {
+    pub fn validate(&self, owner: &LocalConnectorBindingKey) -> Result<[u8; 32], ConnectorError> {
         self.activation.validate(owner)
     }
 }
 
-/// A non-durable, exact-generation proof issued only by the provider control
+/// A non-durable, exact-generation proof issued only by the connector control
 /// that owns a write operation. The default Connector SPI implementation does
-/// not issue this proof, so unknown providers fail closed for pre-ready DML
+/// not issue this proof, so unknown connectors fail closed for pre-ready DML
 /// retry instead of inheriting an Iceberg-specific assumption.
 #[derive(Clone)]
 pub struct ConnectorPreReadyWritePlanningProof {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     operation_id: ConnectorWriteOperationId,
     activation_source_digest: [u8; 32],
 }
 
 impl ConnectorPreReadyWritePlanningProof {
     pub fn try_issue(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         request: &ConnectorPreReadyWritePlanningRequest,
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
@@ -1214,7 +1208,7 @@ impl ConnectorPreReadyWritePlanningProof {
         })
     }
 
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
 
@@ -1224,7 +1218,7 @@ impl ConnectorPreReadyWritePlanningProof {
 
     pub fn validates(
         &self,
-        owner: &ConnectorProviderBindingKey,
+        owner: &LocalConnectorBindingKey,
         request: &ConnectorPreReadyWritePlanningRequest,
     ) -> Result<(), ConnectorError> {
         if &self.owner != owner || self.operation_id != request.activation.operation_id {
@@ -1349,11 +1343,11 @@ impl ConnectorWriteReceipt {
         self.committed_partitioning.as_ref()
     }
 
-    /// Attach immutable provider content after checking its complete generation.
+    /// Attach immutable connector content after checking its complete generation.
     /// The attachment changes neither receipt identity nor its wire representation.
     pub fn with_process_local_payload(
         mut self,
-        expected_owner: &ConnectorProviderBindingKey,
+        expected_owner: &LocalConnectorBindingKey,
         payload: ConnectorProcessLocalPayload,
     ) -> Result<Self, ConnectorError> {
         payload.validate_owner(expected_owner)?;
@@ -1367,10 +1361,10 @@ impl ConnectorWriteReceipt {
         Ok(self)
     }
 
-    /// Validate the generation before a provider opens its private content.
+    /// Validate the generation before a connector opens its private content.
     pub fn process_local_payload(
         &self,
-        expected_owner: &ConnectorProviderBindingKey,
+        expected_owner: &LocalConnectorBindingKey,
     ) -> Result<Option<&ConnectorProcessLocalPayload>, ConnectorError> {
         if let Some(payload) = &self.process_local_payload {
             payload.validate_owner(expected_owner)?;
@@ -1378,8 +1372,8 @@ impl ConnectorWriteReceipt {
         Ok(self.process_local_payload.as_deref())
     }
 
-    /// Stable durable form for application journals. The provider payload is
-    /// carried opaquely and never decoded outside the provider. Process-local
+    /// Stable durable form for application journals. The connector payload is
+    /// carried opaquely and never decoded outside the connector. Process-local
     /// attachments are omitted; consumers that require them reject a receipt
     /// restored from this wire form.
     pub fn try_to_wire_v1(&self) -> Result<Bytes, ConnectorError> {
@@ -1660,10 +1654,10 @@ pub enum ConnectorWriteAbortOutcome {
     },
 }
 
-/// Provider write *admission*, and nothing else.
+/// Connector write *admission*, and nothing else.
 ///
 /// The name is wider than the contract: this trait signs the contracts SQL
-/// reads before a statement is planned, and runs the provider's own
+/// reads before a statement is planned, and runs the connector's own
 /// write-support guards while doing so. It admits a write; it does not perform
 /// one.
 ///
@@ -1672,7 +1666,7 @@ pub enum ConnectorWriteAbortOutcome {
 /// (`write_stack::ConnectorWriteControl`) owns every one of those, and is the
 /// only path by which an external effect is committed.
 pub trait ConnectorWriteControl: Send + Sync {
-    fn binding_key(&self) -> &ConnectorProviderBindingKey;
+    fn binding_key(&self) -> &LocalConnectorBindingKey;
 
     fn prepare_write(
         &self,
@@ -1686,7 +1680,7 @@ pub trait ConnectorWriteControl: Send + Sync {
 
     /// Plans a logical row mutation under this exact write control generation.
     /// This contract is intentionally separate from ordinary write preparation:
-    /// providers own strategy, identity, opaque routes, and cohorts.
+    /// connectors own strategy, identity, opaque routes, and cohorts.
     fn prepare_row_mutation(
         &self,
         _request: super::ConnectorRowMutationPreparationRequest,
@@ -1697,7 +1691,7 @@ pub trait ConnectorWriteControl: Send + Sync {
         ))
     }
 
-    /// Decode a managed repartition property element using this provider's
+    /// Decode a managed repartition property element using this connector's
     /// partition grammar. Schema binding follows at managed partition preview.
     fn parse_managed_partitioning_element(
         &self,
@@ -1724,10 +1718,10 @@ pub trait ConnectorWriteControl: Send + Sync {
         ))
     }
 
-    /// Issue an operation-scoped proof only when this provider guarantees that
+    /// Issue an operation-scoped proof only when this connector guarantees that
     /// the matching activation and all later `plan_write` calls remain free of
     /// staging, object, catalog, publication, and other external effects until
-    /// ControlReady. Providers that cannot prove this must keep the default
+    /// ControlReady. Connectors that cannot prove this must keep the default
     /// rejection. This proof alone does not authorize another attempt.
     fn certify_pre_ready_write_planning(
         &self,
@@ -1744,17 +1738,17 @@ pub trait ConnectorWriteControl: Send + Sync {
 pub struct ConnectorWrite {
     /// FE-local effect owner.  This identity never crosses the BE
     /// boundary and is deliberately independent of the BE-visible catalog
-    /// handle and the provider-private generation key below.
+    /// handle and the connector-private generation key below.
     control_runtime_id: ConnectorControlRuntimeId,
-    /// Provider-private proof used only to validate opaque provider facts.
+    /// Connector-private proof used only to validate opaque connector facts.
     /// Coordinator application code must use `control_runtime_id` for ownership;
-    /// it must not select a provider generation directly.
-    provider_binding_key: ConnectorProviderBindingKey,
+    /// it must not select a connector generation directly.
+    local_connector_binding_key: LocalConnectorBindingKey,
     /// Exact immutable BE runtime materialization input. This remains separate
     /// from the FE effect-generation key that fences commit/abort.
     catalog_properties: Option<CatalogProperties>,
     control: Arc<dyn ConnectorWriteControl>,
-    execution_provider_id: Option<ConnectorProviderId>,
+    execution_connector_name: Option<ConnectorName>,
     execution_distribution: Option<Arc<dyn ConnectorExecutionDistribution>>,
     metadata: Option<Arc<dyn super::ConnectorMetadata>>,
     _release: Arc<ConnectorWriteReleaseGuard>,
@@ -1768,7 +1762,7 @@ impl ConnectorWrite {
     /// Construct a lease with an already-frozen FE control-runtime owner.
     pub fn new_with_control_runtime_id(
         control_runtime_id: ConnectorControlRuntimeId,
-        binding_key: ConnectorProviderBindingKey,
+        binding_key: LocalConnectorBindingKey,
         control: Arc<dyn ConnectorWriteControl>,
         release: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Self, ConnectorError> {
@@ -1780,10 +1774,10 @@ impl ConnectorWrite {
         }
         Ok(Self {
             control_runtime_id,
-            provider_binding_key: binding_key,
+            local_connector_binding_key: binding_key,
             catalog_properties: None,
             control,
-            execution_provider_id: None,
+            execution_connector_name: None,
             execution_distribution: None,
             metadata: None,
             _release: Arc::new(ConnectorWriteReleaseGuard {
@@ -1798,15 +1792,15 @@ impl ConnectorWrite {
     /// for isolated control-only conformance tests.
     pub fn new_with_execution_distribution(
         control_runtime_id: ConnectorControlRuntimeId,
-        binding_key: ConnectorProviderBindingKey,
+        binding_key: LocalConnectorBindingKey,
         control: Arc<dyn ConnectorWriteControl>,
-        execution_provider_id: ConnectorProviderId,
+        execution_connector_name: ConnectorName,
         execution_distribution: Arc<dyn ConnectorExecutionDistribution>,
         release: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Self, ConnectorError> {
         let mut lease =
             Self::new_with_control_runtime_id(control_runtime_id, binding_key, control, release)?;
-        lease.execution_provider_id = Some(execution_provider_id);
+        lease.execution_connector_name = Some(execution_connector_name);
         lease.execution_distribution = Some(execution_distribution);
         Ok(lease)
     }
@@ -1816,31 +1810,31 @@ impl ConnectorWrite {
         self.control_runtime_id
     }
 
-    /// Validate a provider-signed legacy fact without exposing the provider
+    /// Validate a connector-signed legacy fact without exposing the connector
     /// generation as an FE effect owner.
-    pub fn matches_provider_binding_key(&self, key: &ConnectorProviderBindingKey) -> bool {
-        key == &self.provider_binding_key
+    pub fn matches_local_connector_binding_key(&self, key: &LocalConnectorBindingKey) -> bool {
+        key == &self.local_connector_binding_key
     }
 
-    /// Validate a provider table handle without exposing an incarnation.
-    pub fn matches_provider_instance(&self, instance_id: &super::ConnectorInstanceId) -> bool {
-        instance_id == &self.provider_binding_key.instance_id
+    /// Validate a connector table handle without exposing an incarnation.
+    pub fn matches_catalog_name(&self, catalog_name: &super::CatalogName) -> bool {
+        catalog_name == &self.local_connector_binding_key.catalog_name
     }
 
-    /// Return the provider instance name for FE-local identity construction.
-    /// This deliberately does not disclose the provider incarnation.
-    pub fn provider_instance_id(&self) -> &super::ConnectorInstanceId {
-        &self.provider_binding_key.instance_id
+    /// Return the catalog name for FE-local identity construction.
+    /// This deliberately does not disclose the connector incarnation.
+    pub fn catalog_name(&self) -> &super::CatalogName {
+        &self.local_connector_binding_key.catalog_name
     }
 
-    /// Validate a pre-ready proof against this lease's private provider
+    /// Validate a pre-ready proof against this lease's private connector
     /// generation without requiring its caller to observe that generation.
     pub fn validate_pre_ready_write_planning_proof(
         &self,
         proof: &ConnectorPreReadyWritePlanningProof,
         request: &ConnectorPreReadyWritePlanningRequest,
     ) -> Result<(), ConnectorError> {
-        proof.validates(&self.provider_binding_key, request)
+        proof.validates(&self.local_connector_binding_key, request)
     }
 
     /// Attach the desired-state-frozen runtime input retained by the FE
@@ -1850,7 +1844,9 @@ impl ConnectorWrite {
         mut self,
         catalog_properties: CatalogProperties,
     ) -> Result<Self, ConnectorError> {
-        if catalog_properties.handle().catalog_name() != &self.provider_binding_key.instance_id {
+        if catalog_properties.handle().catalog_name()
+            != &self.local_connector_binding_key.catalog_name
+        {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "write catalog properties do not match the effect generation owner",
@@ -1864,17 +1860,17 @@ impl ConnectorWrite {
         self.catalog_properties.as_ref()
     }
 
-    /// Call provider admission only after validating that the table handle
-    /// belongs to this lease's private provider generation.
+    /// Call connector admission only after validating that the table handle
+    /// belongs to this lease's private connector generation.
     pub fn prepare_write(
         &self,
         request: ConnectorWritePreparationRequest,
     ) -> Result<ConnectorWritePreparationOutcome, ConnectorError> {
-        request.validate(&self.provider_binding_key)?;
+        request.validate(&self.local_connector_binding_key)?;
         let outcome = self.control.prepare_write(request)?;
         if let ConnectorWritePreparationOutcome::Prepared(preparation) = &outcome {
             preparation.validate()?;
-            if preparation.owner() != &self.provider_binding_key {
+            if preparation.owner() != &self.local_connector_binding_key {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::CorruptData,
                     "connector write preparation does not retain the exact lease generation",
@@ -1888,10 +1884,10 @@ impl ConnectorWrite {
         &self,
         request: super::ConnectorRowMutationPreparationRequest,
     ) -> Result<super::ConnectorRowMutationPreparationOutcome, ConnectorError> {
-        request.validate(&self.provider_binding_key)?;
+        request.validate(&self.local_connector_binding_key)?;
         let outcome = self.control.prepare_row_mutation(request)?;
         if let super::ConnectorRowMutationPreparationOutcome::Prepared(preparation) = &outcome
-            && preparation.owner() != &self.provider_binding_key
+            && preparation.owner() != &self.local_connector_binding_key
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::CorruptData,
@@ -1908,10 +1904,10 @@ impl ConnectorWrite {
         index: usize,
         control: &dyn super::ConnectorOperationControl,
     ) -> Result<super::ConnectorPartitionTransform, ConnectorError> {
-        if !self.matches_provider_instance(table.owner()) {
+        if !self.matches_catalog_name(table.owner()) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "managed partition property table does not match the connector instance",
+                "managed partition property table does not match the catalog",
             ));
         }
         control.check_active()?;
@@ -1923,11 +1919,11 @@ impl ConnectorWrite {
         &self,
         request: ConnectorManagedPartitionSpecPreviewRequest,
     ) -> Result<ConnectorManagedPartitionSpecPreview, ConnectorError> {
-        request.validate(&self.provider_binding_key)?;
+        request.validate(&self.local_connector_binding_key)?;
         let operation_id = request.operation_id();
         let combined = request.replacement().storage_properties().is_some();
         let preview = self.control.preview_managed_partition_spec(request)?;
-        preview.validate_for_request(&self.provider_binding_key, operation_id)?;
+        preview.validate_for_request(&self.local_connector_binding_key, operation_id)?;
         if combined != preview.storage_projection_digest().is_some() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::CorruptData,
@@ -1941,19 +1937,19 @@ impl ConnectorWrite {
         &self,
         request: ConnectorPreReadyWritePlanningRequest,
     ) -> Result<ConnectorPreReadyWritePlanningProof, ConnectorError> {
-        request.validate(&self.provider_binding_key)?;
+        request.validate(&self.local_connector_binding_key)?;
         let proof = self
             .control
             .certify_pre_ready_write_planning(request.clone())?;
-        proof.validates(&self.provider_binding_key, &request)?;
+        proof.validates(&self.local_connector_binding_key, &request)?;
         Ok(proof)
     }
 
-    /// Return whether two leases retain the same provider control generation.
+    /// Return whether two leases retain the same connector control generation.
     /// Clones of one lease compare equal here; independently-derived leases
     /// compare equal only when they retain the same exact control capability.
     pub fn retains_same_generation(&self, other: &Self) -> bool {
-        self.provider_binding_key == other.provider_binding_key
+        self.local_connector_binding_key == other.local_connector_binding_key
             && self.control_runtime_id == other.control_runtime_id
             && Arc::ptr_eq(&self.control, &other.control)
     }
@@ -1974,7 +1970,7 @@ impl ConnectorWrite {
         creation: &mut super::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         super::ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         let metadata = self.metadata.as_ref().ok_or_else(|| {
             ConnectorError::new(
@@ -1987,25 +1983,27 @@ impl ConnectorWrite {
 
     /// Materialize a declaration only through the exact generation held by
     /// this lease. A later active incarnation is deliberately unreachable.
-    pub fn provider_binding(
+    pub fn local_connector_binding(
         &self,
         context: &ConnectorRequestContext,
-    ) -> Result<ConnectorProviderBinding, ConnectorError> {
+    ) -> Result<LocalConnectorBinding, ConnectorError> {
         let distribution = self.execution_distribution.as_ref().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "connector write lease has no execution distribution capability",
             )
         })?;
-        let provider_id = self.execution_provider_id.as_ref().ok_or_else(|| {
+        let connector_name = self.execution_connector_name.as_ref().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::Internal,
-                "connector write lease has no retained execution provider identity",
+                "connector write lease has no retained execution connector identity",
             )
         })?;
         let declaration = distribution.declaration(context)?;
         let key = declaration.binding_key();
-        if declaration.provider_id() != provider_id || key != &self.provider_binding_key {
+        if declaration.connector_name() != connector_name
+            || key != &self.local_connector_binding_key
+        {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "connector write declaration does not match its retained binding generation",
@@ -2046,8 +2044,8 @@ fn validate_receipt_payload(payload: &Bytes) -> Result<(), ConnectorError> {
     Ok(())
 }
 
-fn digest_owner(hasher: &mut Sha256, owner: &ConnectorProviderBindingKey) {
-    digest_bytes(hasher, owner.instance_id.as_str().as_bytes());
+fn digest_owner(hasher: &mut Sha256, owner: &LocalConnectorBindingKey) {
+    digest_bytes(hasher, owner.catalog_name.as_str().as_bytes());
     hasher.update(owner.incarnation.to_bytes());
 }
 
@@ -2113,7 +2111,7 @@ fn validate_input_request(request: &ConnectorWriteInputRequest) -> Result<(), Co
 }
 
 fn preparation_digest(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     table: &ConnectorTableHandle,
     target_ref: &ConnectorWriteTargetRef,
     intent: ConnectorWriteIntent,
@@ -2201,12 +2199,12 @@ mod tests {
     use arrow_schema::{DataType, Field};
 
     use super::*;
-    use crate::connector::ConnectorInstanceId;
+    use crate::connector::CatalogName;
 
-    fn key() -> ConnectorProviderBindingKey {
-        ConnectorProviderBindingKey {
-            instance_id: ConnectorInstanceId::parse("unit").expect("instance ID"),
-            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+    fn key() -> LocalConnectorBindingKey {
+        LocalConnectorBindingKey {
+            catalog_name: CatalogName::parse("unit").expect("catalog name"),
+            incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
         }
     }
 
@@ -2465,7 +2463,7 @@ mod tests {
         use novarocks_connector_types::ConnectorWriteFieldToken;
         let owner = key();
         let foreign_table = ConnectorTableHandle::try_new(
-            ConnectorInstanceId::parse("foreign").expect("foreign instance"),
+            CatalogName::parse("foreign").expect("foreign instance"),
             Bytes::new(),
         )
         .expect("foreign table");
@@ -2604,9 +2602,9 @@ mod tests {
 
     #[test]
     fn receipt_attachment_preserves_identity_and_checks_generation() {
-        let owner = ConnectorProviderBinding::try_new(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("valid static provider identity"),
+        let owner = LocalConnectorBinding::try_new(
+            novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("valid static connector identity"),
             "catalog",
             [1; 16],
             "binding",
@@ -2614,9 +2612,9 @@ mod tests {
         .unwrap()
         .binding_key()
         .clone();
-        let foreign = ConnectorProviderBinding::try_new(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("valid static provider identity"),
+        let foreign = LocalConnectorBinding::try_new(
+            novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("valid static connector identity"),
             "catalog",
             [2; 16],
             "binding",
@@ -2640,7 +2638,7 @@ mod tests {
                 .process_local_payload(&owner)
                 .unwrap()
                 .unwrap()
-                .value::<Vec<u64>>(owner.instance_id())
+                .value::<Vec<u64>>(owner.catalog_name())
                 .unwrap(),
             &content,
         ));

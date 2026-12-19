@@ -52,7 +52,7 @@ pub(crate) fn aggregate_union_branch_identity(branches: usize) -> Vec<u8> {
 }
 
 /// Physical declarations used to stage the two tables of an aggregate MV.
-/// The application pairs the T columns with provider-authored field IDs and
+/// The application pairs the T columns with connector-authored field IDs and
 /// storage types before constructing a persisted layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SqlMvAggregateStateTableLayout {

@@ -101,7 +101,7 @@ fn authored_schema_package(unrelated: bool) -> (Vec<u8>, u32) {
                 }],
                 field_facts: vec![wire::PublicSourceFieldFactsDefinition {
                     field_path: vec![0],
-                    // Provider identity is independent of the shape namespace ID.
+                    // Connector identity is independent of the shape namespace ID.
                     field_id: Some(70 + i32::try_from(ordinal).unwrap()),
                     initial_default: Some(wire::SourceInitialDefault {
                         json: Some("7".into()),

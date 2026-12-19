@@ -23,7 +23,7 @@
     )
 )]
 
-//! Pure fragment preparation. Provider validation is a distinct intermediate
+//! Pure fragment preparation. Connector validation is a distinct intermediate
 //! phase; its result is not a complete semantic validation or a LocalProgram.
 
 mod aggregate;
@@ -85,24 +85,24 @@ pub use project_metadata::{
 use std::{collections::BTreeMap, error::Error, fmt, sync::Arc};
 
 use novarocks_connector_api::{
-    ConnectorReadProgramRecipe, ConnectorWriteRecipe, PureProviderProgramCatalog,
-    PureProviderProgramError,
+    ConnectorReadProgramRecipe, ConnectorWriteRecipe, PureConnectorProgramCatalog,
+    PureConnectorProgramError,
 };
 use novarocks_physical_plan::{FragmentPackage, NodeId};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 
-/// Exactly one structural package and its validated provider recipes. There is
+/// Exactly one structural package and its validated connector recipes. There is
 /// no task, split inventory, driver, runtime binding or retained caller control.
 /// Function/effect validation and lowering must still consume this same package.
-pub struct ProviderValidatedFragment {
+pub struct ConnectorValidatedFragment {
     package: Arc<FragmentPackage>,
     reads: BTreeMap<NodeId, ConnectorReadProgramRecipe>,
     writes: BTreeMap<NodeId, ConnectorWriteRecipe>,
     layouts: BTreeMap<NodeId, novarocks_connector_api::ConnectorWriteLayoutRecipe>,
 }
-impl ProviderValidatedFragment {
+impl ConnectorValidatedFragment {
     pub fn package(&self) -> &Arc<FragmentPackage> {
         &self.package
     }
@@ -130,31 +130,35 @@ impl ProviderValidatedFragment {
 /// Keeps the exact sparse physical node and the original error owner. A control
 /// refusal is lifted without adding a second callback or replacing its cause.
 #[derive(Debug)]
-pub enum ProviderPreparationError<E: Error + 'static> {
+pub enum ConnectorPreparationError<E: Error + 'static> {
     Read {
         node: NodeId,
-        error: PureProviderProgramError<E>,
+        error: PureConnectorProgramError<E>,
     },
     Write {
         node: NodeId,
-        error: PureProviderProgramError<E>,
+        error: PureConnectorProgramError<E>,
     },
     Control(CompileControlError),
 }
-impl<E: Error + 'static> fmt::Display for ProviderPreparationError<E> {
+impl<E: Error + 'static> fmt::Display for ConnectorPreparationError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Read { node, error } => {
-                write!(f, "provider read at physical node {}: {error}", node.get())
+                write!(f, "connector read at physical node {}: {error}", node.get())
             }
             Self::Write { node, error } => {
-                write!(f, "provider write at physical node {}: {error}", node.get())
+                write!(
+                    f,
+                    "connector write at physical node {}: {error}",
+                    node.get()
+                )
             }
             Self::Control(error) => fmt::Display::fmt(error, f),
         }
     }
 }
-impl<E: Error + 'static> Error for ProviderPreparationError<E> {
+impl<E: Error + 'static> Error for ConnectorPreparationError<E> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Read { error, .. } | Self::Write { error, .. } => Some(error),
@@ -162,7 +166,7 @@ impl<E: Error + 'static> Error for ProviderPreparationError<E> {
         }
     }
 }
-impl<E: Error + 'static> From<CompileControlError> for ProviderPreparationError<E> {
+impl<E: Error + 'static> From<CompileControlError> for ConnectorPreparationError<E> {
     fn from(error: CompileControlError) -> Self {
         Self::Control(error)
     }
@@ -170,14 +174,14 @@ impl<E: Error + 'static> From<CompileControlError> for ProviderPreparationError<
 
 /// Compiles each exact scan/writer occurrence once through an installed pure
 /// port. The structurally checked package establishes exact node coverage;
-/// provider seals establish full public/private input consistency. Neither
+/// connector seals establish full public/private input consistency. Neither
 /// proof authorizes function semantics or obtains execution capabilities.
-pub fn validate_fragment_providers<E: Error + 'static>(
+pub fn validate_fragment_connectors<E: Error + 'static>(
     package: Arc<FragmentPackage>,
-    catalog: &PureProviderProgramCatalog<E>,
+    catalog: &PureConnectorProgramCatalog<E>,
     control: &dyn PureCompileControl,
-) -> Result<ProviderValidatedFragment, ProviderPreparationError<E>> {
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+) -> Result<ConnectorValidatedFragment, ConnectorPreparationError<E>> {
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
     let result =
         (|| {
             let mut reads = BTreeMap::new();
@@ -188,10 +192,10 @@ pub fn validate_fragment_providers<E: Error + 'static>(
                 let recipe = catalog
                     .compile_read(frozen, work.control())
                     .map_err(|error| match error {
-                        PureProviderProgramError::Control(error) => {
-                            ProviderPreparationError::Control(error)
+                        PureConnectorProgramError::Control(error) => {
+                            ConnectorPreparationError::Control(error)
                         }
-                        error => ProviderPreparationError::Read { node, error },
+                        error => ConnectorPreparationError::Read { node, error },
                     })?;
                 reads.insert(node, recipe);
                 work.step()?;
@@ -201,10 +205,10 @@ pub fn validate_fragment_providers<E: Error + 'static>(
                 let recipe = catalog
                     .compile_write(draft, work.control())
                     .map_err(|error| match error {
-                        PureProviderProgramError::Control(error) => {
-                            ProviderPreparationError::Control(error)
+                        PureConnectorProgramError::Control(error) => {
+                            ConnectorPreparationError::Control(error)
                         }
-                        error => ProviderPreparationError::Write { node, error },
+                        error => ConnectorPreparationError::Write { node, error },
                     })?;
                 writes.insert(node, recipe);
                 work.step()?;
@@ -214,22 +218,22 @@ pub fn validate_fragment_providers<E: Error + 'static>(
                 let recipe = catalog
                     .compile_write_layout(draft, work.control())
                     .map_err(|error| match error {
-                        PureProviderProgramError::Control(error) => {
-                            ProviderPreparationError::Control(error)
+                        PureConnectorProgramError::Control(error) => {
+                            ConnectorPreparationError::Control(error)
                         }
-                        error => ProviderPreparationError::Write { node, error },
+                        error => ConnectorPreparationError::Write { node, error },
                     })?;
                 layouts.insert(node, recipe);
                 work.step()?;
             }
-            Ok(ProviderValidatedFragment {
+            Ok(ConnectorValidatedFragment {
                 package,
                 reads,
                 writes,
                 layouts,
             })
         })();
-    work.finish_result(result, ProviderPreparationError::Control)
+    work.finish_result(result, ConnectorPreparationError::Control)
 }
 
 #[cfg(test)]

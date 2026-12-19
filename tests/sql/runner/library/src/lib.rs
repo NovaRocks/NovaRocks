@@ -6559,13 +6559,13 @@ fn selected_meta_requires_lifecycle(meta: &QueryMeta) -> bool {
             matches!(
                 marker.family,
                 novarocks_observation_markers::MarkerFamily::Task
-                    | novarocks_observation_markers::MarkerFamily::Participation
+                    | novarocks_observation_markers::MarkerFamily::NodeExecution
             )
         })
     };
     meta.kill_fe_after_mv_known_committed
         || meta
-            .restart_be_after_participation_creation_header_index
+            .restart_be_after_node_execution_creation_header_index
             .is_some()
         || meta.cancel_query_after_be_log_contains.is_some()
         || meta.kill_fe_after_be_log_contains.is_some()
@@ -8798,7 +8798,7 @@ fn start_publication_catalog_fixture(
         .filter(|uri| !uri.trim().is_empty())
         .context("lake publication acceptance requires iceberg_rest_uri")?;
     let fixture = publication_catalog::PublicationCatalogFixture::start(downstream)?;
-    // This fault proxy overlays SQL/engine transport only. Provider subprocesses
+    // This fault proxy overlays SQL/engine transport only. Connector subprocesses
     // keep the physical publication's environment and container-side Spark URI.
     project_fixture_value(runner_config, "iceberg_rest_uri", fixture.uri());
     Ok(Some(fixture))
@@ -9244,7 +9244,7 @@ mod tests {
             failure_fact: None,
             failure_detail: None,
             failure_site: None,
-            worker_participations_converged: false,
+            worker_node_executions_converged: false,
             runtime_filter: harness::RuntimeFilterTerminalRollup::Available {
                 participants: vec![harness::RuntimeFilterParticipantTerminalTelemetry {
                     participant: harness::RuntimeFilterTerminalParticipant {
@@ -11125,7 +11125,7 @@ mod tests {
     }
 
     #[test]
-    fn publication_proxy_overlays_all_sql_aliases_without_rebinding_provider_processes() {
+    fn publication_proxy_overlays_all_sql_aliases_without_rebinding_connector_processes() {
         let directory = tempfile::tempdir().unwrap();
         let config_file = directory.path().join("sql-test.toml");
         std::fs::write(

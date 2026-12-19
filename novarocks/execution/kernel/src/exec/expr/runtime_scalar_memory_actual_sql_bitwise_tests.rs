@@ -192,8 +192,8 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
                     .values()
                     .find_map(|node| match &node.kind {
                         novarocks_physical_plan::NodeKind::Scan {
-                            provider_outputs, ..
-                        } => provider_outputs
+                            connector_outputs, ..
+                        } => connector_outputs
                             .iter()
                             .position(|(_, output)| *output == value),
                         _ => None,

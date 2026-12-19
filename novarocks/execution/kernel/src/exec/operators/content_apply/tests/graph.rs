@@ -55,7 +55,7 @@ use crate::{
         operators::{
             compiled_change_router::CompiledChangeRouterFactory,
             family_fixture::delivery::{DeliveryBuffer, RecordingSink},
-            logical_change_summary::SummarySourceFactory,
+            logical_change_summary::SummarySourceOperatorFactory,
         },
         pipeline::builder::IndependentSinkPipeline,
         pipeline::executor::{
@@ -264,7 +264,7 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
             .chain(std::iter::once(weight.clone()))
             .collect::<Vec<_>>(),
     );
-    let provider_output = layout(13, std::slice::from_ref(&content));
+    let connector_output = layout(13, std::slice::from_ref(&content));
     let expanded = layout(13, &[content, weight]);
     let summary_layout = |start, kind: SummaryKind| {
         layout(
@@ -348,11 +348,11 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
             &expanded,
         ));
         let units = vec![unit];
-        let role = ProgramOutputRole::ProviderRoute {
+        let role = ProgramOutputRole::ConnectorRoute {
             target: WriteTargetOrdinal::try_new(0).unwrap(),
         };
         let sink = StaticSinkProgram::try_change_stream_router(
-            vec![stream(role, 1, &provider_output)],
+            vec![stream(role, 1, &connector_output)],
             &units,
             expanded.slots()[1],
             vec![StaticRouterRoute {
@@ -367,7 +367,7 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
             StaticSummaryAuthor::RouterSink,
             counts,
         ));
-        (root, units, sink, Some((role, &provider_output)))
+        (root, units, sink, Some((role, &connector_output)))
     };
     authored_summaries.push((
         SummaryKind::DeleteVerification,
@@ -580,7 +580,7 @@ fn prepare_with_dop(state: RuntimeState, dop: usize) -> (PreparedPipelineExecuti
                     IndependentSinkPipeline {
                         dop: std::num::NonZeroUsize::MIN,
                         source: Box::new(
-                            SummarySourceFactory::new(
+                            SummarySourceOperatorFactory::new(
                                 states.get(branch.kind()).unwrap().clone(),
                                 branch.layout().clone(),
                             )
@@ -827,7 +827,7 @@ fn run_content_apply_target_phase(verify_only: bool, withdraw: bool) {
     use crate::exec::{
         chunk::Chunk,
         operators::{
-            local_exchanger::LocalExchanger,
+            local_exchange::LocalExchange,
             logical_change_summary::{SummaryFailure, TaskSummaryState, summary_failure},
         },
         pipeline::{
@@ -851,7 +851,7 @@ fn run_content_apply_target_phase(verify_only: bool, withdraw: bool) {
         error.clone(),
     )
     .unwrap();
-    let handoff = LocalExchanger::new_handoff(2, 1, 1);
+    let handoff = LocalExchange::new_handoff(2, 1, 1);
     use crate::runtime_filter as rf;
     let schema = rf::RuntimeFilterMembershipSchema::new(
         &DataType::Int64,
@@ -895,7 +895,7 @@ fn run_content_apply_target_phase(verify_only: bool, withdraw: bool) {
         operator.activate(&state).unwrap();
         operator
     };
-    let phase = |phase| bind(ContentApplyFactory::new(stages.clone(), phase).create(1, 0));
+    let phase = |phase| bind(ContentOperatorFactory::new(stages.clone(), phase).create(1, 0));
     let mut capture = phase(ContentApplyPhase::Capture);
     let mut finalize = phase(ContentApplyPhase::Finalize);
     let mut probe = phase(ContentApplyPhase::Probe);
@@ -908,7 +908,7 @@ fn run_content_apply_target_phase(verify_only: bool, withdraw: bool) {
         .unwrap()
         .layout();
     let mut summary = bind(
-        SummarySourceFactory::new(summary_state, summary_layout.clone())
+        SummarySourceOperatorFactory::new(summary_state, summary_layout.clone())
             .unwrap()
             .create(1, 0),
     );

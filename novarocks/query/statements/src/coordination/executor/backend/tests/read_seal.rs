@@ -152,7 +152,7 @@ impl Fixture {
             crate::coordination::runtime_registry::install_backend_component_runtime(
                 &handle,
                 execution(1),
-                schedule.participations().to_vec(),
+                schedule.node_executions().to_vec(),
             );
 
         let installed = Arc::new(Installed(AtomicUsize::new(0)));
@@ -194,7 +194,7 @@ impl Fixture {
             max_wait: Duration::from_millis(1),
         };
         let mut reservation = handle
-            .reserve_active_backend_owner(&registration, execution(1), schedule.participations())
+            .reserve_active_backend_owner(&registration, execution(1), schedule.node_executions())
             .unwrap();
         let mut pending = None;
         reservation.receive_activated_in(
