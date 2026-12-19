@@ -95,6 +95,8 @@ git worktree remove "$LAB/tree"
 - 从[Iceberg 读取与提交](iceberg.md)追踪分片、字段身份和实际可见结果。
 - [补回 TABLE 查询的输出列并逐层验证](table-practice.md)。
 
+- [重放内连接的非空推导并保护外连接的保留行](join-rule-practice.md)。
+
 - 对照[调试步骤](debugging.md)和[测试用例](../testing/cases.md)把现场现象写成回归。
 
 ## 其他模块
