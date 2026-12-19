@@ -18,6 +18,7 @@
 //! Lowest-owner static type correspondence, including actual TypeOnly children.
 use super::support::*;
 use arrow_schema::{DataType, Field};
+use novarocks_constant_types::{ConstantPools, ConstantValue};
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_scalar_types::*;
@@ -708,5 +709,82 @@ fn checked_nonempty_list_constant_cannot_gain_json_identity_in_live_or_unused_ca
                 "carrier CAST cannot establish or erase a logical identity",
             );
         }
+    }
+}
+
+#[test]
+fn physical_nary_source_rejects_integer_children_and_nullable_result_narrowing() {
+    for shape in [ControlShape::Conjunction, ControlShape::Disjunction] {
+        for (middle, result, diagnostic) in [
+            (integer(true), boolean(true), "is not boolean"),
+            (
+                boolean(true),
+                boolean(false),
+                "boolean connective result type is inconsistent with its arguments",
+            ),
+        ] {
+            let error = boolean_connective(shape, middle, result).unwrap_err();
+            assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
+            assert!(
+                matches!(&error, UnitError::Invalid { definition: Some(id), root: None, message }
+                    if *id == ExprId::new(3) && message.contains(diagnostic)),
+                "{error:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn case_without_else_cannot_claim_a_nonnullable_result() {
+    for simple in [false, true] {
+        let mut b = BoundExprSetBuilder::new(limits());
+        let mut pools = ConstantPools::empty();
+        let mut values = vec![(ValueId::new(0), boolean(true))];
+        let (operand, when) = if simple {
+            let ty = integer(true);
+            let id = ValueId::new(1);
+            values.push((id, ty.clone()));
+            let operand = b.add(None, ty.clone(), ExprKind::input(id)).unwrap();
+            let when = [7, 9].map(|n| {
+                let literal = ConstantValue::from_i64(
+                    Arc::new(ty.try_to_field("fixture").unwrap()),
+                    ty.clone(),
+                    n,
+                    policy(),
+                    CompilePhase::Validate,
+                    &Control::good(),
+                )
+                .unwrap();
+                add_literal(&mut b, &mut pools, literal)
+            });
+            (Some(operand), when)
+        } else {
+            let flag = b
+                .add(None, boolean(true), ExprKind::input(values[0].0))
+                .unwrap();
+            (None, [flag, boolean_literal(&mut b, &mut pools, false)])
+        };
+        let then = [true, false].map(|v| boolean_literal(&mut b, &mut pools, v));
+        let root = b
+            .add(
+                None,
+                boolean(false),
+                ExprKind::Case {
+                    ieee_float_equality: false,
+                    operand,
+                    when_then: Box::new([(when[0], then[0]), (when[1], then[1])]),
+                    else_expr: None,
+                },
+            )
+            .unwrap();
+        b.root(root, EvaluationDemand::Value, RootScope::Port(0))
+            .unwrap();
+        let ports = vec![ExprPort {
+            values: values.into_boxed_slice(),
+        }];
+        type_error(
+            no_calls(b, ports, &Control::good()).map(|unit| (unit, root)),
+            "CASE result stops admitting null",
+        );
     }
 }
