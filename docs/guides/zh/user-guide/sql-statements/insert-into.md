@@ -51,4 +51,4 @@ SELECT count(*) FROM lake.demo_shop."sales$snapshots";
 
 ## 相关操作
 
-[UPDATE](update.md) · [发布结果未知时](../connectors/iceberg/lake-publication.md)
+[UPDATE](update.md) · [发布结果未知时](../connectors/iceberg/lake-publication.md#不确定提交)
